@@ -31,7 +31,8 @@ def block_text(block) -> str:
 
 
 def block_thinking(block) -> str:
-    """思考块的文本：Anthropic 取 ``thinking`` 键；Responses ``reasoning`` 拼接 summary_text。"""
+    """思考块的文本：Anthropic 取 ``thinking`` 键；Responses ``reasoning`` 拼接 summary_text，
+    没有摘要时取思考原文（content 里的 reasoning_text，DeepSeek 给的是原文不是摘要）。"""
     if not isinstance(block, dict):
         return ""
     bt = block.get("type")
@@ -40,6 +41,9 @@ def block_thinking(block) -> str:
     if bt == "reasoning":
         parts = [s.get("text", "") for s in (block.get("summary") or [])
                  if isinstance(s, dict) and s.get("type") == "summary_text"]
+        if not parts:
+            parts = [s.get("text", "") for s in (block.get("content") or [])
+                     if isinstance(s, dict) and s.get("type") == "reasoning_text"]
         return "".join(parts) or (block.get("reasoning") or "")
     return ""
 

@@ -545,6 +545,9 @@ def _create_llm(model_index=None, reasoning=None, effort=None):
             kwargs["extra_body"] = {"reasoning": {"effort": "none"}}
         elif action in ("low", "high", "max"):
             kwargs["extra_body"] = {"reasoning": {"effort": action}}
+        # 流式里的思考原文 langchain 会丢，补上才能回传（见 responses_reasoning）
+        from .responses_reasoning import install as _install_reasoning_text
+        _install_reasoning_text()
         return ChatOpenAI(**kwargs)
     elif mtype == "custom":
         # 用户自定义模型：从 config.CUSTOM_MODELS 反查完整配置，按 protocol 选 SDK
@@ -576,6 +579,8 @@ def _create_llm(model_index=None, reasoning=None, effort=None):
                 ckwargs["extra_body"] = {"reasoning": {"effort": "none"}}
             elif action in ("low", "high", "max"):
                 ckwargs["extra_body"] = {"reasoning": {"effort": action}}
+            from .responses_reasoning import install as _install_reasoning_text
+            _install_reasoning_text()
             return ChatOpenAI(**ckwargs)
         # 默认 OpenAI 兼容协议（适配大多数第三方 API：OpenAI / 月之暗面 /
         # 火山引擎 / 智谱 / 硅基流动 / 自部署 vLLM 等都走这个）

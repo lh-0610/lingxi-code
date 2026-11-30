@@ -542,6 +542,9 @@ def _estimate_tokens(messages) -> int:
                         total += 1000
                     elif bt == "thinking":
                         total += _text_tokens(blk.get("thinking", "") or "")
+                    elif bt == "reasoning" and block_thinking(blk):
+                        # 回传的思考原文服务端照算输入（DeepSeek 实测），按字数算，不能按 200 估
+                        total += _text_tokens(block_thinking(blk))
                     else:
                         total += 200
         # tool_calls 里的 args
