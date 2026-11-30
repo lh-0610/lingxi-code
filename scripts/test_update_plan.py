@@ -238,6 +238,14 @@ class TestSetStepStatus:
         assert "超出范围" in out
         assert state.current_plan == plan_before
 
+    def test_common_english_status_words_are_accepted(self):
+        """completed 是最常见的写法：不认的话模型白多一轮（复测实测）。"""
+        for word, want in (("completed", "done"), ("Complete", "done"), ("finished", "done"),
+                           ("in-progress", "in_progress")):
+            self._setup_three_steps()
+            out = set_step_status.func(1, word)
+            assert "状态无效" not in out and state.current_plan[0]["status"] == want, (word, out)
+
     def test_invalid_status(self):
         self._setup_three_steps()
         plan_before = [dict(it) for it in state.current_plan]

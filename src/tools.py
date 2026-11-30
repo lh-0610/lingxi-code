@@ -1785,8 +1785,10 @@ def update_plan(plan: str, explanation: str = "", new_task: bool = False) -> str
 # 模型传的状态词 → 内部状态。容忍中英 / checkbox 字符各种写法。
 _STEP_STATUS_ALIASES = {
     "done": "done", "完成": "done", "已完成": "done", "完": "done", "x": "done", "✓": "done", "√": "done",
+    # completed 是最常见的写法（OpenAI / Claude 的计划工具都用它），不认的话白多一轮（复测实测）
+    "completed": "done", "complete": "done", "finished": "done",
     "in_progress": "in_progress", "进行中": "in_progress", "正在做": "in_progress", "doing": "in_progress",
-    "~": "in_progress", "-": "in_progress",
+    "in-progress": "in_progress", "~": "in_progress", "-": "in_progress",
     "pending": "pending", "待办": "pending", "未开始": "pending", "todo": "pending", "": "pending", " ": "pending",
 }
 
