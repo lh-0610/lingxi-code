@@ -1312,3 +1312,50 @@ def test_globe_button_shows_the_browser_is_open_and_collapses_it(browser_ui, qap
     btn.click()                                   # 这时点地球是切回浏览器，不是收起面板
     _pump(qapp)
     assert ui.file_panel.isVisible() and btn.isChecked()
+
+
+def test_collapsed_panel_still_takes_real_clicks_and_screenshots(browser_ui, qapp, browser_server,
+                                                                monkeypatch):
+    """真实主窗口：点「收起 ×」把面板收起来，模型照样能截图、能发真实鼠标点击（只在 pointerdown
+    才打开的菜单也打得开——脚本点击打不开）。动作期间网页借到不上屏的窗口，完了放回面板里原来的
+    分隔栏位置，面板还是收着的，页面没有重载。"""
+    import time
+
+    from src import session as _session
+    from src import tool_images
+    from src import tools_browser as tb
+    from src.browser import page
+    from src.browser import security as sec
+    ui = browser_ui
+    _session.current_session().browser_origin_allowlist.add(sec.parse_origin(browser_server))
+    ui.file_panel.open_browser(browser_server + "/pointer.html")
+    _pump(qapp)
+    assert _wait_page(qapp, lambda: "pointer.html" in page.get_browser().page.url().toString())
+    view = page.get_browser().view
+    split = view.parentWidget()
+    index, sizes = split.indexOf(view), split.sizes()
+    ui.file_panel.close_btn.click()
+    _pump(qapp)
+    assert not ui.file_panel.isVisible() and not view.isVisible()
+
+    def settle(ms=500):
+        end = time.time() + ms / 1000
+        while time.time() < end:
+            qapp.processEvents()
+            time.sleep(0.01)
+
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+    shot = _fp_run(qapp, tb.browser_screenshot.func, "")
+    assert isinstance(shot, tool_images.WithImages) and "截不到" not in shot, shot
+    settle()
+    snap = _fp_run(qapp, tb.browser_snapshot.func)
+    import re
+    ref = re.search(r'"更多操作" \[ref=(e\d+)\]', snap).group(1)
+    out = _fp_run(qapp, tb.browser_click.func, ref)
+    assert "改用脚本点击" not in out and "重命名" in out, out
+    settle()
+    assert not ui.file_panel.isVisible() and not view.isVisible(), "面板还收着"
+    assert view.parentWidget() is split and split.indexOf(view) == index and split.sizes() == sizes
+    assert page.get_browser().view is view, "同一个页面，没有重建"
+    ui.file_panel.close_all()
+    _pump(qapp, 20)
