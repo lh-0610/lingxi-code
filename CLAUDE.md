@@ -56,6 +56,11 @@ ollama serve && ollama pull qwen3.5:latest
 
 python main.py
 
+# 测试：全量并行跑约 3.5 分钟（串行约 20 分钟）；改代码时先只跑相关的测试文件
+# --capture=sys 不能省：pytest 默认按文件描述符捕获输出，conftest 导入 PySide6 后
+# xdist 的工作进程会起不来（connection already closed）
+python -m pytest scripts -n 8 --dist loadfile --capture=sys
+
 # 离线回放：改发送流程 / 工具输出 / 回收逻辑后跑一遍，看前缀稳定性和折算成本有没有退化
 # （不联网、不改 chat_memory；system 与易变内容用当前值，成本是近似，看相对退化）
 python scripts/replay_sessions.py

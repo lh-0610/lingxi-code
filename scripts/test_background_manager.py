@@ -84,7 +84,8 @@ assert b.list_snapshots()[0]['bg_id'] == i
 assert b.stop_all(.1)[0]['running'] is False
 """
     child = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                           timeout=10, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+                           timeout=10, text=True, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL)
     assert child.returncode == 0, child.stderr
 
 
@@ -520,7 +521,8 @@ print(i)
     ids = []
     for _ in range(2):
         child = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                               timeout=10, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+                               timeout=10, text=True, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL)
         assert child.returncode == 0, child.stderr
         ids.append(child.stdout.strip())
     assert ids[0] != ids[1]
