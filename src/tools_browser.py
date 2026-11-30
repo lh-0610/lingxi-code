@@ -790,6 +790,59 @@ def browser_read_text(max_chars: int = 8000, frame: str | None = None) -> str:
     return body
 
 
+_IMAGE_WAIT_S = 10.0
+_IMAGE_MAX_SIDE = 2048           # 原图边长超过这个就等比缩小（服务商也会缩，先缩省流量和存盘）
+_IMAGE_KEEP_MIME = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def _original_image(ref, frame):
+    """ref 是 <img> 时取它的原文件：返回 (mime, base64, 宽, 高, 文件名)；不是图 / 取不到 → (None, 原因)。
+
+    截屏受面板宽度和外层滚动框限制（单据图被切掉一截、缩小了字糊），原文件永远是完整的。"""
+    import base64
+    import time as _time
+    from urllib.parse import unquote, urlsplit
+
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+    from PySide6.QtGui import QImage
+    r = _lx("imageStart", {"ref": ref}, frame)
+    if not r.get("ok"):
+        return None, ("" if r.get("notImage") else (r.get("error") or "取不到"))
+    deadline = _time.monotonic() + _IMAGE_WAIT_S
+    while True:
+        p = _lx("imagePoll", {"job": r["job"]}, frame)
+        if not p.get("ok"):
+            return None, p.get("error") or "取不到"
+        if p.get("done"):
+            break
+        if _time.monotonic() > deadline:
+            return None, "取图超时"
+        _time.sleep(0.1)
+    head, _, data = (p.get("dataUrl") or "").partition(",")
+    mime = head[5:].split(";")[0].lower() if head.startswith("data:") else ""
+    try:
+        raw = base64.b64decode(data)
+    except Exception:
+        return None, "图片数据不对"
+    img = QImage.fromData(raw)
+    if img.isNull():                     # svg、页面返回的其实是网页之类：交回去截图
+        return None, "不是能直接看的图片格式"
+    w, h = img.width(), img.height()
+    if max(w, h) > _IMAGE_MAX_SIDE or mime not in _IMAGE_KEEP_MIME:
+        if max(w, h) > _IMAGE_MAX_SIDE:
+            img = img.scaled(_IMAGE_MAX_SIDE, _IMAGE_MAX_SIDE, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        buf_data = QByteArray()
+        buf = QBuffer(buf_data)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        buf.close()
+        mime, data, w, h = "image/png", base64.b64encode(bytes(buf_data)).decode("ascii"), img.width(), img.height()
+    src = r.get("src") or ""
+    name = "内嵌图片" if src.startswith("data:") else (unquote(urlsplit(src).path.rsplit("/", 1)[-1]) or "图片")
+    return (mime, data, w, h, name[:80]), ""
+
+
 @tool(parse_docstring=True)
 @_exclusive
 def browser_screenshot(question: str, ref: str | None = None, frame: str | None = None,
@@ -798,7 +851,7 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
 
     Args:
         question: 要从图上确认什么，要具体，如「"上海"那一行是什么底色」。交给识别模型时按它回答。
-        ref: 只截这个元素附近一块并放大（读小字、看局部更准）。
+        ref: 只截这个元素附近一块并放大（读小字、看局部更准）。是图片（img）时直接取图片原文件，完整、不受面板宽度影响。
         frame: ref 所在的 iframe。
         locate: True 时让识别模型报要找的东西的位置，结果末尾换算成页面坐标，拿去 browser_click_at；要点得准就同时给 ref。
     """
@@ -819,6 +872,7 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
     crop, scope_note, part, fit_note = None, "", "", ""
     crop_off = (0.0, 0.0)
     restore_zoom = None
+    shot, orig_name = None, ""
     try:
         if ref:
             url, err = _page_url()
@@ -828,6 +882,22 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
             _doc, err = _checked_ref(ref, frame)
             if err:
                 return err
+            if not locate:
+                # 图片给原文件：完整、原始分辨率，不受面板宽度和外层滚动框限制（截屏截不全、
+                # 缩小了字糊，实测）。报坐标要的是屏幕上的位置，照旧截屏
+                orig, why = _original_image(ref, frame)
+                if orig:
+                    mime, data, w, h, orig_name = orig
+                    if direct:
+                        return WithImages(
+                            f"[网页图片原文件 · {orig_name} · {w}×{h}]{scope_note}\n"
+                            "这是页面上这张图的原文件（不是截屏，完整、不受面板宽度影响），直接看图",
+                            [(mime, data)])
+                    shot = {"ok": True, "png": data, "mime": mime, "width": w, "height": h, "url": url}
+                    part = "里的一张图片（原文件）"
+                elif why:
+                    scope_note += f"\n（这张图的原文件没取到：{why}，下面是截屏）"
+        if ref and shot is None:
             r = _lx("reveal", {"ref": ref}, frame)
             if not r.get("ok"):
                 return _STALE_REF
@@ -853,7 +923,8 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
                     why = "比可见区域还大" if _too_big(rect, pad) else "有一截在可见区域外（被外层的框挡住了）"
                     fit_note += (f"\n（这个元素{why}，{'、'.join(miss)}没截到；"
                                  "要看那部分就 browser_scroll 过去，或给里面更小的元素的 ref 再截）")
-        shot = _bridge_call("grab", crop=crop) if crop else _bridge_call("grab")
+        if shot is None:
+            shot = _bridge_call("grab", crop=crop) if crop else _bridge_call("grab")
     finally:
         if restore_zoom is not None:
             _bridge_call("zoom", factor=restore_zoom)
@@ -876,8 +947,9 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
                    f"高 {shot.get('height')} 像素。报东西的中心点，有几个报几个。")
     try:
         with _page.model_waiting():     # 等识别模型的十几秒里，用户点出来的框归用户
+            ext = {"image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}.get(shot.get("mime"), "png")
             vision_name, desc = describe_images_with_vision(
-                prompt, [("browser.png", shot["png"])], as_question=True)
+                prompt, [(f"browser.{ext}", shot["png"])], as_question=True)
     except Exception as e:
         return f"截图失败: 图片识别模型出错（{e}）"
     if not desc:
@@ -885,7 +957,9 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
     coords = ""
     if locate:
         coords = _located_points(desc, shot, frame if crop else None, crop_off)
-    return (f"[浏览器截图{'（局部放大）' if crop else ''} · {shot.get('width')}×{shot.get('height')}"
+    what = (f"网页图片原文件 · {orig_name}" if orig_name
+            else f"浏览器截图{'（局部放大）' if crop else ''}")
+    return (f"[{what} · {shot.get('width')}×{shot.get('height')}"
             f" · 识别模型 {vision_name}]{scope_note}\n"
             f"{desc}\n（这是识别模型看图的回答，不是原图；它也可能看错）" + fit_note + coords)
 

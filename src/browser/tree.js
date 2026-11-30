@@ -1472,6 +1472,50 @@
              vis: { x: l, y: t, w: Math.max(0, rr - l), h: Math.max(0, bb - t) } };
   }
 
+  // ── 网页图片的原文件（截图给的 ref 是 img 时用）──
+  // 截屏只截得到画出来的那块：比面板宽的单据图被外层框切掉，缩小了字又糊（实测）。<img> 的原文件
+  // 就在页面上：用页面自己的 fetch 取（带着登录状态，多半直接命中缓存）；跨源又没给 CORS 的取不到，
+  // 调用方回退成截图。fetch 是异步的，runJavaScript 等不到 Promise：imageStart 起头、imagePoll 取结果
+  const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+  const imageJobs = new Map();
+  let imageJobSeq = 0;
+
+  function imageStart(opts) {
+    const r = resolve(opts && opts.ref);
+    if (!r.ok) return r;
+    if (r.el.tagName !== "IMG") return { ok: false, notImage: true };
+    const src = r.el.currentSrc || r.el.src;
+    if (!src) return { ok: false, error: "这张图没有地址" };
+    const id = String(++imageJobSeq);
+    const job = { done: false };
+    imageJobs.set(id, job);
+    fetch(src, { credentials: "include", cache: "force-cache" })
+      .then(res => { if (!res.ok) throw new Error("HTTP " + res.status); return res.blob(); })
+      .then(blob => {
+        if (blob.size > IMAGE_MAX_BYTES) throw new Error("图片太大（" + blob.size + " 字节）");
+        return new Promise((done, fail) => {
+          const fr = new FileReader();
+          fr.onload = () => done(fr.result);
+          fr.onerror = () => fail(fr.error || new Error("读不出来"));
+          fr.readAsDataURL(blob);
+        });
+      })
+      .then(url => { job.dataUrl = url; })
+      .catch(e => { job.error = String((e && e.message) || e); })
+      .finally(() => { job.done = true; });
+    return { ok: true, job: id, src: String(src).slice(0, 300) };
+  }
+
+  function imagePoll(opts) {
+    const id = String(opts && opts.job);
+    const job = imageJobs.get(id);
+    if (!job) return { ok: false, error: "没有这个取图任务" };
+    if (!job.done) return { ok: true, done: false };
+    imageJobs.delete(id);
+    if (job.error) return { ok: false, error: job.error };
+    return { ok: true, done: true, dataUrl: job.dataUrl };
+  }
+
   // 按键前把焦点交给这个元素 / 这个 frame（键盘事件送给有焦点的地方）
   function focusRef(opts) {
     const r = resolve(opts && opts.ref);
@@ -1612,7 +1656,7 @@
     reveal, pointOf, pointArrived, anchorOf, describeAt,
     frameBoxes, revealFrame, rectOf, focusRef, focusWindow, keyWatch, keyArrived,
     scrollInfo, scrollState, scrollSet, scrollByPx, hoverWatch, hoverArrived, hasRef,
-    fillInfo, fill,
+    fillInfo, fill, imageStart, imagePoll,
     console: (opts) => { const out = consoleBuf.slice(); if (opts && opts.clear) consoleBuf.length = 0; return { ok: true, entries: out, url: location.href, docId }; },
     state: () => ({ ok: true, url: location.href, title: document.title, readyState: document.readyState, generation, docId }),
   };

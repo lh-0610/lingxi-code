@@ -44,6 +44,27 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*a, directory=FIXTURES, **kw)
 
     def do_GET(self):
+        if self.path.startswith("/pic/"):
+            # 现做的图（截图取原文件用）：/pic/<宽>x<高>.png，左边一块红、右边一块蓝，
+            # 截屏截不全时右边的蓝就没了
+            import io
+
+            from PIL import Image, ImageDraw
+            stem, ext = self.path[5:].split("?")[0].rsplit(".", 1)
+            w, h = (int(v) for v in stem.split("x"))
+            img = Image.new("RGB", (w, h), "white")
+            d = ImageDraw.Draw(img)
+            d.rectangle([0, 0, w // 4, h], fill=(220, 30, 30))
+            d.rectangle([w - w // 4, 0, w, h], fill=(30, 60, 220))
+            buf = io.BytesIO()
+            img.save(buf, ext.upper())
+            body = buf.getvalue()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/" + ext)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/slow"):
             time.sleep(8)
             self.send_response(200)
@@ -1229,6 +1250,85 @@ def test_screenshot_gives_the_picture_itself_to_a_model_that_can_see(browser, se
     assert mime == "image/png" and img.width() >= 200 and img.height() >= 100
     out = _tool(browser, tb.browser_screenshot.func, "上海那一行", ref=_ref_of(snap, "上海"))
     assert isinstance(out, tool_images.WithImages) and "局部放大" in out and len(out.images) == 1, out
+
+
+def _open_pictures(browser, servers, tb):
+    """一张比面板宽、装在左右滚动框里的单据图（同源），一张跨源的图（没给 CORS，取不到原文件）。"""
+    _open_visual(browser, servers, tb, path="/states.html")
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('afterbegin', `"
+        "<figure style='width:300px;overflow-x:auto;margin:0'>"
+        "<img src='/pic/1800x300.png' style='width:1800px;height:300px'></figure>"
+        "<img src='" + servers[1] + "/pic/400x200.png' style='width:200px;height:100px'>"
+        "<img src='/pic/3000x600.png' style='width:300px;height:60px'>"
+        "<img src='/pic/320x160.bmp' style='width:160px;height:80px'>`); true"))
+    _call(browser, "settle", ms=400)
+    return _tool(browser, tb.browser_snapshot.func, mode="all", max_chars=200000)
+
+
+def _img_ref(snap, name):
+    import re
+    line = next(ln for ln in snap.splitlines() if "img" in ln and name in ln)
+    return re.search(r"\[ref=(e\d+)\]", line).group(1)
+
+
+def test_screenshot_of_a_picture_gives_its_whole_original_file(browser, servers, trusted_tools,
+                                                              monkeypatch):
+    """ref 是图片：取原文件交出去——完整、原始分辨率，不受面板宽度和外层滚动框限制（实测单据图
+    比面板宽、被 figure 切掉一截，缩小了字糊，纳付书裁了五六次）。"""
+    import base64
+
+    from PySide6.QtGui import QImage
+
+    from src import models, tool_images
+    tb = trusted_tools
+    snap = _open_pictures(browser, servers, tb)
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+
+    def _forbidden(*a, **k):
+        raise AssertionError("能看图时不该再调识别模型")
+
+    monkeypatch.setattr(models, "describe_images_with_vision", _forbidden)
+    out = _tool(browser, tb.browser_screenshot.func, "", ref=_img_ref(snap, "1800x300"))
+    assert isinstance(out, tool_images.WithImages) and "原文件" in out and "1800x300.png" in out, out
+    [(mime, b64)] = out.images
+    img = QImage.fromData(base64.b64decode(b64))
+    assert mime == "image/png" and (img.width(), img.height()) == (1800, 300), "整张原图，没被切"
+    assert img.pixelColor(1790, 150).blue() > 200, "右边被框挡住的那截也在"
+
+    # 太大的原图等比缩到 2048 以内
+    out = _tool(browser, tb.browser_screenshot.func, "", ref=_img_ref(snap, "3000x600"))
+    img = QImage.fromData(base64.b64decode(out.images[0][1]))
+    assert img.width() == 2048 and abs(img.height() - 410) <= 1, (img.width(), img.height())
+
+    # bmp 这类不是各家都收的格式：转成 PNG 再交
+    out = _tool(browser, tb.browser_screenshot.func, "", ref=_img_ref(snap, "320x160"))
+    assert out.images[0][0] == "image/png" and "320×160" in out, out
+
+    # 跨源又没给 CORS：原文件取不到，照旧截屏，并说明原因
+    out = _tool(browser, tb.browser_screenshot.func, "", ref=_img_ref(snap, "400x200"))
+    assert isinstance(out, tool_images.WithImages) and "原文件没取到" in out and "浏览器截图" in out, out
+
+
+def test_screenshot_of_a_picture_sends_the_original_to_the_image_model(browser, servers, trusted_tools,
+                                                                       fake_vision):
+    """主模型看不了图：交给识别模型的也是原文件，不是截屏。报坐标（locate）要屏幕位置，照旧截屏。"""
+    import base64
+
+    from PySide6.QtGui import QImage
+    tb = trusted_tools
+    snap = _open_pictures(browser, servers, tb)
+    ref = _img_ref(snap, "1800x300")
+    out = _tool(browser, tb.browser_screenshot.func, "右边是什么颜色", ref=ref)
+    assert "网页图片原文件 · 1800x300.png" in out and "识别模型" in out, out
+    prompt, images = fake_vision[-1]
+    img = QImage.fromData(base64.b64decode(images[0][1]))
+    assert (img.width(), img.height()) == (1800, 300) and "右边是什么颜色" in prompt
+    n = len(fake_vision)
+    loc = _tool(browser, tb.browser_screenshot.func, "红块在哪", ref=ref, locate=True)
+    assert len(fake_vision) == n + 1 and "原文件" not in loc, loc
+    img = QImage.fromData(base64.b64decode(fake_vision[-1][1][0][1]))
+    assert (img.width(), img.height()) != (1800, 300), "报坐标用截屏"
 
 
 def test_screenshot_of_an_element_cut_by_a_scroll_box_zooms_out(browser, servers, trusted_tools,
