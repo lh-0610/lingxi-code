@@ -518,6 +518,7 @@ class ConfirmBarsMixin:
         self._command_confirm_destructive = bool(holder.get(
             "destructive", self._is_destructive_command(command)))
         self._command_confirm_script_write = bool(holder.get("script_write"))
+        self._command_confirm_script_reason = holder.get("script_write_reason") or ""
         self._command_confirm_remember_key = holder.get("remember_key")
         self._command_confirm_kind = kind
         self._command_confirm_browser_origin = holder.get("browser_origin", "")
@@ -578,7 +579,11 @@ class ConfirmBarsMixin:
             # 脚本改文件：同样不给"记住"——记住一条 python 等于以后所有脚本改文件都不问
             self._cmd_confirm_title.setText(self._cmd_confirm_title.text() + " · 会改文件")
             self._cmd_confirm_badge.setText("脚本改文件")
-            self._cmd_confirm_desc.setText("这条命令会运行脚本修改项目文件，改动不会再逐条问你。")
+            desc = "这条命令会运行脚本修改项目文件，改动不会再逐条问你。"
+            if self._command_confirm_script_reason:
+                # 点出是哪一行：写文件的那行常在长脚本后半截，不说就像误判（实测）
+                desc += "\n依据：" + self._command_confirm_script_reason
+            self._cmd_confirm_desc.setText(desc)
             self._cmd_remember_btn.setVisible(False)
         else:
             self._cmd_confirm_badge.setText("需要确认")
@@ -1056,10 +1061,11 @@ class ConfirmBarsMixin:
             kind == _pm.KIND_BROWSER and browser_consequential)
         # 跑"会写文件的脚本"和 edit_file 一样是改文件操作：每次必问、不给"记住"。
         # 不然模型写个脚本批量改文件，逐处确认就全绕过了（真实任务里实测出现过）
-        script_write = False
+        script_write, script_write_reason = False, ""
         if kind == _pm.KIND_COMMAND and not is_destructive:
             from ..tools_common import _shell_cwd
-            script_write = _pm.script_writes_files(command, stdin, _shell_cwd())
+            script_write_reason = _pm.script_write_reason(command, stdin, _shell_cwd())
+            script_write = bool(script_write_reason)
         risky = is_destructive or script_write
         # 权限模式（输入框底栏的"模式"菜单）：自动放行普通命令，跳过权限确认全部放行。
         # browser 和 MCP 一样判到要问就必弹卡：问不问已由 tools_browser 按模式×动作×来源
@@ -1083,7 +1089,8 @@ class ConfirmBarsMixin:
         # 携带发起会话（主线程槽据此判断是否后台、把"记住"加对会话），以及卡片要的判定结果——
         # 卡片不再自己从文案里重新猜一遍"危险不危险"
         result = {"_session": _sess, "kind": kind, "destructive": is_destructive,
-                  "script_write": script_write, "remember_key": remember_key, "stdin": stdin,
+                  "script_write": script_write, "script_write_reason": script_write_reason,
+                  "remember_key": remember_key, "stdin": stdin,
                   "browser_origin": browser_origin, "browser_action": browser_action}
         done = threading.Event()
 

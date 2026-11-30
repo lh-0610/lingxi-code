@@ -259,6 +259,28 @@ def test_script_write_card_marks_it_and_hides_remember(confirmation_ui):
     assert not sess.command_prefix_allowlist
 
 
+def test_script_write_card_says_which_line_writes(confirmation_ui):
+    """卡片说出判定依据（脚本第几行写文件）：写文件那行在长脚本后半截时，只写「会改文件」
+    像误判——用户和模型都这么以为过（实测）。端到端：闸门算依据、交给卡片显示。"""
+    ui, new_session, start, pump = confirmation_ui
+    a = new_session()
+    session.set_active(a)
+    script = "import json\nd = json.load(open('a.json'))\nprint(d)\nopen(p, 'wb').write(b'x')\n"
+    ta, ra = start(a, "command", "python -", stdin=script)
+    pump(lambda: _holder(ui, "command") is not None)
+    assert _holder(ui, "command")["script_write_reason"] == "脚本第 4 行：open(p, 'wb').write(b'x')"
+    assert "依据：脚本第 4 行：open(p, 'wb').write(b'x')" in ui._cmd_confirm_desc.text()
+    ui._resolve_command_confirm(False)
+    ta.join(5)
+
+    # 普通命令卡不带依据（上一张卡的依据不残留）
+    tb, rb = start(a, "command", "git status")
+    pump(lambda: _holder(ui, "command") is not None and _holder(ui, "command").get("script_write") is False)
+    assert "依据" not in ui._cmd_confirm_desc.text()
+    ui._resolve_command_confirm(False)
+    tb.join(5)
+
+
 def test_auto_mode_still_pops_card_for_stdin_script(confirmation_ui):
     """端到端回归：自动模式下 python - 带写文件脚本，必须弹卡，不能悄悄放行。"""
     from src import permission_modes as pm

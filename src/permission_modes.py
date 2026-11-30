@@ -192,8 +192,16 @@ _WRITE_PATTERNS = {
 }
 
 
-def script_writes_files(command: str, stdin: str = "", cwd: str = "", _depth: int = 0) -> bool:
-    """这条命令会不会"跑一段会写文件的脚本"。
+def script_writes_files(command: str, stdin: str = "", cwd: str = "") -> bool:
+    """这条命令会不会"跑一段会写文件的脚本"（依据见 script_write_reason）。"""
+    return bool(script_write_reason(command, stdin, cwd))
+
+
+def script_write_reason(command: str, stdin: str = "", cwd: str = "", _depth: int = 0) -> str:
+    """这条命令为什么算"跑一段会写文件的脚本"；不算 → ""。
+
+    依据写给确认卡上的人看：命中的是脚本第几行、那一行写的什么。以前卡片只说「会改文件」，
+    写文件的那行在长脚本后半截被折叠，用户和模型都当成了误判（实测）。
 
     脚本来源都查：stdin（python - ）、-c/-e/-Command 内联代码、脚本文件（按 cwd 解析，
     链式命令里的 cd 会跟进）、从 < 文件或管道喂给解释器的脚本（type fix.py | python）。
@@ -202,7 +210,7 @@ def script_writes_files(command: str, stdin: str = "", cwd: str = "", _depth: in
     脚本存在但读不了、管道上游产出什么看不到、内容是编码过的 → 按会写处理（宁可多问）。
     """
     if not command or _depth > _MAX_NESTING:
-        return False
+        return ""
     segments = _split_segments(command)
     if segments is None:                             # 引号不配对：不认引号再切一遍，不崩
         segments = [([w.strip("\"'") for w in words], infile.strip("\"'"), piped)
@@ -212,8 +220,9 @@ def script_writes_files(command: str, stdin: str = "", cwd: str = "", _depth: in
         upstream, prev = (prev if piped else None), seg
         inner, seg_cwd, nested = _unwrap(seg, cwd)
         if nested:                                   # cmd /c "一整条命令行"：整条重新判
-            if script_writes_files(nested, stdin, seg_cwd, _depth + 1):
-                return True
+            why = script_write_reason(nested, stdin, seg_cwd, _depth + 1)
+            if why:
+                return why
             continue
         if not inner:
             continue
@@ -225,13 +234,41 @@ def script_writes_files(command: str, stdin: str = "", cwd: str = "", _depth: in
             continue
         source, lang, inline = _script_source(inner, stdin, seg_cwd, stdin_file, upstream)
         if source is None:                           # 脚本存在但读不了 / 管道上游看不到
-            return True
-        if source and any(re.search(p, source, re.I) for p in _WRITE_PATTERNS[lang]):
-            return True
-        if (inline and source and lang in _SHELL_LANGS
-                and script_writes_files(source, stdin, seg_cwd, _depth + 1)):
-            return True
-    return False
+            return "脚本内容看不到（读不了、编码过或从管道送进来），按会改文件处理"
+        hit = _first_write(source, lang) if source else None
+        if hit is not None:
+            return _write_line(source, hit)
+        if inline and source and lang in _SHELL_LANGS:
+            why = script_write_reason(source, stdin, seg_cwd, _depth + 1)
+            if why:
+                return why
+    return ""
+
+
+def _first_write(source: str, lang: str):
+    """脚本里最靠前的一处写文件操作的位置；没有 → None。"""
+    starts = [m.start() for p in _WRITE_PATTERNS[lang]
+              for m in [re.search(p, source, re.I)] if m]
+    return min(starts) if starts else None
+
+
+_REASON_LINE_MAX = 80
+
+
+def _write_line(source: str, pos: int) -> str:
+    """「脚本第 N 行：那一行」；只有一行的内联代码不报行号。行太长就截命中处前后一段。"""
+    line_no = source.count("\n", 0, pos) + 1
+    start = source.rfind("\n", 0, pos) + 1
+    end = source.find("\n", pos)
+    line = source[start:end if end >= 0 else len(source)]
+    col = pos - start
+    if len(line) > _REASON_LINE_MAX:
+        lo = max(0, col - 30)
+        line = ("…" if lo else "") + line[lo:lo + _REASON_LINE_MAX] + "…"
+    line = line.strip()
+    if "\n" not in source.strip():
+        return f"会写文件的代码：{line}"
+    return f"脚本第 {line_no} 行：{line}"
 
 
 def _full_path(path: str, cwd: str) -> str:

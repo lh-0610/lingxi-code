@@ -224,6 +224,21 @@ class TestScriptWritesFiles:
     def test_stdin_and_inline_writes_detected(self, command, stdin):
         assert pm.script_writes_files(command, stdin) is True, f"应判为脚本改文件: {command}"
 
+    def test_reason_names_the_first_writing_line(self):
+        """依据给确认卡上的人看：最靠前那处写文件的行号和那一行。"""
+        script = "import os\nprint(open('a').read())\nos.remove('b')\nopen('c', 'w')\n"
+        assert pm.script_write_reason("python -", script) == "脚本第 3 行：os.remove('b')"
+        # 只有一行的内联代码不报行号
+        assert pm.script_write_reason("python -c \"open('x','w')\"") == "会写文件的代码：open('x','w')"
+        # 长行只截命中处前后一段
+        long = "x = 1; " * 30 + "open('out', 'w')" + "; y = 2" * 30
+        why = pm.script_write_reason("python -", "print(1)\n" + long)
+        assert why.startswith("脚本第 2 行：…") and "open('out', 'w')" in why and len(why) < 110, why
+        # 看不到内容、套在 cmd /c 里的，都说清楚
+        assert "看不到" in pm.script_write_reason("powershell -enc ZQBjAGgAbwA=")
+        assert pm.script_write_reason('cmd /c "python -"', "import os\nos.remove('a')") == "脚本第 2 行：os.remove('a')"
+        assert pm.script_write_reason("python -", "print(1)") == ""
+
     @pytest.mark.parametrize("command, stdin", [
         ("python -", "print(1)"),
         ("python -", "print(open('x.txt').read())"),
