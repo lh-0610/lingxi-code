@@ -567,6 +567,72 @@
     return line;
   }
 
+  // ── 含输入格的表格：快照里按行列排成网格 ──
+  // 只有每个格子的名字时（「未払消費税 · 第7列」）看不出整张表的样子：第 7 列是什么、旁边印好了
+  // 哪些数。实测模型为此截了 4 张整页图、横向滚动去看，还有两个合计格没看懂、空着没填（第五次
+  // 复测）。按行列排出来：印好的字照写，能操作的写成「种类[ref=eN]值」，一眼看得出。
+  // 只排自己直接含输入框、里面没有嵌套表的（外层排版用的大表照常逐个元素走）
+  const GRID_KIND = {
+    textbox: "输入", searchbox: "输入", spinbutton: "输入", combobox: "下拉", listbox: "下拉",
+    checkbox: "勾选", radio: "单选", switch: "开关", slider: "滑块",
+    button: "按钮", link: "链接", img: "图",
+  };
+
+  function gridToken(el, role) {
+    let t = GRID_KIND[role] + "[ref=" + assignRef(el) + "]";
+    if (role === "checkbox" || role === "radio" || role === "switch") {
+      const on = el.tagName === "INPUT" ? el.checked : el.getAttribute("aria-checked") === "true";
+      return t + (on ? "✓" : "");
+    }
+    if (role === "button" || role === "link" || role === "img") {
+      const n = nameOf(el, role, false);
+      return n ? t + JSON.stringify(clean(n, 30)) : t;
+    }
+    let v = el.tagName === "SELECT"
+      ? (el.selectedIndex >= 0 && el.options[el.selectedIndex] ? el.options[el.selectedIndex].text : "")
+      : (el.value || "");
+    v = String(v).trim();
+    if (!v) return t;
+    return isSecret(el) ? t + "（已填）" : t + "=" + JSON.stringify(clean(v, 30));
+  }
+
+  function gridCell(cell) {
+    let out = "";
+    const walkC = (n) => {
+      if (n.nodeType === 3) { out += n.textContent; return; }
+      if (n.nodeType !== 1 || SKIP_TAG.has(n.tagName) || !visible(n)) return;
+      const role = roleOf(n);
+      if (GRID_KIND[role]) { out += " " + gridToken(n, role) + " "; return; }
+      for (const c of n.childNodes) walkC(c);
+    };
+    for (const c of cell.childNodes) walkC(c);
+    return out.replace(/\s+/g, " ").trim();
+  }
+
+  function gridRows(table) {
+    if (table.querySelector("table")) return null;
+    const own = Array.from(table.querySelectorAll(FORM_CONTROL_SEL))
+      .some(el => el.closest("table") === table && visible(el));
+    if (!own) return null;
+    const g = tableGrid(table);
+    if (!g) return null;
+    const out = [];
+    g.rows.forEach((tr, r) => {
+      if (!visible(tr)) return;
+      const cells = [];
+      let prev = null;
+      for (const cell of g.grid[r] || []) {
+        if (cell === prev) continue;                 // 横向合并（colspan）只写一次
+        prev = cell;
+        if (!cell) { cells.push(""); continue; }
+        const p = g.pos.get(cell);
+        cells.push(p && p.r < r ? "↑" : gridCell(cell));   // 纵向合并（rowspan）下来的
+      }
+      if (cells.some(c => c && c !== "↑")) out.push("| " + cells.join(" | ") + " |");
+    });
+    return out.length ? out : null;
+  }
+
   function snapshot(opts) {
     opts = opts || {};
     const mode = opts.mode || "interactive";
@@ -612,6 +678,19 @@
         // 自己的行不进树（不发 ref），子元素照常遍历——0 宽容器里溢出的可见内容不剪
         for (const c of el.childNodes) if (c.nodeType === 1) walk(c, depth);
         return false;
+      }
+
+      if (el.tagName === "TABLE" && depth <= maxDepth) {
+        const grid = gridRows(el);
+        if (grid) {
+          const ind = "  ".repeat(depth);
+          const head = state.gridSeen ? "- table（按行列排）"
+            : "- table（按行列排：| 分格；「种类[ref=eN]=值」是能操作的格子；↑ 是上一行合并下来的）";
+          state.gridSeen = true;
+          if (!emit(ind + head, el)) return false;
+          for (const row of grid) if (!emit(ind + "  " + row, el)) return false;
+          return true;
+        }
       }
 
       // 页脚/横幅链接折叠：超额链接整棵跳过（链接子树通常无其它可交互元素）

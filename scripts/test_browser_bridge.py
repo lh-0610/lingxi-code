@@ -1214,16 +1214,45 @@ def test_screenshot_does_not_send_a_blank_picture(browser, servers, trusted_tool
     _call(browser, "settle", ms=200)
     ok = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
     assert "空白图" not in ok and len(fake_vision) == 1, ("一行小字也算有内容", ok)
+
+
+
+def test_screenshot_still_works_when_the_window_is_minimized_or_the_panel_hidden(
+        browser, servers, trusted_tools, fake_vision):
+    """窗口最小化 / 面板收起时页面不画，以前截出空白或直接报错，模型转头去下载网页源码自己解析
+    （实测）。现在临时挪进不上屏的窗口照常画，截完放回原处、原来是藏着的还藏着。"""
+    import base64
+
+    from PySide6.QtGui import QImage
+    tb = trusted_tools
+    _open_visual(browser, servers, tb)
     view = page_mod.get_browser().view
+    parent, size = view.parentWidget(), view.size()
+
+    def picture():
+        n = len(fake_vision)
+        out = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
+        assert len(fake_vision) == n + 1 and "空白图" not in out and "截不到" not in out, out
+        img = QImage.fromData(base64.b64decode(fake_vision[-1][1][0][1]))
+        assert img.width() >= 200 and img.height() >= 100
+        return out
+
     view.window().showMinimized()
     _call(browser, "settle", ms=200)
     try:
-        mini = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
-        assert "最小化" in mini and len(fake_vision) == 1, mini
-        # 要明确叫它停下来问用户、别绕路下载（括号备注式的提示，模型转头就去下载源码，实测）
-        assert "停下来告诉用户" in mini and "别下载网页源码" in mini, mini
+        picture()
+        assert view.parentWidget() is parent and view.size() == size, "放回原处、大小不变"
     finally:
         view.window().showNormal()
+    _call(browser, "settle", ms=200)
+
+    view.hide()
+    _call(browser, "settle", ms=200)
+    try:
+        picture()
+        assert view.isHidden() and view.parentWidget() is parent, "原来藏着的还藏着"
+    finally:
+        view.show()
 
 
 def test_screenshot_gives_the_picture_itself_to_a_model_that_can_see(browser, servers, trusted_tools,
@@ -1367,17 +1396,6 @@ def test_screenshot_of_an_element_cut_by_a_scroll_box_zooms_out(browser, servers
     out2 = _tool(browser, tb.browser_screenshot.func, "两端是什么颜色", ref=ref2)
     assert "有一截露在可见区域外" in out2 and "临时把页面缩到" in out2 and "没截到" not in out2, out2
     assert abs(_call(browser, "zoom")["zoom"] - zoom0) < 1e-6
-
-
-def test_screenshot_refuses_when_the_panel_is_hidden(browser, servers, trusted_tools, fake_vision):
-    """面板收起时截出来是空白：直说，不拿白图去问识别模型（它会照着白图编答案）。"""
-    tb = trusted_tools
-    _open_visual(browser, servers, tb)
-    page_mod.get_browser().view.hide()
-    browser.processEvents()
-    out = _tool(browser, tb.browser_screenshot.func, "页面上有什么？")
-    assert "面板没显示" in out, out
-    assert not fake_vision, "不该把空白图交给识别模型"
 
 
 def test_screenshot_does_not_start_a_browser(browser, trusted_tools, fake_vision):
@@ -1644,7 +1662,8 @@ def test_unnamed_inputs_in_tables_get_row_and_column_names(browser, servers):
     _call(browser, "open", url=base_a + "/states.html", timeout=20)
     _call(browser, "js", code="document.body.insertAdjacentHTML('beforeend', `" + _TABLES_HTML + "`); true")
     t = _call(browser, "lx", method="snapshot", args={"mode": "interactive"})["tree"]
-    names = re.findall(r'- (?:combobox|textbox|checkbox) "([^"]*)"', t)
+    named = _control_names(browser, t)
+    names = [n for n, _ in named]
     # 有表头的表：列头起名，不带列号
     for want in ["10 · 第1行 · 借方科目", "10 · 第1行 · 借方科目 金額", "10 · 第1行 · 貸方科目",
                  "10 · 第1行 · 貸方科目 金額", "10 · 第2行 · 借方科目", "10 · 第2行 · 貸方科目 金額",
@@ -1663,13 +1682,72 @@ def test_unnamed_inputs_in_tables_get_row_and_column_names(browser, servers):
         assert want in names, (want, names)
     assert not any("現金 仕入" in n or "北京" in n for n in names), "选项文字不当名字"
     # 科目下拉框 + 金额框各在各的列
-    assert '- combobox "×8.4/1 · 第2列"' in t and '- textbox "×8.4/1 · 第3列"' in t, t
+    assert ("×8.4/1 · 第2列", "select") in named and ("×8.4/1 · 第3列", "input") in named, named
     assert len(names) == len(set(names)), ("同一页里名字不重复", [n for n in names if names.count(n) > 1])
     # 名字按表缓存：表里的字改了要跟着变（不能拿旧的）
     _call(browser, "js", code=(
         "[...document.querySelectorAll('td')].find(td => td.textContent === '現金').textContent = '現預金'; true"))
     t2 = _call(browser, "lx", method="snapshot", args={"mode": "interactive"})["tree"]
-    assert '"現預金 · 第3列"' in t2 and '"現金 · 第3列"' not in t2, t2
+    names2 = [n for n, _ in _control_names(browser, t2)]
+    assert "現預金 · 第3列" in names2 and "現金 · 第3列" not in names2, names2
+
+
+def _control_names(browser, tree):
+    """快照里每个控件的名字（表格现在排成网格，名字从填表接口拿：填表结果、browser_find 用的就是它）。"""
+    refs = re.findall(r"\[ref=(e\d+)\]", tree)
+    items = _call(browser, "lx", method="fillInfo", args={"refs": refs})["items"]
+    return [(it["name"], it["selfTag"]) for it in items
+            if it.get("ok") and it.get("selfTag") in ("input", "select", "textarea")]
+
+
+def test_tables_with_inputs_are_laid_out_as_a_grid(browser, servers):
+    """含输入格的表按行列排：印好的字照写，控件写成「种类[ref=eN]=值」——看得出第几列是什么、
+    旁边印好了哪些数（实测模型为看表格结构截了 4 张整页图，两个合计格没看懂空着）。
+    ref 照样能拿去填；外层排版用的大表（套着答题表）照常逐个元素走。"""
+    base_a, _ = servers
+    _call(browser, "open", url=base_a + "/states.html", timeout=20)
+    _call(browser, "js", code="document.body.insertAdjacentHTML('beforeend', `" + _TABLES_HTML + "`); true")
+    _call(browser, "js", code=(
+        "const t = [...document.querySelectorAll('td')].find(td => td.textContent === '貸倒引当金')"
+        ".parentElement.querySelectorAll('input'); t[0].value = '21,600'; true"))
+    t = _call(browser, "lx", method="snapshot", args={"mode": "interactive"})["tree"]
+    assert "- table（按行列排：" in t and t.count("- table（按行列排：") == 1, "说明只写一次"
+    row = next(ln for ln in t.splitlines() if "| 貸倒引当金 |" in ln)
+    assert re.fullmatch(r'\s*\| 貸倒引当金 \| △ \| 输入\[ref=e\d+\]="21,600" \| 输入\[ref=e\d+\] \| 未払消費税 \| 输入\[ref=e\d+\] \|',
+                        row), row
+    # 下拉框写选中的那一项（选项文字），不把全部选项当文字；勾上的写 ✓；密码不回显
+    _call(browser, "js", code=(
+        "const s = [...document.querySelectorAll('td')].find(td => td.textContent === '×8.4/1')"
+        ".parentElement.querySelector('select'); s.options[2].value = 'code-2'; s.value = 'code-2';"
+        "[...document.querySelectorAll('input[type=checkbox]')][1].checked = true;"
+        "document.body.insertAdjacentHTML('beforeend', `<table><tr><td>口令</td>"
+        "<td><input type=password value=s3cret></td></tr><tr><td></td><td></td></tr></table>"
+        "<table><tr><td>外层自己的格</td><td><input aria-label='外层'></td></tr>"
+        "<tr><td><table><tr><td>内表</td><td><input></td></tr></table></td></tr></table>`); true"))
+    t = _call(browser, "lx", method="snapshot", args={"mode": "interactive"})["tree"]
+    opt2 = _call(browser, "js", code=(
+        "[...document.querySelectorAll('td')].find(td => td.textContent === '×8.4/1')"
+        ".parentElement.querySelector('select').options[2].text"))["value"]
+    assert re.search(r'\| ×8\.4/1 \| 下拉\[ref=e\d+\]=' + re.escape(json.dumps(opt2, ensure_ascii=False)), t), t
+    assert "現金 仕入" not in t, "全部选项不当文字"
+    assert re.search(r'\| 1 \| 勾选\[ref=e\d+\] \| 勾选\[ref=e\d+\]✓ \|', t), t
+    assert re.search(r'\| 口令 \| 输入\[ref=e\d+\]（已填） \|', t) and "s3cret" not in t, t
+    # 字后面接着的填空写在同一格里；横向合并的表头只写一次；纵向合并下来的写 ↑
+    assert re.search(r'\| 雑 输入\[ref=e\d+\] \| 输入\[ref=e\d+\] \|', t), t
+    assert re.search(r"^\s*\| 项目 \| 運賃 \|$", t, re.M), t
+    assert "code-2" not in t, "下拉写选项文字，不写选项值"
+    assert not re.search(r"^\s*\|(\s*\|)+$", t, re.M), "全空的占位行不写"
+    # 外层自己有格子、里面又套着表：外层照常逐个元素走，内表排成网格
+    assert '"外层"' in t and "| 内表 | 输入[ref=" in t and "| 外层自己的格 |" not in t, t
+    assert re.search(r'\| ↑ \| 支払利息 \| 输入\[ref=e\d+\] \| 输入\[ref=e\d+\] \|', t), t
+    # 外层题目表套着答题表：外层不排成网格（题号、题干照常），答题表排成网格
+    assert "| 10 |" not in t and "建物を売却した" not in t, "外层套着答题表的大表照常逐个元素走"
+    # 网格里的 ref 能直接拿去填
+    ref = re.search(r'\| 貸倒引当金 \| △ \| 输入\[ref=e\d+\]="21,600" \| 输入\[ref=(e\d+)\]', t).group(1)
+    r = _call(browser, "lx", method="fill", args={"fields": [{"ref": ref, "value": "698,400"}]})
+    assert r["results"][0].get("ok"), r
+    t2 = _call(browser, "lx", method="snapshot", args={"mode": "interactive"})["tree"]
+    assert f'输入[ref={ref}]="698,400"' in t2, t2
 
 
 def test_fill_form_fills_every_kind_of_field_in_one_call(browser, servers, trusted_tools):
@@ -3094,3 +3172,89 @@ def test_scroll_page_when_a_nested_box_covers_the_viewport(browser, servers, tru
     assert "改成直接设位置" in out and "0 → 200" in out, out
     assert _js_value(browser, "scrollY") == 200
     assert _js_value(browser, "document.getElementById('cover').scrollTop") == 0
+
+
+def test_borrowing_the_view_offscreen_puts_it_back_where_it_was(qapp):
+    """真实灵犀里网页在面板的分隔栏（QSplitter）里，也可能在堆叠页 / 普通布局里：借去不上屏的
+    窗口截完，放回同一个位置、同样的分隔尺寸和当前页，藏着的还藏着。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel, QSplitter, QStackedWidget, QVBoxLayout, QWidget
+
+    from src.browser.bridge import BrowserBridge
+    bridge = BrowserBridge.__new__(BrowserBridge)
+
+    split = QSplitter(Qt.Vertical)
+    a, v, b = QLabel("a"), QLabel("view"), QLabel("b")
+    for w in (a, v, b):
+        split.addWidget(w)
+    split.resize(300, 600)
+    split.show()
+    split.setSizes([100, 300, 200])
+    sizes = split.sizes()
+    restore = bridge._borrow_offscreen(v)
+    assert v.parentWidget() is bridge._offscreen_holder and v.isVisible()
+    assert bridge._offscreen_holder.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    restore()
+    assert split.indexOf(v) == 1 and split.sizes() == sizes and not bridge._offscreen_holder.isVisible()
+
+    stack = QStackedWidget()
+    s0, s1 = QLabel("0"), QLabel("1")
+    stack.addWidget(s0)
+    stack.addWidget(s1)
+    stack.setCurrentWidget(s1)                   # 借走的正是当前页：堆叠会先跳到别的页
+    restore = bridge._borrow_offscreen(s1)
+    assert stack.currentWidget() is s0
+    restore()
+    assert stack.indexOf(s1) == 1 and stack.currentWidget() is s1, "当前页还原"
+
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    x, y = QLabel("x"), QLabel("y")
+    lay.addWidget(x)
+    lay.addWidget(y)
+    y.hide()
+    restore = bridge._borrow_offscreen(y)
+    assert not y.isHidden()
+    restore()
+    assert lay.indexOf(y) == 1 and y.isHidden(), "原来藏着的还藏着"
+    split.close()
+
+
+def test_offscreen_grab_waits_until_the_page_is_drawn(qapp, monkeypatch):
+    """挪进不上屏的窗口后要等页面画出来：头几帧是空白的（页面大、机器慢时更久），
+    不能一挪过去就截，把空白图交出去。"""
+    import time as _time
+
+    from PySide6.QtGui import QColor, QPixmap
+    from PySide6.QtWidgets import QLabel
+
+    from src.browser.bridge import BrowserBridge
+
+    class _SlowView(QLabel):
+        calls = 0
+
+        def grab(self, *a):
+            _SlowView.calls += 1
+            pix = QPixmap(200, 100)
+            pix.fill(QColor("white"))
+            if _SlowView.calls >= 3:             # 第三次才画出内容
+                from PySide6.QtGui import QPainter
+                p = QPainter(pix)
+                p.fillRect(0, 0, 100, 50, QColor("red"))
+                p.end()
+            return pix
+
+    bridge = BrowserBridge.__new__(BrowserBridge)
+    QObject_init = BrowserBridge.__mro__[1].__init__
+    QObject_init(bridge)
+    got = {}
+    monkeypatch.setattr(BrowserBridge, "_grab_now",
+                        lambda self, req, args, view, pix=None: got.update(pix=pix))
+    view = _SlowView("页面")
+    view.resize(200, 100)
+    bridge._grab_offscreen({}, {}, view)
+    deadline = _time.time() + 5
+    while "pix" not in got and _time.time() < deadline:
+        qapp.processEvents()
+        _time.sleep(0.01)
+    assert _SlowView.calls >= 3 and got["pix"].toImage().pixelColor(10, 10).red() > 200, "等到画出内容再截"

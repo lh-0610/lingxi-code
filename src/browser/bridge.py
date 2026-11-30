@@ -679,26 +679,92 @@ class BrowserBridge(QObject):
 
     def _grab(self, req, args):
         """截页面当前可见区域（view.grab），PNG base64。宽度超过 max_width 等比缩小。
-        view 不显示（面板收起 / 尺寸为零）时截出来是空白，直接说清楚，不交一张白图去识别。"""
-        import base64
-
-        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+        面板收起 / 窗口最小化时临时挪进不上屏的窗口画（_grab_offscreen）；尺寸为零截不了，说清楚。"""
         view = self._browser.view
-        if view is None or not shiboken6.isValid(view) or not view.isVisible() \
-                or view.width() < 50 or view.height() < 50:
+        if view is None or not shiboken6.isValid(view) or view.width() < 50 or view.height() < 50:
             self._reply(req, {"ok": False, "error": "浏览器面板没显示，截不到页面（打开右侧的浏览器面板再截）"})
             return
         win = view.window()
-        if win is not None and win.isMinimized():
-            # 最小化时 view 还算「显示着」，可截出来是空白（实测识别模型回「图片是空白的」）。
-            # 以前括号里一句「让用户把窗口切回来」，模型当备注看，转头下载网页源码和图片、用 PIL
-            # 裁图自己读（第四次复测实测）——要说成明确的指示，并说清文字 / 结构不受影响
-            self._reply(req, {"ok": False, "error": (
-                "灵犀窗口最小化了，页面没画出来，截不到图。请停下来告诉用户把灵犀窗口恢复"
-                "（不最小化就行），等用户说好了再截；别下载网页源码或图片自己解析。"
-                "不用看图的内容照样能用 browser_read_text / browser_snapshot 看")})
+        if not view.isVisible() or (win is not None and win.isMinimized()):
+            # 面板收起 / 窗口最小化：页面不画，截出来是空白。临时挪进不上屏的窗口照常画（屏幕上
+            # 什么都不出现），截完放回原处。以前直接报错，模型转头去下载网页源码自己解析（实测）
+            self._grab_offscreen(req, args, view)
             return
-        pix = view.grab()
+        self._grab_now(req, args, view)
+
+    # 等页面在不上屏的窗口里画出来：最多这么久（实测挪过去后几百毫秒出第一帧）
+    _OFFSCREEN_WAIT_S = 3.0
+
+    def _grab_offscreen(self, req, args, view):
+        from PySide6.QtCore import QTimer
+        restore = self._borrow_offscreen(view)
+        deadline = time.monotonic() + self._OFFSCREEN_WAIT_S
+
+        def poll():
+            if req.get("cancelled") or not shiboken6.isValid(view):
+                restore()
+                return
+            pix = view.grab()
+            if (pix.isNull() or _nearly_blank(pix.toImage())) and time.monotonic() < deadline:
+                QTimer.singleShot(100, self, poll)
+                return
+            try:
+                self._grab_now(req, args, view, pix=pix)
+            finally:
+                restore()
+
+        QTimer.singleShot(150, self, poll)
+
+    def _borrow_offscreen(self, view):
+        """把网页控件临时挪进不上屏的窗口（WA_DontShowOnScreen：Qt 当它显示着、照常画，屏幕上
+        看不到），大小不变（页面不重排，坐标照旧）。返回放回原处的函数。"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QSplitter, QStackedWidget, QVBoxLayout, QWidget
+        holder = getattr(self, "_offscreen_holder", None)
+        if holder is None or not shiboken6.isValid(holder):
+            holder = QWidget()
+            holder.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            QVBoxLayout(holder).setContentsMargins(0, 0, 0, 0)
+            self._offscreen_holder = holder
+        parent = view.parentWidget()
+        size = view.size()
+        was_hidden = view.isHidden()
+        if isinstance(parent, QSplitter):
+            index, sizes = parent.indexOf(view), parent.sizes()
+        elif isinstance(parent, QStackedWidget):
+            index, current = parent.indexOf(view), parent.currentWidget()
+        elif parent is not None and parent.layout() is not None:
+            index = parent.layout().indexOf(view)
+        holder.resize(size)
+        holder.layout().addWidget(view)
+        view.show()
+        holder.show()
+
+        def restore():
+            if not shiboken6.isValid(view):
+                return
+            holder.layout().removeWidget(view)
+            holder.hide()
+            if isinstance(parent, QSplitter) and shiboken6.isValid(parent):
+                parent.insertWidget(index, view)
+                parent.setSizes(sizes)
+            elif isinstance(parent, QStackedWidget) and shiboken6.isValid(parent):
+                parent.insertWidget(index, view)
+                parent.setCurrentWidget(current)
+            elif parent is not None and shiboken6.isValid(parent) and parent.layout() is not None:
+                parent.layout().insertWidget(max(index, 0), view)
+            else:
+                view.setParent(parent)
+                view.resize(size)
+            view.setHidden(was_hidden)
+
+        return restore
+
+    def _grab_now(self, req, args, view, pix=None):
+        import base64
+
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+        pix = pix if pix is not None else view.grab()
         if pix.isNull():
             self._reply(req, {"ok": False, "error": "截图失败（拿到空图）"})
             return
