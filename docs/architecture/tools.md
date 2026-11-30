@@ -22,7 +22,7 @@
 | `read_files` | 一次读多个文件（最多 8 个、总共 6 万字，超出的列出不读；遥控只读模式下每个路径都过黑名单） |
 | `run_code` | 代码模式：一小段 Python 一轮里连着调好几次只读工具，只交回 print 的内容（`tools_code.py`；执行前语法树检查——不许 import / class / 生成器 / 下划线属性 / 栈帧属性 / .format，只给基本内置函数，60 秒限时；只读、可并行、Plan 放行、遥控拦）。`re` 直接可用（也可以写 `import re`），给的是只有正则函数和标志的精简版——完整模块挂着 enum / functools，顺着 `re.enum.sys` 能摸到整个运行环境；别的 import 被拒时指向 `run_command` 的 stdin（日志里 11 次 import 被拒，5 次是 re）。没有的 `tools.xxx`、`open` 报错时说清该用什么 |
 | `explore` | 派只读探索子代理弄清一个问题，只交回带 `路径:行号` 的报告（`tools_explore.py`；只读、可并行、Plan 放行、遥控拦） |
-| `read_image` | 读图（`tools_image.py`）：png/jpg/jpeg/gif/bmp/webp/tiff → 视觉模型识别成**文本**交回（`question` 指定侧重）。**复用用户上传图片时非视觉模型走的同一条 OCR 桥接**（`models.describe_images_with_vision`），不返回图片块——本项目工具结果一律是字符串（streaming 把 result `str()` 后打码/展示/装 ToolMessage），让 ToolMessage 带多模态块要改多处还要绕开 Anthropic 的 tool_result+图片 "Multimodal data corrupted"，代价是拿到识别文本而非原图。只认栅格图（SVG 是文本→read_file，ico 各家支持不一不收）；20MB 上限防超大 base64；没配视觉模型 / 识别出错 / 空结果都给明确文案。闸门同 fetch_url/web_search（只读+网络外发）：进 Plan 只读、可并行、不建运行记录；**不进遥控只读白名单、不进 explore 子代理工具集**（网络外发默认不给远程/子代理） |
+| `read_image` | 读图（`tools_image.py`）：**当前主模型能看图时原图直接交给它**（png/jpg/gif/webp、不超过 5MB；同 `browser_screenshot`，见 `tool_images.py` 和 subsystems.md 截图一节）；否则 png/jpg/jpeg/gif/bmp/webp/tiff → 视觉模型识别成**文本**交回（`question` 指定侧重），复用用户上传图片时非视觉模型走的同一条 OCR 桥接（`models.describe_images_with_vision`），代价是拿到识别文本而非原图。只认栅格图（SVG 是文本→read_file，ico 各家支持不一不收）；20MB 上限防超大 base64；没配视觉模型 / 识别出错 / 空结果都给明确文案。闸门同 fetch_url/web_search（只读+网络外发）：进 Plan 只读、可并行、不建运行记录；**不进遥控只读白名单、不进 explore 子代理工具集**（网络外发默认不给远程/子代理） |
 | `write_file` | 创建/覆盖（**写盘前弹 diff 确认卡**；全量覆盖比 edit 危险） |
 | `append_file` | 追加（**弹 diff 确认卡**） |
 | `edit_file` | 精确字符串替换（比 write_file 安全省 token；**弹 diff 预览卡** + 路径白名单）；成功后回显改完的那一段（带行号、前后各 2 行，超过 16 行只露头尾）——以前只回"第 N 行附近替换 1 处"，模型常再读一遍确认 |

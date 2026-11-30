@@ -18,6 +18,7 @@ from . import debug_log
 from .paths import logger
 from .models import MODEL_LIST, current_model_supports_vision
 from .content_blocks import is_text_block, is_think_block, block_text, block_thinking
+from .tool_images import has_images
 from .tools import TOOL_DISPLAY_NAMES, build_git_write_confirmation, get_tool_map
 from .limits import (
     COMPACTION_SUMMARY_MAX_CHARS,
@@ -610,7 +611,7 @@ def _cap_oversized_tool_results(
     capped = 0
     for m in messages:
         if isinstance(m, ToolMessage):
-            content = m.content if isinstance(m.content, str) else str(m.content)
+            content = _tool_text(m)
             if len(content) > cap:
                 cut = len(content) - head - tail
                 trimmed = (
@@ -644,7 +645,9 @@ def _evicted_stub(content: str) -> str:
 
 
 def _tool_text(msg) -> str:
-    return msg.content if isinstance(msg.content, str) else str(msg.content)
+    """工具结果的文字；带的图换成一行占位——回收 / 截断时绝不能把 base64 当文字发出去。"""
+    from .tool_images import content_without_images
+    return content_without_images(msg.content)
 
 
 def _context_trim_tokens() -> int:
@@ -715,9 +718,10 @@ def _trim_tool_results(
         if i in protected or m.tool_call_id in known:
             continue
         content = _tool_text(m)
-        if len(content) <= min_chars:
+        # 带图的结果文字常常很短，可图本身占几百上千 token：也算能折的（折掉就只剩文字 + 占位）
+        if len(content) <= min_chars and not has_images(m.content):
             continue
-        gain = _text_tokens(content) - _text_tokens(_evicted_stub(content))
+        gain = _estimate_tokens([m]) - _text_tokens(_evicted_stub(content))
         if gain > 0:
             candidates.append((i, gain))
 
@@ -1892,6 +1896,10 @@ def _execute_tool(tc, ui, _preinvoked=None):
         if operation is not None:
             _rr.clear_current_operation()
 
+    # 截图 / 读图直接交给主模型看的原图（tool_images.WithImages）：打码只管文字，图先取下来，
+    # 存进历史时再拼成「文字 + 图片块」。界面、日志、账本照旧只看文字
+    result_images = getattr(result, "images", None) or []
+
     # 工具结果在进历史 / 界面 / 日志之前统一打码：read_file 读 config.json、命令输出里 echo 出
     # key，原文会随 chat_history 落盘并发给模型服务商。放在这里是因为它是所有工具的唯一出口
     # （并行预取的结果也从 _preinvoked 汇到这里）；run_command 的流式输出在 tools 侧另有一道。
@@ -1920,7 +1928,9 @@ def _execute_tool(tc, ui, _preinvoked=None):
     # 工具结束后重置 AI 回复跟踪，避免最终 markdown 渲染把工具结果覆盖
     ui.show_message("", "reset_ai_reply")
 
-    state.chat_history.append(ToolMessage(content=str(result), tool_call_id=call_id))
+    from .tool_images import tool_content as _tool_content
+    state.chat_history.append(ToolMessage(content=_tool_content(str(result), result_images),
+                                          tool_call_id=call_id))
     # 自动任务台账（M1）：记"已改文件/已跑命令"，逐轮注入 system prompt、不受压缩影响
     # 持快照锁改：save_session 会在同一把锁内一次性取走"计划 + 台账"，不加锁的话
     # 存盘可能拍到台账改了一半的中间态。临界区只有这一个纯 dict 操作，极短。

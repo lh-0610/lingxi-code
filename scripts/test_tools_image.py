@@ -52,6 +52,9 @@ def _stub_vision(monkeypatch, desc="图里有一行报错：NullPointerException
 
     monkeypatch.setattr(models, "get_vision_model_index", lambda: idx)
     monkeypatch.setattr(models, "describe_images_with_vision", _fake)
+    # 这些用例测的是「交给识别模型」那条路：主模型当作看不了图（能看图的直接给图另有用例）
+    from src import tool_images
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: False)
     return seen
 
 
@@ -449,3 +452,46 @@ def test_vision_bridge_wraps_user_images_with_the_ocr_brief(monkeypatch):
 def test_vision_bridge_asks_the_question_as_is_for_screenshots(monkeypatch):
     """两段要求打架时（「只做识别、不回答」+「请回答：…」）识别模型会把整页从头描述一遍。"""
     assert _vision_text(monkeypatch, as_question=True) == "草莓是什么颜色"
+
+
+# ── 当前模型能看图：原图直接交给它，不调识别模型（2026-11-30）──
+
+def test_read_image_gives_the_picture_itself_when_the_model_can_see(sess, project_dir, monkeypatch):
+    """能看图的模型拿到的是原图（文字块 + 图片块），不是识别模型的转述；界面只显示文字。"""
+    from src import tool_images
+    (project_dir / "pic.png").write_bytes(PNG)
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+
+    def _forbidden(*a, **k):
+        raise AssertionError("能看图时不该再调识别模型")
+
+    monkeypatch.setattr(models, "describe_images_with_vision", _forbidden)
+    content, ui = _drive("read_image", {"path": "pic.png"})
+    assert isinstance(content, list), content
+    assert content[0]["type"] == "text" and "直接看图" in content[0]["text"]
+    assert content[1] == {"type": "image_url", "image_url": {
+        "url": "data:image/png;base64," + base64.b64encode(PNG).decode()}}
+    shown = "".join(text for _, text in ui.messages)
+    assert "直接看图" in shown and base64.b64encode(PNG).decode() not in shown, "界面只显示文字"
+
+
+def test_read_image_still_asks_the_recognition_model_for_odd_or_big_files(sess, project_dir, monkeypatch):
+    """bmp / tiff、超过直接给图上限的：照旧交给识别模型转成文字。"""
+    from src import tool_images
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+    seen = {}
+
+    def _fake(user_text, images):
+        seen["n"] = seen.get("n", 0) + 1
+        return "TestVL", "识别出的文字"
+
+    monkeypatch.setattr(models, "get_vision_model_index", lambda: 0)
+    monkeypatch.setattr(models, "describe_images_with_vision", _fake)
+    (project_dir / "pic.bmp").write_bytes(b"BM" + b"0" * 64)
+    content, _ = _drive("read_image", {"path": "pic.bmp"})
+    assert isinstance(content, str) and "识别出的文字" in content
+    monkeypatch.setattr(tools_image, "_DIRECT_MAX_BYTES", len(PNG) - 1)
+    (project_dir / "big.png").write_bytes(PNG)
+    content, _ = _drive("read_image", {"path": "big.png"})
+    assert isinstance(content, str) and "识别出的文字" in content
+    assert seen["n"] == 2

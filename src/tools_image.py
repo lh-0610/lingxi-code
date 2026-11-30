@@ -1,11 +1,9 @@
-"""读图工具：把图片文件交给视觉模型识别，返回文本描述。
+"""读图工具：当前模型能看图时把原图直接交给它；看不了图时交给视觉模型识别，返回文本描述。
 
-为什么返回文本而不是图片块：本项目的工具结果一律是字符串——streaming 把 result
-str() 之后打码、展示、装进 ToolMessage。让 ToolMessage 携带多模态图片块要改打码 /
-展示 / 历史归一化多处，还要绕开 Anthropic 在 tool_result + 图片 下的 "Multimodal data
-corrupted"。这里复用用户上传图片时**非视觉模型**走的同一条 OCR 桥接
-（models.describe_images_with_vision）：读图 → 视觉模型转文本 → 当普通字符串结果交回。
-对任何当前模型都可用、零 streaming 改动；代价是拿到的是识别文本而非原图。
+直接给图走 tool_images.WithImages（工具照旧返回字符串，图挂在上面，streaming 存进历史时拼成
+图片块；Anthropic / MiMo 协议不走这条）。看不了图时复用用户上传图片时**非视觉模型**走的同一条
+OCR 桥接（models.describe_images_with_vision）：读图 → 视觉模型转文本 → 当普通字符串结果交回，
+代价是拿到的是识别文本而非原图。
 
 闸门与 fetch_url / web_search 同类（只读 + 网络外发）：进 Plan 只读白名单、可并行、
 不建运行记录；**不进遥控只读白名单**（网络外发默认不给远程），也不进 explore 子代理
@@ -24,15 +22,20 @@ _IMAGE_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif",
 })
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024   # 防把超大文件整份塞进 base64 请求
+# 直接交给主模型看的格式（各家都收的几种）；更大的或 bmp / tiff 照旧走识别模型。
+# 原图会留在对话历史里、随会话落盘，所以设个上限
+_DIRECT_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".gif": "image/gif", ".webp": "image/webp"}
+_DIRECT_MAX_BYTES = 5 * 1024 * 1024
 
 
 @tool(parse_docstring=True)
 def read_image(path: str, question: str = "") -> str:
-    """读一张图片，用图片识别模型转成文字交回（截图里的报错、设计稿、图表、照片里的文字）。返回的是识别结果，不是原图；需要先在「设置 → 图片识别模型」配好模型。
+    """读一张图片看（截图里的报错、设计稿、图表、照片里的文字）。当前模型能看图时图片直接交给你看；看不了图时用图片识别模型转成文字交回（那是识别结果，不是原图）。
 
     Args:
         path: 图片路径（png / jpg / gif / bmp / webp / tiff）。
-        question: 想让识别侧重什么，如「读出完整的报错和行号」。
+        question: 交给识别模型时想让它侧重什么，如「读出完整的报错和行号」。
     """
     try:
         full = _resolve_path(path)
@@ -55,6 +58,12 @@ def read_image(path: str, question: str = "") -> str:
         if not data:
             return f"读图失败: 空文件 {full}"
         b64 = base64.b64encode(data).decode("ascii")
+
+        # 当前模型能看图：原图直接给它（见 tool_images），常见格式、不太大的才直接给
+        from .tool_images import WithImages, model_sees_images
+        mime = _DIRECT_MIME.get(ext)
+        if mime and size <= _DIRECT_MAX_BYTES and model_sees_images():
+            return WithImages(f"[图片 · {os.path.basename(full)} · {size // 1024} KB]\n直接看图", [(mime, b64)])
 
         from .models import describe_images_with_vision, get_vision_model_index
         if get_vision_model_index() < 0:

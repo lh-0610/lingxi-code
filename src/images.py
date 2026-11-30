@@ -90,9 +90,14 @@ def _strip_images_in_followup_rounds(history):
     if not any(isinstance(m, ToolMessage) for m in history):
         return history
 
+    from .tool_images import content_without_images, has_images
     new_history = []
     for msg in history:
         if msg is None:
+            continue
+        if isinstance(msg, ToolMessage) and has_images(msg.content):
+            # 别的模型直接看过的截图，换到 Anthropic 协议后不在 tool_result 里带图（同上）
+            new_history.append(msg.model_copy(update={"content": content_without_images(msg.content)}))
             continue
         if isinstance(msg, HumanMessage) and isinstance(msg.content, list):
             stripped = False
@@ -121,8 +126,14 @@ def _strip_images_for_text_only_model(history):
     if not history:
         return history
 
+    from .tool_images import content_without_images, has_images
     new_history = []
     for msg in history:
+        if isinstance(msg, ToolMessage) and has_images(msg.content):
+            # 截图 / 读图直接给过图的结果，换成看不了图的模型后：只留文字，图换成一行说明
+            new_history.append(msg.model_copy(update={"content": content_without_images(
+                msg.content, "[这里有一张截图，当前模型看不了图；要看就换回能看图的模型再截]")}))
+            continue
         if isinstance(msg, HumanMessage) and isinstance(msg.content, list):
             new_parts = []
             stripped = False

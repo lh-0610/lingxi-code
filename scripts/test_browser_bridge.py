@@ -1124,6 +1124,9 @@ def fake_vision(monkeypatch):
 
     monkeypatch.setattr(models, "get_vision_model_index", lambda: 0)
     monkeypatch.setattr(models, "describe_images_with_vision", describe)
+    # 测的是「交给识别模型」那条路：主模型当作看不了图（直接给图的另有用例）
+    from src import tool_images
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: False)
     return seen
 
 
@@ -1200,6 +1203,32 @@ def test_screenshot_does_not_send_a_blank_picture(browser, servers, trusted_tool
         assert "停下来告诉用户" in mini and "别下载网页源码" in mini, mini
     finally:
         view.window().showNormal()
+
+
+def test_screenshot_gives_the_picture_itself_to_a_model_that_can_see(browser, servers, trusted_tools,
+                                                                     monkeypatch):
+    """主模型能看图：截图原样交给它（返回值带图），不再调识别模型转述。实测识别模型和主模型
+    本是同一个 DeepSeek，转述有损——纳付书前后裁了五六次。经过 _exclusive 拼字也不能把图丢了。"""
+    import base64
+
+    from PySide6.QtGui import QImage
+
+    from src import models, tool_images
+    tb = trusted_tools
+    snap = _open_visual(browser, servers, tb)
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+
+    def _forbidden(*a, **k):
+        raise AssertionError("能看图时不该再调识别模型")
+
+    monkeypatch.setattr(models, "describe_images_with_vision", _forbidden)
+    out = _tool(browser, tb.browser_screenshot.func, "")
+    assert isinstance(out, tool_images.WithImages) and "直接看图" in out, out
+    [(mime, b64)] = out.images
+    img = QImage.fromData(base64.b64decode(b64))
+    assert mime == "image/png" and img.width() >= 200 and img.height() >= 100
+    out = _tool(browser, tb.browser_screenshot.func, "上海那一行", ref=_ref_of(snap, "上海"))
+    assert isinstance(out, tool_images.WithImages) and "局部放大" in out and len(out.images) == 1, out
 
 
 def test_screenshot_of_an_element_cut_by_a_scroll_box_zooms_out(browser, servers, trusted_tools,
@@ -2456,6 +2485,8 @@ def test_screenshot_of_a_ref_asks_the_question_and_sends_a_close_up(browser, ser
 
     monkeypatch.setattr(models, "describe_images_with_vision", fake_vision)
     monkeypatch.setattr(models, "get_vision_model_index", lambda: 0)
+    from src import tool_images
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: False)
     snap = _open_game(browser, servers, tb)
     full = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
     full_w = seen["w"]

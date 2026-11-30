@@ -70,6 +70,7 @@ def _exclusive(fn):
             me = id(_session.current_session())
             last, _last_user["id"] = _last_user["id"], me
             out = fn(*args, **kwargs)
+            images = getattr(out, "images", None)      # 截图直接给模型的图（拼字会把它丢掉）
             events = _page.drain_model_events()
             if events and isinstance(out, str):
                 out += _events_text(events)
@@ -77,6 +78,9 @@ def _exclusive(fn):
             if (last is not None and last != me and fn.__name__ != "browser_open"
                     and page._browser is not None and isinstance(out, str)):
                 out = _SHARED_NOTE + out
+            if images and getattr(out, "images", None) is None:
+                from .tool_images import WithImages
+                out = WithImages(out, images)
             return out
         finally:
             _tool_lock.release()
@@ -790,22 +794,26 @@ def browser_read_text(max_chars: int = 8000, frame: str | None = None) -> str:
 @_exclusive
 def browser_screenshot(question: str, ref: str | None = None, frame: str | None = None,
                        locate: bool = False) -> str:
-    """截浏览器可见区域交给图片识别模型，按 question 回答。只在文字树和样式核对都说不清时用（颜色含义、图表、canvas、布局）；返回的是识别模型的结论，不是原图，也可能看错。需要在「设置 → 图片识别模型」配好模型。
+    """截浏览器可见区域看图。只在文字树和样式核对都说不清时用（颜色含义、图表、canvas、布局、图片里的字）。当前模型能看图时截图直接交给你看；看不了图时交给图片识别模型按 question 回答（那是识别模型的结论，不是原图，也可能看错）。
 
     Args:
-        question: 要从图上确认什么，要具体，如「"上海"那一行是什么底色」。
+        question: 要从图上确认什么，要具体，如「"上海"那一行是什么底色」。交给识别模型时按它回答。
         ref: 只截这个元素附近一块并放大（读小字、看局部更准）。
         frame: ref 所在的 iframe。
         locate: True 时让识别模型报要找的东西的位置，结果末尾换算成页面坐标，拿去 browser_click_at；要点得准就同时给 ref。
     """
     question = (question or "").strip()
-    if not question:
+    from .tool_images import WithImages, model_sees_images
+    # 主模型自己能看图：原图直接给它（识别模型转述有损、看错了也发现不了，见 tool_images）。
+    # 要报坐标（locate）的仍走识别模型：坐标换算靠解析它的回答
+    direct = model_sees_images() and not locate
+    if not question and not direct:
         return "截图失败: 要给 question（想从图上确认什么），不然识别模型不知道该看哪里"
     from .browser import page as _page
     if _page._browser is None:          # 不让截图悄悄拉起一个空浏览器（同 _lx）
         return _NO_PAGE
     from .models import describe_images_with_vision, get_vision_model_index
-    if get_vision_model_index() < 0:
+    if not direct and get_vision_model_index() < 0:
         return ("截图失败: 没有可用的图片识别模型。请在「设置 → 图片识别模型」里选一个"
                 "能看图的模型（如 GPT-4o / Claude / Gemini / Qwen-VL）。")
     crop, scope_note, part, fit_note = None, "", "", ""
@@ -851,6 +859,11 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
             _bridge_call("zoom", factor=restore_zoom)
     if not shot.get("ok"):
         return _err(shot, "截图")
+    if direct:
+        return WithImages(
+            f"[浏览器截图{'（局部放大）' if crop else ''} · {shot.get('width')}×{shot.get('height')}]"
+            f"{scope_note}\n截图是页面{part or '可见区域'}，直接看图" + fit_note,
+            [("image/png", shot["png"])])
     # 直接回答问题：通用的识图提示词要求「只做识别、不回答问题」，套在这里识别模型就把整页
     # 从头描述一遍，问的那行小字反倒没读出来（用户实测一局里截了 12 次）
     prompt = (f"这是浏览器页面{part}的截图（{shot.get('url', '')}）。请直接回答下面这个问题，"

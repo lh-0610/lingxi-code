@@ -781,6 +781,10 @@ def _nudge_bookkeeping_round():
     last = state.chat_history[-1] if state.chat_history else None
     if isinstance(last, ToolMessage) and isinstance(last.content, str):
         state.chat_history[-1] = last.model_copy(update={"content": last.content + _BOOKKEEPING_HINT})
+    elif isinstance(last, ToolMessage) and isinstance(last.content, list):
+        # 带图的结果（截图直接给了模型）：提醒接在文字块后面
+        state.chat_history[-1] = last.model_copy(update={
+            "content": list(last.content) + [{"type": "text", "text": _BOOKKEEPING_HINT}]})
 
 
 def _maybe_inject_repair(ui, tool_calls):
