@@ -100,7 +100,9 @@ class QueueDispatchMixin:
         暂停；切回后通过面板「继续处理队列」明确恢复。"""
         from .. import input_queue as _iq
         q = getattr(sess, "input_queue", None)
-        if not q or not q.get("items"):
+        # 只剩发完的条目：没有要拦的，不暂停（否则切回来是「已暂停 · 继续发送」却没东西可发，
+        # 之后排队的新消息也不会自动发出）
+        if not q or not _iq.has_unsent(q):
             return
         for it in q["items"]:
             if it["state"] == _iq.DISPATCHING:

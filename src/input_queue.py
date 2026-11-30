@@ -176,6 +176,11 @@ def _apply_recovery(queue):
             it["state"] = NEEDS_CHECK
             it["hold_reason"] = "上次退出时该条已接纳成运行，结果未知"
             notes.append("有接纳后中断的条目")
+    if not has_unsent(queue):
+        # 全是发完的（只留作记录）：没有要拦的。以前照样暂停，之后运行中排队的新消息
+        # 提示「已排队，当前轮结束后处理」却永远不会自动发出（实测）
+        set_paused(queue, False)
+        return ""
     queue["paused"] = True
     reason = "进程重启，队列默认暂停"
     if notes:
@@ -223,6 +228,12 @@ def excerpt(text, limit=None):
 
 
 # ── 变更（调用方负责持久化并在正文失败时回滚） ──
+
+def has_unsent(queue):
+    """还有没发出去、要等人或等时机的条目（排队 / 暂停 / 派发中 / 待核对）。已发完（done）
+    和已接纳（正在跑）的不算——暂停是为了拦住还没发的，这两种拦不住也不用拦。"""
+    return any(it["state"] not in (DONE, ADMITTED) for it in queue["items"])
+
 
 def pending_count(queue):
     """待处理条数：done 只留作结果记录，不占排队容量（否则处理满 20 条后

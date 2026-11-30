@@ -206,6 +206,27 @@ class TestQueueModule:
         assert states["已接纳"] == "needs_check"
         assert states["普通排队"] == "queued"
 
+    def test_recovery_does_not_pause_a_queue_with_nothing_left_to_send(self):
+        """只剩发完的条目（或空队列）：重启恢复不暂停——以前照样暂停，之后运行中排队的
+        新消息提示「已排队」却永远不会自动发出。"""
+        q = input_queue.new_queue()
+        done = input_queue.new_queue_item("发完了", [])
+        input_queue.enqueue(q, done)
+        input_queue.mark_dispatching(q, done["queue_item_id"])
+        input_queue.mark_admitted(q, done["queue_item_id"])
+        input_queue.mark_done(q, done["queue_item_id"], "run-1", "completed")
+        input_queue.set_paused(q, True, "以前留下的暂停")
+        restored, why = input_queue.normalize(input_queue.snapshot(q))
+        assert why == ""
+        assert restored["paused"] is False and restored["pause_reason"] == ""
+        empty, _ = input_queue.normalize(input_queue.snapshot(input_queue.new_queue()))
+        assert empty["paused"] is False
+
+        # 还有没发的就照旧暂停
+        input_queue.enqueue(q, input_queue.new_queue_item("还没发", []))
+        restored, _ = input_queue.normalize(input_queue.snapshot(q))
+        assert restored["paused"] is True
+
     def test_requeue_as_new_keeps_attachment_refs(self):
         q = input_queue.new_queue()
         item = input_queue.new_queue_item("旧", [])
@@ -871,6 +892,26 @@ class TestQueueUIFlows:
         tracked_shaped_loop["events"][0].set()      # A 的旧 worker 退出：不自动派发
         _pump(qapp, 0.5)
         assert not any("切走前排队" in t for t in _history_texts(sess)), "不串发"
+
+    def test_switching_away_with_nothing_left_to_send_does_not_pause(self, ui, qapp):
+        """切走时只剩发完的 / 正在跑的条目：不暂停（以前切回来是「已暂停 · 继续发送」，
+        却没有东西可发）。还有排队的才暂停。"""
+        _make_saved_session(session.get_active())
+        sess = session.get_active()
+        q = sess.input_queue
+        done = input_queue.new_queue_item("发完了", [])
+        running = input_queue.new_queue_item("正在跑", [])
+        for it in (done, running):
+            input_queue.enqueue(q, it)
+            input_queue.mark_dispatching(q, it["queue_item_id"])
+            input_queue.mark_admitted(q, it["queue_item_id"])
+        input_queue.mark_done(q, done["queue_item_id"], "run-1", "completed")
+        ui._queue_pause_for_switch(sess)
+        assert q["paused"] is False and q["pause_reason"] == ""
+
+        input_queue.enqueue(q, input_queue.new_queue_item("还没发", []))
+        ui._queue_pause_for_switch(sess)
+        assert q["paused"] is True and "切换" in q["pause_reason"]
 
     def test_b05_request_sources_single_and_no_internal_mix(self, ui, qapp,
                                                             tracked_shaped_loop):
