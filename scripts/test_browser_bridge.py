@@ -1196,6 +1196,8 @@ def test_screenshot_does_not_send_a_blank_picture(browser, servers, trusted_tool
     try:
         mini = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
         assert "最小化" in mini and len(fake_vision) == 1, mini
+        # 要明确叫它停下来问用户、别绕路下载（括号备注式的提示，模型转头就去下载源码，实测）
+        assert "停下来告诉用户" in mini and "别下载网页源码" in mini, mini
     finally:
         view.window().showNormal()
 

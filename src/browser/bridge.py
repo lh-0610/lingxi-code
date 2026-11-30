@@ -690,8 +690,13 @@ class BrowserBridge(QObject):
             return
         win = view.window()
         if win is not None and win.isMinimized():
-            # 最小化时 view 还算「显示着」，可截出来是空白（实测识别模型回「图片是空白的」）
-            self._reply(req, {"ok": False, "error": "灵犀窗口最小化了，截不到页面（让用户把窗口切回来再截）"})
+            # 最小化时 view 还算「显示着」，可截出来是空白（实测识别模型回「图片是空白的」）。
+            # 以前括号里一句「让用户把窗口切回来」，模型当备注看，转头下载网页源码和图片、用 PIL
+            # 裁图自己读（第四次复测实测）——要说成明确的指示，并说清文字 / 结构不受影响
+            self._reply(req, {"ok": False, "error": (
+                "灵犀窗口最小化了，页面没画出来，截不到图。请停下来告诉用户把灵犀窗口恢复"
+                "（不最小化就行），等用户说好了再截；别下载网页源码或图片自己解析。"
+                "不用看图的内容照样能用 browser_read_text / browser_snapshot 看")})
             return
         pix = view.grab()
         if pix.isNull():
