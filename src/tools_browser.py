@@ -87,6 +87,24 @@ def _exclusive(fn):
     return wrapper
 
 
+def _page_shown(fn):
+    """整个动作期间让页面「显示着」：面板收起 / 窗口最小化 / 从没显示过时，bridge 把网页临时借到
+    不上屏的窗口（屏幕上什么都不出现），动作结束还回去。不然视口是 0×0、定时器被节流，算元素位置、
+    判断在不在可见区域、发真实事件、截图都不对（以前这些直接报「面板没显示」）。放在 _exclusive 里面。"""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from .browser import page
+        if page._browser is None:
+            return fn(*args, **kwargs)
+        r = _bridge_call("show")
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            if r.get("borrowed"):
+                _bridge_call("unshow")
+    return wrapper
+
+
 def _events_text(events) -> str:
     """这次动作期间网页弹的框、要下载的文件、证书 / 登录：如实告诉模型（复审 #16 #17）。
     网页写的字（弹框内容、文件名）进不可信围栏。以前确认框被取消只在控制台留一行，模型常以为
@@ -845,6 +863,7 @@ def _original_image(ref, frame):
 
 @tool(parse_docstring=True)
 @_exclusive
+@_page_shown
 def browser_screenshot(question: str, ref: str | None = None, frame: str | None = None,
                        locate: bool = False) -> str:
     """截浏览器可见区域看图。只在文字树和样式核对都说不清时用（颜色含义、图表、canvas、布局、图片里的字）。当前模型能看图时截图直接交给你看；看不了图时交给图片识别模型按 question 回答（那是识别模型的结论，不是原图，也可能看错）。
@@ -1045,6 +1064,7 @@ def _located_points(desc, shot, frame, crop_off):
 
 @tool(parse_docstring=True)
 @_exclusive
+@_page_shown
 def browser_click(ref: str, frame: str | None = None, delta: bool = True) -> str:
     """点击 ref 元素（真实鼠标点击）。结果附「页面变化」；文字树没变时报操作处的样式变化——「样式都没有变化」就是确实没反应，别反复点。
     被弹窗 / 遮罩挡住时报「被挡住」和挡在上面的东西，先处理它。会先问用户；提交 / 删除 / 支付这类每次都问。
@@ -1124,14 +1144,11 @@ def _press(ref, expect, frame, label=""):
     不了；位置对不上时才退回脚本点击。"""
     ox = oy = 0.0
     if frame:
-        off = None if _view_hidden() else _frame_offset(frame)
+        off = _frame_offset(frame)
         if off is None:
             return _lx("click", {"ref": ref, "expect": expect}, frame), ""
         ox, oy = off
-    if _view_hidden():
-        # 面板没显示：Chromium 不收输入事件（视口也可能是 0 尺寸），只能脚本点
-        return (_lx("click", {"ref": ref, "expect": expect}),
-                "（面板没显示，改用脚本点击；靠按下鼠标才打开的组件可能没反应）")
+    # 面板收起 / 窗口最小化时 bridge 临时把页面借到不上屏的窗口再发真实事件（_with_view_shown）
     p = _lx("pointOf", {"ref": ref, "expect": expect}, frame)
     if not p.get("ok"):
         if p.get("occluded") and p.get("x") is not None:
@@ -1142,9 +1159,10 @@ def _press(ref, expect, frame, label=""):
         return _lx("click", {"ref": ref, "expect": expect}, frame), ""
     m = _bridge_call("mouse", x=p["x"] + ox, y=p["y"] + oy, label=label)
     if not m.get("ok"):
-        # 面板没显示 / 点不在可见区域：Chromium 收不到，只能脚本点
+        # 真实鼠标没发出去（点不在可见区域之类）：只能脚本点，照实说为什么
         return (_lx("click", {"ref": ref, "expect": expect}, frame),
-                "（面板没显示，改用脚本点击；靠按下鼠标才打开的组件可能没反应）")
+                f"（真实鼠标没点上：{m.get('error') or '原因不明'}，改用脚本点击；"
+                "靠按下鼠标才打开的组件可能没反应）")
     # 事件是异步送进页面的：确认真的到了这个元素再往下（一般第一下就到了）
     for _ in range(_PRESS_CONFIRM_TRIES):
         a = _lx("pointArrived", frame=frame)
@@ -1189,6 +1207,7 @@ def _frame_at_point(x, y, frame):
 
 @tool(parse_docstring=True)
 @_exclusive
+@_page_shown
 def browser_click_at(x: float, y: float, frame: str | None = None, delta: bool = True) -> str:
     """按页面坐标点击（真实鼠标）：canvas 游戏、地图、图表里文字树没有 ref 的东西用它，坐标从 browser_screenshot(locate=True) 拿。结果会说点在了什么上；那一点有 ref 的下次直接 browser_click。会先问用户；落在提交 / 删除 / 支付这类按钮上每次都问。
 
@@ -1205,8 +1224,6 @@ def browser_click_at(x: float, y: float, frame: str | None = None, delta: bool =
     url, err = _page_url()
     if err:
         return err
-    if _view_hidden():
-        return "点击失败: 浏览器面板没显示，Chromium 收不到鼠标事件。打开右侧的浏览器面板再试。"
     frame_url = url
     if frame:
         frame_url, err = _page_url(frame)
@@ -1612,6 +1629,7 @@ def _plain_before(frame):
 
 @tool(parse_docstring=True)
 @_exclusive
+@_page_shown
 def browser_press_key(key: str, ref: str | None = None, frame: str | None = None,
                       delta: bool = True) -> str:
     """按一个键（真实键盘事件）：关弹窗（Escape）、快捷键、移动选择、翻页、玩游戏用它；往输入框里打字用 browser_type。回车可能提交表单，每次都问。
@@ -1692,6 +1710,7 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
 
 @tool(parse_docstring=True)
 @_exclusive
+@_page_shown
 def browser_drag(ref: str, to_ref: str | None = None, dx: float = 0, dy: float = 0,
                  frame: str | None = None, delta: bool = True) -> str:
     """把一个元素拖到另一个元素上，或拖动一段距离（真实鼠标：按下、分几步移动、抬起）：滑块、拖拽排序、把东西拖进框里。两个元素要在同一个 frame、都在可见区域；浏览器原生的 HTML5 拖放可能不响应。
@@ -1728,8 +1747,6 @@ def browser_drag(ref: str, to_ref: str | None = None, dx: float = 0, dy: float =
         to_info, err = _element_info(to_ref, frame)
         if err:
             return err
-    if _view_hidden():
-        return "拖拽失败: 浏览器面板没显示，收不到鼠标事件（拖拽要真实鼠标）。打开右侧的浏览器面板再试。"
     origin = _origin_for(_session.current_session(), "interact", url, frame_url if frame else None)
     dest = _describe(to_info, to_ref) if to_info else f"偏移 ({dx:g}, {dy:g}) 像素处"
     card = f"将在浏览器把 {_describe(info, ref)} 拖到 {dest}\n页面: {url}"
@@ -1793,6 +1810,7 @@ def _scroll_stable(frame, ref, tries=8):
 
 @tool(parse_docstring=True)
 @_exclusive
+@_page_shown
 def browser_scroll(direction: str = "down", amount: float | None = None,
                    ref: str | None = None, frame: str | None = None, delta: bool = True) -> str:
     """滚动页面或某个可滚动容器（真实滚轮事件，滚动加载、虚拟列表、轮播都听得到）。结果给滚动前后的位置、是否到头，附新露出来的内容。
@@ -1840,9 +1858,6 @@ def browser_scroll(direction: str = "down", amount: float | None = None,
         head = (f"已滚到{'顶' if direction == 'top' else '底'}：纵向位置 {st0['y']:.0f} → {pos:.0f}"
                 + ("（已到头）" if (pos <= 1 if direction == "top" else pos >= max_pos - 1) else ""))
         return head + scope_note + _after_action(before, frame, frame_url, tabs0, cur0)
-    if _view_hidden():
-        return ("滚动失败: 浏览器面板没显示，收不到滚轮事件（滚动加载 / 虚拟列表要真实 wheel）。"
-                "打开右侧的浏览器面板再试；到顶 / 到底可以用 direction=top / bottom。")
     si = _lx("scrollInfo", {"ref": ref} if ref else {}, frame)
     if not si.get("ok"):
         return _err(si, "滚动")
@@ -1891,6 +1906,7 @@ def browser_scroll(direction: str = "down", amount: float | None = None,
 
 @tool(parse_docstring=True)
 @_exclusive
+@_page_shown
 def browser_hover(ref: str, frame: str | None = None, delta: bool = True) -> str:
     """把鼠标移到元素上悬停（不点击），唤出悬停才出现的菜单、提示、按钮；结果里新出现的菜单项带 ref，可以直接点。
 
@@ -1908,8 +1924,6 @@ def browser_hover(ref: str, frame: str | None = None, delta: bool = True) -> str
         frame_url, err = _page_url(frame)
         if err:
             return err
-    if _view_hidden():
-        return "悬停失败: 浏览器面板没显示，收不到鼠标事件。打开右侧的浏览器面板再试。"
     cur_doc, err = _checked_ref(ref, frame)
     if err:
         return err

@@ -198,6 +198,10 @@ class BrowserBridge(QObject):
                 self._console(req, args)
             elif op == "grab":
                 self._grab(req, args)
+            elif op == "show":
+                self._show(req)
+            elif op == "unshow":
+                self._unshow(req)
             elif op == "mouse":
                 self._mouse(req, args)
             elif op == "wheel":
@@ -555,6 +559,65 @@ class BrowserBridge(QObject):
             typing_in.setFocus(Qt.FocusReason.OtherFocusReason)
         self._reply(req, {"ok": True})
 
+    # 整个工具动作期间借出显示（tools_browser._page_shown）：面板收起 / 窗口最小化 / 从没显示过时
+    # 页面视口可能是 0×0、定时器被节流，工具在发事件之前算元素位置、判断在不在可见区域就已经错了。
+    # 动作一开始借到不上屏的窗口、等它画出来，动作结束再还回去（浏览器工具一个一个串行跑，
+    # 借着时页面本来就显示着，不会再借一次）
+    _borrow_restore = None
+    # 等页面在不上屏的窗口里画出来：最多这么久（实测挪过去后几百毫秒出第一帧）
+    _OFFSCREEN_WAIT_S = 3.0
+
+    def _show(self, req):
+        view = self._browser.view
+        if not self._view_needs_borrow(view):
+            self._reply(req, {"ok": True, "borrowed": False})
+            return
+        restore = self._borrow_offscreen(view)
+        self._borrow_restore = restore
+        deadline = time.monotonic() + self._OFFSCREEN_WAIT_S
+
+        def watch():
+            # 借出期间用户把面板打开了（比如要看确认卡片说的是哪一处）：马上还回去，别让面板空着
+            if self._borrow_restore is not restore:
+                return
+            parent = getattr(restore, "parent", None)
+            win = parent.window() if parent is not None and shiboken6.isValid(parent) else None
+            if parent is not None and shiboken6.isValid(parent) and parent.isVisible() \
+                    and not (win is not None and win.isMinimized()):
+                self._borrow_restore = None
+                restore()
+                return
+            QTimer.singleShot(300, self, watch)
+
+        QTimer.singleShot(300, self, watch)
+
+        def poll():
+            if req.get("cancelled") or not shiboken6.isValid(view):
+                self._reply(req, {"ok": True, "borrowed": True})
+                return
+            pix = view.grab()
+            if (pix.isNull() or _nearly_blank(pix.toImage())) and time.monotonic() < deadline:
+                QTimer.singleShot(100, self, poll)
+                return
+            self._reply(req, {"ok": True, "borrowed": True})
+
+        QTimer.singleShot(150, self, poll)
+
+    def _unshow(self, req):
+        if self._borrow_restore is not None:
+            restore, self._borrow_restore = self._borrow_restore, None
+            QTimer.singleShot(self._INPUT_SETTLE_MS, self, restore)
+        self._reply(req, {"ok": True})
+
+    # 动作结束后再等这么久才还回去，让页面处理完刚发的事件
+    _INPUT_SETTLE_MS = 150
+
+    def _view_needs_borrow(self, view):
+        if view is None or not shiboken6.isValid(view) or view.width() < 50 or view.height() < 50:
+            return False
+        win = view.window()
+        return not view.isVisible() or (win is not None and win.isMinimized())
+
     def _input_target(self, req):
         """真实输入事件发给谁：view 的 focusProxy。面板没显示 / 太小时 Chromium 不收，回 None。"""
         view = self._browser.view
@@ -679,41 +742,18 @@ class BrowserBridge(QObject):
 
     def _grab(self, req, args):
         """截页面当前可见区域（view.grab），PNG base64。宽度超过 max_width 等比缩小。
-        面板收起 / 窗口最小化时临时挪进不上屏的窗口画（_grab_offscreen）；尺寸为零截不了，说清楚。"""
+        面板收起 / 窗口最小化时由 browser_screenshot 先借出显示（_show）；尺寸为零截不了，说清楚。"""
         view = self._browser.view
         if view is None or not shiboken6.isValid(view) or view.width() < 50 or view.height() < 50:
             self._reply(req, {"ok": False, "error": "浏览器面板没显示，截不到页面（打开右侧的浏览器面板再截）"})
             return
-        win = view.window()
-        if not view.isVisible() or (win is not None and win.isMinimized()):
-            # 面板收起 / 窗口最小化：页面不画，截出来是空白。临时挪进不上屏的窗口照常画（屏幕上
-            # 什么都不出现），截完放回原处。以前直接报错，模型转头去下载网页源码自己解析（实测）
-            self._grab_offscreen(req, args, view)
+        if self._view_needs_borrow(view):
+            # 面板收起 / 窗口最小化时页面不画。browser_screenshot 整个动作期间已经借出显示
+            # （tools_browser._page_shown → _show），走到这里说明是绕过工具直接调的
+            self._reply(req, {"ok": False, "error": "浏览器面板没显示，截不到页面"})
             return
         self._grab_now(req, args, view)
 
-    # 等页面在不上屏的窗口里画出来：最多这么久（实测挪过去后几百毫秒出第一帧）
-    _OFFSCREEN_WAIT_S = 3.0
-
-    def _grab_offscreen(self, req, args, view):
-        from PySide6.QtCore import QTimer
-        restore = self._borrow_offscreen(view)
-        deadline = time.monotonic() + self._OFFSCREEN_WAIT_S
-
-        def poll():
-            if req.get("cancelled") or not shiboken6.isValid(view):
-                restore()
-                return
-            pix = view.grab()
-            if (pix.isNull() or _nearly_blank(pix.toImage())) and time.monotonic() < deadline:
-                QTimer.singleShot(100, self, poll)
-                return
-            try:
-                self._grab_now(req, args, view, pix=pix)
-            finally:
-                restore()
-
-        QTimer.singleShot(150, self, poll)
 
     def _borrow_offscreen(self, view):
         """把网页控件临时挪进不上屏的窗口（WA_DontShowOnScreen：Qt 当它显示着、照常画，屏幕上
@@ -758,6 +798,7 @@ class BrowserBridge(QObject):
                 view.resize(size)
             view.setHidden(was_hidden)
 
+        restore.parent = parent
         return restore
 
     def _grab_now(self, req, args, view, pix=None):

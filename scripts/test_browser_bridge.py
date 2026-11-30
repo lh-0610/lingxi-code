@@ -897,13 +897,14 @@ def test_window_open_from_a_model_click_is_allowed(browser, servers, trusted_too
     assert len(ids) == 2 and "form.html" in out, out
 
 
-def test_script_click_on_a_hidden_panel_still_counts_as_the_model(browser, servers, trusted_tools):
-    """面板没显示时退回脚本点击，isUserInitiated 是 False——按「模型刚点过」归因，照样开。"""
+def test_click_on_a_hidden_panel_opens_the_new_tab(browser, servers, trusted_tools):
+    """面板没显示时点击照样是真实鼠标（页面临时借到不上屏的窗口），开新标签算模型发起，照样开。"""
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/newtab.html")
+    assert not page_mod.get_browser().view.isVisible()
     snap = _tool(browser, tb.browser_snapshot.func)
     out = _tool(browser, tb.browser_click.func, _ref_of(snap, "在新标签打开"))
-    assert "改用脚本点击" in out and "打开了新标签" in out, out
+    assert "改用脚本点击" not in out and "打开了新标签" in out, out
     assert len(_tabs_now()[0]) == 2
 
 
@@ -1070,13 +1071,18 @@ def test_focus_goes_back_only_when_the_user_was_typing(browser, servers, trusted
     box.deleteLater()
 
 
-def test_hidden_panel_falls_back_to_a_script_click(browser, servers, trusted_tools):
-    """面板没显示时 Chromium 不收输入事件：退回脚本点击，并说明可能点不开的情况。"""
+def test_hidden_panel_still_gets_a_real_click(browser, servers, trusted_tools):
+    """面板没显示时 Chromium 不收输入事件：以前退回脚本点击（按下才打开的组件没反应）。现在页面
+    临时借到不上屏的窗口，照样发真实鼠标，点完放回去、还藏着。"""
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/pointer.html")
+    view = page_mod.get_browser().view
+    assert not view.isVisible()
     snap = _tool(browser, tb.browser_snapshot.func, mode="all")
     out = _tool(browser, tb.browser_click.func, _ref_of(snap, "立即付款"))
-    assert "改用脚本点击" in out, out
+    assert "改用脚本点击" not in out and "没确认" not in out, out
+    _call(browser, "settle", ms=400)                 # 动作完 0.15 秒后才还回去（让页面处理完）
+    assert not view.isVisible(), "点完放回去、还藏着"
     assert _js_value(browser, "document.getElementById('out').textContent") == "付款按钮被点了"
 
 
@@ -1121,16 +1127,18 @@ def test_click_that_starts_a_slow_navigation_is_not_called_a_no_op(browser, serv
     assert "已开始导航" in out and "没有变化" not in out, out
 
 
-def test_hidden_panel_gives_no_style_verdict(browser, servers, trusted_tools):
-    """复审 #6：面板没显示时过渡不走，「样式没变」可能只是还没开始变。"""
+def test_hidden_panel_still_reports_the_real_style_change(browser, servers, trusted_tools):
+    """复审 #6：面板没显示时过渡不走，以前只能说「样式核对给不出结论」。现在动作期间页面借到
+    不上屏的窗口显示着，过渡照常跑，样式变了照实报；动作完还回去、页面还是隐藏的。"""
     tb = trusted_tools
-    # 从没显示过的面板（用户一直在看文件标签）：过渡停在起点不走。显示过再隐藏的，
-    # 过渡会直接跳到终值，测不出来（实测）
+    # 从没显示过的面板（用户一直在看文件标签）：过渡停在起点不走
     _tool(browser, tb.browser_open.func, servers[0] + "/visual.html")
     assert _call(browser, "js", code="document.visibilityState")["value"] == "hidden"
     snap = _tool(browser, tb.browser_snapshot.func, mode="all")
     out = _click(browser, tb, snap, "变色过渡")
-    assert "样式都没有变化" not in out and "给不出结论" in out, out
+    assert "给不出结论" not in out and "实际样式变了" in out, out
+    _call(browser, "settle", ms=400)
+    assert _call(browser, "js", code="document.visibilityState")["value"] == "hidden"
 
 
 @pytest.fixture()
@@ -1243,6 +1251,7 @@ def test_screenshot_still_works_when_the_window_is_minimized_or_the_panel_hidden
         n = len(fake_vision)
         out = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
         assert len(fake_vision) == n + 1 and "空白图" not in out and "截不到" not in out, out
+        _call(browser, "settle", ms=400)             # 动作完 0.15 秒后才还回去
         img = QImage.fromData(base64.b64decode(fake_vision[-1][1][0][1]))
         assert img.width() >= 200 and img.height() >= 100
         return out
@@ -2810,12 +2819,13 @@ def test_click_at_on_a_submit_button_asks_every_time(browser, servers, monkeypat
         sess.browser_origin_allowlist.update(old_allow)
 
 
-def test_click_at_hidden_panel_says_so(browser, servers, trusted_tools):
+def test_click_at_works_with_the_panel_hidden(browser, servers, trusted_tools):
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/canvas_inner.html")
+    assert not page_mod.get_browser().view.isVisible()
     out = _tool(browser, tb.browser_click_at.func, 80, 80)
-    assert "面板没显示" in out, out
-    assert _js_value(browser, "document.getElementById('out').textContent") == "-"
+    assert out.startswith("已在坐标"), out
+    assert _js_value(browser, "document.getElementById('out').textContent") == "red"
 
 
 def test_screenshot_locate_converts_image_pixels_to_page_coords(browser, servers, trusted_tools,
@@ -2944,11 +2954,12 @@ def test_scroll_inside_an_iframe(browser, servers, trusted_tools):
     assert _js_value(browser, "scrollY") == 0, "滚的是 iframe，不是外层页面"
 
 
-def test_scroll_hidden_panel_says_so_but_top_bottom_work(browser, servers, trusted_tools):
+def test_scroll_works_with_the_panel_hidden(browser, servers, trusted_tools):
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/scroll.html")
+    assert not page_mod.get_browser().view.isVisible()
     out = _tool(browser, tb.browser_scroll.func, direction="down")
-    assert "面板没显示" in out, out
+    assert "已滚动 down" in out and _js_value(browser, "scrollY") > 0, out
     out = _tool(browser, tb.browser_scroll.func, direction="bottom")
     assert "已滚到底" in out, out
 
@@ -2988,12 +2999,13 @@ def test_hover_on_an_occluded_element_reports_the_blocker(browser, servers, trus
     assert out.startswith("悬停失败") and "挡住" in out and "全屏遮罩" in out, out
 
 
-def test_hover_hidden_panel_says_so(browser, servers, trusted_tools):
+def test_hover_works_with_the_panel_hidden(browser, servers, trusted_tools):
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/hover.html")
+    assert not page_mod.get_browser().view.isVisible()
     snap = _tool(browser, tb.browser_snapshot.func)
     out = _tool(browser, tb.browser_hover.func, _ref_of(snap, "更多操作"))
-    assert "面板没显示" in out, out
+    assert out.startswith("已悬停") and "菜单甲" in out, out
 
 
 def test_wait_for_late_text(browser, servers, trusted_tools):
@@ -3232,13 +3244,84 @@ def test_borrowing_the_view_offscreen_puts_it_back_where_it_was(qapp):
     split.close()
 
 
-def test_offscreen_grab_waits_until_the_page_is_drawn(qapp, monkeypatch):
-    """挪进不上屏的窗口后要等页面画出来：头几帧是空白的（页面大、机器慢时更久），
-    不能一挪过去就截，把空白图交出去。"""
+def test_key_and_drag_work_with_the_panel_hidden(browser, servers, trusted_tools):
+    """按键、拖拽以前面板一收起就报「收不到鼠标事件」。现在动作期间页面借到不上屏的窗口，
+    照样发真实事件，动作完还回去、还藏着。"""
+    tb = trusted_tools
+    snap = _open_game(browser, servers, tb)
+    view = page_mod.get_browser().view
+    view.hide()
+    _call(browser, "settle", ms=200)
+    try:
+        out = _tool(browser, tb.browser_drag.func, _ref_of(snap, "草莓"), to_ref=_ref_of(snap, "嘴巴"),
+                    frame="f.0")
+        assert out.startswith("已把") and "没确认" not in out, out
+        assert "fed" in _tool(browser, tb.browser_read_text.func, frame="f.0")
+        _call(browser, "settle", ms=400)             # 拖拽借的已经还回去，按键要自己借
+        assert view.isHidden()
+        out = _tool(browser, tb.browser_press_key.func, "Escape", frame="f.0")
+        assert out.startswith("已按 Escape") and "没确认送到" not in out, out
+        _call(browser, "settle", ms=400)
+        assert view.isHidden(), "动作完还回去、还藏着"
+    finally:
+        view.show()
+
+
+def test_borrowed_view_goes_back_as_soon_as_the_panel_is_shown(qapp):
+    """借出期间用户把面板打开（比如要看确认卡片说的是哪一处）：马上还回去，面板不空着；
+    动作结束时不再重复放一次。"""
+    import threading as _th
     import time as _time
 
-    from PySide6.QtGui import QColor, QPixmap
-    from PySide6.QtWidgets import QLabel
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+    from src.browser.bridge import BrowserBridge
+
+    class _B:
+        pass
+
+    bridge = BrowserBridge.__new__(BrowserBridge)
+    BrowserBridge.__mro__[1].__init__(bridge)
+    bridge._pending = []
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    view = QLabel("页面")
+    view.resize(300, 200)
+    lay.addWidget(view)
+    bridge._browser = _B()
+    bridge._browser.view = view
+
+    def req():
+        return {"holder": {}, "ev": _th.Event()}
+
+    def pump(ms):
+        end = _time.time() + ms / 1000
+        while _time.time() < end:
+            qapp.processEvents()
+            _time.sleep(0.01)
+
+    r = req()
+    bridge._show(r)                       # 面板（box）没显示：借出
+    pump(3500)
+    assert r["holder"]["result"]["borrowed"] is True and view.parentWidget() is bridge._offscreen_holder
+    box.show()                            # 用户把面板打开了
+    pump(700)
+    assert view.parentWidget() is box and lay.indexOf(view) == 0, "马上还回去"
+    bridge._unshow(req())
+    pump(400)
+    assert view.parentWidget() is box and lay.count() == 1, "结束时不重复放"
+    assert bridge._borrow_restore is None
+    box.close()
+
+
+def test_show_waits_until_the_borrowed_page_is_drawn(qapp):
+    """借出后要等页面画出来才让工具往下走：头几帧是空白的（页面大、机器慢时更久），
+    这时视口、布局还没就绪，算元素位置、发事件都会错。"""
+    import threading as _th
+    import time as _time
+
+    from PySide6.QtGui import QColor, QPainter, QPixmap
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
     from src.browser.bridge import BrowserBridge
 
@@ -3249,24 +3332,30 @@ def test_offscreen_grab_waits_until_the_page_is_drawn(qapp, monkeypatch):
             _SlowView.calls += 1
             pix = QPixmap(200, 100)
             pix.fill(QColor("white"))
-            if _SlowView.calls >= 3:             # 第三次才画出内容
-                from PySide6.QtGui import QPainter
+            if _SlowView.calls >= 3:
                 p = QPainter(pix)
                 p.fillRect(0, 0, 100, 50, QColor("red"))
                 p.end()
             return pix
 
+    class _B:
+        pass
+
     bridge = BrowserBridge.__new__(BrowserBridge)
-    QObject_init = BrowserBridge.__mro__[1].__init__
-    QObject_init(bridge)
-    got = {}
-    monkeypatch.setattr(BrowserBridge, "_grab_now",
-                        lambda self, req, args, view, pix=None: got.update(pix=pix))
+    BrowserBridge.__mro__[1].__init__(bridge)
+    bridge._pending = []
+    box = QWidget()
     view = _SlowView("页面")
     view.resize(200, 100)
-    bridge._grab_offscreen({}, {}, view)
+    QVBoxLayout(box).addWidget(view)
+    bridge._browser = _B()
+    bridge._browser.view = view
+    r = {"holder": {}, "ev": _th.Event()}
+    bridge._show(r)
     deadline = _time.time() + 5
-    while "pix" not in got and _time.time() < deadline:
+    while not r["ev"].is_set() and _time.time() < deadline:
         qapp.processEvents()
         _time.sleep(0.01)
-    assert _SlowView.calls >= 3 and got["pix"].toImage().pixelColor(10, 10).red() > 200, "等到画出内容再截"
+    assert r["holder"]["result"]["borrowed"] is True and _SlowView.calls >= 3, "等到画出内容才回复"
+    bridge._unshow({"holder": {}, "ev": _th.Event()})
+    box.close()
