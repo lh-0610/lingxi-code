@@ -1228,6 +1228,16 @@ def test_screenshot_still_works_when_the_window_is_minimized_or_the_panel_hidden
     _open_visual(browser, servers, tb)
     view = page_mod.get_browser().view
     parent, size = view.parentWidget(), view.size()
+    # 挪的是同一个页面，不是重开：脚本里的状态、填了一半的输入、地址都还在（不会要重新登录）
+    _call(browser, "js", code=(
+        "window.__keep = 42; document.body.insertAdjacentHTML('beforeend', '<input id=half>');"
+        "document.getElementById('half').value = '填了一半'; true"))
+    url = _call(browser, "js", code="location.href")["value"]
+
+    def still_the_same_page():
+        r = _call(browser, "js", code=(
+            "JSON.stringify([window.__keep, document.getElementById('half').value, location.href])"))
+        assert json.loads(r["value"]) == [42, "填了一半", url], r
 
     def picture():
         n = len(fake_vision)
@@ -1242,6 +1252,7 @@ def test_screenshot_still_works_when_the_window_is_minimized_or_the_panel_hidden
     try:
         picture()
         assert view.parentWidget() is parent and view.size() == size, "放回原处、大小不变"
+        still_the_same_page()
     finally:
         view.window().showNormal()
     _call(browser, "settle", ms=200)
@@ -1251,6 +1262,7 @@ def test_screenshot_still_works_when_the_window_is_minimized_or_the_panel_hidden
     try:
         picture()
         assert view.isHidden() and view.parentWidget() is parent, "原来藏着的还藏着"
+        still_the_same_page()
     finally:
         view.show()
 
