@@ -110,6 +110,35 @@ def test_side_panels_start_below_the_top_bar(ui, qapp):
     ui.file_panel.close_all()
 
 
+def test_search_bar_sits_at_the_top_right_of_the_chat_below_the_top_bar(ui, qapp):
+    """对话内搜索（Ctrl+F）贴着对话区右上角、在顶栏下面，窗口缩放 / 收起侧栏后跟着对话区走。
+    以前按 chat_area.x() / y()（相对容器的 0, 0）摆：跑到窗口最顶上压住顶栏，还往左偏了
+    一个侧栏宽（用户实测）。"""
+    def chat_rect():
+        tl = ui.chat_area.mapTo(ui, QPoint(0, 0))
+        return tl.x(), tl.y(), ui.chat_area.width()
+
+    def check():
+        for _ in range(5):
+            qapp.processEvents()
+        s = ui._search_widget
+        x, y, w = chat_rect()
+        header_bottom = ui._header_bar.mapTo(ui, QPoint(0, ui._header_bar.height())).y()
+        assert s.y() >= header_bottom and s.y() == y + 10, (s.geometry(), header_bottom, y)
+        assert s.x() + s.width() == x + w - 20, (s.geometry(), x, w)
+
+    ui._toggle_search()
+    check()
+    ui.resize(1100, 760)
+    ui._refresh_responsive_layout()
+    check()
+    ui._toggle_sidebar()
+    ui._refresh_responsive_layout()
+    check()
+    ui._toggle_search()
+    assert not ui._search_widget.isVisible()
+
+
 def test_maximize_button_reflects_state(ui, qapp):
     btns = ui._frameless.buttons
     ui.showMaximized()

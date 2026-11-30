@@ -159,7 +159,7 @@ def test_agent_cannot_silently_finish_after_command_write(project_dir, isolated_
     state.ui_ref = HeadlessUI()
     monkeypatch.setattr(agent, "MODEL_LIST", [("offline", "cloud", "offline", False)])
     monkeypatch.setattr(agent, "save_session", lambda: None)
-    monkeypatch.setattr(agent, "maybe_generate_session_title", lambda: None)
+    monkeypatch.setattr(agent, "maybe_generate_session_title", lambda *a, **k: None)
     count = 0
 
     def stream(ui):

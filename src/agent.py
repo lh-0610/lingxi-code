@@ -277,6 +277,12 @@ def agent_loop(ui, *, resume=None) -> AgentResult:
         # 真开跑了才记：下次打开默认选这次用的模型（子 Agent 用的模型不算用户的选择）
         from .models import remember_last_model
         remember_last_model(sess.current_model_index)
+        # 新会话开头就起标题（首句说得清时）：长任务不用等半小时才有标题
+        if not getattr(sess, "current_session_title", None):
+            try:
+                _start_title_thread(ui, sess, early=True)
+            except Exception as e:
+                logger.debug(f"开头起标题失败（已忽略，收尾时再起）: {e}")
     result = AgentResult("failed", "Agent 未正常完成。")
     clean_text = ""
     try:
@@ -339,15 +345,30 @@ def _post_run_notify(ui, result, clean_text):
     except Exception:
         pass
 
-    # 标题生成是一次 LLM 调用（可能几十秒），**绝不能**同步跑——否则它会拖在 finished
-    # 信号之前，让 is_generating 一直为 True、UI 卡在"生成中"点不动。
-    # 新线程必须 bind 到这个会话，否则 maybe_generate_session_title 读
-    # state.current_session_id/title/model 会落到当时的 active（用户可能已切走），
-    # 把标题/项目 tag 写错会话。
+    _start_title_thread(ui, _title_sess, early=False)
+
+
+# 一轮开头起的标题线程（按会话对象记）：收尾那次先等它结束再决定要不要生成，
+# 两个线程不会同时给同一个会话写标题
+_title_threads: dict = {}
+_EARLY_TITLE_WAIT_S = 90
+
+
+def _start_title_thread(ui, sess, *, early):
+    """后台生成标题。标题生成是一次 LLM 调用（可能几十秒），**绝不能**同步跑——否则收尾时
+    它会拖在 finished 信号之前，让 is_generating 一直为 True、UI 卡在"生成中"点不动。
+    新线程必须 bind 到这个会话，否则 maybe_generate_session_title 读
+    state.current_session_id/title/model 会落到当时的 active（用户可能已切走），
+    把标题/项目 tag 写错会话。"""
+    from . import session as _session
+    prev = _title_threads.get(id(sess))
+
     def _gen_title_bg():
-        _session.bind_thread(_title_sess)
+        if not early and prev is not None and prev.is_alive():
+            prev.join(_EARLY_TITLE_WAIT_S)
+        _session.bind_thread(sess)
         try:
-            maybe_generate_session_title()
+            maybe_generate_session_title(early=early)
             bridge = getattr(ui, "bridge", None)
             if bridge is not None:
                 bridge.sessions_refresh.emit()  # 标题出来后刷新侧栏（线程安全）
@@ -355,8 +376,13 @@ def _post_run_notify(ui, result, clean_text):
             logger.error(f"自动生成标题失败: {e}", exc_info=True)
         finally:
             _session.unbind_thread()
+            if _title_threads.get(id(sess)) is _threading.current_thread():
+                _title_threads.pop(id(sess), None)
 
-    _threading.Thread(target=_gen_title_bg, daemon=True).start()
+    t = _threading.Thread(target=_gen_title_bg, daemon=True)
+    _title_threads[id(sess)] = t
+    t.start()
+    return t
 
 
 # 已有地图时，对话超过这么多 token 就不再换地图：地图在系统提示词里，换一次整段历史的缓存都作废

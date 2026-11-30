@@ -1146,6 +1146,98 @@ def test_screenshot_sends_a_real_picture_with_the_question(browser, servers, tru
     assert len(colors) > 3, "截到的是空白图"
 
 
+def test_screenshot_of_a_big_element_zooms_out_to_fit_and_restores(browser, servers, trusted_tools,
+                                                                   fake_vision):
+    """截图只截得到可见区域：元素比面板宽，左右就被切掉（实测：面板窄时宽表格、单据图两边被裁，
+    识别模型回「看不清」，模型截了 6 次）。临时把页面缩到放得下再截，截完恢复原缩放；缩到最小
+    还放不下就说清哪边没截到。"""
+    tb = trusted_tools
+    _open_visual(browser, servers, tb)
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('afterbegin', `"
+        "<div role='img' aria-label='宽图' style='width:1500px;height:160px;"
+        "background:linear-gradient(90deg,#c00,#00c)'></div>"
+        "<div role='img' aria-label='巨图' style='width:1200px;height:9000px;"
+        "background:linear-gradient(#0a0,#a0a)'></div>`); true"))
+    snap = _tool(browser, tb.browser_snapshot.func, mode="all")
+    zoom0 = _call(browser, "zoom")["zoom"]
+
+    out = _tool(browser, tb.browser_screenshot.func, "两端是什么颜色", ref=_ref_of(snap, "宽图"))
+    assert "临时把页面缩到" in out and "没截到" not in out, out
+    assert abs(_call(browser, "zoom")["zoom"] - zoom0) < 1e-6, "截完要恢复原来的缩放"
+
+    out2 = _tool(browser, tb.browser_screenshot.func, "下面是什么颜色", ref=_ref_of(snap, "巨图"))
+    assert "没截到" in out2 and "下面" in out2, out2
+    assert abs(_call(browser, "zoom")["zoom"] - zoom0) < 1e-6
+
+    # 放得下的元素不缩放
+    out3 = _tool(browser, tb.browser_screenshot.func, "上海那一行是什么底色？", ref=_ref_of(snap, "上海"))
+    assert "临时把页面缩到" not in out3 and "没截到" not in out3, out3
+
+
+def test_screenshot_does_not_send_a_blank_picture(browser, servers, trusted_tools, fake_vision):
+    """截到几乎纯色的空白图（窗口被挡 / 最小化 / 页面没画出来）不送识别模型：实测模型拿到
+    「图片是空白的」还接着问。最小化时 view 还算显示着，要单独认出来。"""
+    tb = trusted_tools
+    _open_visual(browser, servers, tb)
+    _call(browser, "js", code=(
+        "document.documentElement.style.background='#fff'; document.body.style.background='#fff';"
+        " document.body.innerHTML=''; true"))
+    _call(browser, "settle", ms=200)
+    out = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
+    assert "几乎纯色的空白图" in out and fake_vision == [], (out, fake_vision)
+    _call(browser, "js", code="document.body.innerHTML='<p style=\"font-size:9px\">小字</p>'; true")
+    _call(browser, "settle", ms=200)
+    ok = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
+    assert "空白图" not in ok and len(fake_vision) == 1, ("一行小字也算有内容", ok)
+    view = page_mod.get_browser().view
+    view.window().showMinimized()
+    _call(browser, "settle", ms=200)
+    try:
+        mini = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
+        assert "最小化" in mini and len(fake_vision) == 1, mini
+    finally:
+        view.window().showNormal()
+
+
+def test_screenshot_of_an_element_cut_by_a_scroll_box_zooms_out(browser, servers, trusted_tools,
+                                                                fake_vision):
+    """元素不比视口大，但装在比它窄的左右滚动框里，被框切掉一截（实测：模试的单据图在 figure 里，
+    左边被切，提示还说成「这个元素比可见区域还大」）。按看得见的比例缩小页面，框跟着变宽就放下了；
+    提示按实际原因写。"""
+    tb = trusted_tools
+    _open_visual(browser, servers, tb)
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('afterbegin', `"
+        "<div style='width:50%;overflow-x:auto'><div role='img' aria-label='框里的图' "
+        "style='width:500px;height:120px;background:linear-gradient(90deg,#c00,#00c)'></div></div>`);"
+        " true"))
+    snap = _tool(browser, tb.browser_snapshot.func, mode="all")
+    zoom0 = _call(browser, "zoom")["zoom"]
+    vw = _call(browser, "lx", method="rectOf", args={"ref": _ref_of(snap, "框里的图")})["vw"]
+    assert 500 < vw < 1000, ("视口要比图宽、框（一半宽）比图窄，这个用例才成立", vw)
+    out = _tool(browser, tb.browser_screenshot.func, "两端是什么颜色", ref=_ref_of(snap, "框里的图"))
+    assert "有一截露在可见区域外" in out and "临时把页面缩到" in out and "没截到" not in out, out
+    assert "比可见区域大" not in out, "图不比视口大，不能说成「比可见区域大」"
+    assert abs(_call(browser, "zoom")["zoom"] - zoom0) < 1e-6
+
+    # 被框切掉的那截还在视口里（框离左边有一段距离）：只看视口发现不了，要按外层框算
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('afterbegin', `"
+        "<div style='margin-left:150px;width:40%;overflow-x:auto'><div role='img' aria-label='框中图' "
+        "style='width:400px;height:100px;background:linear-gradient(90deg,#0a0,#a0a)'></div></div>`);"
+        " true"))
+    snap2 = _tool(browser, tb.browser_snapshot.func, mode="all")
+    ref2 = _ref_of(snap2, "框中图")
+    _call(browser, "lx", method="reveal", args={"ref": ref2})
+    r = _call(browser, "lx", method="rectOf", args={"ref": ref2})
+    assert r["x"] >= 0 and r["x"] + r["w"] <= r["vw"], ("这个用例要求图整个在视口里", r)
+    assert r["vis"]["w"] < r["w"] - 1, ("但被框切掉了一截", r)
+    out2 = _tool(browser, tb.browser_screenshot.func, "两端是什么颜色", ref=ref2)
+    assert "有一截露在可见区域外" in out2 and "临时把页面缩到" in out2 and "没截到" not in out2, out2
+    assert abs(_call(browser, "zoom")["zoom"] - zoom0) < 1e-6
+
+
 def test_screenshot_refuses_when_the_panel_is_hidden(browser, servers, trusted_tools, fake_vision):
     """面板收起时截出来是空白：直说，不拿白图去问识别模型（它会照着白图编答案）。"""
     tb = trusted_tools
@@ -1357,14 +1449,16 @@ _TABLES_HTML = (
     "<tr><td><label><select>" + _OPTS + "</select></label></td><td><input></td>"
     "<td><label><select>" + _OPTS + "</select></label></td><td><input></td></tr>"
     "</table></td></tr></table>"
-    # 资产负债表：行首是科目名，「△」不算名字，「雑[ ] | [ ]」两格都叫「雑」
+    # 资产负债表：行首是科目名，「△」不算名字；同一行两个格子名字一样时按位置分「第几格」
+    #（「貸倒引当金 | △ | [ ] | [ ]」「雑[ ] | [ ]」）
     "<table><tr><td>現金</td><td></td><td><input></td></tr>"
-    "<tr><td>貸倒引当金</td><td>△</td><td><input></td><td>未払消費税</td><td><input></td></tr>"
-    "<tr><td>雑<input></td><td><input></td></tr></table>"
+    "<tr><td>貸倒引当金</td><td>△</td><td><input></td><td><input></td><td>未払消費税</td><td><input></td></tr>"
+    "<tr><td>雑<input></td><td><input></td></tr>"
+    "<tr><td></td><td></td><td><input></td></tr></table>"
     # T 字账：右半边的「〃」是右边上一行的日期，不是左半边的
-    "<table><tr><td>×8.4/1</td><td><select>" + _OPTS + "</select></td>"
+    "<table><tr><td>×8.4/1</td><td><select>" + _OPTS + "</select></td><td><input></td>"
     "<td>×9.3/31</td><td><select>" + _OPTS + "</select></td></tr>"
-    "<tr><td>×8.12/1</td><td><select>" + _OPTS + "</select></td>"
+    "<tr><td>×8.12/1</td><td><select>" + _OPTS + "</select></td><td><input></td>"
     "<td>〃</td><td><select>" + _OPTS + "</select></td></tr></table>"
     # 勾选表：行号 + 列头
     "<table><tr><td></td><td>仕入帳</td><td>売上帳</td></tr>"
@@ -1377,10 +1471,38 @@ _TABLES_HTML = (
     # 上面一行是填好数字的数据行（没有输入框）：不当表头，列名还是「金額」
     "<table><tr><td>期間</td><td>売上金額</td></tr><tr><td>前期</td><td>500,000</td></tr>"
     "<tr><td>当期</td><td><input></td></tr></table>"
+    # 字在输入框后面（单位「円」）：不当行名，照常往左找「運賃」
+    "<table><tr><td>項目</td><td>金額</td></tr><tr><td>運賃</td><td><input>円</td></tr></table>"
+    # 列头跨两格（colspan）：同一行两个格子列名一样，按位置分「第几格」
+    "<table><tr><td>项目</td><td colspan='2'>運賃</td></tr>"
+    "<tr><td>前期</td><td><input></td><td><input></td></tr></table>"
     # 本来有名字的不动：<label> 里的字（不带选项）、aria-label、placeholder
     "<table><tr><td>别的</td><td><label>城市 <select><option>北京</option><option>上海</option></select></label></td>"
-    "<td><input aria-label='备注'></td><td><input placeholder='邮编'></td></tr></table>"
+    "<td><input aria-label='备注'></td><td><input placeholder='邮编'></td></tr>"
+    # 同一行里一格自己有名字、一格没有：有名字的不参与「第几格」
+    "<tr><td>联系人</td><td><input aria-label='联系人姓名'></td><td><input></td></tr></table>"
 )
+
+
+def test_truncated_snapshot_says_what_is_left_below(browser, servers, trusted_tools):
+    """快照写满截断时说清后半截里还有什么（实测：前面几百个下拉框占满快照，两张单据图在截断区里，
+    模型不知道有图，直接下载网页源码去找）。截断区之前的不算；没截断不加这句。"""
+    tb = trusted_tools
+    _tool(browser, tb.browser_open.func, servers[0] + "/states.html")
+    fields = "".join(f"<input aria-label='格子{i}'>" for i in range(150))
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('afterbegin', `<img alt='页首图' src='/top.png' "
+        "style='width:40px;height:40px'>`);"
+        "document.body.insertAdjacentHTML('beforeend', `" + fields +
+        "<img src='/up/mondai7-04c.jpg' style='width:200px;height:100px'>"
+        "<button>交卷</button><a href='#x'>链接</a>`); true"))
+    out = _tool(browser, tb.browser_snapshot.func, max_chars=1500)
+    assert "已截断" in out and "截断的后半截里还有：" in out, out
+    rest = out.split("截断的后半截里还有：", 1)[1]
+    assert rest.startswith("1 张图片") and "个输入格" in rest and "1 个按钮" in rest, rest
+    assert "1 个链接" in rest, rest
+    whole = _tool(browser, tb.browser_snapshot.func, max_chars=200000)
+    assert "已截断" not in whole and "截断的后半截" not in whole
 
 
 def test_unnamed_inputs_in_tables_get_row_and_column_names(browser, servers):
@@ -1392,14 +1514,31 @@ def test_unnamed_inputs_in_tables_get_row_and_column_names(browser, servers):
     _call(browser, "js", code="document.body.insertAdjacentHTML('beforeend', `" + _TABLES_HTML + "`); true")
     t = _call(browser, "lx", method="snapshot", args={"mode": "interactive"})["tree"]
     names = re.findall(r'- (?:combobox|textbox|checkbox) "([^"]*)"', t)
+    # 有表头的表：列头起名，不带列号
     for want in ["10 · 第1行 · 借方科目", "10 · 第1行 · 借方科目 金額", "10 · 第1行 · 貸方科目",
                  "10 · 第1行 · 貸方科目 金額", "10 · 第2行 · 借方科目", "10 · 第2行 · 貸方科目 金額",
-                 "現金", "未払消費税", "1 · 仕入帳", "2 · 売上帳", "城市", "备注", "邮编",
-                 "仕入 · 金額", "仕入 · 備考", "支払利息 · 金額", "支払利息 · 備考", "当期 · 売上金額"]:
+                 "1 · 仕入帳", "2 · 売上帳", "城市", "备注", "邮编",
+                 "仕入 · 金額", "仕入 · 備考", "支払利息 · 金額", "支払利息 · 備考", "当期 · 売上金額",
+                 "联系人姓名", "联系人", "前期 · 運賃 · 第1格", "前期 · 運賃 · 第2格"]:
         assert want in names, (want, names)
-    assert names.count("貸倒引当金") == 1 and names.count("雑") == 2, names
-    assert names.count("×9.3/31") == 2 and names.count("×8.12/1") == 1, ("〃 是右边上一行的日期", names)
+    # 没有表头、格子分在好几列：带第几列，能和别的行对齐；没字的合计格给第几行 · 第几列
+    # 「雑[　] | [　]」：字后面接着的是填空，右边那格才是这一行的金额
+    for want in ["現金 · 第3列", "貸倒引当金 · 第3列", "貸倒引当金 · 第4列", "未払消費税 · 第6列",
+                 "雑（填空） · 第1列", "雑 · 第2列", "第4行 · 第3列", "運賃 · 金額"]:
+        assert want in names, (want, names)
+    assert "貸倒引当金" not in names and "現金" not in names, names
+    # T 字账：「〃」是右边上一行的日期；同一张表里两格都叫「×9.3/31 · 第5列」，再加行号区分
+    for want in ["×9.3/31 · 第1行 · 第5列", "×9.3/31 · 第2行 · 第5列", "×8.12/1 · 第2列", "×8.12/1 · 第3列"]:
+        assert want in names, (want, names)
     assert not any("現金 仕入" in n or "北京" in n for n in names), "选项文字不当名字"
+    # 科目下拉框 + 金额框各在各的列
+    assert '- combobox "×8.4/1 · 第2列"' in t and '- textbox "×8.4/1 · 第3列"' in t, t
+    assert len(names) == len(set(names)), ("同一页里名字不重复", [n for n in names if names.count(n) > 1])
+    # 名字按表缓存：表里的字改了要跟着变（不能拿旧的）
+    _call(browser, "js", code=(
+        "[...document.querySelectorAll('td')].find(td => td.textContent === '現金').textContent = '現預金'; true"))
+    t2 = _call(browser, "lx", method="snapshot", args={"mode": "interactive"})["tree"]
+    assert '"現預金 · 第3列"' in t2 and '"現金 · 第3列"' not in t2, t2
 
 
 def test_fill_form_fills_every_kind_of_field_in_one_call(browser, servers, trusted_tools):
@@ -1422,6 +1561,13 @@ def test_fill_form_fills_every_kind_of_field_in_one_call(browser, servers, trust
     assert out.startswith("已填写 9/9 个字段（没有提交）"), out
     assert "s3cret-Value" not in out
     assert "ABC" in out and "ABC" not in _outside_fences(out), "页面改过的值是页面写的字，进围栏"
+    # 每格填完后的值都列出来（格子名字是页面写的，进围栏），不用再快照核对
+    inside = out.split("填完后每格现在的值：", 1)[1]
+    assert '（金额1）："120,000"' in inside, out
+    assert "（补助簿1）：勾上" in inside and "（已勾的）：没勾" in inside, out
+    assert "（密码框）：已填（密码，不显示）" in inside, out
+    assert '（格式化）："ABC"（页面改成了这样）' in inside, out
+    assert "金额1" not in _outside_fences(out), "格子名字是页面写的，不出围栏"
     got = _call(browser, "js", code=(
         "JSON.stringify([document.querySelector(\"[aria-label='金额1']\").value,"
         " document.querySelector(\"[aria-label='科目1']\").value,"
@@ -1436,6 +1582,44 @@ def test_fill_form_fills_every_kind_of_field_in_one_call(browser, servers, trust
     vals = json.loads(got["value"])
     assert vals[:9] == ["120,000", "仕入", True, False, True, False, "s3cret-Value", "true", False], vals
     assert {"科目1", "补助簿1", "已勾的", "乙", "金额1"} <= set(vals[9]), "页面要收到 change 事件"
+
+
+def test_fill_form_drops_a_false_no_change_but_keeps_navigation(browser, servers, trusted_tools, monkeypatch):
+    """填完已经列出每格的值：变化比对说「文字树没有变化」（快照截断时常见，实测误导模型多核对
+    两轮）就不附；导航 / 新标签这类真消息照附。"""
+    tb = trusted_tools
+    snap = _open_form(browser, servers, tb)
+    ref = _ref_of(snap, "金额1")
+    monkeypatch.setattr(tb, "_after_action", lambda *a, **k: "\n页面变化: 文字树没有变化（纯样式变化看不到）")
+    out = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "1"}])
+    assert "填完后每格现在的值" in out and "文字树没有变化" not in out, out
+    # 文字树没变但地址变了（单页应用改路由）：这一句是真消息，整段照附
+    monkeypatch.setattr(tb, "_after_action", lambda *a, **k: (
+        "\n页面变化: 文字树没有变化\n页面地址变成了 http://x/#2（还是同一个页面文档，ref 照常可用）。"))
+    out2 = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "2"}])
+    assert "页面地址变成了" in out2, out2
+    monkeypatch.setattr(tb, "_after_action", lambda *a, **k: (
+        "\n页面变化: 文字树没有变化\n页面已导航到 http://x/，旧 ref 全部失效，再操作先重新 browser_snapshot。"))
+    out3 = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "3"}])
+    assert "页面已导航" in out3, out3
+
+
+def test_fill_form_flags_a_cell_changed_back_and_forth(browser, servers, trusted_tools):
+    """实测：第 7 题売上金额 113,000 ↔ 113,500 改了 7 次，每次伴随大段思考，最后停在错的。
+    又改回之前填过的值时提醒它在兜圈子；第一次改、往新值改不提醒。"""
+    tb = trusted_tools
+    snap = _open_form(browser, servers, tb)
+    ref = _ref_of(snap, "金额1")
+    first = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "113000"}], delta=False)
+    second = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "113500"}], delta=False)
+    assert "来回改" not in first and "来回改" not in second, (first, second)
+    third = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "113000"}], delta=False)
+    assert "来回改" in third and f"{ref}：已经填了 3 次：113000 → 113500 → 113000" in third, third
+    # 换了文档（重新打开页面）就是新的一份记录
+    snap2 = _open_form(browser, servers, tb)
+    again = _tool(browser, tb.browser_fill_form.func,
+                  [{"ref": _ref_of(snap2, "金额1"), "value": "113500"}], delta=False)
+    assert "来回改" not in again, again
 
 
 def test_fill_form_checks_everything_before_filling_anything(browser, servers, trusted_tools):

@@ -239,6 +239,13 @@ class BrowserBridge(QObject):
                     self._reply(req, {"ok": True, "id": tab.id})
             elif op == "settle":
                 QTimer.singleShot(args.get("ms", 800), self, lambda: self._reply(req, {"ok": True}))
+            elif op == "zoom":
+                # 读 / 改页面缩放（截图时元素比可见区域大，临时缩小到放得下，截完恢复）
+                pg = self._browser.page
+                old = pg.zoomFactor() or 1.0
+                if args.get("factor"):
+                    pg.setZoomFactor(max(0.25, min(5.0, float(args["factor"]))))
+                self._reply(req, {"ok": True, "zoom": old})
             else:
                 self._reply(req, {"ok": False, "error": "未知 op " + op})
         except Exception as e:
@@ -681,6 +688,11 @@ class BrowserBridge(QObject):
                 or view.width() < 50 or view.height() < 50:
             self._reply(req, {"ok": False, "error": "浏览器面板没显示，截不到页面（打开右侧的浏览器面板再截）"})
             return
+        win = view.window()
+        if win is not None and win.isMinimized():
+            # 最小化时 view 还算「显示着」，可截出来是空白（实测识别模型回「图片是空白的」）
+            self._reply(req, {"ok": False, "error": "灵犀窗口最小化了，截不到页面（让用户把窗口切回来再截）"})
+            return
         pix = view.grab()
         if pix.isNull():
             self._reply(req, {"ok": False, "error": "截图失败（拿到空图）"})
@@ -708,6 +720,13 @@ class BrowserBridge(QObject):
             if img.width() < 640:
                 img = img.scaledToWidth(min(img.width() * 3, 960),
                                         Qt.TransformationMode.SmoothTransformation)
+        if _nearly_blank(img):
+            # 整张图几乎一个颜色：窗口被挡住 / 页面还没画出来时会这样。拿去问识别模型只会得到
+            # 「图片是空白的」或者照着空白编答案（实测），直接说清楚
+            self._reply(req, {"ok": False, "error": "截到的是一张几乎纯色的空白图，没交给识别模型（灵犀窗口可能"
+                                                    "被别的窗口挡住了，或页面这块还没画出来）。等一下再截，"
+                                                    "或改用 browser_read_text / browser_snapshot 看内容"})
+            return
         if img.width() > max_w:
             img = img.scaledToWidth(max_w, Qt.TransformationMode.SmoothTransformation)
         data = QByteArray()
@@ -770,6 +789,36 @@ class BrowserBridge(QObject):
             b.page.runJavaScript(code, page_mod.script_world(), cb)
         except TypeError:
             b.page.runJavaScript(code, cb)
+
+
+def _nearly_blank(img, grid: int = 48, spread: int = 6) -> bool:
+    """截图几乎一个颜色：每个像素的 R / G / B 最大最小差都不超过 spread。逐像素看（numpy），
+    一行细小的字也算有内容，不能误判成空白；没有 numpy 时退回 grid×grid 取样。"""
+    w, h = img.width(), img.height()
+    if w < 2 or h < 2:
+        return True
+    try:
+        import numpy as np
+        from PySide6.QtGui import QImage
+        rgb = img.convertToFormat(QImage.Format.Format_RGB32)
+        arr = np.frombuffer(rgb.constBits(), dtype=np.uint8, count=rgb.sizeInBytes())
+        arr = arr.reshape(h, rgb.bytesPerLine())[:, :w * 4].reshape(h, w, 4)[:, :, :3]
+        return bool((arr.max(axis=(0, 1)).astype(int) - arr.min(axis=(0, 1)).astype(int) <= spread).all())
+    except Exception:
+        pass
+    lo = [255, 255, 255]
+    hi = [0, 0, 0]
+    for i in range(grid):
+        x = min(w - 1, int((i + 0.5) * w / grid))
+        for j in range(grid):
+            y = min(h - 1, int((j + 0.5) * h / grid))
+            p = img.pixel(x, y)
+            for k, v in enumerate(((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF)):
+                if v < lo[k]:
+                    lo[k] = v
+                if v > hi[k]:
+                    hi[k] = v
+    return all(hi[k] - lo[k] <= spread for k in range(3))
 
 
 def get_bridge() -> BrowserBridge:

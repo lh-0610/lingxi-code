@@ -90,6 +90,25 @@ def test_a_run_records_the_model_it_used(run_env):
     assert models.last_model_index() == sess.current_model_index
 
 
+def test_a_new_session_starts_its_title_when_the_run_starts(run_env, monkeypatch):
+    """新会话一轮开头就起标题（早的那次），收尾再起一次（没标题时）；子 Agent 不起。"""
+    import time
+    _agent, sess = run_env
+    calls = []
+    monkeypatch.setattr(_agent, "maybe_generate_session_title", lambda early=False: calls.append(early))
+    sess.current_session_title = None
+    _agent.agent_loop(_UI())
+    deadline = time.time() + 3
+    while len(calls) < 2 and time.time() < deadline:
+        time.sleep(0.02)
+    assert sorted(calls) == [False, True], calls
+    calls.clear()
+    sess.current_session_title = "已有标题"
+    _agent.agent_loop(_UI())
+    time.sleep(0.2)
+    assert True not in calls, "已有标题就不在开头起"
+
+
 def test_subagent_runs_do_not_count(run_env):
     _agent, sess = run_env
     sess.is_subagent = True

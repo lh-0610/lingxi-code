@@ -68,15 +68,25 @@ class SearchOverlayMixin:
             self._search_widget = container
 
         self._style_search_widget()
-        # 贴着聊天区右上角
         self._search_widget.adjustSize()
-        x = self.chat_area.x() + self.chat_area.width() - self._search_widget.width() - 20
-        y = self.chat_area.y() + 10
-        self._search_widget.move(x, y)
+        self._position_search()
         self._search_widget.show()
         self._search_widget.raise_()
         self._search_widget._input.setFocus()
         self._search_widget._input.selectAll()
+
+    def _position_search(self):
+        """贴着对话区右上角（顶栏下面）。搜索框挂在主窗口上，对话区却在顶栏下面的容器里：
+        要把对话区的位置换算到主窗口（以前直接用 chat_area.x() / y()——那是相对容器的 (0, 0)，
+        搜索框跑到窗口最顶上压住顶栏、还往左偏了一个侧栏宽）。窗口缩放、侧栏 / 面板开关时
+        _refresh_responsive_layout 会再调一次。"""
+        w = self._search_widget
+        if w is None:
+            return
+        from PySide6.QtCore import QPoint
+        top_left = self.chat_area.mapTo(self, QPoint(0, 0))
+        x = top_left.x() + self.chat_area.width() - w.width() - 20
+        w.move(max(top_left.x(), x), top_left.y() + 10)
 
     def _style_search_widget(self):
         """按当前主题上色（每次打开时重设：中途可能切过深浅色）。"""

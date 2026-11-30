@@ -185,12 +185,121 @@
     return !!t && HAS_WORD.test(t) && !(AMOUNT.test(t) && t.replace(/\D/g, "").length > 3) && t.length <= 40;
   }
 
+  // 格子里排在控件前面的字（控件自己的内容不算）
+  function textBefore(cell, el) {
+    let out = "", done = false;
+    const walk = (n) => {
+      if (done) return;
+      if (n === el) { done = true; return; }
+      if (n.nodeType === 3) { out += n.textContent; return; }
+      if (n.nodeType !== 1 || CONTROL_TEXT_TAGS.has(n.tagName)) return;
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(cell);
+    return out.replace(/\s+/g, " ").trim();
+  }
+
   function tableContextName(el) {
     const cell = el.closest("td,th");
     const table = cell && cell.closest("table");
     if (!table) return "";
+    return tableNames(table).get(el) || "";
+  }
+
+  // 一张表的名字整体算（去重要看全表），按 DOM 版本缓存：几百个格子不必各自把整张表重算一遍。
+  // 起名只看结构（文字、行列、合并格），控件里填的值变了不影响，所以只盯结构和文字的变动
+  let domVersion = 0, domWatched = false;
+  try {
+    new MutationObserver(() => { domVersion++; }).observe(document, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ["aria-label", "aria-labelledby", "placeholder", "title", "rowspan",
+                        "colspan", "type", "for", "id", "role"] });
+    domWatched = true;
+  } catch (e) { /* 盯不了就每次重算 */ }
+  const tableNameCache = new WeakMap();
+
+  function tableNames(table) {
+    const hit = tableNameCache.get(table);
+    if (domWatched && hit && hit.v === domVersion) return hit.names;
+    const names = computeTableNames(table);
+    tableNameCache.set(table, { v: domVersion, names });
+    return names;
+  }
+
+  // 规则（只看表格结构，不认哪个网站）：
+  // ① 行名 / 列名 / 外层编号见 contextParts；
+  // ② 没有表头、输入格又分布在好几列的表：名字带「第几列」（按网格的真实列，合并格算进去）。
+  //    资产负债表「売掛金 [ ]」「貸倒引当金 △ [ ] [ ]」「現金 [ ]」：以前只有行名，模型分不出
+  //    哪格是明细、哪格是差额，截图 6 次量输入框坐标，还把两行都放反了（实测）；带上列号就能
+  //    和别的行对齐（現金 · 第4列 → 第4列是合计列）。一个字都没有的格子（合计行）给「第几行 · 第几列」；
+  // ③ 同一行同类控件还重名：加「第几格」；
+  // ④ 同一张表不同行重名（T 字账右半边「〃」解析成上一行的日期，两格都叫「×9.3/31」）：加「第几行」。
+  function computeTableNames(table) {
+    const out = new Map();
     const g = tableGrid(table);
-    if (!g || !g.pos.has(cell)) return "";
+    if (!g) return out;
+    const items = [];
+    for (const el of table.querySelectorAll(FORM_CONTROL_SEL)) {
+      if (el.closest("table") !== table || hasOwnName(el)) continue;
+      const cell = el.closest("td,th");
+      if (!cell || !g.pos.has(cell)) continue;
+      const { r, c } = g.pos.get(cell);
+      const p = contextParts(el, cell, table, g);
+      items.push({ el, r, c, kind: controlKind(el), base: p.name, hasCol: p.hasCol, row: "", col: "" });
+    }
+    const cols = new Set(items.map(it => it.c));
+    const named = items.some(it => it.base);
+    for (const it of items) {
+      if (!it.hasCol && cols.size > 1) it.col = "第" + (it.c + 1) + "列";
+      if (!it.base && it.col && named) it.row = "第" + (it.r + 1) + "行";
+    }
+    const full = it => [it.base, it.row, it.col].filter(Boolean).join(" · ");
+    // ③ 同一行同类重名
+    const groups = new Map();
+    for (const it of items) {
+      if (!full(it)) continue;
+      const k = it.kind + "\u0000" + it.r + "\u0000" + full(it);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(it);
+    }
+    for (const list of groups.values()) {
+      if (list.length > 1) list.forEach((it, i) => { it.col = [it.col, "第" + (i + 1) + "格"].filter(Boolean).join(" · "); });
+    }
+    // ④ 不同行重名
+    const byName = new Map();
+    for (const it of items) {
+      if (!full(it)) continue;
+      const k = it.kind + "\u0000" + full(it);
+      if (!byName.has(k)) byName.set(k, []);
+      byName.get(k).push(it);
+    }
+    for (const list of byName.values()) {
+      if (list.length > 1 && new Set(list.map(it => it.r)).size > 1)
+        list.forEach(it => { if (!it.row) it.row = "第" + (it.r + 1) + "行"; });
+    }
+    for (const it of items) {
+      const name = full(it);
+      if (name) out.set(it.el, name);
+    }
+    return out;
+  }
+
+  const FORM_CONTROL_SEL = "input:not([type=hidden]),select,textarea";
+
+  function controlKind(el) {
+    if (el.tagName !== "INPUT") return el.tagName;
+    const t = (el.type || "text").toLowerCase();
+    return t === "checkbox" || t === "radio" ? t : "text";
+  }
+
+  // 控件自己带名字（aria / 标签文字 / placeholder / title）：不用表格起名，也不参与「第几格」
+  function hasOwnName(el) {
+    if (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby")) return true;
+    if (el.labels && Array.from(el.labels).some(l => plainText(l))) return true;
+    return !!(el.getAttribute("placeholder") || el.title);
+  }
+
+  function contextParts(el, cell, table, g) {
     const { r, c } = g.pos.get(cell);
     const parts = [];
 
@@ -208,8 +317,11 @@
     // （格子里另有输入框也行：「雑[  ] | [  ]」右边那格也叫「雑」）。「〃」是同上：
     // 往上找同一列的字（T 字账右半边「〃」指的是右边上一行的日期，不是左半边的）
     let rowLabel = "";
-    const ownText = plainText(cell);
-    if (usableLabel(ownText)) rowLabel = ownText;
+    // 字后面紧跟着输入框（「雑[　]」「当期純[　]」）：这一格是接着字填的空，不是这一行的金额。
+    // 实测模型把 14,000 填进了「雑」后面那个要填「損 / 益」的空。字只在输入框后面（「[　]円」
+    // 这种单位）不算行名，照常往左找
+    const before = textBefore(cell, el);
+    if (usableLabel(before)) rowLabel = before + "（填空）";
     for (let cc = c - 1; !rowLabel && cc >= 0; cc--) {
       const left = g.grid[r][cc];
       if (!left || left === cell) continue;
@@ -238,7 +350,9 @@
       colLabel = t;
       headerRow = rr;
       const texts = (g.grid[rr] || []).map(x => (x ? plainText(x) : ""));
-      if (texts.filter(x => x === t).length > 1) {
+      // 按不同的表头格子数：一个跨两列（colspan）的「運賃」不算重复
+      const sameHeads = new Set((g.grid[rr] || []).filter(x => x && plainText(x) === t));
+      if (sameHeads.size > 1) {
         for (let cc = c - 1; cc >= 0; cc--) {
           const p = texts[cc];
           if (p && p !== t) { colLabel = p + " " + t; break; }
@@ -261,8 +375,8 @@
     if (rowLabel) parts.push(rowLabel);
     if (colLabel && colLabel !== rowLabel) parts.push(colLabel);
     // 只有外层编号、没有本表的行列信息：不算名字
-    if (!rowLabel && !colLabel) return "";
-    return parts.join(" · ");
+    if (!rowLabel && !colLabel) return { name: "", hasCol: false };
+    return { name: parts.join(" · "), hasCol: !!colLabel };
   }
 
   function nameOf(el, role, useText) {
@@ -476,9 +590,13 @@
     // §3.5 折叠状态：进入 contentinfo/banner 时限制链接数；收起的 combobox 只给选中项。
     let foldActive = false, foldLeft = 0, foldSkipped = 0;
 
-    function emit(line) {
+    function emit(line, el) {
       state.chars += line.length + 1;
-      if (state.chars > maxChars) { state.truncated = true; return false; }
+      if (state.chars > maxChars) {
+        state.truncated = true;
+        if (el && !state.cutEl) state.cutEl = el;    // 第一个没写进去的元素：截断区从它开始
+        return false;
+      }
       lines.push(line);
       state.kept++;
       return true;
@@ -531,7 +649,7 @@
 
         const lineIdx = lines.length;
         if (selfLine !== null && depth <= maxDepth) {
-          if (!emit(selfLine)) return false;
+          if (!emit(selfLine, el)) return false;
         }
         const before = lines.length;
         const childDepth = selfLine !== null && depth <= maxDepth ? depth + 1 : depth;
@@ -546,7 +664,7 @@
           if (c.nodeType === 3) {
             if (mode === "all" && selfLine === null) {
               const t = clean(c.textContent, 200);
-              if (t) emit("  ".repeat(childDepth) + "- text: " + JSON.stringify(t));
+              if (t) emit("  ".repeat(childDepth) + "- text: " + JSON.stringify(t), el);
             }
             return;
           }
@@ -582,9 +700,32 @@
       stats: {
         chars: tree.length, lines: lines.length, nodesVisited: state.nodes,
         refs: refs.size, truncated: state.truncated,
+        rest: state.truncated && state.cutEl ? restAfter(root, state.cutEl) : null,
         jsMs: Math.round((performance.now() - t0) * 100) / 100,
       },
     };
+  }
+
+  // 快照截断后，截断区（从第一个没写进去的元素往后）里还有几样要紧的东西。实测：模试页前面
+  // 几百个下拉框占满了快照，两张单据图在截断区里，模型不知道有图，直接下载网页源码去找
+  const REST_CAP = 6000;
+  function restAfter(root, cutEl) {
+    const rest = { img: 0, field: 0, button: 0, link: 0, heading: 0 };
+    let n = 0;
+    for (const el of root.querySelectorAll("img,[role=img],input,select,textarea,button,[role=button],a[href],h1,h2,h3,h4,h5,h6")) {
+      if (++n > REST_CAP) break;
+      if (el !== cutEl && !cutEl.contains(el)
+          && !(cutEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      if (!visible(el) || el.closest("[aria-hidden=true]")) continue;
+      const role = roleOf(el);
+      if (role === "hidden" || role === "presentation") continue;
+      if (role === "img") rest.img++;
+      else if (role === "button") rest.button++;
+      else if (role === "link") rest.link++;
+      else if (role === "heading") rest.heading++;
+      else if (INTERACTIVE.has(role)) rest.field++;
+    }
+    return rest;
   }
 
   function resolve(ref) {
@@ -1315,7 +1456,20 @@
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     const b = r.el.getBoundingClientRect();
-    return { ok: true, x: b.left, y: b.top, w: b.width, h: b.height, vw: innerWidth, vh: innerHeight };
+    // 真正看得见的那块：和视口、每一层会裁切内容的外层框（overflow 不是 visible）取交集。
+    // 元素比它所在的左右滚动框宽时，被框切掉的那截可能还在视口里，只看视口发现不了（实测
+    // 模试的单据图左边被 figure 切掉，截图只截到一部分）
+    let l = Math.max(b.left, 0), t = Math.max(b.top, 0);
+    let rr = Math.min(b.right, innerWidth), bb = Math.min(b.bottom, innerHeight);
+    for (let a = r.el.parentElement; a && a !== document.documentElement; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
+      const ab = a.getBoundingClientRect();
+      if (cs.overflowX !== "visible") { l = Math.max(l, ab.left + a.clientLeft); rr = Math.min(rr, ab.left + a.clientLeft + a.clientWidth); }
+      if (cs.overflowY !== "visible") { t = Math.max(t, ab.top + a.clientTop); bb = Math.min(bb, ab.top + a.clientTop + a.clientHeight); }
+    }
+    return { ok: true, x: b.left, y: b.top, w: b.width, h: b.height, vw: innerWidth, vh: innerHeight,
+             vis: { x: l, y: t, w: Math.max(0, rr - l), h: Math.max(0, bb - t) } };
   }
 
   // 按键前把焦点交给这个元素 / 这个 frame（键盘事件送给有焦点的地方）

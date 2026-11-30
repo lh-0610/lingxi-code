@@ -1951,6 +1951,9 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         self._apply_task_panel_collapse()
         self._apply_file_panel_collapse()
         self._refresh_header_compactness()
+        # 对话内搜索框跟着对话区走（面板收展会改对话区的位置和宽度，放在最后）
+        if getattr(self, "_search_widget", None) is not None and self._search_widget.isVisible():
+            self._position_search()
 
     # ── 自绘标题栏（ui/titlebar）──
 

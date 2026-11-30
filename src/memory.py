@@ -1078,8 +1078,23 @@ def _write_session_title(session_id, title):
         _atomic_write_json(session_file, data)
 
 
-def maybe_generate_session_title():
-    """新会话首轮结束后自动生成短标题。失败时保留首句标题。"""
+_URL_RE = re.compile(r"(?:https?|file)://\S+")
+_WORD_CHAR_RE = re.compile(r"[\w぀-ヿ一-鿿]")
+
+
+def _says_enough(first_text):
+    """首句去掉网址后还有没有足够的内容起标题（「网址 + 答一下」就没有，要等回复）。"""
+    rest = _URL_RE.sub(" ", first_text or "")
+    return len(_WORD_CHAR_RE.findall(rest)) >= 8
+
+
+def maybe_generate_session_title(early=False):
+    """自动生成短标题。
+
+    early=True：一轮刚开始就生成（实测长任务做半小时，侧栏一直挂着首句截断的一串网址）——
+    只在首句本身说得清在做什么时生成；首句只是网址 + 两三个字、或标题模型回了「无法确定」这类，
+    这次就不设标题，留给收尾那次参考回复再起。
+    early=False：一轮结束后；还没有标题就生成（参考第一轮的回复），失败时用首句截断。"""
     if state.current_session_title or not state.current_session_id:
         return
 
@@ -1092,6 +1107,9 @@ def maybe_generate_session_title():
     # 跟"太短问候"一样直接用首句截断。
     from .models import MODEL_LIST
     is_cli_model = MODEL_LIST[state.current_model_index][1] == "claude-code"
+
+    if early and (len(first_text) <= 8 or is_cli_model or not _says_enough(first_text)):
+        return          # 这几种收尾时再说（短问候 / CLI 直接用首句；只有网址的要等回复）
 
     # 太短的问候直接作为标题，不额外花一次模型调用。
     if len(first_text) <= 8 or is_cli_model:
@@ -1123,6 +1141,9 @@ def maybe_generate_session_title():
             logger.warning(f"自动生成标题失败: {e}，使用首句截断作为标题")
             title = ""
 
+    if early and not title:
+        return          # 开头没起出来：不拿首句截断占位，收尾时参考回复再起
+
     # 降级方案：LLM 生成失败时，使用首句截断作为标题
     if not title:
         title = _sanitize_title(first_text)
@@ -1142,7 +1163,7 @@ def maybe_generate_session_title():
     _update_index(state.current_session_id, title, _proj,
                   session_kind=_kind, rag_kb_dir=getattr(_sess, "rag_kb_dir", "") or "")
     _write_session_title(state.current_session_id, title)
-    logger.info(f"自动标题已生成: {state.current_session_id} - {title}")
+    logger.info(f"自动标题已生成{'（开头）' if early else ''}: {state.current_session_id} - {title}")
 
 
 def _update_index(session_id, title, project=None, session_kind="code", rag_kb_dir="",

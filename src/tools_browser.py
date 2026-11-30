@@ -341,7 +341,25 @@ def _snapshot_text(r, cap, title=""):
     note = f"（快照 {stats.get('lines', '?')} 行 / {stats.get('refs', '?')} 个 ref"
     if stats.get("truncated"):
         note += "，已截断——用 root_ref 取子树、browser_find 定位，或 mode=all 看正文"
+        rest = _rest_text(stats.get("rest"))
+        if rest:
+            note += f"。截断的后半截里还有：{rest}"
     return body + "\n" + note + "）"
+
+
+_REST_KINDS = (("img", "张图片（browser_find(\"jpg\") 或按图名找，按 ref 截图看）"),
+               ("field", "个输入格 / 下拉框 / 勾选框"), ("button", "个按钮"),
+               ("link", "个链接"), ("heading", "个标题"))
+
+
+def _rest_text(rest):
+    """快照截断区里还剩的要紧东西：几张图、几个输入格……（实测模型看不到截断区里的单据图，
+    直接下载网页源码去找）。数字是我们自己数的，不含页面文字，不用进围栏。"""
+    if not isinstance(rest, dict):
+        return ""
+    parts = [f"{int(rest[k])} {label}" for k, label in _REST_KINDS
+             if isinstance(rest.get(k), (int, float)) and rest.get(k) > 0]
+    return "、".join(parts)
 
 
 def _before_action(ref, frame):
@@ -790,30 +808,47 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
     if get_vision_model_index() < 0:
         return ("截图失败: 没有可用的图片识别模型。请在「设置 → 图片识别模型」里选一个"
                 "能看图的模型（如 GPT-4o / Claude / Gemini / Qwen-VL）。")
-    crop, scope_note, part = None, "", ""
+    crop, scope_note, part, fit_note = None, "", "", ""
     crop_off = (0.0, 0.0)
-    if ref:
-        url, err = _page_url()
-        if err:
-            return err
-        frame, scope_note = _ref_scope(ref, frame)
-        _doc, err = _checked_ref(ref, frame)
-        if err:
-            return err
-        r = _lx("reveal", {"ref": ref}, frame)
-        if not r.get("ok"):
-            return _STALE_REF
-        _bridge_call("settle", ms=150)
-        # 只截这一块（四周留一点上下文），放大后交给识别模型：整屏截图里的小字常读不出来
-        rect = _lx("rectOf", {"ref": ref}, frame)
-        off = _frame_offset(frame)
-        if rect.get("ok") and off is not None:
-            pad = 40
-            crop = {"x": max(0.0, rect["x"] + off[0] - pad), "y": max(0.0, rect["y"] + off[1] - pad),
-                    "w": rect["w"] + 2 * pad, "h": rect["h"] + 2 * pad}
-            crop_off = off
-            part = "里这个元素附近的一块（已放大）"
-    shot = _bridge_call("grab", crop=crop) if crop else _bridge_call("grab")
+    restore_zoom = None
+    try:
+        if ref:
+            url, err = _page_url()
+            if err:
+                return err
+            frame, scope_note = _ref_scope(ref, frame)
+            _doc, err = _checked_ref(ref, frame)
+            if err:
+                return err
+            r = _lx("reveal", {"ref": ref}, frame)
+            if not r.get("ok"):
+                return _STALE_REF
+            _bridge_call("settle", ms=150)
+            # 只截这一块（四周留一点上下文），放大后交给识别模型：整屏截图里的小字常读不出来
+            pad = _SHOT_PAD
+            rect = _lx("rectOf", {"ref": ref}, frame)
+            if rect.get("ok") and not frame and (_too_big(rect, pad) or _clipped_sides(rect)):
+                # 截图只截得到可见区域：元素比它大、或被外层框切掉一截，截出来就不全（实测面板窄时
+                # 宽表格、单据图两边被裁，识别模型回「看不清」，模型截了 6 次）。临时缩小页面到放得下
+                # 再截，截完恢复
+                restore_zoom, fit_note = _zoom_to_fit(ref, rect, pad)
+                if restore_zoom is not None:
+                    rect = _lx("rectOf", {"ref": ref}, frame)
+            off = _frame_offset(frame)
+            if rect.get("ok") and off is not None:
+                crop = {"x": max(0.0, rect["x"] + off[0] - pad), "y": max(0.0, rect["y"] + off[1] - pad),
+                        "w": rect["w"] + 2 * pad, "h": rect["h"] + 2 * pad}
+                crop_off = off
+                part = "里这个元素附近的一块（已放大）"
+                miss = _clipped_sides(rect)
+                if miss:
+                    why = "比可见区域还大" if _too_big(rect, pad) else "有一截在可见区域外（被外层的框挡住了）"
+                    fit_note += (f"\n（这个元素{why}，{'、'.join(miss)}没截到；"
+                                 "要看那部分就 browser_scroll 过去，或给里面更小的元素的 ref 再截）")
+        shot = _bridge_call("grab", crop=crop) if crop else _bridge_call("grab")
+    finally:
+        if restore_zoom is not None:
+            _bridge_call("zoom", factor=restore_zoom)
     if not shot.get("ok"):
         return _err(shot, "截图")
     # 直接回答问题：通用的识图提示词要求「只做识别、不回答问题」，套在这里识别模型就把整页
@@ -839,7 +874,61 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
         coords = _located_points(desc, shot, frame if crop else None, crop_off)
     return (f"[浏览器截图{'（局部放大）' if crop else ''} · {shot.get('width')}×{shot.get('height')}"
             f" · 识别模型 {vision_name}]{scope_note}\n"
-            f"{desc}\n（这是识别模型看图的回答，不是原图；它也可能看错）" + coords)
+            f"{desc}\n（这是识别模型看图的回答，不是原图；它也可能看错）" + fit_note + coords)
+
+
+_SHOT_PAD = 40           # 局部截图四周多留的上下文（CSS 像素）
+_SHOT_MIN_ZOOM = 0.25    # 为了截全最多缩到这么小（再小字就糊了）
+
+
+def _too_big(rect, pad):
+    """元素本身比当前可见区域宽或高（四周留白只是上下文，留白放不下不值得缩放：
+    和页面一样宽的一行加上留白就「超出」了，缩到 94% 白折腾）。"""
+    return rect["w"] > rect.get("vw", 0) + 1 or rect["h"] > rect.get("vh", 0) + 1
+
+
+def _zoom_to_fit(ref, rect, pad):
+    """临时把页面缩小到元素放得下（最小 _SHOT_MIN_ZOOM），再滚到元素。返回 (原缩放, 说明)；
+    不用缩时返回 (None, "")。调用方截完必须用原缩放恢复。"""
+    cur = _bridge_call("zoom").get("zoom") or 1.0
+    vw, vh, w, h = rect["vw"], rect["vh"], max(rect["w"], 1), max(rect["h"], 1)
+    fit = min(vw / (w + 2 * pad), vh / (h + 2 * pad))
+    # 比可见区域小却露出去一截：多半装在比它窄的可滚动框里（模试的单据图在左右滚动的 figure 里，
+    # 左边被切掉）。框通常跟着页面宽度走，按露出来的比例缩小页面，框变宽就放下了
+    vis = rect.get("vis") or {"w": min(rect["x"] + w, vw) - max(rect["x"], 0),
+                              "h": min(rect["y"] + h, vh) - max(rect["y"], 0)}
+    fx, fy = vis["w"] / w, vis["h"] / h
+    for part in (fx, fy):
+        if 0 < part < 1:
+            fit = min(fit, part * 0.95)
+    new = max(_SHOT_MIN_ZOOM, cur * fit)
+    if new >= cur - 0.01:
+        return None, ""
+    _bridge_call("zoom", factor=new)
+    _bridge_call("settle", ms=250)
+    _lx("reveal", {"ref": ref})
+    _bridge_call("settle", ms=150)
+    why = "比可见区域大" if _too_big(rect, pad) else "有一截露在可见区域外"
+    return cur, (f"\n（这个元素{why}，为了截全临时把页面缩到 {new * 100:.0f}% 截的，"
+                 "截完已恢复）")
+
+
+def _clipped_sides(rect):
+    """元素哪边看不见（露在视口外，或被外层的滚动框切掉）。rectOf 的 vis 是真正看得见的那块。"""
+    x, y, w, h = rect["x"], rect["y"], rect["w"], rect["h"]
+    vis = rect.get("vis") or {"x": max(x, 0), "y": max(y, 0),
+                              "w": min(x + w, rect.get("vw", 0)) - max(x, 0),
+                              "h": min(y + h, rect.get("vh", 0)) - max(y, 0)}
+    miss = []
+    if vis["x"] > x + 1:
+        miss.append("左边")
+    if vis["x"] + vis["w"] < x + w - 1:
+        miss.append("右边")
+    if vis["y"] > y + 1:
+        miss.append("上面")
+    if vis["y"] + vis["h"] < y + h - 1:
+        miss.append("下面")
+    return miss
 
 
 def _located_points(desc, shot, frame, crop_off):
@@ -1199,6 +1288,7 @@ def browser_type(ref: str, text: str, clear: bool = True, submit: bool = False,
 
 _FILL_MAX = 500          # 一次最多填这么多个字段
 _FILL_CARD_LINES = 40    # 确认卡片列这么多项，其余只给个数
+_FILL_VALUES_SHOWN = 80  # 结果里列出这么多格填完后的值，其余只给个数
 _TRUE_WORDS = {"true", "1", "yes", "on", "checked", "勾选", "是", "选中"}
 _FALSE_WORDS = {"false", "0", "no", "off", "unchecked", "不勾选", "取消", "否", "不选"}
 
@@ -1238,7 +1328,7 @@ class FormField(BaseModel):
 @_exclusive
 def browser_fill_form(fields: list[FormField], frame: str | None = None,
                       delta: bool = True) -> str:
-    """一次填多个表单字段（输入框、下拉框、复选框、单选框），整批只问一次，不提交。要填的字段多时用它，别逐个 browser_type。
+    """一次填多个表单字段（输入框、下拉框、复选框、单选框），整批只问一次，不提交。要填的字段多时用它，别逐个 browser_type。结果会列出每格填完后的值和格子名字（第几行、第几列），核对填对没有看它就行，不用截图。
 
     Args:
         fields: 要填的字段，每项 {"ref": "e12", "value": "現金"}。
@@ -1343,7 +1433,7 @@ def browser_fill_form(fields: list[FormField], frame: str | None = None,
         return _err(r, "填写")
     results = r.get("results") or []
     ok_n = sum(1 for x in results if x.get("ok"))
-    failed, page_text, changed = [], [], []
+    failed, page_text, now = [], [], []
     want = dict(pairs)
     for x in results:
         ref = x.get("ref")
@@ -1354,19 +1444,63 @@ def browser_fill_form(fields: list[FormField], frame: str | None = None,
                 # 选项文字是页面写的：进围栏
                 page_text.append(f"{ref} 的可选值：\n" + "\n".join(x["options"]))
             continue
-        if x.get("secret") or x.get("kind") not in ("text", "select") or "value" not in x:
-            continue
-        raw, asked = x.get("value", ""), str(want.get(ref, ""))
-        if raw not in (asked[:100], "") and x.get("kind") == "text":
-            changed.append(f"{ref}: {raw}")
+        # 每格填完后的实际值（实测：以前只报「已填写 N/N」，后面的变化比对又因为快照截断说
+        # 「文字树没有变化」，模型以为没填进去，多做两轮快照核对，顺带把对的答案改错了）。
+        # 格子名字和页面改过格式的值都是页面写的：整段进围栏
+        name = (infos.get(ref) or {}).get("name") or ""
+        label = f"{ref}（{name}）" if name else ref
+        if x.get("secret"):
+            now.append(f"{label}：已填（密码，不显示）")
+        elif x.get("kind") in ("checkbox", "radio"):
+            now.append(f"{label}：{'勾上' if x.get('checked') else '没勾'}")
+        else:
+            raw, asked = str(x.get("value", "")), str(want.get(ref, ""))
+            mark = "（页面改成了这样）" if raw not in (asked[:100], "") else ""
+            now.append(f"{label}：{json.dumps(raw, ensure_ascii=False)}{mark}")
     out = f"已填写 {ok_n}/{len(pairs)} 个字段（没有提交）。"
+    flips = _note_fill_history(frame, [(x.get("ref"), want.get(x.get("ref")))
+                                                for x in results if x.get("ok")])
+    if flips:
+        out += ("\n⚠ 这几格在来回改（又改回了之前填过的值）——先想清楚依据再动，别在两个答案之间反复：\n"
+                + "\n".join(flips))
     if failed:
         out += "\n没填上的：\n" + "\n".join(failed)
     if page_text:
         out += "\n" + tree.fence("\n\n".join(page_text), frame_url)
-    if changed:
-        out += "\n页面自己改了格式的值（页面写的，见下）：\n" + tree.fence("\n".join(changed), frame_url)
-    return out + scope_note + _after_action(before, frame, frame_url, tabs0, cur0)
+    if now:
+        shown = now[:_FILL_VALUES_SHOWN]
+        if len(now) > _FILL_VALUES_SHOWN:
+            shown.append(f"…另 {len(now) - _FILL_VALUES_SHOWN} 格（都已填上）")
+        out += "\n填完后每格现在的值：\n" + tree.fence("\n".join(shown), frame_url)
+    after = _after_action(before, frame, frame_url, tabs0, cur0)
+    if now and "文字树没有变化" in after and "导航" not in after and "地址变成了" not in after:
+        # 每格的值上面已经列了；变化比对常因快照截断看不到这批格子，「没有变化」是假信号
+        after = ""
+    return out + scope_note + after
+
+
+# 每格填过的值（按 标签 / frame / ref 记；同一个标签里换了页面 ref 也接着往上数，不会撞号）：
+# 实测模型在第 7 题売上金额 113,000 ↔ 113,500 之间改了 7 次，每次伴随 1–3 万 token 思考，
+# 最后停在错的那个。又改回之前填过的值时提醒它在兜圈子
+_fill_history: dict = {}
+_FILL_HISTORY_CAP = 5000
+
+
+def _note_fill_history(frame, filled):
+    """记下这批填进去的值；返回「又改回了之前填过的值」的那几格的说明。值是模型自己给的，不进围栏。"""
+    if len(_fill_history) > _FILL_HISTORY_CAP:
+        _fill_history.clear()
+    notes = []
+    for ref, value in filled:
+        key = (_fk(frame), ref)
+        v = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+        hist = _fill_history.setdefault(key, [])
+        back = bool(hist) and hist[-1] != v and v in hist
+        hist.append(v)
+        if back:
+            shown = [h if h != "" else "（空）" for h in hist[-8:]]
+            notes.append(f"- {ref}：已经填了 {len(hist)} 次：{' → '.join(shown)}")
+    return notes
 
 
 def _checked_ref(ref, frame):
