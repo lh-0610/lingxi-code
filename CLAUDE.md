@@ -86,6 +86,7 @@ python scripts/replay_sessions.py
 - QTextBrowser **不支持 `<style>`**，Markdown HTML 必须 inline 样式
 - QTextBrowser 对 `<div margin>` / `<p padding>` 支持差；要给消息按钮留垂直空白用**表格 spacer**（`<table><tr><td style="height:14px">`），HTML 邮件时代的老套路最稳
 - Enter 发送、Shift+Enter 换行 通过 `eventFilter` 在 `self.entry` 上拦截
+- **垃圾回收只在主线程做**（`src/ui/main_thread_gc.py`，main.py 建好 QApplication 就装）：自动回收关掉，主线程定时器每 0.5 秒按阈值回收新生代、每 2 分钟完整回收一次。别在后台线程调 `gc.collect()`、别重新 `gc.enable()`——回收在哪个线程跑，循环里攥着的 Qt 对象就在哪个线程被销毁，主线程正拿它画界面就是访问违例、整个进程退出（2026-11-30 复测实测，崩溃日志里后台线程正在 Garbage-collecting）
 - **跨线程 QObject 调用必须用 Signal**：worker 直接动 `QTimer.start/stop` / `widget.update()` 会让 timer 失去 thread affinity 永久失活。范式参考 `SignalBridge.confirm_request`
 - **`QTimer.singleShot` 针对窗口方法的调用必须传 receiver 上下文**：`QTimer.singleShot(ms, self, method)`——窗口销毁时 Qt 自动取消回调；不传 context 的话（`singleShot(ms, method)`），窗口销毁后未到期的回调仍会触发并打向已删除的控件树（复实测：加载会话安排最长 700ms 的滚动回调，销毁窗口后抛 `MessageView already deleted`，进程退出阶段表现为 access violation）。测试侧对应约定见 `scripts/test_sidebar_load_more.py` 的 `_destroy_ui_cleanly`：先在窗口存活时放完挂着的零秒回调，再 deleteLater + DeferredDelete 真正销毁
 - `QPixmap.setDevicePixelRatio(dpr)` 后拿物理像素尺寸要用 `deviceIndependentSize()` 否则在高 DPI 上偏移

@@ -61,6 +61,9 @@ if __name__ == "__main__":
     except Exception:
         pass
     app = QApplication(sys.argv)
+    # 垃圾回收只在主线程做：后台线程里回收会销毁正在画的界面对象，进程直接崩（见 main_thread_gc）
+    from src.ui import main_thread_gc
+    main_thread_gc.install(app)
 
     # 只开一个：已经有一个在跑，就把它的窗口叫出来，自己退出。放在加载界面之前——界面要好几秒，
     # 这期间再点图标的那一下也得认出来；窗口还没建好时收到的请求不用管，它马上就会自己出来。
