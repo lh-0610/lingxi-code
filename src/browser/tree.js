@@ -609,6 +609,41 @@
     return out.replace(/\s+/g, " ").trim();
   }
 
+  // 格子上下的画线：会计表靠它区分小计（下划线）、合计（双线），文字里没有（实测模型为看哪行是
+  // 合计、哪列是净额截了 6 张图）。只标跟表里大多数格子不一样的——整张表格子都有边框时一个都不标
+  function edgeSig(cell) {
+    const cs = getComputedStyle(cell);
+    const kind = (style, width) => (parseFloat(width) > 0 && style !== "none" && style !== "hidden")
+      ? (style === "double" ? "double" : "line") : "";
+    return { top: kind(cs.borderTopStyle, cs.borderTopWidth),
+             bottom: kind(cs.borderBottomStyle, cs.borderBottomWidth) };
+  }
+
+  function edgeMarks(cells) {
+    const sigs = new Map();
+    const count = { top: new Map(), bottom: new Map() };
+    for (const cell of cells) {
+      const s = edgeSig(cell);
+      sigs.set(cell, s);
+      for (const side of ["top", "bottom"]) count[side].set(s[side], (count[side].get(s[side]) || 0) + 1);
+    }
+    const usual = {};
+    for (const side of ["top", "bottom"]) {
+      let best = "", n = -1;
+      for (const [k, v] of count[side]) if (v > n) { best = k; n = v; }
+      usual[side] = best;
+    }
+    const mark = { line: "▁", double: "═" };
+    const out = new Map();
+    for (const [cell, s] of sigs) {
+      const m = { before: "", after: "" };
+      if (s.top && s.top !== usual.top) m.before = s.top === "double" ? "═" : "▔";
+      if (s.bottom && s.bottom !== usual.bottom) m.after = mark[s.bottom];
+      if (m.before || m.after) out.set(cell, m);
+    }
+    return out;
+  }
+
   function gridRows(table) {
     if (table.querySelector("table")) return null;
     const own = Array.from(table.querySelectorAll(FORM_CONTROL_SEL))
@@ -616,6 +651,7 @@
     if (!own) return null;
     const g = tableGrid(table);
     if (!g) return null;
+    const marks = edgeMarks(new Set(g.pos.keys()));
     const out = [];
     g.rows.forEach((tr, r) => {
       if (!visible(tr)) return;
@@ -626,7 +662,9 @@
         prev = cell;
         if (!cell) { cells.push(""); continue; }
         const p = g.pos.get(cell);
-        cells.push(p && p.r < r ? "↑" : gridCell(cell));   // 纵向合并（rowspan）下来的
+        if (p && p.r < r) { cells.push("↑"); continue; }   // 纵向合并（rowspan）下来的
+        const m = marks.get(cell);
+        cells.push(m ? m.before + gridCell(cell) + m.after : gridCell(cell));
       }
       if (cells.some(c => c && c !== "↑")) out.push("| " + cells.join(" | ") + " |");
     });
@@ -685,7 +723,8 @@
         if (grid) {
           const ind = "  ".repeat(depth);
           const head = state.gridSeen ? "- table（按行列排）"
-            : "- table（按行列排：| 分格；「种类[ref=eN]=值」是能操作的格子；↑ 是上一行合并下来的）";
+            : "- table（按行列排：| 分格；「种类[ref=eN]=值」是能操作的格子；↑ 是上一行合并下来的；"
+              + "格子后面的 ▁ / ═ 是下划线 / 双下划线、前面的 ▔ / ═ 是上边线，会计表里常表示小计 / 合计）";
           state.gridSeen = true;
           if (!emit(ind + head, el)) return false;
           for (const row of grid) if (!emit(ind + "  " + row, el)) return false;

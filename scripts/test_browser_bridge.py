@@ -1758,6 +1758,28 @@ def test_tables_with_inputs_are_laid_out_as_a_grid(browser, servers):
     assert re.search(r"^\s*\| 项目 \| 運賃 \|$", t, re.M), t
     assert "code-2" not in t, "下拉写选项文字，不写选项值"
     assert not re.search(r"^\s*\|(\s*\|)+$", t, re.M), "全空的占位行不写"
+    # 格子上下的画线：跟大多数格子不一样的才标（小计下划线 ▁、合计上线 ▔ + 双线 ═）；
+    # 每个格子都有边框的表一个都不标
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('beforeend', `"
+        "<table style='border-collapse:collapse'><tr><td>売掛金</td><td></td><td><input></td><td></td></tr>"
+        "<tr><td>貸倒引当金控除</td><td>△</td><td style='border-bottom:1px solid #000'><input></td><td><input></td></tr>"
+        "<tr><td>資産合計</td><td></td><td></td>"
+        "<td style='border-top:1px solid #000;border-bottom:3px double #000'><input></td></tr></table>"
+        "<table style='border-collapse:collapse'><tr><td style='border:1px solid'>格线表</td>"
+        "<td style='border:1px solid'><input></td></tr>"
+        "<tr><td style='border:1px solid'>第二行</td><td style='border:1px solid'><input></td></tr></table>"
+        # Tailwind 这类样式库给所有元素「实线、宽 0」：宽 0 的不算有线，真画了线的照样标出来
+        "<table style='border-collapse:collapse'><tr><td style='border:0 solid'>零宽甲</td>"
+        "<td style='border:0 solid'><input></td></tr><tr><td style='border:0 solid'>零宽乙</td>"
+        "<td style='border:0 solid;border-bottom-width:1px'><input></td></tr></table>`); true"))
+    t = _call(browser, "lx", method="snapshot", args={"mode": "interactive"})["tree"]
+    assert re.search(r"\| 貸倒引当金控除 \| △ \| 输入\[ref=e\d+\]▁ \| 输入\[ref=e\d+\] \|", t), t
+    assert re.search(r"\| 資産合計 \|  \|  \| ▔输入\[ref=e\d+\]═ \|", t), t
+    assert re.search(r"\| 売掛金 \|  \| 输入\[ref=e\d+\] \|  \|", t), "没画线的不标"
+    assert re.search(r"\| 格线表 \| 输入\[ref=e\d+\] \|", t) and "格线表 ▁" not in t, "格子都有边框的不标"
+    assert re.search(r"\| 零宽乙 \| 输入\[ref=e\d+\]▁ \|", t) and "零宽甲 ▁" not in t, t
+    assert "▁ / ═ 是下划线" in t, "说明里讲一次"
     # 外层自己有格子、里面又套着表：外层照常逐个元素走，内表排成网格
     assert '"外层"' in t and "| 内表 | 输入[ref=" in t and "| 外层自己的格 |" not in t, t
     assert re.search(r'\| ↑ \| 支払利息 \| 输入\[ref=e\d+\] \| 输入\[ref=e\d+\] \|', t), t
