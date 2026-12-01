@@ -919,18 +919,53 @@ def _original_image(ref, frame):
     return (mime, data, w, h, name[:80]), ""
 
 
+def _full_page_shot(question, direct):
+    """整页截图：桥在不上屏的窗口里把视口拉到整页高度截一张、切成几段（bridge._grab_full）。
+    能看图的主模型几段一起直接看；看不了图的交给识别模型（几段一起问）。"""
+    from .tool_images import WithImages
+    shot = _bridge_call("grab_full", timeout=30)
+    if not shot.get("ok"):
+        return _err(shot, "截图")
+    segs = shot.get("segments") or []
+    images = [("image/png", s["png"]) for s in segs]
+    head = (f"[整页截图 · {shot.get('width')}×{shot.get('height')}"
+            + (f"，从上到下切成 {len(segs)} 段" if len(segs) > 1 else "") + "]")
+    if shot.get("capped"):
+        head += (f"\n（页面有 {shot.get('fullHeight')} 像素高，只截了前 {shot.get('height')} 像素；"
+                 "后面的部分 browser_scroll 过去再截）")
+    if direct:
+        return WithImages(head + "\n截图是整个页面，直接看图", images)
+    from .browser import page as _page
+    from .models import describe_images_with_vision
+    prompt = (f"这是一个网页的整页截图（{shot.get('url', '')}），"
+              + (f"按从上到下切成了 {len(segs)} 段。" if len(segs) > 1 else "")
+              + "请直接回答下面这个问题，只回答问题本身：\n" + question
+              + "\n只说图上能看到的；看不清、图上没有的就直说，不要猜。")
+    try:
+        with _page.model_waiting():
+            vision_name, desc = describe_images_with_vision(
+                prompt, [(f"page_{i}.png", png) for i, (_m, png) in enumerate(images)], as_question=True)
+    except Exception as e:
+        return f"截图失败: 图片识别模型出错（{e}）"
+    if not desc:
+        return f"截图完成，但识别模型（{vision_name}）没返回内容"
+    return WithImages(f"{head[:-1]} · 识别模型 {vision_name}]\n{desc}\n（这是识别模型看图的回答，不是原图；它也可能看错）",
+                      images, to_model=False)
+
+
 @tool(parse_docstring=True)
 @_exclusive
 @_page_shown
 def browser_screenshot(question: str, ref: str | None = None, frame: str | None = None,
-                       locate: bool = False) -> str:
-    """截浏览器可见区域看图。只在文字树和样式核对都说不清时用（颜色含义、图表、canvas、布局、图片里的字）。当前模型能看图时截图直接交给你看；看不了图时交给图片识别模型按 question 回答（那是识别模型的结论，不是原图，也可能看错）。
+                       locate: bool = False, full_page: bool = False) -> str:
+    """截浏览器可见区域看图。只在文字树和样式核对都说不清时用（颜色含义、图表、canvas、布局、图片里的字）。要看整页（比如填完一张长表逐格核对）用 full_page=True 一次截全，别滚一屏截一张。当前模型能看图时截图直接交给你看；看不了图时交给图片识别模型按 question 回答（那是识别模型的结论，不是原图，也可能看错）。
 
     Args:
         question: 要从图上确认什么，要具体，如「"上海"那一行是什么底色」。交给识别模型时按它回答。
         ref: 只截这个元素附近一块并放大（读小字、看局部更准）。是图片（img）时直接取图片原文件，完整、不受面板宽度影响。
         frame: ref 所在的 iframe。
         locate: True 时让识别模型报要找的东西的位置，结果末尾换算成页面坐标，拿去 browser_click_at；要点得准就同时给 ref。
+        full_page: True 时截整页（不用滚动），从上到下切成几段一起给；不能和 ref、locate 同时用。
     """
     question = (question or "").strip()
     from .tool_images import WithImages, model_sees_images
@@ -939,6 +974,8 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
     direct = model_sees_images() and not locate
     if not question and not direct:
         return "截图失败: 要给 question（想从图上确认什么），不然识别模型不知道该看哪里"
+    if full_page and (ref or locate):
+        return "截图失败: full_page 截的是整页，不能同时给 ref 或 locate（要截某一块就只给 ref）"
     from .browser import page as _page
     if _page._browser is None:          # 不让截图悄悄拉起一个空浏览器（同 _lx）
         return _NO_PAGE
@@ -946,6 +983,8 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
     if not direct and get_vision_model_index() < 0:
         return ("截图失败: 没有可用的图片识别模型。请在「设置 → 图片识别模型」里选一个"
                 "能看图的模型（如 GPT-4o / Claude / Gemini / Qwen-VL）。")
+    if full_page:
+        return _full_page_shot(question, direct)
     crop, scope_note, part, fit_note = None, "", "", ""
     crop_off = (0.0, 0.0)
     restore_zoom = None

@@ -1363,6 +1363,97 @@ def test_screenshot_gives_the_picture_itself_to_a_model_that_can_see(browser, se
     assert isinstance(out, tool_images.WithImages) and "局部放大" in out and len(out.images) == 1, out
 
 
+def test_full_page_screenshot_takes_the_whole_page_in_one_call_in_segments(browser, servers,
+                                                                          trusted_tools, monkeypatch):
+    """核对整页时不用滚一屏截一张（第八次复测核对阶段截了 14 张）：full_page 一次截全，切成每段
+    ≤1500 高交出去（实测一整张长图被服务端缩小，20 个数读错 5、6 个；切段 20 / 20）。截完页面
+    大小、滚动位置、所在面板都照旧；太长的页只截前 8000 像素并说清楚。"""
+    import base64
+
+    from PySide6.QtGui import QImage
+
+    from src import models, tool_images
+    from src.browser import bridge as bridge_mod
+    tb = trusted_tools
+    _open_visual(browser, servers, tb, path="/states.html")
+    view = page_mod.get_browser().view
+    parent, size = view.parentWidget(), view.size()
+    # 一张约 3400 像素高的页：最底下一块蓝色，截全了最后一段里才有它
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('beforeend', `<div style='height:3200px'></div>"
+        "<div id=bottom style='height:120px;background:rgb(30,60,220)'></div>`);"
+        " scrollTo(0, 500); true"))
+    _call(browser, "settle", ms=300)
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+    monkeypatch.setattr(models, "describe_images_with_vision",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("能看图时不调识别模型")))
+    out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
+    assert isinstance(out, tool_images.WithImages) and "整页截图" in out and "切成" in out, out
+    imgs = [QImage.fromData(base64.b64decode(b)) for _m, b in out.images]
+    assert len(imgs) >= 3 and all(i.height() <= 1500 for i in imgs), [i.height() for i in imgs]
+    assert sum(i.height() for i in imgs) >= 3300, "从上到下截全了"
+    last = imgs[-1]
+    blue = last.pixelColor(last.width() // 2, last.height() - 60)
+    assert blue.blue() > 180 and blue.red() < 80, blue.name()
+    assert view.parentWidget() is parent and view.size() == size, "网页控件放回原处、大小不变"
+    assert _call(browser, "js", code="scrollY")["value"] == 500, "滚动位置照旧"
+
+    # 面板收着（网页控件整个动作期间借在不上屏的窗口里）：同样截全，截完视口缩回、滚回原处
+    view.hide()
+    try:
+        out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
+        assert isinstance(out, tool_images.WithImages) and len(out.images) >= 3, out
+        assert _call(browser, "js", code="[innerHeight, scrollY].join(',')")["value"] == \
+            f"{size.height()},500", "视口缩回原高、滚回原处"
+        _call(browser, "settle", ms=400)             # 动作完 0.15 秒后才还回去
+        assert view.isHidden() and view.parentWidget() is parent, "原来藏着的还藏着"
+    finally:
+        view.show()
+        _call(browser, "settle", ms=200)
+
+    monkeypatch.setattr(bridge_mod.BrowserBridge, "_FULL_PAGE_MAX_CSS", 2000)
+    out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
+    assert "只截了前" in out and sum(QImage.fromData(base64.b64decode(b)).height()
+                                    for _m, b in out.images) <= 2000, out
+    bad = _tool(browser, tb.browser_screenshot.func, "", ref="e1", full_page=True)
+    assert bad.startswith("截图失败") and "full_page" in bad
+
+    # 主模型看不了图：几段一起交给识别模型；图只给界面看，不进主模型上下文
+    asked = []
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: False)
+    monkeypatch.setattr(models, "get_vision_model_index", lambda: 0)
+    monkeypatch.setattr(models, "describe_images_with_vision",
+                        lambda prompt, imgs, **k: asked.append(imgs) or ("识图", "蓝块在最底下"))
+    out = _tool(browser, tb.browser_screenshot.func, "最底下是什么颜色", full_page=True)
+    assert "蓝块在最底下" in out and "识别模型 识图" in out, out
+    assert len(asked) == 1 and len(asked[0]) == len(out.images) >= 1 and out.to_model is False
+
+
+def test_full_page_segments_are_in_page_pixels_on_high_dpi(browser):
+    """高 DPI 屏上截出来是物理像素（1.5、2 倍宽）：按网页像素宽交出去（同平常的截图），切段也按
+    网页像素算——不然白多一倍多 token，每段也不是说好的 1500 高。"""
+    import base64
+
+    from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+    br = bridge_mod.get_bridge()
+    pix = QPixmap(400, 6400)
+    pix.fill(QColor("white"))
+    p = QPainter(pix)
+    p.fillRect(0, 6000, 400, 400, QColor(30, 60, 220))
+    p.end()
+    pix.setDevicePixelRatio(2.0)                       # 网页上是 200×3200
+    got = {}
+    orig = br._reply
+    br._reply = lambda req, payload: got.update(payload)
+    try:
+        br._reply_segments({}, pix, 3200, False)
+    finally:
+        br._reply = orig
+    sizes = [QImage.fromData(base64.b64decode(s["png"])).size() for s in got["segments"]]
+    assert [(s.width(), s.height()) for s in sizes] == [(200, 1500), (200, 1500), (200, 200)], sizes
+    assert (got["width"], got["height"]) == (200, 3200)
+
+
 def _open_pictures(browser, servers, tb):
     """一张比面板宽、装在左右滚动框里的单据图（同源），一张跨源的图（没给 CORS，取不到原文件）。"""
     _open_visual(browser, servers, tb, path="/states.html")
