@@ -1899,6 +1899,10 @@ def _execute_tool(tc, ui, _preinvoked=None):
     # 截图 / 读图直接交给主模型看的原图（tool_images.WithImages）：打码只管文字，图先取下来，
     # 存进历史时再拼成「文字 + 图片块」。界面、日志、账本照旧只看文字
     result_images = getattr(result, "images", None) or []
+    # 已经交给识别模型看过的图（to_model=False）不进主模型上下文，只存下来给界面看
+    model_images = result_images if getattr(result, "to_model", True) else []
+    from .tool_images import save_for_view
+    view_names = save_for_view(result_images)
 
     # 工具结果在进历史 / 界面 / 日志之前统一打码：read_file 读 config.json、命令输出里 echo 出
     # key，原文会随 chat_history 落盘并发给模型服务商。放在这里是因为它是所有工具的唯一出口
@@ -1923,14 +1927,19 @@ def _execute_tool(tc, ui, _preinvoked=None):
         if len(display_result) > TOOL_RESULT_PREVIEW_CHARS:
             display_result = display_result[:TOOL_RESULT_PREVIEW_CHARS] + "\n... [结果已截断]"
         ui.show_message(f"{display_result}\n", "tool_result")
+    # 这次看的图进当前工具行（界面上看得到截了什么）
+    from .tool_images import view_path
+    for _name in view_names:
+        ui.show_message(view_path(_name), "tool_image")
     logger.info(f"工具结果: {str(result)[:200]}...")
 
     # 工具结束后重置 AI 回复跟踪，避免最终 markdown 渲染把工具结果覆盖
     ui.show_message("", "reset_ai_reply")
 
     from .tool_images import tool_content as _tool_content
-    state.chat_history.append(ToolMessage(content=_tool_content(str(result), result_images),
-                                          tool_call_id=call_id))
+    state.chat_history.append(ToolMessage(
+        content=_tool_content(str(result), model_images), tool_call_id=call_id,
+        additional_kwargs={"lingxi_images": view_names} if view_names else {}))
     # 自动任务台账（M1）：记"已改文件/已跑命令"，逐轮注入 system prompt、不受压缩影响
     # 持快照锁改：save_session 会在同一把锁内一次性取走"计划 + 台账"，不加锁的话
     # 存盘可能拍到台账改了一半的中间态。临界区只有这一个纯 dict 操作，极短。

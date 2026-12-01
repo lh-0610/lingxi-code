@@ -620,6 +620,10 @@ def _msg_to_dict(msg):
             d["lingxi_model"] = model[:80]
     if isinstance(msg, ToolMessage):
         d["tool_call_id"] = msg.tool_call_id
+        from .tool_images import view_names
+        shown = view_names(msg)          # 这次看的图存在哪（界面重画用，不发给模型）
+        if shown:
+            d["lingxi_images"] = shown
 
     # 元数据白名单（B05）：只持久化允许的键名，防止任意 kwargs 原样保存或冒充授权
     if kwargs.get("lingxi_internal") is True:
@@ -678,8 +682,10 @@ def _dict_to_msg(d):
             additional_kwargs=ak,
         )
     elif t == "ToolMessage":
+        from .tool_images import clean_view_names
+        shown = clean_view_names(d.get("lingxi_images"))
         msg = ToolMessage(content=d["content"], tool_call_id=d.get("tool_call_id", ""),
-                          additional_kwargs=internal)
+                          additional_kwargs={**internal, "lingxi_images": shown} if shown else internal)
     else:
         msg = HumanMessage(content=d["content"], additional_kwargs=internal)
 
@@ -1458,12 +1464,25 @@ def move_sessions_to_no_project(old_path):
     return moved
 
 
+def _discard_session_images(session_file):
+    """会话里工具看过的图（截图、读图，存给界面看的）跟着会话一起删。读不了就不删图，不挡删会话。"""
+    from .tool_images import clean_view_names, discard_views
+    try:
+        with open(session_file, "r", encoding="utf-8") as f:
+            messages = (json.load(f) or {}).get("messages") or []
+        discard_views([n for m in messages if isinstance(m, dict)
+                       for n in clean_view_names(m.get("lingxi_images"))])
+    except Exception as e:
+        logger.warning(f"清理会话里的工具图片失败 {session_file}: {e}")
+
+
 def delete_session(session_id, *, keep_file_history=False):
     from .session import drop as drop_session
 
     session_file = os.path.join(memory_dir(), f"{session_id}.json")
     with _LOCK:
         if os.path.exists(session_file):
+            _discard_session_images(session_file)
             os.remove(session_file)
 
         if os.path.exists(memory_index()):

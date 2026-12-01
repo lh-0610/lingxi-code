@@ -69,8 +69,8 @@ def _exclusive(fn):
             _page.drain_model_events()          # 上一个动作没取走的不算这次的
             me = id(_session.current_session())
             last, _last_user["id"] = _last_user["id"], me
-            out = fn(*args, **kwargs)
-            images = getattr(out, "images", None)      # 截图直接给模型的图（拼字会把它丢掉）
+            out = raw = fn(*args, **kwargs)
+            images = getattr(out, "images", None)      # 截图看的图（拼字会把它丢掉）
             events = _page.drain_model_events()
             if events and isinstance(out, str):
                 out += _events_text(events)
@@ -80,7 +80,7 @@ def _exclusive(fn):
                 out = _SHARED_NOTE + out
             if images and getattr(out, "images", None) is None:
                 from .tool_images import WithImages
-                out = WithImages(out, images)
+                out = WithImages(out, images, to_model=getattr(raw, "to_model", True))
             return out
         finally:
             _tool_lock.release()
@@ -978,9 +978,12 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
         coords = _located_points(desc, shot, frame if crop else None, crop_off)
     what = (f"网页图片原文件 · {orig_name}" if orig_name
             else f"浏览器截图{'（局部放大）' if crop else ''}")
-    return (f"[{what} · {shot.get('width')}×{shot.get('height')}"
-            f" · 识别模型 {vision_name}]{scope_note}\n"
-            f"{desc}\n（这是识别模型看图的回答，不是原图；它也可能看错）" + fit_note + coords)
+    # 图已经交给识别模型了，不进主模型上下文；挂上只为界面上看得到截了什么
+    return WithImages(
+        f"[{what} · {shot.get('width')}×{shot.get('height')}"
+        f" · 识别模型 {vision_name}]{scope_note}\n"
+        f"{desc}\n（这是识别模型看图的回答，不是原图；它也可能看错）" + fit_note + coords,
+        [(shot.get("mime") or "image/png", shot["png"])], to_model=False)
 
 
 _SHOT_PAD = 40           # 局部截图四周多留的上下文（CSS 像素）

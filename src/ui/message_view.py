@@ -879,6 +879,64 @@ class _RowHead(QWidget):
             p._set_hover(False)
 
 
+# 工具看过的图（截图、读图）：那一行最右端露一张缩略图，点了看原图
+_THUMB_W, _THUMB_H = 36, 26
+
+
+def _render_thumb(path: str, dpr: float):
+    """读图做缩略图，读不了返回 None。铺满 36×26（横向居中、从顶上裁：截图看的多是页面上部）。"""
+    from PySide6.QtGui import QImage, QPainterPath
+    src = QImage(path)
+    if src.isNull():
+        return None
+    iw, ih = src.width(), src.height()
+    w, h, radius = _THUMB_W, _THUMB_H, 5
+    s = max(w / iw, h / ih)
+    pm = QPixmap(round(w * dpr), round(h * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    clip = QPainterPath()
+    clip.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
+    p.setClipPath(clip)
+    sw, sh = iw * s, ih * s
+    scaled = src.scaled(max(1, round(sw * dpr)), max(1, round(sh * dpr)),
+                        Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    p.drawImage(QRectF((w - sw) / 2, 0, sw, sh), scaled)
+    p.setClipping(False)
+    p.setPen(QPen(QColor(_P["chip_border"]), 1))
+    p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), radius, radius)
+    p.end()
+    return pm, iw, ih
+
+
+class _Thumb(QLabel):
+    """一张缩略图：点了看原图。松开自己吃掉，不让所在的行头当成「展开 / 收起」
+    （松开总是先交给按下时鼠标下的控件，按下不用拦）。"""
+    clicked = Signal(str)
+
+    def __init__(self, path: str, parent=None):
+        super().__init__(parent)
+        self.path = path
+        self.ok = False
+        made = _render_thumb(path, self.devicePixelRatioF())
+        if made is None:
+            return
+        pm, iw, ih = made
+        self.ok = True
+        self.setPixmap(pm)
+        self.setFixedSize(pm.deviceIndependentSize().toSize())
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(f"看原图（{iw}×{ih}）")
+
+    def mouseReleaseEvent(self, e):
+        e.accept()
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit(self.path)
+
+
 class ToolCallCard(QFrame):
     """一次工具调用 = 一行：图标 · 动作 · 对象 · 右边的状态（失败 / 已停止 / 运行中 / 增删行数）。
 
@@ -899,6 +957,7 @@ class ToolCallCard(QFrame):
 
     file_clicked = Signal(str)   # 点了改动的文件名（项目相对路径）/ 改文件那一行的文件名
     state_changed = Signal()     # 失败、结束、输出到了：所在的组刷新组头
+    image_clicked = Signal(str)  # 点了这次看的图（缩略图）：图片文件路径，宿主弹放大遮罩
 
     def __init__(self, name: str, code_text: str = "", icon_svg: str | None = None,
                  icon_color: str | None = None, parent=None):
@@ -932,6 +991,7 @@ class ToolCallCard(QFrame):
         self._args = None
         self._out = None
         self._fitted_width = -1
+        self._images = []            # 这次看的图（截图、读图）的文件路径：行最右端各一张缩略图
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -1130,6 +1190,19 @@ class ToolCallCard(QFrame):
 
     def output_text(self) -> str:
         return "\n".join(self._lines)
+
+    def add_image(self, path: str):
+        """这次看的图（截图、读图）：这一行最右端露一张缩略图，点了看原图；读不了的图不显示。"""
+        thumb = _Thumb(path)
+        if not thumb.ok:
+            thumb.deleteLater()
+            return
+        thumb.clicked.connect(self.image_clicked)
+        self._hlay.addWidget(thumb, 0, Qt.AlignVCenter)
+        self._images.append(path)
+
+    def images(self) -> list:
+        return list(self._images)
 
     # ── 走秒 ──
     def start_clock(self):
@@ -2161,6 +2234,11 @@ class AssistantTurn(QWidget):
         elif (text or "").strip():
             self.notice(text.strip())
 
+    def tool_image(self, path):
+        """工具这次看的图（截图、读图）：进当前工具行；没有当前行就不画（不凭空冒一张图）。"""
+        if self._cur_tool is not None and path:
+            self._cur_tool.add_image(path)
+
     def tool_files(self, text):
         """命令改动的文件（每行一个路径）：进当前工具卡；返回那张卡，没有当前卡返回 None。"""
         if self._cur_tool is None:
@@ -2887,6 +2965,7 @@ class MessageView(QScrollArea):
                 name, detail = _parse_tool_tag(text)
                 row = self._assistant().tool_call(name, detail)
                 row.file_clicked.connect(self.file_clicked)   # 改动的文件 / 改文件那一行的文件名
+                row.image_clicked.connect(self._open_tool_image)   # 截图 / 读图的缩略图 → 原图
         elif tag == "recovery_note":
             self._assistant().recovery_note(text)
         elif tag == "tool_detail":
@@ -2895,6 +2974,8 @@ class MessageView(QScrollArea):
             self._assistant().tool_output(text)
         elif tag == "tool_files":
             self._assistant().tool_files(text)
+        elif tag == "tool_image":
+            self._assistant().tool_image(text.strip())   # text = 这次看的图的本地路径
         elif tag == "tool_stat":
             self._assistant().tool_stat(text.strip())
         elif tag == "ai_image":
@@ -2907,6 +2988,11 @@ class MessageView(QScrollArea):
             pass   # 间距由布局给
         if tag in ("user_label", "user_msg") and not self.replaying:
             self.scroll_to_end()
+
+    def _open_tool_image(self, path: str):
+        pm = QPixmap(path)
+        if not pm.isNull():                  # 图被删了就不弹空遮罩
+            self.image_clicked.emit(pm)
 
     def remove_waiting(self):
         if self._cur_assistant is not None:

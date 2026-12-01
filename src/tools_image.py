@@ -27,6 +27,8 @@ _MAX_IMAGE_BYTES = 20 * 1024 * 1024   # 防把超大文件整份塞进 base64 �
 _DIRECT_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                 ".gif": "image/gif", ".webp": "image/webp"}
 _DIRECT_MAX_BYTES = 5 * 1024 * 1024
+# 存给界面看的图（识别模型那条路也存）：按扩展名定 mime，决定存盘的后缀
+_VIEW_MIME = {**_DIRECT_MIME, ".bmp": "image/bmp", ".tiff": "image/tiff", ".tif": "image/tiff"}
 
 
 @tool(parse_docstring=True)
@@ -75,6 +77,8 @@ def read_image(path: str, question: str = "") -> str:
             return f"读图失败: 视觉模型识别出错（{e}）"
         if not desc:
             return f"读图完成: 视觉模型（{vision_name}）没返回可识别的内容 {full}"
-        return f"[图片识别结果 · {vision_name} · {os.path.basename(full)}]\n{desc}"
+        # 识别模型看过了，原图不进主模型上下文；挂上只为界面上看得到读的是哪张
+        return WithImages(f"[图片识别结果 · {vision_name} · {os.path.basename(full)}]\n{desc}",
+                          [(_VIEW_MIME.get(ext, "image/png"), b64)], to_model=False)
     except Exception as e:
         return f"读图失败: {e}"

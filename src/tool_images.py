@@ -11,16 +11,80 @@ streaming 存进历史时才拼成「文字 + 图片块」。图片块用 OpenAI
 
 只在 OpenAI 风格协议上直接给图：Anthropic / MiMo 在 tool_result 里带图有过
 「Multimodal data is corrupted」（images._strip_images_in_followup_rounds），没实测前照旧走识别模型。
+
+界面上也要看得到这些图（用户要看灵犀截了什么）：streaming 把图存成 chat_memory/tool_images/
+下的文件，文件名记在 ToolMessage 的 ``lingxi_images`` 里（随会话落盘，重画历史照样画，删会话时
+一起删）。交给识别模型的那种（``to_model=False``）不进模型上下文，只给界面看。
 """
+import base64
+import os
+import re
+import uuid
 
 
 class WithImages(str):
-    """工具结果文字，外加要直接交给主模型看的图 ``[(mime, base64), ...]``。"""
+    """工具结果文字，外加这次看的图 ``[(mime, base64), ...]``。
 
-    def __new__(cls, text, images):
+    ``to_model=True``：图直接交给主模型看（拼进 ToolMessage）；False：图已经交给识别模型转成
+    文字了，只存下来给界面看。"""
+
+    def __new__(cls, text, images, to_model=True):
         obj = super().__new__(cls, text)
         obj.images = list(images)
+        obj.to_model = to_model
         return obj
+
+
+_VIEW_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
+             "image/bmp": "bmp", "image/tiff": "tiff"}
+# 只认自己起的名字：会话文件是能手改的，不让它指到别处的文件（删会话时要按名字删）
+_VIEW_NAME = re.compile(r"^[0-9a-f]{32}\.(png|jpg|gif|webp|bmp|tiff)$")
+
+
+def view_dir() -> str:
+    from .paths import memory_dir
+    return os.path.join(memory_dir(), "tool_images")
+
+
+def save_for_view(images) -> list:
+    """把工具看的图存成文件给界面用，返回文件名（存不下的跳过，不影响工具结果）。"""
+    names = []
+    for mime, b64 in images or []:
+        try:
+            data = base64.b64decode(b64)
+            if not data:
+                continue
+            os.makedirs(view_dir(), exist_ok=True)
+            name = f"{uuid.uuid4().hex}.{_VIEW_EXT.get(mime, 'png')}"
+            with open(os.path.join(view_dir(), name), "wb") as f:
+                f.write(data)
+            names.append(name)
+        except Exception:
+            continue
+    return names
+
+
+def clean_view_names(names) -> list:
+    """认得出的图文件名（会话文件里读出来的、消息上记的，认不出的丢掉）。"""
+    return [n for n in names if isinstance(n, str) and _VIEW_NAME.match(n)] if isinstance(names, list) else []
+
+
+def view_names(msg) -> list:
+    """ToolMessage 上记的图的文件名。"""
+    return clean_view_names((getattr(msg, "additional_kwargs", None) or {}).get("lingxi_images"))
+
+
+def view_path(name: str) -> str:
+    return os.path.join(view_dir(), name)
+
+
+def discard_views(names):
+    for n in names or []:
+        if isinstance(n, str) and _VIEW_NAME.match(n):
+            try:
+                os.remove(view_path(n))
+            except OSError:
+                pass
 
 
 def model_sees_images() -> bool:

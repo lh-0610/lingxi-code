@@ -488,6 +488,9 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         # 直接给过模型的截图在结果里是图片块：重画只画文字（和实时一样），不把 base64 当文字画出来
         results = {m.tool_call_id: content_without_images(m.content or "", "") for m in history_snapshot
                    if isinstance(m, ToolMessage)}
+        # 工具看过的图（截图、读图）存在 chat_memory/tool_images：和实时一样进那一行
+        from ..tool_images import view_names, view_path
+        pictures = {m.tool_call_id: view_names(m) for m in history_snapshot if isinstance(m, ToolMessage)}
         # 正在生成：最后那条 AIMessage 里还没有结果的工具调用不画——正在跑的那个由 render_log
         # 重放画，还没轮到的等它开始时实时画。以前这里先画一遍，重放又画一遍正在跑的那个，
         # 还没开始的也提前画出来，像是跑过了、没有结果
@@ -593,6 +596,8 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
                         if len(result) > TOOL_RESULT_PREVIEW_CHARS:
                             result = result[:TOOL_RESULT_PREVIEW_CHARS] + "\n... [结果已截断]"
                         self._append_html(result + "\n", "tool_result")
+                    for pic in pictures.get(tc.get("id")) or []:
+                        self._append_html(view_path(pic), "tool_image")
                     self._append_html("", "reset_ai_reply")
                     new_plan = replay_plan_change(plan, name, args, result)
                     if new_plan is not None:

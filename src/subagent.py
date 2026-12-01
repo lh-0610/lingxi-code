@@ -40,6 +40,8 @@ class HeadlessUI:
             return "".join(text for _tag, text in self.buffer)
 
     def show_message(self, text, tag: str = "ai_msg"):
+        if tag == "tool_image":
+            return              # 截图的本地路径是给主界面画缩略图的，不进子代理的文字记录
         self._append(text, tag)
         if self.parent_ui is not None and tag in {"tool_tag", "tool_result"}:
             try:
