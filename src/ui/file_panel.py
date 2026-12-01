@@ -21,7 +21,7 @@ from __future__ import annotations
 from typing import Callable
 
 import shiboken6
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QTextBlockFormat, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
@@ -57,6 +57,12 @@ def _norm(path: str) -> str:
     return (path or "").replace("\\", "/")
 
 _PLUS_GLYPH = '<path d="M8 3v10M3 8h10"/>'     # 新建网页标签按钮（view 16，同 dialogs._CLOSE_GLYPH）
+# 放大 / 还原浏览器（设计稿「浏览器面板 · 放大与还原」）：向外 / 向内的两个斜箭头
+_EXPAND_GLYPH = '<path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"/>'
+_RESTORE_GLYPH = '<path d="M13.5 6.5h-4v-4M9.5 6.5L14 2M2.5 9.5h4v4M6.5 9.5L2 14"/>'
+_WARN_GLYPH = '<circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11v.2"/>'
+_DONE_GLYPH = '<path d="M3.5 8.5l3 3 6-7"/>'
+_DONE_BANNER_MS = 8000          # 「回复完了」那条自己收起
 
 
 class _TabBar(QTabBar):
@@ -181,6 +187,7 @@ class FilePanel(QFrame):
     browser_stop_requested = Signal()   # 浏览器状态卡「停止」→ ChatUI 停驱动浏览器的那个会话
     background_requested = Signal()     # 浏览器错误页「去后台看看」→ ChatUI 开后台标签
     width_changed = Signal(int)    # 拖完松手时发，ChatUI 记进界面偏好
+    expand_requested = Signal(bool)   # 放大键 / 还原键 /「回到对话」/ 放大时收起：ChatUI 改布局
 
     def __init__(self, parent: QWidget | None, theme_lookup: Callable[[str], str]):
         super().__init__(parent)
@@ -200,6 +207,8 @@ class FilePanel(QFrame):
         # 浏览器：每个网页一个标签（key = lingxi:browser#<标签 id>），标签 id → (BrowserView, 标签文字)
         self._bviews: dict[int, tuple] = {}
         self._user_collapsed = False            # 用户点「收起 ×」藏的：响应式布局别自动弹回来
+        self._expanded = False                  # 浏览器放大着（对话区让出来了），见 set_expanded
+        self._banner_kind = ""                  # 放大时顶上的提示：""（没有）/ confirm / done
         self._widget_tabs: dict[str, dict] = {}  # 后台 / 调试这类常驻控件标签：key → 控件与文案
         self._build_ui()
         self.apply_theme()
@@ -258,6 +267,21 @@ class FilePanel(QFrame):
             f"QPushButton#filePanelClose {{ border: none; border-radius: 6px; background: transparent;"
             f" color: {sec}; font-size: 14px; }}"
             f"QPushButton#filePanelClose:hover {{ background: {self._t('mv_indigo_soft')}; color: {text}; }}"
+            "QPushButton#filePanelExpand { border: none; border-radius: 8px; background: transparent; }"
+            f"QPushButton#filePanelExpand:hover {{ background: {self._t('mv_indigo_soft')}; }}"
+            f"QPushButton#filePanelExpand[on=\"true\"] {{ background: {self._t('mv_indigo_soft')}; }}"
+            # 放大时顶上的提示条：等确认（警示色）/ 回复完了（成功色）
+            f"QFrame#expandBanner[kind=\"confirm\"] {{ background: {self._t('mv_gate_bg')};"
+            f" border: none; border-bottom: 1px solid {self._t('mv_gate_border')}; border-radius: 0px; }}"
+            f"QFrame#expandBanner[kind=\"done\"] {{ background: {self._t('dlg_ok_bg')};"
+            f" border: none; border-bottom: 1px solid {self._t('mv_card_border')}; border-radius: 0px; }}"
+            f"QFrame#expandBanner[kind=\"confirm\"] QLabel#expandBannerText {{ color: {self._t('mv_gate_text')};"
+            " font-size: 12px; background: transparent; }"
+            f"QFrame#expandBanner[kind=\"done\"] QLabel#expandBannerText {{ color: {self._t('mv_ok')};"
+            " font-size: 12px; background: transparent; }"
+            f"QPushButton#expandBannerBack {{ border: none; border-radius: 7px; padding: 0 12px;"
+            f" min-height: 28px; font-size: 12px; font-weight: 600; color: #ffffff;"
+            f" background: {self._t('mv_indigo')}; }}"
             # 标签（设计稿「右侧面板」）：平铺文字 + 选中的那个底下一条 2px 靛蓝线，整条标签栏底下一条细线
             f"QWidget#filePanelTabRow {{ background: transparent; border: none;"
             f" border-bottom: 1px solid {line}; }}"
@@ -283,6 +307,9 @@ class FilePanel(QFrame):
         self.close_btn.setIconSize(_QSize(14, 14))
         self.new_tab_btn.setIcon(self._close_icon(14, glyph=_PLUS_GLYPH))
         self.new_tab_btn.setIconSize(_QSize(14, 14))
+        self._paint_expand_btn()
+        if self._banner_kind:
+            self._paint_banner_icon()
         for view in self._panes.values():
             view.apply_theme(self._t("mv_view_bg"), self._t("mv_text"))
             self._fill(view, self._rows.get(self._path_of(view)) or [])
@@ -352,11 +379,43 @@ class FilePanel(QFrame):
         self.new_tab_btn.setAccessibleName("新建网页标签")
         self.new_tab_btn.clicked.connect(self.new_browser_tab)
         self.new_tab_btn.setVisible(False)
+        # 放大浏览器：「收起 ×」左边，开着网页标签时才有（只看文件时用不着）
+        self.expand_btn = QPushButton(tab_row)
+        self.expand_btn.setObjectName("filePanelExpand")
+        self.expand_btn.setFixedSize(28, 28)
+        self.expand_btn.setCursor(Qt.PointingHandCursor)
+        self.expand_btn.clicked.connect(lambda: self.expand_requested.emit(not self._expanded))
+        self.expand_btn.setVisible(False)
         tab_lay.addWidget(self.tabs, 0)
         tab_lay.addWidget(self.new_tab_btn, 0, Qt.AlignVCenter)
         tab_lay.addStretch(1)
+        tab_lay.addWidget(self.expand_btn, 0, Qt.AlignVCenter)
         tab_lay.addWidget(self.close_btn, 0, Qt.AlignVCenter)
         lay.addWidget(tab_row)
+
+        # 放大时对话区看不见：灵犀等你确认 / 回复完了，面板顶上出一条提示 +「回到对话」
+        self.banner = QFrame(self)
+        self.banner.setObjectName("expandBanner")
+        self.banner.setFixedHeight(40)
+        bl = QHBoxLayout(self.banner)
+        bl.setContentsMargins(12, 0, 10, 0)
+        bl.setSpacing(10)
+        self.banner_icon = QLabel(self.banner)
+        self.banner_icon.setFixedSize(14, 14)
+        self.banner_text = QLabel(self.banner)
+        self.banner_text.setObjectName("expandBannerText")
+        self.banner_back = QPushButton("回到对话", self.banner)
+        self.banner_back.setObjectName("expandBannerBack")
+        self.banner_back.setCursor(Qt.PointingHandCursor)
+        self.banner_back.clicked.connect(lambda: self.expand_requested.emit(False))
+        bl.addWidget(self.banner_icon, 0, Qt.AlignVCenter)
+        bl.addWidget(self.banner_text, 1, Qt.AlignVCenter)
+        bl.addWidget(self.banner_back, 0, Qt.AlignVCenter)
+        self.banner.setVisible(False)
+        self._banner_timer = QTimer(self)
+        self._banner_timer.setSingleShot(True)
+        self._banner_timer.timeout.connect(lambda: self.hide_banner("done"))
+        lay.addWidget(self.banner)
 
         # 文件标签才有的路径 + 说明
         self.file_header = QWidget(self)
@@ -718,12 +777,12 @@ class FilePanel(QFrame):
             _bpage.set_current_tab(browser_tab_id(key))
         self._sync_header()
 
-    def _close_icon(self, size: int = 12, glyph: str = ""):
+    def _close_icon(self, size: int = 12, glyph: str = "", color: str = ""):
         """标签条上的线性小图标（默认 ×；+ 按钮传 _PLUS_GLYPH），跟主题换色。"""
         from PySide6.QtGui import QIcon
         from .dialogs import _CLOSE_GLYPH, _svg_pixmap
         dpr = self.devicePixelRatioF() if self.isVisible() else 2.0
-        return QIcon(_svg_pixmap(glyph or _CLOSE_GLYPH, self._t("mv_text_sec"), size, view=16,
+        return QIcon(_svg_pixmap(glyph or _CLOSE_GLYPH, color or self._t("mv_text_sec"), size, view=16,
                                  stroke=1.8, dpr=max(dpr, 1.0)))
 
     def new_browser_tab(self):
@@ -748,6 +807,73 @@ class FilePanel(QFrame):
 
     def _sync_new_tab_btn(self):
         self.new_tab_btn.setVisible(bool(self._bviews))
+        self.expand_btn.setVisible(bool(self._bviews))
+        if self._expanded and not self._bviews:
+            self.expand_requested.emit(False)    # 网页都关了：没东西可放大，对话区回来
+
+    # ── 放大浏览器（设计稿「浏览器面板 · 放大与还原」）──
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    def set_expanded(self, on: bool):
+        """ChatUI 改完布局后告诉面板：换放大 / 还原键的样子；还原了提示条也收掉。"""
+        self._expanded = bool(on)
+        self._paint_expand_btn()
+        if not self._expanded:
+            self.hide_banner()
+
+    def _paint_expand_btn(self):
+        from PySide6.QtCore import QSize as _QSize
+        on = self._expanded
+        color = self._t("dlg_nav_active_text") if on else self._t("mv_text_sec")
+        self.expand_btn.setIcon(self._close_icon(14, glyph=_RESTORE_GLYPH if on else _EXPAND_GLYPH,
+                                                 color=color))
+        self.expand_btn.setIconSize(_QSize(14, 14))
+        tip = "还原（对话区回来）" if on else "放大浏览器（对话区让出来）"
+        self.expand_btn.setToolTip(tip)
+        self.expand_btn.setAccessibleName("还原浏览器" if on else "放大浏览器")
+        if self.expand_btn.property("on") != ("true" if on else "false"):
+            self.expand_btn.setProperty("on", "true" if on else "false")
+            self.expand_btn.style().unpolish(self.expand_btn)
+            self.expand_btn.style().polish(self.expand_btn)
+
+    def banner_kind(self) -> str:
+        return self._banner_kind
+
+    def show_banner(self, kind: str, text: str):
+        """放大时顶上的提示：confirm 灵犀在等你确认（不处理它就卡着，优先）/ done 回复完了
+        （8 秒后自己收起）。同一时间只出一条；没放大时不出（对话区本来就看得见）。"""
+        if not self._expanded or (kind == "done" and self._banner_kind == "confirm"):
+            return
+        self._banner_kind = kind
+        self.banner.setProperty("kind", kind)
+        self.banner.style().unpolish(self.banner)
+        self.banner.style().polish(self.banner)
+        self.banner_text.style().unpolish(self.banner_text)
+        self.banner_text.style().polish(self.banner_text)
+        self.banner_text.setText(text)
+        self._paint_banner_icon()
+        self.banner.setVisible(True)
+        if kind == "done":
+            self._banner_timer.start(_DONE_BANNER_MS)
+        else:
+            self._banner_timer.stop()
+
+    def hide_banner(self, kind: str | None = None):
+        """收掉提示条；给了 kind 只收那一种（确认处理完了不收「回复完了」，反之亦然）。"""
+        if kind is not None and self._banner_kind != kind:
+            return
+        self._banner_kind = ""
+        self._banner_timer.stop()
+        self.banner.setVisible(False)
+
+    def _paint_banner_icon(self):
+        from .dialogs import _svg_pixmap
+        confirm = self._banner_kind == "confirm"
+        color = self._t("mv_gate_text") if confirm else self._t("mv_ok")
+        dpr = self.devicePixelRatioF() if self.isVisible() else 2.0
+        self.banner_icon.setPixmap(_svg_pixmap(_WARN_GLYPH if confirm else _DONE_GLYPH, color, 14,
+                                               view=16, stroke=1.7, dpr=max(dpr, 1.0)))
 
     def _tab_close_button(self, tooltip: str, slot) -> QPushButton:
         """标签上的关闭按钮：线性 × 图标（跟主题换色），22px 点击区。"""
@@ -933,7 +1059,8 @@ class FilePanel(QFrame):
         return max(self.MIN_WIDTH, limit)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and event.position().x() <= self._GRIP:
+        if (event.button() == Qt.LeftButton and event.position().x() <= self._GRIP
+                and not self._expanded):          # 放大着没有宽度可拖（铺满了）
             self._drag_from = (event.globalPosition().x(), self.width())
             event.accept()
             return
@@ -946,7 +1073,8 @@ class FilePanel(QFrame):
             self.setFixedWidth(max(self.MIN_WIDTH, min(self._max_width(), width)))
             event.accept()
             return
-        self.setCursor(Qt.SizeHorCursor if event.position().x() <= self._GRIP else Qt.ArrowCursor)
+        grip = event.position().x() <= self._GRIP and not self._expanded
+        self.setCursor(Qt.SizeHorCursor if grip else Qt.ArrowCursor)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):

@@ -1203,6 +1203,9 @@ def test_plus_button_opens_a_blank_web_tab(ui, qapp, fp_server):
     from src.browser import page as page_mod
     from src.ui.file_panel import browser_key, is_browser_key
     fp = ui.file_panel
+    # 下面要量「放得下时」标签条拿到它要的宽度：三个标签 + 新建 + 放大 + 收起，默认 460 放不下
+    ui._file_panel_wanted_width = 560
+    fp.setFixedWidth(560)
     assert not fp.new_tab_btn.isVisibleTo(fp), "没开浏览器时不出 +"
     fp.open_file("a.py", [(1, "ctx", "x = 1")])
     _pump(qapp)
@@ -1312,6 +1315,141 @@ def test_globe_button_shows_the_browser_is_open_and_collapses_it(browser_ui, qap
     btn.click()                                   # 这时点地球是切回浏览器，不是收起面板
     _pump(qapp)
     assert ui.file_panel.isVisible() and btn.isChecked()
+
+
+def test_expanding_the_browser_takes_over_the_chat_area_and_restores_as_it_was(browser_ui, qapp,
+                                                                               browser_server):
+    """设计稿「浏览器面板 · 放大与还原」：开着网页时标签条「收起 ×」左边有放大键；放大 = 对话区
+    让出来、面板铺满，键变成还原；还原后对话区回来、面板还是原来的宽度。只看文件时没有这个键。"""
+    ui = browser_ui
+    panel = ui.file_panel
+    panel.open_file("a.py", [(1, "add", "+x")])
+    panel.setVisible(True)
+    _pump(qapp)
+    assert not panel.expand_btn.isVisibleTo(panel), "只看文件：没有放大键"
+    panel.open_browser(browser_server + "/form.html")
+    _pump(qapp, 20)
+    assert panel.expand_btn.isVisibleTo(panel) and panel.expand_btn.toolTip().startswith("放大")
+    lay = panel.tab_row.layout()
+    assert lay.indexOf(panel.expand_btn) == lay.indexOf(panel.close_btn) - 1, "紧挨在「收起 ×」左边"
+    docked = panel.width()
+
+    panel.expand_btn.click()
+    _pump(qapp, 20)
+    assert not ui._chat_column.isVisible() and panel.isVisible()
+    assert panel.width() > docked + 300, (panel.width(), docked)
+    assert ui.sidebar.isVisible(), "左侧栏不动"
+    assert panel.expand_btn.toolTip().startswith("还原") and panel.is_expanded()
+    # 放大着在左边缘拖：没有宽度可拖，用户记住的停靠宽度不变
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    for kind, x in ((QMouseEvent.MouseButtonPress, 2), (QMouseEvent.MouseMove, -150),
+                    (QMouseEvent.MouseButtonRelease, -150)):
+        pos = QPointF(x, 200)
+        QApplication.sendEvent(panel, QMouseEvent(kind, pos, panel.mapToGlobal(pos), Qt.LeftButton,
+                                                  Qt.LeftButton, Qt.NoModifier))
+    _pump(qapp)
+
+    panel.expand_btn.click()
+    _pump(qapp, 20)
+    assert ui._chat_column.isVisible() and panel.width() == docked and not panel.is_expanded()
+    panel.close_all()
+    _pump(qapp, 20)
+
+
+def test_while_expanded_the_panel_says_when_lingxi_needs_you(browser_ui, qapp, browser_server,
+                                                             monkeypatch):
+    """放大时对话区看不见：要你确认时面板顶上提示（优先，不自己变回布局），回复完了也提示
+    （8 秒后自己收起）；点「回到对话」= 还原。没放大时不出提示。"""
+    from src.ui import file_panel as fp
+    ui = browser_ui
+    panel = ui.file_panel
+    panel.open_browser(browser_server + "/form.html")
+    _pump(qapp, 20)
+    panel.show_banner("done", "灵犀回复完了")
+    assert not panel.banner.isVisibleTo(panel), "没放大：对话区看得见，不用提示"
+    panel.expand_btn.click()
+    _pump(qapp, 10)
+
+    from src import session as _s
+    ui._on_finished_sess(_s.get_active())          # 这一轮回复完了
+    _pump(qapp)
+    assert panel.banner_kind() == "done" and "回复完了" in panel.banner_text.text()
+    panel.hide_banner()
+
+    ui.command_confirm_bar.setVisible(True)        # 灵犀要你确认（对话区藏着也算）
+    _pump(qapp)
+    assert panel.banner.isVisibleTo(panel) and panel.banner_kind() == "confirm"
+    assert "等你确认" in panel.banner_text.text()
+    assert panel.is_expanded(), "不自己把布局变回去"
+    panel.show_banner("done", "灵犀回复完了")
+    assert panel.banner_kind() == "confirm", "等确认的那条优先"
+    ui.command_confirm_bar.setVisible(False)       # 确认处理掉了
+    _pump(qapp)
+    assert not panel.banner.isVisibleTo(panel)
+
+    monkeypatch.setattr(fp, "_DONE_BANNER_MS", 50)
+    panel.show_banner("done", "灵犀回复完了")
+    assert panel.banner_kind() == "done" and panel.banner.isVisibleTo(panel)
+    assert _wait_page(qapp, lambda: not panel.banner.isVisibleTo(panel), timeout=3), "自己收起"
+
+    panel.show_banner("done", "灵犀回复完了")
+    panel.banner_back.click()                      # 回到对话 = 还原
+    _pump(qapp, 10)
+    assert ui._chat_column.isVisible() and not panel.is_expanded()
+    assert not panel.banner.isVisibleTo(panel)
+    panel.close_all()
+    _pump(qapp, 20)
+
+
+def test_expanded_goes_back_to_docked_when_collapsed_switched_or_closed(browser_ui, qapp,
+                                                                       browser_server):
+    """放大不记住：点「收起 ×」先还原再收起（下次打开是停靠的）；换对话回到停靠；网页都关了也还原。"""
+    from src import session as _s
+    ui = browser_ui
+    panel = ui.file_panel
+    panel.open_browser(browser_server + "/form.html")
+    _pump(qapp, 20)
+    panel.expand_btn.click()
+    _pump(qapp, 10)
+    panel.close_btn.click()
+    _pump(qapp, 10)
+    assert not panel.isVisible() and ui._chat_column.isVisible() and not panel.is_expanded()
+    ui.file_panel.open_last_browser()
+    _pump(qapp, 10)
+    assert panel.isVisible() and not panel.is_expanded() and ui._chat_column.isVisible()
+
+    panel.expand_btn.click()
+    _pump(qapp, 10)
+    _s.set_active(_s.Session())                    # 换到别的对话
+    ui._reset_render_state()
+    _pump(qapp, 10)
+    assert ui._chat_column.isVisible() and not panel.is_expanded()
+
+    panel.expand_btn.click()
+    _pump(qapp, 10)
+    assert panel.is_expanded()
+    panel.close_all()                              # 标签都关了
+    _pump(qapp, 20)
+    assert ui._chat_column.isVisible() and not panel.is_expanded()
+
+    # 开着文件和网页、只把网页关了：没有可放大的了，放大键收起、对话区回来
+    from src.browser import page
+    panel.open_file("a.py", [(1, "add", "+x")])
+    panel.open_browser(browser_server + "/form.html")
+    _pump(qapp, 20)
+    panel.expand_btn.click()
+    _pump(qapp, 10)
+    assert panel.is_expanded()
+    for tid in list(page.get_browser().tabs):
+        page.close_tab(tid)
+    _pump(qapp, 30)
+    assert panel.isVisible() and panel.paths() == ["a.py"], panel.paths()
+    assert ui._chat_column.isVisible() and not panel.is_expanded()
+    assert not panel.expand_btn.isVisibleTo(panel), "只剩文件：没有放大键"
+    panel.close_all()
+    _pump(qapp, 20)
 
 
 def test_the_panel_follows_the_conversation_you_are_looking_at(browser_ui, qapp, browser_server,

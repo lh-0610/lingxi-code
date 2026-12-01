@@ -463,6 +463,9 @@ class SendMixin:
         # 活跃会话完成：完整收尾（若中途切走过，切回时已 _redraw_chat + 重放 render_log
         # 补齐，worker 这轮的后续也是实时渲染的，这里无需再整体重绘）
         self._ai_reply_start = None
+        if getattr(self, "_browser_expanded", False):
+            # 浏览器放大着，对话区看不见：面板顶上说一声（等确认的那条优先，8 秒后自己收起）
+            self.file_panel.show_banner("done", "灵犀回复完了")
         if hasattr(self, "chat_area"):
             self.chat_area.end_run()   # 回复上方的用时定格，开着的思考 / 工具卡收尾
         self._update_btn_state("enabled" if self._has_input else "disabled")

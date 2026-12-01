@@ -339,6 +339,8 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         self._build_input_area(right_layout)
         self._build_footer(right_layout)
         body_layout.addWidget(right, 1)
+        self._chat_column = right          # 放大浏览器时藏起来（对话区让出来），见 _set_browser_expanded
+        self._browser_expanded = False
 
         main_layout.addWidget(main_col, 1)
 
@@ -383,6 +385,9 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
             self._task_panel_plan_open = False
             self._render_plan_panel(getattr(state, "current_plan", None) or [])
         self._follow_session_browser_tab()
+        # 放大是临时看一眼的：换对话 / 新建 / 切项目都回到停靠（对话区要看得见）
+        if getattr(self, "_browser_expanded", False):
+            self._set_browser_expanded(False)
 
     def _follow_session_browser_tab(self):
         """面板跟着当前对话：换到哪个对话，面板就显示那个对话用的网页标签（看着文件时不打断）。
@@ -1049,6 +1054,7 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         self.file_panel.shown_changed.connect(self._sync_browser_btn)
         self.file_panel.tabs.currentChanged.connect(lambda _i: self._sync_browser_btn())
         self.file_panel.browser_stop_requested.connect(self._stop_browser_driver)
+        self.file_panel.expand_requested.connect(self._set_browser_expanded)
         self.file_panel.background_requested.connect(self._open_background_panel)
         # 模型首次拉起浏览器 → 自动开面板标签并切过去（复审 7：用户看得见、view 不 hidden）
         from ..browser import page as _bpage
@@ -1102,6 +1108,52 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         return (self.width() - self._sidebar_shown_width() - self._plan_panel_shown_width()
                 - self._FILE_PANEL_MIN_CHAT)
 
+    def _set_browser_expanded(self, on: bool):
+        """放大浏览器（设计稿「浏览器面板 · 放大与还原」）：对话区让出来，面板铺满对话区和它原来的
+        位置；左侧栏、顶栏、任务面板不动。用户拖过的面板宽度不改，还原时原样回来。不记住：
+        换对话、重开都回到停靠（_reset_render_state 里还原）。"""
+        panel = getattr(self, "file_panel", None)
+        column = getattr(self, "_chat_column", None)
+        if panel is None or column is None:
+            return
+        on = bool(on) and panel.has_browser() and panel.isVisible()
+        if on == self._browser_expanded:
+            panel.set_expanded(on)
+            return
+        self._browser_expanded = on
+        if on:
+            # 对话区藏起来后面板是这一行唯一能伸展的：放开固定宽度就铺满了
+            column.setVisible(False)
+            panel.setMinimumWidth(panel.MIN_WIDTH)
+            panel.setMaximumWidth(16777215)          # QWIDGETSIZE_MAX
+            panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        else:
+            # 宽度由下面的 _apply_file_panel_collapse 按用户拖过的宽度设回去
+            panel.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+            column.setVisible(True)
+        panel.set_expanded(on)
+        if on:
+            self._sync_expand_banner()
+        self._apply_file_panel_collapse()
+        self._refresh_responsive_layout()
+
+    def _confirm_pending(self) -> bool:
+        """对话区里有确认卡等着（命令 / 改文件 / 浏览器动作……）。放大时对话区藏着，用 isVisibleTo。"""
+        column = getattr(self, "_chat_column", None)
+        return any(bar is not None and column is not None and bar.isVisibleTo(column)
+                   for bar in (getattr(self, "command_confirm_bar", None),
+                               getattr(self, "edit_confirm_bar", None)))
+
+    def _sync_expand_banner(self):
+        """放大时灵犀在等你确认：面板顶上提示（不自己把布局变回去——不在你操作页面时挪东西）。"""
+        panel = getattr(self, "file_panel", None)
+        if panel is None or not self._browser_expanded:
+            return
+        if self._confirm_pending():
+            panel.show_banner("confirm", "灵犀在等你确认，回到对话里处理")
+        else:
+            panel.hide_banner("confirm")
+
     def _apply_file_panel_collapse(self):
         """文件面板只在有标签页、且窗口放得下时显示；收起时对话区恢复原来的宽度。
 
@@ -1110,6 +1162,13 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         """
         panel = getattr(self, "file_panel", None)
         if panel is None:
+            return
+        if getattr(self, "_browser_expanded", False):
+            if panel.paths() and not panel.is_user_collapsed():
+                return          # 放大着：铺满，不按停靠时的宽度改
+            # 点了「收起 ×」/ 标签都关了：先还原（下次打开是停靠的）。网页关完、只剩文件由
+            # 面板自己发 expand_requested(False)
+            self._set_browser_expanded(False)
             return
         if not panel.paths():
             if panel.isVisible():
@@ -1390,6 +1449,9 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         # edit_file diff 预览卡（默认隐藏；AI 想改文件时由 _on_edit_confirm_request 显示）
         self._build_edit_confirm_bar()
         wrapper_layout.addWidget(self.edit_confirm_bar, 0, Qt.AlignHCenter)
+        # 确认卡出现 / 收起：浏览器放大着的话面板顶上跟着提示（显示和收起的入口有好几处，在这里统一听）
+        self.command_confirm_bar.installEventFilter(self)
+        self.edit_confirm_bar.installEventFilter(self)
 
         # 输入框外框（设计稿 A5）：上面一排待发送的图片 chip，中间输入，底下一行 + 和发送
         container = QWidget()
@@ -1649,6 +1711,12 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         # 确认条按键（1/2/3/Esc）派到 mixin 处理
         if self._handle_confirm_bar_keys(obj, event):
             return True
+
+        # 确认卡出现 / 收起（放大时对话区藏着，收不到 Show / Hide，看 ToParent 那一对）
+        if (event.type() in (event.Type.ShowToParent, event.Type.HideToParent)
+                and obj in (getattr(self, "command_confirm_bar", None),
+                            getattr(self, "edit_confirm_bar", None))):
+            self._sync_expand_banner()
 
         # 用户在输入框里打字：模型这时真实点击网页，点完把键盘焦点还回来（bridge._mouse）
         if obj is getattr(self, "entry", None) and event.type() == event.Type.KeyPress:
