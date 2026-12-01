@@ -1811,13 +1811,7 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         self._add_pending_image(tmp.name)
 
     def _on_input_change(self):
-        text = self.entry.toPlainText().strip()
-        has_input = bool(text) or bool(self._pending_images) or bool(self._pending_quotes)
-        if has_input != self._has_input:
-            self._has_input = has_input
-            from .. import session as _session
-            if not _session.get_active().is_generating:
-                self._update_btn_state("enabled" if has_input else "disabled")
+        self._check_input_state()
 
         # 自动调整高度：两行起，最多 _ENTRY_MAX_H，再多在框里滚动
         doc_height = self.entry.document().size().height() + 4
@@ -2007,18 +2001,25 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
                 self.chat_area.add_image(img, max_w=480)
 
     def _update_btn_state(self, state):
+        # 运行中只有一个按钮（同主流做法）：输入框空着是停止；写了字就是发送箭头，点了排队，
+        # 这一轮做完接着发（同回车）。想停：把字删掉，或按 Esc
+        running = state == "stop"
+        if running and self._has_input:
+            state = "queue"
         self.send_btn.setProperty("state", state)
         if state == "stop":
             self.send_btn.setIcon(self._icon_pause)
+            self.send_btn.setToolTip("停止（Esc）")
         else:
             self.send_btn.setIcon(self._icon_arrow)
+            self.send_btn.setToolTip("排队发送：这一轮做完接着发" if state == "queue" else "发送")
         self.send_btn.setIconSize(QSize(16, 16))
         # 强制刷新样式
         self.send_btn.style().unpolish(self.send_btn)
         self.send_btn.style().polish(self.send_btn)
         # 发送键跟着当前会话的运行状态走；任务面板里进行中的圆环同步转 / 停
         if hasattr(self, "plan_panel"):
-            self.plan_panel.set_running(state == "stop")
+            self.plan_panel.set_running(running)
 
     def _toggle_sidebar(self):
         self._sidebar_visible = not self._sidebar_visible
@@ -2488,9 +2489,15 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
         has_input = bool(text) or bool(self._pending_images) or bool(self._pending_quotes)
         if has_input != self._has_input:
             self._has_input = has_input
-            from .. import session as _session
-            if not _session.get_active().is_generating:
-                self._update_btn_state("enabled" if has_input else "disabled")
+            self._sync_send_btn()
+
+    def _sync_send_btn(self):
+        """输入框有没有字变了：发送键跟着换（运行中在停止 / 排队发送之间换，见 _update_btn_state）。"""
+        from .. import session as _session
+        if _session.get_active().is_generating:
+            self._update_btn_state("stop")
+        else:
+            self._update_btn_state("enabled" if self._has_input else "disabled")
 
     def _show_retry(self, error_msg):
         """在聊天区显示错误信息和重试按钮（MessageView）。"""
@@ -2767,6 +2774,11 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
             if getattr(self, "_task_panel_overlay_open", False) and not getattr(self, "_task_panel_docked", True):
                 self._task_panel_overlay_open = False     # 浮层打开时，Esc 收起它
                 self._apply_task_panel_collapse()
+                return
+            # 都没有要收的：灵犀在干活就停下（运行中写了字时发送键是排队发送，停止靠它）
+            from .. import session as _session
+            if _session.get_active().is_generating:
+                self._force_stop_generation()
                 return
         # ---- #7 Ctrl+F ----
         if event.key() == Qt.Key_F and event.modifiers() & Qt.ControlModifier:

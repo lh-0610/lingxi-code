@@ -1183,6 +1183,13 @@ QPushButton[class="historyItemActive"] {{
 #sendBtn[state="stop"]:hover {{
     background-color: {p['send_active_hover']};
 }}
+#sendBtn[state="queue"] {{
+    background-color: {p['send_active_bg']};
+    color: {p['send_text']};
+}}
+#sendBtn[state="queue"]:hover {{
+    background-color: {p['send_active_hover']};
+}}
 
 /* 顶栏 */
 #header {{

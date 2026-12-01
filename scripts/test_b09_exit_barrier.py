@@ -240,6 +240,49 @@ def _make_saved_session(sess):
 
 class TestSendButtonFocus:
 
+    def test_one_button_while_running_stop_or_queue_and_esc_stops(self, ui, qapp, fake_loop, tmp_path):
+        """运行中只有一个按钮（同主流做法）：输入框空着是停止；写了字变成发送箭头，点了排队
+        （同回车，这一轮做完接着发），清空输入框又变回停止；字删掉也行，或者按 Esc 停。"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
+        _toasts(ui)
+        _make_saved_session(session.get_active())
+        _type(ui, "first")
+        ui._on_send_click()
+        assert _wait_until(qapp, lambda: len(fake_loop) == 1)
+        sess = session.get_active()
+        assert ui.send_btn.property("state") == "stop"
+
+        running = []
+        ui.plan_panel.set_running = running.append
+        _type(ui, "生成中的补充")
+        assert ui.send_btn.property("state") == "queue", "写了字：同一个按钮变成发送"
+        assert running[-1] is True, "按钮换成发送，任务面板的进行中圆环照样转"
+        ui._on_send_click()                             # 点的是排队发送，不是停止
+        _pump(qapp, 0.2)
+        assert sess.is_generating, "没停"
+        assert len(sess.input_queue["items"]) == 1, "进了队列"
+        assert ui.entry.toPlainText() == "" and ui.send_btn.property("state") == "stop", \
+            "输入框空了：变回停止"
+
+        _type(ui, "带一张图")
+        _add_image(ui, tmp_path, "a.png")
+        ui._on_send_click()                             # 文字和图一起排队
+        _pump(qapp, 0.2)
+        assert len(sess.input_queue["items"]) == 2
+        assert ui.send_btn.property("state") == "stop", "图也清掉了：变回停止"
+
+        _type(ui, "又写了点")
+        _type(ui, "")
+        assert ui.send_btn.property("state") == "stop", "字删掉：变回停止"
+
+        _type(ui, "写着字也能停")
+        QApplication.sendEvent(ui, QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert not sess.is_generating, "Esc 停下"
+        assert ui.send_btn.property("state") == "enabled", "停了：字还在，按钮是发送"
+        fake_loop[0]["gate"].set()
+
     def test_send_button_never_takes_keyboard_focus(self, ui):
         """发送键生成中就是停止键。它要是接键盘焦点，点过一次后焦点就停在上面，
         之后在窗口里按空格（比如想翻页）就把正在跑的任务停了——实际发生过。

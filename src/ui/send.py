@@ -56,7 +56,10 @@ class SendMixin:
     def _on_send_click(self):
         from .. import session as _session
         sess = _session.get_active()
-        if sess.is_generating:
+        if sess.is_generating and (self._has_input or self._pending_images):
+            # 运行中写了字：按钮是排队发送（同回车），这一轮做完接着发
+            self._send_message()
+        elif sess.is_generating:
             # 非阻塞停止：立即恢复按钮、不等线程退出（不能在主线程 join 3 秒）。
             # "停止后旧 worker 还在收尾"的窗口由 B09a 退出屏障兜住——这期间点发送
             # 只会登记待启动请求，旧线程真正退出后才启动下一轮，绝不双开。
@@ -177,6 +180,7 @@ class SendMixin:
                 self._pending_images.clear()
                 self._refresh_image_preview()
                 self._has_input = False
+                self._sync_send_btn()        # 输入框空了：排队发送键变回停止
             return
         # B09a 统一启动闸：旧 worker 真正退出前不开新一轮。排队 / 被拒时输入
         # 原样保留（不清空、不画成已发送、不提前进历史），接纳成功才清理。
