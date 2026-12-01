@@ -56,6 +56,37 @@ _LOCK_POLL_S = 0.2
 _last_user = {"id": None}
 _SHARED_NOTE = ("（注意：这个浏览器刚被另一个会话用过，当前页面 / 标签可能已经变了；"
                 "要操作先 browser_snapshot 看一眼现在的样子）\n")
+# 每个会话自己的标签（会话 id → 标签号）：浏览器只有一个「当前标签」，以前谁动手就作用在
+# 谁正看着的那页上——两个会话同时用浏览器，后一个 browser_open 直接把前一个的页面顶掉，
+# 之后两边轮流切来切去、反复快照（2026-12-01 实测）。现在动作前先切回自己的标签；
+# 打开网页时当前标签是别的会话的就新开一个。登录状态照旧共用（同一个浏览器）
+_session_tabs: dict = {}
+# 不碰「当前这一页」的工具：没有自己的标签时照样能用（打开网页、管标签、关浏览器）
+_TAB_FREE = {"browser_open", "browser_tabs", "browser_close"}
+
+
+def _tab_owner(tab, me):
+    """标签 tab 被哪个别的会话占着（没人占 / 是自己的返回 None）。"""
+    return next((k for k, v in _session_tabs.items() if v == tab and k != me), None)
+
+
+def _enter_own_tab(me) -> bool:
+    """动作前切回这个会话自己的标签；切回去了（或本来就在）返回 True。
+    标签已经关掉了返回 False（动作完了按停在哪一页重新记）。"""
+    mine = _session_tabs.get(me)
+    if mine is None:
+        return False
+    if mine not in _tab_ids():
+        # 不能拿去 tab_select：浏览器已经关了的话，桥会为这一下新开一个空浏览器
+        _session_tabs.pop(me, None)
+        return False
+    if _cur_tab() != mine and not _bridge_call("tab_select", id=mine).get("ok"):
+        return False
+    return True
+
+
+_TAB_TAKEN = ("当前标签 #{tab} 是另一个会话在用的页面，没有动它。要看网页先 browser_open"
+              "（会开一个你自己的标签）；确实要接着用那一页，用 browser_tabs select 把它接过来。")
 
 
 def _exclusive(fn):
@@ -68,14 +99,27 @@ def _exclusive(fn):
             from .browser import page as _page
             _page.drain_model_events()          # 上一个动作没取走的不算这次的
             me = id(_session.current_session())
+            own = _enter_own_tab(me)
+            if (not own and fn.__name__ not in _TAB_FREE
+                    and _tab_owner(_cur_tab(), me) is not None):
+                return _TAB_TAKEN.format(tab=_cur_tab())
             last, _last_user["id"] = _last_user["id"], me
             out = raw = fn(*args, **kwargs)
+            # 这个会话现在停在哪个标签，那个就是它的（开了新标签 / 切了标签就跟过去）。
+            # 停在别的会话的标签上（比如关了自己的，当前标签落到人家那页）不算它的：
+            # 一个标签只归一个会话，要接过来得 browser_tabs select 明说
+            cur = _cur_tab()
+            if cur is None or _tab_owner(cur, me) is not None:
+                _session_tabs.pop(me, None)
+            else:
+                _session_tabs[me] = cur
             images = getattr(out, "images", None)      # 截图看的图（拼字会把它丢掉）
             events = _page.drain_model_events()
             if events and isinstance(out, str):
                 out += _events_text(events)
             from .browser import page
-            if (last is not None and last != me and fn.__name__ != "browser_open"
+            # 切回了自己的标签：别的会话没碰过这一页，不用提醒
+            if (last is not None and last != me and not own and fn.__name__ != "browser_open"
                     and page._browser is not None and isinstance(out, str)):
                 out = _SHARED_NOTE + out
             if images and getattr(out, "images", None) is None:
@@ -677,7 +721,9 @@ def browser_open(url: str, timeout: int = 30, new_tab: bool = False) -> str:
     except (TypeError, ValueError):
         timeout = 30
     load_revision = _evidence_revision()
-    if new_tab and _tab_ids():
+    # 当前标签是别的会话在用的：新开一个，不把人家的页面顶掉
+    taken = _tab_owner(_cur_tab(), id(_session.current_session())) is not None
+    if (new_tab or taken) and _tab_ids():
         nt = _bridge_call("tab_new")
         if not nt.get("ok"):
             return f"打开失败: {nt.get('error') or '新建标签失败'}（{url}）"
@@ -2138,6 +2184,9 @@ def browser_tabs(action: str = "list", tab_id: int | None = None) -> str:
         r = _bridge_call("tab_select", id=tab_id)
         if not r.get("ok"):
             return _err(r, "切换标签")
+        # 明确切过去 = 接过来：原来占着它的会话不再占着（这个会话由 _exclusive 记上）
+        for k in [k for k, v in _session_tabs.items() if v == tab_id]:
+            _session_tabs.pop(k)
         return f"已切到标签 #{tab_id}，之后的操作都作用于它；先 browser_snapshot 看看。\n" + _tab_lines(r)
     if action == "close":
         r = _bridge_call("tab_close", id=tab_id)

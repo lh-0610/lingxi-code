@@ -785,6 +785,67 @@ def trusted_tools(browser, servers, monkeypatch):
         sess.browser_origin_allowlist.update(old_allow)
 
 
+def test_two_sessions_each_keep_their_own_tab(browser, servers, trusted_tools, monkeypatch):
+    """两个会话同时用浏览器：以前后一个 browser_open 直接把前一个的页面顶掉，之后两边轮流切来切去、
+    反复快照（2026-12-01 实测）。现在各用各的标签：打开网页时当前标签是别人的就新开一个，
+    动作前先切回自己的；没有自己标签的会话不能直接动别人的页面，要 browser_tabs 明确接过来。"""
+    from src import permission_modes as pm
+    from src import session as _s
+    tb = trusted_tools
+    a_sess = _s.current_session()
+
+    def new_session():
+        s = _s.Session()
+        pm.apply(s, "manual")
+        s.browser_origin_allowlist.add(sec.parse_origin(servers[0]))
+        return s
+    b_sess, c_sess = new_session(), new_session()
+
+    def as_(sess, fn, *a, **kw):
+        def run():
+            _s.bind_thread(sess)
+            try:
+                return fn(*a, **kw)
+            finally:
+                _s.bind_thread(a_sess)
+        return _tool(browser, run)
+
+    out = as_(a_sess, tb.browser_open.func, servers[0] + "/form.html")
+    assert "已打开" in out, out
+    tab_a = tb._cur_tab()
+    out = as_(b_sess, tb.browser_open.func, servers[0] + "/states.html")
+    assert "已打开" in out and len(tb._tab_ids()) == 2, out
+    tab_b = tb._cur_tab()
+    assert tab_b != tab_a, "当前标签是别的会话的：新开一个，不顶掉人家的页面"
+
+    out = as_(a_sess, tb.browser_read_text.func)
+    assert "账户" in out and "买牛奶" not in out, "切回自己的标签，页面还是自己的"
+    assert not out.startswith("（注意"), "自己的页面别人没碰过，不提醒"
+    assert tb._cur_tab() == tab_a
+    out = as_(b_sess, tb.browser_read_text.func)
+    assert "买牛奶" in out and tb._cur_tab() == tab_b
+
+    # 没有自己标签的会话：不能直接动别人的页面
+    out = as_(c_sess, tb.browser_read_text.func)
+    assert out == tb._TAB_TAKEN.format(tab=tab_b), out
+    assert tb._cur_tab() == tab_b and "买牛奶" in as_(b_sess, tb.browser_read_text.func)
+    # 明确接过来就是它的了，原来那个会话不再占着（再动要自己开网页或接回去）
+    as_(c_sess, tb.browser_tabs.func, "select", tab_a)
+    out = as_(c_sess, tb.browser_read_text.func)
+    assert "账户" in out, out
+    out = as_(a_sess, tb.browser_read_text.func)
+    assert out == tb._TAB_TAKEN.format(tab=tab_a), "一个标签只归一个会话"
+
+    # 自己的标签被关了：忘掉它，下一次打开网页照常（当前标签没人占就直接用）
+    as_(b_sess, tb.browser_tabs.func, "close", tab_b)
+    assert tab_b not in tb._tab_ids() and tb._cur_tab() == tab_a
+    out = as_(b_sess, tb.browser_read_text.func)
+    assert out == tb._TAB_TAKEN.format(tab=tab_a), "当前标签落到 c 那页上，不算 b 的"
+    out = as_(b_sess, tb.browser_open.func, servers[0] + "/states.html")
+    assert "已打开" in out and tb._cur_tab() != tab_a, "c 正用着的那页不能被顶掉"
+    assert "账户" in as_(c_sess, tb.browser_read_text.func), "c 的页面还在"
+
+
 def _open_visual(browser, servers, tb, path="/visual.html"):
     r = _tool(browser, tb.browser_open.func, servers[0] + path)
     assert "已打开" in r, r

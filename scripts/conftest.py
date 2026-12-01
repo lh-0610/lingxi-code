@@ -106,6 +106,12 @@ def _fresh_active_session():
     _paths.set_data_dir(None)
     _session.unbind_thread()
     _session.set_active(_session.Session())
+    # 浏览器的「哪个会话占着哪个标签」也是进程级的：浏览器跨测试共用，上个测试的会话还占着
+    # 1 号标签的话，这个测试的新会话就动不了它（那是对的行为，但不是这个测试要测的）
+    import sys
+    tb = sys.modules.get("src.tools_browser")
+    if tb is not None:
+        tb._session_tabs.clear()
     yield
     _session.unbind_thread()
     _paths.set_data_dir(None)
