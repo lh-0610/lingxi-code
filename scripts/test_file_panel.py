@@ -1314,6 +1314,81 @@ def test_globe_button_shows_the_browser_is_open_and_collapses_it(browser_ui, qap
     assert ui.file_panel.isVisible() and btn.isChecked()
 
 
+def test_the_panel_follows_the_conversation_you_are_looking_at(browser_ui, qapp, browser_server,
+                                                               monkeypatch):
+    """两个对话同时用浏览器：面板显示你正看着的那个对话的标签，后台对话开标签、操作都不让面板跳
+    （2026-12-01 实测面板跟着两边来回窜）；换对话面板跟过去。动作进行中你在面板上点标签只换显示，
+    不改动作正用着的标签。"""
+    from src import permission_modes as pm
+    from src import session as _s
+    from src import state as _state
+    from src import tools_browser as tb
+    from src.browser import page
+    from src.browser import security as sec
+    from src.ui.file_panel import browser_key
+    ui = browser_ui
+    fg, bg = _s.get_active(), _s.Session()
+    for s in (fg, bg):
+        pm.apply(s, "manual")
+        s.browser_origin_allowlist.add(sec.parse_origin(browser_server))
+
+    class _UI:
+        def confirm_command(self, text, **kw):
+            return True, ""
+    monkeypatch.setattr(_state, "ui_ref", _UI())
+
+    def as_(sess, fn, *a):
+        def run():
+            _s.bind_thread(sess)
+            try:
+                return fn(*a)
+            finally:
+                _s.unbind_thread()
+        out = _fp_run(qapp, run)
+        _pump(qapp, 10)
+        return out
+
+    ui.file_panel.open_browser(browser_server + "/form.html")
+    _pump(qapp)
+    assert _wait_page(qapp, lambda: "form.html" in page.get_browser().page.url().toString())
+    as_(fg, tb.browser_read_text.func)
+    fg_tab = tb.tab_of_session(fg)
+    assert fg_tab is not None and ui.file_panel.current_path() == browser_key(fg_tab)
+
+    out = as_(bg, tb.browser_open.func, browser_server + "/states.html")
+    bg_tab = tb.tab_of_session(bg)
+    assert "已打开" in out and bg_tab not in (None, fg_tab), out
+    assert ui.file_panel.current_path() == browser_key(fg_tab), "后台对话开的标签：面板不跳过去"
+    assert "账户" in as_(fg, tb.browser_read_text.func)       # 前台切回自己的标签
+    assert ui.file_panel.current_path() == browser_key(fg_tab)
+    assert "买牛奶" in as_(bg, tb.browser_read_text.func)      # 后台切回它的标签：面板不跳
+    assert ui.file_panel.current_path() == browser_key(fg_tab), "后台对话切标签：面板不跳"
+    # 动作之外开的标签（网页在动作结束后才弹的新窗口、你点 +）照常让面板跟过去
+    assert not page.opened_quietly(page.get_browser().new_tab(make_current=False).id)
+
+    _s.set_active(bg)                      # 换到后台那个对话：面板跟过去
+    ui._reset_render_state()
+    _pump(qapp)
+    assert ui.file_panel.current_path() == browser_key(bg_tab)
+    _s.set_active(fg)
+    ui._reset_render_state()
+    _pump(qapp)
+    assert ui.file_panel.current_path() == browser_key(fg_tab)
+
+    # 动作进行中点面板标签：只换显示，不改动作正用着的「当前标签」
+    page.set_current_tab(fg_tab)
+    page.set_automation_busy(True)
+    try:
+        page.set_current_tab(bg_tab)
+        assert page.current_tab_id() == fg_tab
+    finally:
+        page.set_automation_busy(False)
+    page.set_current_tab(bg_tab)
+    assert page.current_tab_id() == bg_tab, "没有动作在跑：照常双向同步"
+    ui.file_panel.close_all()
+    _pump(qapp, 20)
+
+
 def test_collapsed_panel_still_takes_real_clicks_and_screenshots(browser_ui, qapp, browser_server,
                                                                 monkeypatch):
     """真实主窗口：点「收起 ×」把面板收起来，模型照样能截图、能发真实鼠标点击（只在 pointerdown

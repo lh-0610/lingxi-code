@@ -499,7 +499,8 @@ class FilePanel(QFrame):
         from ..browser import page as _bpage
         if not self.isVisible() and not self._bviews:
             return        # 面板还没开浏览器：等 open_browser 一起建（browser_created 会开）
-        if self._ensure_browser_view(tab_id) and _bpage.current_tab_id() == tab_id:
+        if (self._ensure_browser_view(tab_id) and _bpage.current_tab_id() == tab_id
+                and not _bpage.opened_quietly(tab_id)):      # 后台对话开的：不切过去
             index = self._tab_index(browser_key(tab_id))
             if index >= 0:
                 self.tabs.setCurrentIndex(index)     # 模型点开的新标签：切过去让用户看见
@@ -510,7 +511,12 @@ class FilePanel(QFrame):
 
     def _on_browser_current_changed(self, tab_id):
         """模型切了标签：用户正看着浏览器就跟着切（看着文件时不打断）。"""
-        if not is_browser_key(self.current_path()):
+        self.show_browser_tab(tab_id)
+
+    def show_browser_tab(self, tab_id):
+        """用户正看着浏览器就切到这个网页标签（看着文件时不打断）：模型切了标签、
+        用户换到了另一个对话（面板跟着那个对话的标签）都走这里。"""
+        if tab_id is None or not is_browser_key(self.current_path()):
             return
         index = self._tab_index(browser_key(tab_id))
         if index >= 0 and index != self.tabs.currentIndex():

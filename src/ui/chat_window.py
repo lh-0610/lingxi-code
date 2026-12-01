@@ -382,6 +382,17 @@ class ChatUI(ConfirmBarsMixin, MarkdownRenderMixin, SearchOverlayMixin,
             # 继续推进仍算"同一份"，不会重新弹出来。
             self._task_panel_plan_open = False
             self._render_plan_panel(getattr(state, "current_plan", None) or [])
+        self._follow_session_browser_tab()
+
+    def _follow_session_browser_tab(self):
+        """面板跟着当前对话：换到哪个对话，面板就显示那个对话用的网页标签（看着文件时不打断）。
+        浏览器没开过就什么都不做——不为这个把浏览器模块拉起来（懒加载是硬约束）。"""
+        import sys
+        tb = sys.modules.get("src.tools_browser")
+        if tb is None or not hasattr(self, "file_panel"):
+            return
+        from .. import session as _session
+        self.file_panel.show_browser_tab(tb.tab_of_session(_session.get_active()))
 
     def _is_hidden_bridge_message(self, msg):
         """程序注入、只给模型看的消息，历史界面不当作用户聊天展示。

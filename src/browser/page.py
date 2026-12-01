@@ -402,6 +402,7 @@ class Browser(QObject):
         self.profile.downloadRequested.connect(self._on_download)
         self.tabs = {}                 # id -> Tab，按打开顺序
         self.current_id = None
+        self.quiet_tabs = set()        # 后台对话开的标签：面板不跟过去（见 _follow_display）
         self._seq = 0
         self.model_action_at = 0.0     # 最近一次模型点击 / 输入（monotonic），见 note_model_action
         self.new_tab()
@@ -449,9 +450,11 @@ class Browser(QObject):
         if make_current or first:
             self.current_id = tab.id
         tid = tab.id
+        if not _follow_display:
+            self.quiet_tabs.add(tid)
         # 下一轮事件循环再通知：别在 bridge dispatch / 页面信号中途重入面板控件
         QTimer.singleShot(0, _notifier, lambda: _notifier.tab_added.emit(tid))
-        if (make_current or first) and not first:
+        if (make_current or first) and not first and _follow_display:
             QTimer.singleShot(0, _notifier, lambda: _notifier.current_changed.emit(tid))
         return tab
 
@@ -459,7 +462,8 @@ class Browser(QObject):
         if tab_id not in self.tabs or tab_id == self.current_id:
             return
         self.current_id = tab_id
-        _notifier.current_changed.emit(tab_id)
+        if _follow_display:
+            _notifier.current_changed.emit(tab_id)
 
     def close_tab(self, tab_id):
         """关一个标签。最后一个由调用方走 close_browser（清 cookie 那一套）。"""
@@ -470,8 +474,9 @@ class Browser(QObject):
             # 回到打开它的那个标签（还在的话），否则相邻的最后一个
             back = tab.opener if tab.opener in self.tabs else None
             self.current_id = back if back is not None else (list(self.tabs)[-1] if self.tabs else None)
-            if self.current_id is not None:
+            if self.current_id is not None and _follow_display:
                 _notifier.current_changed.emit(self.current_id)
+        self.quiet_tabs.discard(tab_id)
         _release_tab(tab)
         _notifier.tab_closed.emit(tab_id)
 
@@ -629,8 +634,34 @@ def current_tab_id():
     return b.current_id if b is not None else None
 
 
+# 面板跟着用户正看着的那个对话（2026-12-01：两个对话同时用浏览器，面板跟着两边来回跳）。
+# 后台对话的浏览器动作期间（tools_browser._exclusive 设）切标签、开新标签都不通知面板，
+# 它在不显示的标签上照常干活（同面板收起时那一套）
+_follow_display = True
+# 有浏览器动作在跑（tools_browser._exclusive 设）：这时用户在面板上点标签只换显示，
+# 不改「当前标签」——不然动作做到一半，后面的步骤就落到用户点的那一页上了
+_automation_busy = False
+
+
+def set_follow_display(on: bool):
+    global _follow_display
+    _follow_display = bool(on)
+
+
+def set_automation_busy(on: bool):
+    global _automation_busy
+    _automation_busy = bool(on)
+
+
+def opened_quietly(tab_id) -> bool:
+    """这个标签是后台对话开的（面板不用切过去）。"""
+    b = _browser
+    return b is not None and tab_id in b.quiet_tabs
+
+
 def set_current_tab(tab_id):
-    if _browser is not None:
+    """用户在面板上点了网页标签：之后没有自己标签的对话也从这一页开始（双向同步）。"""
+    if _browser is not None and not _automation_busy:
         _browser.set_current(tab_id)
 
 

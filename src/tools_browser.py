@@ -95,8 +95,12 @@ def _exclusive(fn):
         while not _tool_lock.acquire(timeout=_LOCK_POLL_S):
             if state.stop_flag:
                 return "已停止（在等另一个会话的浏览器操作做完）"
+        from .browser import page as _page
+        # 面板跟着用户正看着的那个对话：后台对话切标签、开新标签都不动面板；
+        # 动作期间用户在面板上点标签只换显示，不改当前标签（见 page._follow_display）
+        _page.set_follow_display(_session.current_session() is _session.get_active())
+        _page.set_automation_busy(True)
         try:
-            from .browser import page as _page
             _page.drain_model_events()          # 上一个动作没取走的不算这次的
             me = id(_session.current_session())
             own = _enter_own_tab(me)
@@ -127,8 +131,16 @@ def _exclusive(fn):
                 out = WithImages(out, images, to_model=getattr(raw, "to_model", True))
             return out
         finally:
+            _page.set_automation_busy(False)
+            _page.set_follow_display(True)
             _tool_lock.release()
     return wrapper
+
+
+def tab_of_session(sess):
+    """这个对话自己的标签（没有 / 已关掉返回 None）：用户换到这个对话时面板跟过去。"""
+    tab = _session_tabs.get(id(sess))
+    return tab if tab in _tab_ids() else None
 
 
 def _page_shown(fn):
