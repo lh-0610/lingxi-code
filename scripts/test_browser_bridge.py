@@ -1594,6 +1594,11 @@ _FORM_HTML = (
     "<div role='checkbox' aria-checked='false' aria-label='自定义勾' tabindex='0' "
     "onclick=\"this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')\">x</div>"
     "<input aria-label='格式化' oninput='this.value=this.value.toUpperCase()'>"
+    # 进格子时去掉逗号、离开时加千分位（很多记账 / 金额页面这样）；data-moves 记下进出的顺序
+    # （页面脚本在主世界，测试的 js 在隔离世界，共享的只有 DOM）
+    "<input aria-label='千分位' data-moves='' "
+    "onfocus=\"this.dataset.moves+='进';this.value=this.value.split(',').join('')\" "
+    "onblur=\"this.dataset.moves+='出';if(this.value)this.value=Number(this.value).toLocaleString('en-US')\">"
     "<button aria-label='交卷'>交卷</button>"
 )
 
@@ -1834,6 +1839,42 @@ def test_fill_form_fills_every_kind_of_field_in_one_call(browser, servers, trust
     vals = json.loads(got["value"])
     assert vals[:9] == ["120,000", "仕入", True, False, True, False, "s3cret-Value", "true", False], vals
     assert {"科目1", "补助簿1", "已勾的", "乙", "金额1"} <= set(vals[9]), "页面要收到 change 事件"
+
+
+def test_fill_form_leaves_each_field_like_a_person_so_blur_formatting_runs(browser, servers, trusted_tools):
+    """真人填完一格会离开它，页面常在失焦时才规范化（加千分位逗号……）。视图没有系统焦点时浏览器
+    不发 focus / blur，以前填进去的 102000 停在原样，交卷按「102,000」比对整题判零分（实测）。
+    现在每格进一次、出一次（不重复），回报的是离开后的值。"""
+    tb = trusted_tools
+    snap = _open_form(browser, servers, tb)
+    ref = _ref_of(snap, "千分位")
+    out = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "102000"}], delta=False)
+    assert '（千分位）："102,000"（页面改成了这样）' in out, out
+    out = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "5000"},
+                                                     {"ref": _ref_of(snap, "金额1"), "value": "7"}],
+                delta=False)
+    assert '（千分位）："5,000"' in out, out
+    got = json.loads(_call(browser, "js", code=(
+        "JSON.stringify([document.querySelector(\"[aria-label='千分位']\").value,"
+        " document.querySelector(\"[aria-label='千分位']\").dataset.moves])"))["value"])
+    assert got == ["5,000", "进出进出"], got
+    # 视图有焦点时浏览器自己发 focus / blur：不再补一遍（页面只收到一次进、一次出）
+    from PySide6.QtWidgets import QApplication
+    from src.browser import page as page_mod
+    view = page_mod.get_browser().view
+    view.show(); view.activateWindow(); view.setFocus()
+    try:
+        for _ in range(100):
+            QApplication.processEvents()
+            if _call(browser, "js", code="document.hasFocus()")["value"]:
+                break
+        assert _call(browser, "js", code="document.hasFocus()")["value"], "前提：页面拿到焦点"
+        out = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "64000"}], delta=False)
+        assert '（千分位）："64,000"' in out, out
+        moves = _call(browser, "js", code="document.querySelector(\"[aria-label='千分位']\").dataset.moves")
+        assert moves["value"] == "进出进出进出", moves
+    finally:
+        view.hide()
 
 
 def test_fill_form_drops_a_false_no_change_but_keeps_navigation(browser, servers, trusted_tools, monkeypatch):

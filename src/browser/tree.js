@@ -1275,6 +1275,22 @@
     return { ok: true, docId, items: out };
   }
 
+  // 真人填完一格会离开它（点下一格、按 Tab），页面常在这时才规范化、记下这一格：加千分位逗号、
+  // 去空格、校验。灵犀的视图没有系统焦点时 Chromium 不发 focus / blur，只改了值的格子停在没规范化
+  // 的样子（实测：模试页失焦才加逗号、交卷按「102,000」逐字比对，填的 102000 整题判零分）。
+  // 先听浏览器自己发了没有，没发才补，不会发两遍。
+  function focusMove(el, on) {
+    const type = on ? "focus" : "blur";
+    let got = false;
+    const seen = () => { got = true; };
+    el.addEventListener(type, seen, true);
+    if (on) el.focus(); else el.blur();
+    el.removeEventListener(type, seen, true);
+    if (got) return;
+    el.dispatchEvent(new FocusEvent(type, { bubbles: false }));
+    el.dispatchEvent(new FocusEvent(on ? "focusin" : "focusout", { bubbles: true }));
+  }
+
   function fill(opts) {
     const results = [];
     for (const f of (opts && opts.fields) || []) {
@@ -1285,7 +1301,11 @@
       if (bad) { results.push({ ref: f.ref, ...bad }); continue; }
       const kind = fieldKind(el);
       if (kind === "text" || kind === "select") {
+        focusMove(el, true);
         const t = type({ ref: f.ref, text: String(f.value), clear: true });
+        focusMove(el, false);
+        // 回报离开之后的值：页面失焦时改的格式模型要看得到
+        if (t.ok && !t.secret) t.value = (el.value || el.textContent || "").slice(0, 100);
         results.push({ ref: f.ref, kind, ...t });
         continue;
       }
