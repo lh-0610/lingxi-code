@@ -610,7 +610,8 @@ class SidebarMixin:
                             lambda s=session_id, t=title: self._rename_session_dialog(s, t))
         a_rename.setIcon(self._svg_icon("square-pen.svg", self._t("menu_text")))
         menu.addSeparator()
-        a_del = add_item(menu, "删除会话", lambda s=session_id: self._delete_session(s),
+        a_del = add_item(menu, "删除会话",
+                         lambda s=session_id, t=title: self._confirm_delete_session(s, t),
                          enabled=not generating)
         a_del.setIcon(self._svg_icon("trash_lucide.svg", self._t("sb_danger")))
         if generating:
@@ -795,6 +796,16 @@ class SidebarMixin:
         if sess.thread is thread:
             sess.thread = None
         return True
+
+    def _confirm_delete_session(self, session_id, title):
+        """菜单里的「删除会话」：先确认（删了找不回来：聊天记录、截图、文件撤销记录一起删）。"""
+        from . import dialogs
+        name = (title or "").strip() or "新对话"
+        if dialogs.confirm_danger(
+            self, "删除会话？", f"确认删除「{name}」？", "删除", glyph="trash",
+            informative="聊天记录和它截过的图会一起删除，删了找不回来；它改过的文件留着，但不能再一键撤销。",
+        ):
+            self._delete_session(session_id)
 
     def _delete_session(self, session_id):
         from .. import session as _session

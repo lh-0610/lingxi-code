@@ -310,9 +310,28 @@ def test_click_row_31_loads_that_session(ui, isolated_memory, tmp_path):
     assert any(getattr(m, "content", "") == "pl 009 的对话正文" for m in active.chat_history)
 
 
-def test_delete_row_31_really_deletes(ui, isolated_memory, tmp_path):
+def test_delete_asks_first_and_cancel_keeps_everything(ui, isolated_memory, tmp_path, monkeypatch):
+    """「⋯」菜单 → 删除会话：先弹危险确认（写着是哪个会话）；点取消什么都不删。"""
+    from src.ui import dialogs
+    registered = _register_project(tmp_path, "proj-c")
+    ids = _make_sessions(3, project=registered, tag="pc")
+    ui._refresh_session_list()
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm_danger", lambda *a, **k: asked.append((a, k)) or False)
+    victim = ids[-1]
+    body = os.path.join(paths.memory_dir(), f"{victim}.json")
+    _row_delete_action(ui, _group(ui, "proj-c")["rows"][0]).trigger()
+    assert len(asked) == 1 and "删除" in asked[0][0][1]
+    title = next(e["title"] for e in memory.list_sessions("__all__") if e["id"] == victim)
+    assert title in asked[0][0][2], asked
+    assert os.path.exists(body) and len(_group(ui, "proj-c")["rows"]) == 3, "取消：什么都不删"
+
+
+def test_delete_row_31_really_deletes(ui, isolated_memory, tmp_path, monkeypatch):
     """第 31 条从「⋯」菜单删除：索引条目与正文一并删除，后续保存不复活。"""
     from src import agent
+    from src.ui import dialogs
+    monkeypatch.setattr(dialogs, "confirm_danger", lambda *a, **k: True)   # 确认框点了「删除」
     registered = _register_project(tmp_path, "proj-d")
     ids = _make_sessions(40, project=registered, tag="pd")
     ui._refresh_session_list()
