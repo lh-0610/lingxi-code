@@ -128,9 +128,14 @@ async def _connect_http(stack, url, transport):
     """
     if transport in ("streamable_http", "auto"):
         try:
-            from mcp.client.streamable_http import streamablehttp_client
-            result = await stack.enter_async_context(streamablehttp_client(url))
-            # streamablehttp_client 可能返回 2 或 3 个值
+            # mcp 2.x 改名 streamable_http_client（锁定版本 2.3.0 里旧名没了，远程 MCP 一个都连不上）；
+            # 1.x 只有旧名 streamablehttp_client
+            try:
+                from mcp.client.streamable_http import streamable_http_client as _http_client
+            except ImportError:
+                from mcp.client.streamable_http import streamablehttp_client as _http_client
+            result = await stack.enter_async_context(_http_client(url))
+            # 1.x 返回 3 个值（多一个取会话 id 的函数），2.x 返回 2 个
             if len(result) == 3:
                 read_stream, write_stream, _ = result
             else:

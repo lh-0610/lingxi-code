@@ -205,3 +205,38 @@ def test_servers_switched_off_in_config_are_not_started(tmp_path, monkeypatch):
     }}), encoding="utf-8")
     monkeypatch.setattr(mcp_client, "CONFIG_PATH", str(cfg))
     assert set(mcp_client._load_mcp_config()) == {"memory", "plain"}
+
+
+def test_http_transport_works_with_both_mcp_client_names(monkeypatch):
+    """mcp 2.x 把 streamablehttp_client 改名 streamable_http_client（返回 2 个值）；锁定的 2.3.0 里
+    旧名没了，远程 MCP（Kiwi 机票、DeepWiki……）一个都连不上。1.x 只有旧名（返回 3 个值）。"""
+    import asyncio
+    import contextlib
+    import types
+
+    def fake_client(n_values):
+        @contextlib.asynccontextmanager
+        async def client(url):
+            yield ("read:" + url, "write:" + url, "session-id")[:n_values]
+        return client
+
+    async def connect():
+        async with contextlib.AsyncExitStack() as stack:
+            return await mcp_client._connect_http(stack, "https://example.test/mcp", "streamable_http")
+
+    new = types.ModuleType("mcp.client.streamable_http")
+    new.streamable_http_client = fake_client(2)
+    monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", new)
+    assert asyncio.run(connect()) == ("read:https://example.test/mcp", "write:https://example.test/mcp",
+                                      "streamable_http")
+
+    old = types.ModuleType("mcp.client.streamable_http")
+    old.streamablehttp_client = fake_client(3)
+    monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", old)
+    assert asyncio.run(connect())[:2] == ("read:https://example.test/mcp", "write:https://example.test/mcp")
+
+
+def test_installed_mcp_has_an_http_client_we_can_import():
+    """防回归：照锁定版本装的 mcp 里，_connect_http 认得的两个名字至少有一个在。"""
+    import mcp.client.streamable_http as http
+    assert hasattr(http, "streamable_http_client") or hasattr(http, "streamablehttp_client")
