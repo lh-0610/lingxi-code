@@ -157,6 +157,27 @@ def _forbidden(*args, **kwargs):
     raise AssertionError("测试里不许联网 / 调模型")
 
 
+
+def _destroy_window(w, app):
+    """真把窗口销毁：只 deleteLater + processEvents 不会执行延迟删除，窗口和它的定时器一直活着；
+    一个 worker 里跑完几十个用例就攒下几十个窗口，后面别的测试文件的事件循环被拖慢（实测：
+    test_confirmation_ownership 等确认卡等过 5 秒）。顺序同 test_sidebar_load_more._destroy_ui_cleanly。"""
+    import gc
+    import shiboken6
+    from PySide6.QtCore import QEvent
+    if not shiboken6.isValid(w):
+        return
+    if state.ui_ref is w:
+        state.ui_ref = None
+    w.close()                      # 真实 closeEvent：放掉挂着的确认 / 选择 / 方案卡
+    app.processEvents()
+    app.processEvents()
+    w.deleteLater()
+    gc.collect()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
+
+
 @pytest.fixture
 def card(monkeypatch, isolated_memory):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -192,10 +213,7 @@ def card(monkeypatch, isolated_memory):
         ui._release_pending_plan()
         sess.agent_mode = "act"
         sess.stop_flag = False
-        app.processEvents()
-        ui.hide()
-        ui.deleteLater()
-        app.processEvents()
+        _destroy_window(ui, app)
 
 
 def _open(ui, sess=None, mode="manual"):
