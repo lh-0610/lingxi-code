@@ -4,6 +4,7 @@
 - `_stream_with_tools`: 边出 chunk 边显示 + 收集 tool_calls + 解析思考过程
 - `_execute_tool`: 执行单个工具调用，把结果回写到 chat_history
 """
+import json
 import os
 import queue as _queue
 import re
@@ -179,6 +180,8 @@ def _pretty_args(args) -> str:
 # 这些工具在执行过程中会自己把进度/输出 push 到 UI（边跑边显示），
 # `_execute_tool` 完成后不再二次 display 工具结果，避免重复
 STREAMING_TOOLS = {"run_command"}
+# 这几个能把网页下载下来：取的正好是浏览器里开着的页面时，结果后面提一句用浏览器工具看
+_OPEN_PAGE_NOTE_TOOLS = {"run_command", "run_code", "fetch_url"}
 
 
 # Plan mode 下允许调用的"只读"工具白名单。AI 若试图调其它工具会被 _execute_tool 拦
@@ -1904,6 +1907,15 @@ def _execute_tool(tc, ui, _preinvoked=None):
     model_images = result_images if getattr(result, "to_model", True) else []
     from .tool_images import save_for_view
     view_names = save_for_view(result_images)
+
+    # 用命令 / 抓网页去取浏览器里正开着的页面：提一句用浏览器工具看（tools_browser.open_page_note）。
+    # 浏览器没开着时 open_page_note 直接返回空，不会去开浏览器
+    if name in _OPEN_PAGE_NOTE_TOOLS:
+        try:
+            from .tools_browser import open_page_note
+            result = str(result) + open_page_note(json.dumps(args, ensure_ascii=False))
+        except Exception as _note_err:
+            logger.warning(f"核对浏览器开着的页面失败（不影响结果）: {_note_err}")
 
     # 工具结果在进历史 / 界面 / 日志之前统一打码：read_file 读 config.json、命令输出里 echo 出
     # key，原文会随 chat_history 落盘并发给模型服务商。放在这里是因为它是所有工具的唯一出口

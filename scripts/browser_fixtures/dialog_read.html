@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh">
+<head><meta charset="utf-8"><title>弹窗读正文</title></head>
+<body>
+<main>
+  <h1>搜索结果</h1>
+  <p>返回了 1 条结果。</p>
+  <button id="open" onclick="document.getElementById('grid').style.display='block'">日期网格</button>
+  <div role="dialog" aria-label="页内提示">正文里的提示框</div>
+</main>
+<!-- 弹层挂在 main 外面（组件库的 portal） -->
+<div id="grid" role="dialog" aria-label="价格分析" aria-modal="true" style="display:none">
+  <p>1月5日 JP¥37,470</p>
+  <p>1月6日 JP¥39,870</p>
+  <div role="dialog" aria-label="里层">里层说明</div>
+  <button onclick="document.getElementById('grid').style.display='none'">关闭对话框</button>
+</div>
+<div role="dialog" aria-label="藏着的" style="display:none">藏着的对话框</div>
+<div role="dialog" aria-label="看不见的" style="visibility:hidden">藏着的对话框二</div>
+<div style="display:none"><div role="dialog" aria-label="外层藏着">藏着的对话框三</div></div>
+<div role="dialog" aria-label="空的" style="width:200px;height:20px"></div>
+</body>
+</html>

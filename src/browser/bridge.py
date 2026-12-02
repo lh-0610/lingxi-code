@@ -331,10 +331,14 @@ class BrowserBridge(QObject):
 
     def _on_loading_changed(self, info):
         from PySide6.QtWebEngineCore import QWebEngineLoadingInfo
-        if info.status() == QWebEngineLoadingInfo.LoadStatus.LoadFailedStatus:
+        status = info.status()
+        if status in (QWebEngineLoadingInfo.LoadStatus.LoadFailedStatus,
+                      QWebEngineLoadingInfo.LoadStatus.LoadStoppedStatus):
             self._load_fail = {
                 "http": info.errorDomain() == QWebEngineLoadingInfo.ErrorDomain.HttpStatusCodeDomain,
                 "code": int(info.errorCode()),
+                "stopped": status == QWebEngineLoadingInfo.LoadStatus.LoadStoppedStatus,
+                "url": info.url(),
             }
             req = self._open_req
             if req is not None and req.get("await_fail_info"):
@@ -352,15 +356,27 @@ class BrowserBridge(QObject):
             # 失败域还没记下来：等一下再判。HTTP 4xx/5xx 带内容的响应（Flask 调试页 /
             # Express Cannot GET）页面已经渲染出来了，不算"连不上"——模型要读得到
             # traceback（复审 #13）。域信息到了立刻判，150ms 还没到就按真失败报
-            req["await_fail_info"] = True
+            req["await_fail_info"] = True      # 被认作迟到信号时收回，150ms 的判定随之作废
             QTimer.singleShot(150, self, lambda: self._resolve_failed_open(req))
             return
         self._finish_open(req, ok=True, loaded=True, error=None)
 
     def _resolve_failed_open(self, req):
-        if req is not self._open_req or req.get("cancelled") or req.get("replied"):
+        if (req is not self._open_req or req.get("cancelled") or req.get("replied")
+                or not req.get("await_fail_info")):
             return
-        if self._load_fail and self._load_fail["http"]:
+        fail = self._load_fail
+        if fail and fail["stopped"]:
+            # 被停下的导航。停的是别的地址：之前被用户停止 / 被取代的那个导航的迟到信号——
+            # 它的 loadStarted 也可能在这次 open 发出之后才到，把「本次导航已开始」的门打开
+            # （实测：新浏览器里开慢页面马上停止，再开别的页面报 loadFinished(false)，
+            # 下一个 open 又拿到这个页面迟到的成功）。不算这次的结果，接着等。
+            if not _same_target(fail["url"], req.get("qurl")):
+                req.pop("await_fail_info", None)
+                return
+            self._finish_open(req, ok=False, loaded=True, error="加载被停止（面板里点了停止？）")
+            return
+        if fail and fail["http"]:
             self._finish_open(req, ok=True, loaded=True, error=None,
                               http_status=self._load_fail["code"])
         else:
@@ -402,7 +418,8 @@ class BrowserBridge(QObject):
         # 都还跑旧代码（评测 012），只有 clearHttpCache（会一并清渲染进程内存缓存）管用。
         # 空白新页面里没有旧脚本，不用清（关过浏览器则由闸门的"标脏"兜住）；在途导航时不清。
         blank = page.url().isEmpty() or page.url().toString() == "about:blank"
-        page_mod.load_url(page, QUrl(args["url"]),
+        req["qurl"] = QUrl(args["url"])
+        page_mod.load_url(page, req["qurl"],
                           clear_first=not blank, page_loading=getattr(page, "lx_loading", False),
                           still_wanted=lambda: not (req.get("cancelled") or req.get("replied")
                                                     or self._open_req is not req),
@@ -1079,6 +1096,12 @@ class BrowserBridge(QObject):
 # 点击时按着的修饰键（工具给的名字同网页 KeyboardEvent.key）→ Qt 的修饰键
 _MODIFIERS = {"Control": Qt.KeyboardModifier.ControlModifier, "Shift": Qt.KeyboardModifier.ShiftModifier,
               "Alt": Qt.KeyboardModifier.AltModifier, "Meta": Qt.KeyboardModifier.MetaModifier}
+
+
+def _same_target(a, b) -> bool:
+    """停下的导航是不是这次 open 的目标。认不出来时（跳转过的地址）偏向「不是」：后果只是
+    面板里停掉这次 open 时等到超时，而不会把别的导航的信号算到这次头上。"""
+    return a is not None and b is not None and a == b
 
 
 def _nearly_blank(img, grid: int = 48, spread: int = 6) -> bool:

@@ -137,6 +137,30 @@ def _exclusive(fn):
     return wrapper
 
 
+_OPEN_PAGE_NOTE = ("\n（提示：{url} 正开在浏览器里（标签 #{tab}）。页面内容用浏览器工具看：文字 browser_read_text，"
+                   "表格结构看 browser_snapshot 的网格，图片按 ref 用 browser_screenshot（region 能放大图里的一块）；"
+                   "下载下来的源码里没有页面上已经填的内容，id 也对不上 ref）")
+
+
+def open_page_note(text: str) -> str:
+    """命令 / 抓网页的参数里出现了浏览器里正开着的公网页面的地址：如实提一句用浏览器工具看。
+    提示词里写着不要这样做，模型还是会下载源码自己解析（第九次复测 3 次）；在它这么做的那一刻
+    提醒更管用。只提示不拦（用户可能就是要下载）；本机地址不提示（开发时用命令测本机接口很正常）。"""
+    from .browser import page
+    if page._browser is None or not text:
+        return ""
+    import re
+    r = _bridge_call("tabs")
+    for t in r.get("tabs") or [] if r.get("ok") else []:
+        url = (t.get("url") or "").split("#", 1)[0]
+        if not url.startswith(("http://", "https://")) or security.is_localhost(url):
+            continue
+        # 整个地址，后面不再接路径字符（引号、JSON 转义的 \"、?、#、空白、结尾都行）：开着首页时抓同站别的页面不算
+        if re.search(re.escape(url) + r"(?![\w\-./%~+])", text):
+            return _OPEN_PAGE_NOTE.format(url=url, tab=t.get("id"))
+    return ""
+
+
 def tab_of_session(sess):
     """这个对话自己的标签（没有 / 已关掉返回 None）：用户换到这个对话时面板跟过去。"""
     tab = _session_tabs.get(id(sess))
@@ -924,6 +948,37 @@ _IMAGE_MAX_SIDE = 2048           # 原图边长超过这个就等比缩小（服
 _IMAGE_KEEP_MIME = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 
 
+_ZOOM_TARGET = 1200      # 放大图片的一块：长边放到这么大（看清圈、勾、小字）
+_ZOOM_MAX = 6            # 最多放大这么多倍
+
+
+def _zoom_region(data, w, h, region):
+    """从图片原文件（已按 _original_image 交出去的尺寸 w×h）里裁出 region「x,y,宽,高」那一块并放大。
+    返回 ((base64 PNG, 宽, 高, 倍数), "") 或 (None, 错误)。模型以前为看清纳付书上的一个圈，
+    下载原图用 Python 裁图再 read_image，绕了 6 轮（第九次复测）。"""
+    import base64
+
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, Qt
+    from PySide6.QtGui import QImage
+    try:
+        x, y, cw, ch = (int(float(v)) for v in str(region).replace("，", ",").split(","))
+    except ValueError:
+        return None, "region 写法是「x,y,宽,高」（图片像素，左上角为原点），如 \"650,130,250,120\""
+    rect = QRect(x, y, cw, ch).intersected(QRect(0, 0, w, h))
+    if cw <= 0 or ch <= 0 or rect.width() < 4 or rect.height() < 4:
+        return None, f"region 不在图片里（这张图 {w}×{h}）"
+    part = QImage.fromData(base64.b64decode(data)).copy(rect)
+    k = max(1.0, min(_ZOOM_MAX, _ZOOM_TARGET / max(rect.width(), rect.height())))
+    part = part.scaled(round(rect.width() * k), round(rect.height() * k),
+                       Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    buf_data = QByteArray()
+    buf = QBuffer(buf_data)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    part.save(buf, "PNG")
+    buf.close()
+    return (base64.b64encode(bytes(buf_data)).decode("ascii"), part.width(), part.height(), k), ""
+
+
 def _original_image(ref, frame):
     """ref 是 <img> 时取它的原文件：返回 (mime, base64, 宽, 高, 文件名)；不是图 / 取不到 → (None, 原因)。
 
@@ -1010,7 +1065,7 @@ def _full_page_shot(question, direct):
 @_exclusive
 @_page_shown
 def browser_screenshot(question: str, ref: str | None = None, frame: str | None = None,
-                       locate: bool = False, full_page: bool = False) -> str:
+                       locate: bool = False, full_page: bool = False, region: str = "") -> str:
     """截浏览器可见区域看图。只在文字树和样式核对都说不清时用（颜色含义、图表、canvas、布局、图片里的字）。要看整页（比如填完一张长表逐格核对）用 full_page=True 一次截全，别滚一屏截一张。当前模型能看图时截图直接交给你看；看不了图时交给图片识别模型按 question 回答（那是识别模型的结论，不是原图，也可能看错）。
 
     Args:
@@ -1019,6 +1074,7 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
         frame: ref 所在的 iframe。
         locate: True 时让识别模型报要找的东西的位置，结果末尾换算成页面坐标，拿去 browser_click_at；要点得准就同时给 ref。
         full_page: True 时截整页（不用滚动），从上到下切成几段一起给；不能和 ref、locate 同时用。
+        region: ref 是图片时只放大其中一块看（看清图上的圈、勾、小字）："x,y,宽,高"，按上次取到的这张图的像素算（结果里报了图的尺寸）。
     """
     question = (question or "").strip()
     from .tool_images import WithImages, model_sees_images
@@ -1029,6 +1085,8 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
         return "截图失败: 要给 question（想从图上确认什么），不然识别模型不知道该看哪里"
     if full_page and (ref or locate):
         return "截图失败: full_page 截的是整页，不能同时给 ref 或 locate（要截某一块就只给 ref）"
+    if region and (not ref or locate or full_page):
+        return "截图失败: region 是放大图片里的一块，要和这张图片的 ref 一起给（不和 locate、full_page 同用）"
     from .browser import page as _page
     if _page._browser is None:          # 不让截图悄悄拉起一个空浏览器（同 _lx）
         return _NO_PAGE
@@ -1055,6 +1113,21 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
                 # 图片给原文件：完整、原始分辨率，不受面板宽度和外层滚动框限制（截屏截不全、
                 # 缩小了字糊，实测）。报坐标要的是屏幕上的位置，照旧截屏
                 orig, why = _original_image(ref, frame)
+                if region and not orig:
+                    return ("截图失败: region 只用于图片（img）的 ref" + (f"，这张图的原文件没取到：{why}" if why else
+                            "，这个 ref 不是图片；看元素的一块直接给 ref 就会截那一块并放大"))
+                if orig and region:
+                    mime, data, w, h, orig_name = orig
+                    z, err = _zoom_region(data, w, h, region)
+                    if err:
+                        return "截图失败: " + err
+                    data, zw, zh, k = z
+                    head = (f"[网页图片原文件 · {orig_name} · {w}×{h} 里的 {region.replace(' ', '')}"
+                            f"（x,y,宽,高），放大 {k:.1f} 倍 · {zw}×{zh}]{scope_note}")
+                    if direct:
+                        return WithImages(head + "\n只是原图里的这一块，直接看图", [("image/png", data)])
+                    orig = ("image/png", data, zw, zh, orig_name)
+                    part = "里一张图片的局部（原文件放大）"
                 if orig:
                     mime, data, w, h, orig_name = orig
                     if direct:
@@ -1063,7 +1136,7 @@ def browser_screenshot(question: str, ref: str | None = None, frame: str | None 
                             "这是页面上这张图的原文件（不是截屏，完整、不受面板宽度影响），直接看图",
                             [(mime, data)])
                     shot = {"ok": True, "png": data, "mime": mime, "width": w, "height": h, "url": url}
-                    part = "里的一张图片（原文件）"
+                    part = part or "里的一张图片（原文件）"
                 elif why:
                     scope_note += f"\n（这张图的原文件没取到：{why}，下面是截屏）"
         if ref and shot is None:

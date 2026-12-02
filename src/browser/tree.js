@@ -1235,6 +1235,22 @@
         source = "body";
       }
     }
+    // 打开着的对话框：弹层多半挂在 body 末尾、main 外面，以前读不到——模型点开弹窗再读，
+    // 拿到的还是底下的页面，以为弹窗没打开（Google 机票的日期网格，实测）。放在最前面并标明
+    const roots = main ? [main] : (source === "body" ? [document.body] : Array.from(document.querySelectorAll("article")));
+    const DLG = "dialog[open], [role=dialog], [role=alertdialog]";
+    const shown = [], dlgParts = [];
+    for (const d of document.querySelectorAll(DLG)) {
+      if (roots.some(r => r.contains(d)) || shown.some(s => s.contains(d))) continue;
+      const rect = d.getBoundingClientRect();
+      const t = (d.innerText || "").trim();
+      // innerText 不含 visibility:hidden 的字；display:none（自己或外层）量出来没有大小
+      if (rect.width < 1 || rect.height < 1 || !t) continue;
+      shown.push(d);
+      const name = nameOf(d, "dialog", false);
+      dlgParts.push("【打开着的对话框" + (name ? "「" + name + "」" : "") + "】\n" + t);
+    }
+    if (dlgParts.length) parts = [...dlgParts, "【对话框后面的页面】", ...parts];
     let text = parts.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
     const truncated = text.length > maxChars;
     if (truncated) text = text.slice(0, maxChars);

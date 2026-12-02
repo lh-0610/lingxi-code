@@ -380,8 +380,22 @@ def test_stop_flag_responsive(browser, servers):
     assert "已停止" in r.get("error", "")
     assert elapsed < 3000                        # 立刻返回，不傻等 8s
     state.stop_flag = False
-    r2 = _call(browser, "open", url=base_a + "/form.html", timeout=20)
-    assert r2["ok"] is True, r2
+    # 新浏览器里慢页面还没真正开始就被停了：它的 loadStarted / loadFinished(false) 在下一个
+    # open 发出之后才到，以前被当成这次打开失败（下一个 open 又拿到这次迟到的成功）。
+    # 这次开的页面要 3 秒：认出迟到信号之后，它那 150ms 的失败判定也不能再算数
+    r2 = _call(browser, "open", url=base_a + "/slow3", timeout=20)
+    assert r2["ok"] is True and r2["loadMs"] > 2500, r2
+    r3 = _call(browser, "open", url="http://127.0.0.1:1/", timeout=20)
+    assert r3["ok"] is False, "打不开的地址不能拿到上一个页面迟到的成功"
+
+    # 面板里点停止，停的是这次 open 自己：马上报停止，不等到超时
+    from PySide6.QtCore import QTimer
+    pg = page_mod._browser.page
+    QTimer.singleShot(600, lambda: pg.triggerAction(pg.WebAction.Stop))
+    t0 = time.perf_counter()
+    r4 = _call(browser, "open", url=base_a + "/slow", timeout=20)
+    assert r4["ok"] is False and "加载被停止" in r4["error"], r4
+    assert time.perf_counter() - t0 < 5
 
 
 def test_close_and_reopen(browser, servers):
@@ -709,6 +723,27 @@ def test_model_open_http_error_reads_traceback(browser, servers, trusted_tools):
     assert "ZeroDivisionError" in out, out
     body = _tool(browser, tb.browser_read_text.func)
     assert "division by zero" in body, body
+
+
+def test_read_text_reads_the_open_dialog(browser, servers, trusted_tools):
+    """弹层挂在 main 外面：以前只读 main，模型点开「日期网格」再读，拿到的还是底下的结果页，
+    以为弹窗没打开（Google 机票，实测）。打开着的对话框放在最前面并标明。"""
+    tb = trusted_tools
+    _tool(browser, tb.browser_open.func, servers[0] + "/dialog_read.html")
+    before = _tool(browser, tb.browser_read_text.func)
+    assert "返回了 1 条结果" in before and "打开着的对话框" not in before, "没打开的（含藏着的）不读"
+    assert before.count("正文里的提示框") == 1, "main 里的对话框本来就读得到，不重复"
+    snap = _tool(browser, tb.browser_snapshot.func)
+    _tool(browser, tb.browser_click.func, _ref_of(snap, "日期网格"))
+    body = _tool(browser, tb.browser_read_text.func)
+    i_dlg, i_page = body.find("【打开着的对话框「价格分析」】"), body.find("【对话框后面的页面】")
+    assert 0 <= i_dlg < body.find("JP¥37,470") < i_page < body.find("返回了 1 条结果"), body
+    assert body.count("里层说明") == 1 and "藏着的对话框" not in body, body
+
+    # 没有 main：整页正文里本来就有对话框的字，不重复
+    _tool(browser, tb.browser_open.func, servers[0] + "/dialog_body.html")
+    body = _tool(browser, tb.browser_read_text.func)
+    assert body.count("请先登录") == 1 and "打开着的对话框" not in body, body
 
 
 def test_http_error_page_is_a_failed_browser_check(browser, servers, trusted_tools):
@@ -1687,6 +1722,119 @@ def _img_ref(snap, name):
     import re
     line = next(ln for ln in snap.splitlines() if "img" in ln and name in ln)
     return re.search(r"\[ref=(e\d+)\]", line).group(1)
+
+
+def test_downloading_the_page_open_in_the_browser_gets_a_note(browser, servers, trusted_tools,
+                                                               monkeypatch):
+    """提示词里写着别下载正开着的页面的源码自己解析，模型还是这么做了（第九次复测 3 次）。
+    在它这么做的那一刻提一句：只认浏览器里正开着的公网页面的完整地址，本机地址、同站别的页面不提；
+    只提示不拦。"""
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+    from src import state, streaming
+    from src.browser import security as bsec
+    tb = trusted_tools
+    page_url = servers[0] + "/states.html"
+    _tool(browser, tb.browser_open.func, page_url)
+
+    def note(text):
+        return _tool(browser, tb.open_page_note, text)
+
+    assert note(f"urlopen('{page_url}')") == "", "本机地址不提示（开发时测本机接口很正常）"
+    monkeypatch.setattr(bsec, "is_localhost", lambda u: False)
+    tab = tb._cur_tab()
+    got = note(f"html = urlopen('{page_url}').read()")
+    assert f"{page_url} 正开在浏览器里（标签 #{tab}）" in got and "browser_read_text" in got, got
+    assert note(f'fetch "{page_url}?v=2"') and note(f"curl {page_url}#top"), "带查询 / 片段也算"
+    assert note(json.dumps({"code": f'urlopen("{page_url}")'})), "参数是 JSON，双引号转义成了 \\\""
+    assert note(f"urlopen('{servers[0]}/states.html.bak')") == "", "别的地址不算"
+    assert note(f"urlopen('{servers[0]}/states.html/x')") == "", "更长的路径不算"
+    assert note(f"urlopen('{servers[0]}/form.html')") == "", "同站别的页面不算"
+    _tool(browser, tb.browser_open.func, page_url + "#sec")
+    assert note(f"urlopen('{page_url}')"), "标签地址带片段：比的是去掉片段的地址"
+
+    # 出提示出错不影响工具结果
+    def boom(text):
+        raise RuntimeError("坏了")
+    real_note = tb.open_page_note
+
+    # 走真的工具出口：结果后面带上，不改原来的结果
+    class _Tool:
+        def invoke(self, args):
+            return "退出码: 0\n<html>…</html>"
+    monkeypatch.setattr(streaming, "get_tool_map", lambda: {"run_command": _Tool()})
+    state.chat_history = [SystemMessage(content="sys"), HumanMessage(content="看"),
+                          AIMessage(content="", tool_calls=[{"name": "run_command", "args": {}, "id": "c1"}])]
+
+    class _UI:
+        def show_message(self, *a, **k):
+            pass
+
+        def __getattr__(self, n):
+            return lambda *a, **k: None
+    args = {"command": "python -", "stdin": f"import urllib.request\nurllib.request.urlopen('{page_url}')"}
+    _tool(browser, streaming._execute_tool, {"name": "run_command", "args": args, "id": "c1"}, _UI())
+    content = state.chat_history[-1].content
+    assert content.startswith("退出码: 0") and "正开在浏览器里" in content, content
+
+    monkeypatch.setattr(tb, "open_page_note", boom)
+    state.chat_history = state.chat_history[:-1]
+    _tool(browser, streaming._execute_tool, {"name": "run_command", "args": args, "id": "c1"}, _UI())
+    assert state.chat_history[-1].content == "退出码: 0\n<html>…</html>"
+    monkeypatch.setattr(tb, "open_page_note", real_note)
+
+
+def test_open_page_note_does_not_start_the_browser(monkeypatch):
+    """每条命令都会核对一下：浏览器没开着就直接返回，不去问标签（问了会把浏览器开起来）。"""
+    from src import tools_browser as tb
+    from src.browser import page
+    monkeypatch.setattr(page, "_browser", None)
+    monkeypatch.setattr(tb, "_bridge_call", lambda *a, **k: pytest.fail("浏览器没开着还去问标签"))
+    assert tb.open_page_note("curl https://example.com/") == ""
+
+
+def test_screenshot_can_zoom_into_a_part_of_a_picture(browser, servers, trusted_tools, monkeypatch):
+    """看清图上的一小块（纳付书上的圈）：给图片的 ref 加 region「x,y,宽,高」只放大那一块。以前模型
+    下载原图、用 Python 裁图再 read_image，绕了 6 轮（第九次复测）。"""
+    import base64
+
+    from PySide6.QtGui import QImage
+
+    from src import models, tool_images
+    tb = trusted_tools
+    snap = _open_pictures(browser, servers, tb)
+    ref = _img_ref(snap, "1800x300")
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+    out = _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="1500,0,300,300")
+    assert isinstance(out, tool_images.WithImages) and "1800×300 里的 1500,0,300,300" in out, out
+    img = QImage.fromData(base64.b64decode(out.images[0][1]))
+    assert (img.width(), img.height()) == (1200, 1200), "放大到看得清（这块放大 4 倍）"
+    c = img.pixelColor(600, 600)
+    assert c.blue() > 180 and c.red() < 80, "裁的是右边蓝的那块"
+    out = _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="0,0,300,300")
+    c = QImage.fromData(base64.b64decode(out.images[0][1])).pixelColor(600, 600)
+    assert c.red() > 180 and c.blue() < 80, "左边红的那块"
+    out = _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="0,0,10,10")
+    assert "放大 6.0 倍 · 60×60" in out, "很小的一块最多放大 6 倍"
+    out = _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="0,0,1800,300")
+    assert "放大 1.0 倍 · 1800×300" in out, "比目标大的一块不缩小"
+
+    # 看不了图：放大的那块交给识别模型
+    asked = []
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: False)
+    monkeypatch.setattr(models, "get_vision_model_index", lambda: 0)
+    monkeypatch.setattr(models, "describe_images_with_vision",
+                        lambda p, imgs, **k: asked.append((p, imgs)) or ("识图", "蓝色"))
+    out = _tool(browser, tb.browser_screenshot.func, "什么颜色", ref=ref, region="1500,0,300,300")
+    assert "蓝色" in out and "局部" in asked[0][0], out
+    assert QImage.fromData(base64.b64decode(asked[0][1][0][1])).width() == 1200
+
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+    assert "写法是" in _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="右下角")
+    assert "不在图片里" in _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="5000,0,10,10")
+    assert "不在图片里" in _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="300,0,-300,300")
+    assert "要和这张图片的 ref 一起给" in _tool(browser, tb.browser_screenshot.func, "", region="0,0,9,9")
+    text_ref = _ref_of(snap, "买牛奶") or re.search(r"\[ref=(e\d+)\]", snap).group(1)
+    assert "只用于图片" in _tool(browser, tb.browser_screenshot.func, "", ref=text_ref, region="0,0,9,9")
 
 
 def test_screenshot_of_a_picture_gives_its_whole_original_file(browser, servers, trusted_tools,
