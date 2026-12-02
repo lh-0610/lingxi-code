@@ -388,8 +388,9 @@ def get_volatile_context() -> str:
             "`check_code`（它会执行配置的检查命令或项目的构建工具，不保证只读）/ `run_tests` / "
             "`browser_click` / `browser_click_at` / `browser_type` / `browser_fill_form` / `browser_press_key` / `browser_drag` / `browser_upload`（会改页面状态）\n"
             "- 给方案时**列清楚步骤**：要改哪些文件、改成什么、跑哪些命令验证\n"
-            "- 用户认可方案后会切回 Act 模式，你再实际执行\n"
-            "- 如果用户在 Plan 模式下问『快帮我改 X』，**先给方案不要直接改**，提醒他切到 Act 模式"
+            "- 方案定了就调 `propose_plan` 交给用户批（标题 + Markdown 步骤）：用户批准后自动切到 Act，你在这一轮接着按方案做；"
+            "别只在回复里让用户自己去切 Act\n"
+            "- 如果用户在 Plan 模式下问『快帮我改 X』，**先给方案不要直接改**，用 `propose_plan` 请他批"
         )
 
     # ── B05 任务要求、固定限制、计划变动与未解决义务（独立 3000 字符预算）──

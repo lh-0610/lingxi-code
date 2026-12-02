@@ -943,6 +943,8 @@ class SidebarMixin:
                 self._on_confirm_request(pc[1], pc[2], pc[3])
             elif pc[0] == "ask":
                 self._on_ask_user_request(pc[1], pc[2], pc[3])
+            elif pc[0] == "plan":
+                self._on_plan_request(pc[1], pc[2], pc[3])
             else:  # "edit"
                 self._on_edit_confirm_request(pc[1], pc[2], pc[3], pc[4])
 

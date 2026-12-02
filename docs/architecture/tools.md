@@ -39,6 +39,7 @@
 | `get_project_instructions` | 读目标路径适用的项目规则（CLAUDE.md / AGENTS.md / .lingxirules；只读、Plan 放行） |
 | `notify_user` | 主动给用户推 Telegram 通知（分级；本地安全、Plan 放行） |
 | `ask_user` | 要用户拍板时弹选择卡（`tools_ask.py` + `ui/ask_card.py`，见下面「选择卡」）；没副作用，Plan 放行、不写执行前记录 |
+| `propose_plan` | Plan 模式下把方案交给用户批（`tools_ask.py` + `ui/plan_card.py`，见下面「方案好了」卡）；批准就切 Act、这一轮接着做；Plan 放行、不写执行前记录 |
 | `code_map` | 代码库符号地图（命名组正则提取函数/类，commonpath 防越界；Plan 只读放行）；`path` 给单个文件就只列这一个 |
 | `run_tests` | 跑项目测试，**自动认测试工具**（`test_runners.detect`）：Python→pytest、package.json→npm/pnpm/yarn test、pom.xml/build.gradle→Maven/Gradle（优先 mvnw/gradlew）、go.mod→go test、Cargo.toml→cargo test、.sln/.csproj→dotnet test；`k` 按名字筛用例各家语法各自映射。认不出的项目返回说明、改用 `run_command` 跑它自己的测试命令。Python 解释器由 `_resolve_python()` 选：项目 venv → 开发期 sys.executable → PATH；精炼失败定位 + 总耗时；`encoding=utf-8` 防 GBK 崩 |
 | `git_diff` / `git_log` / `git_status` | 只读 git（看改动/历史/状态；commonpath 越界防护；Plan 只读放行）。`git_diff` **不指到单个文件时一次最多 8000 字，`max_chars` 传得再大也不超过**（模型常传 2–3 万把全部改动再看一遍，和它自己发出的改动重复）；超了按文件整段取舍，列出没展示的文件和各自的 `+增 −删`。**指到单个文件不设这个上限**——那是看全一个大改动的唯一办法，非 Git 项目的审阅义务也靠它了结。"还有没覆盖到的改动"那句在截断之后才附上，不会被截掉。**路径与范围都相对项目根**（`git diff --relative`）：项目根是仓库子目录时默认输出相对仓库根，按项目根拼会拼出不存在的路径；顺带把已跟踪改动的范围也收到项目内，与未跟踪新文件一致。截断时**整段展示出来的文件按文件记审阅**、范围看全了（或范围里的改动已被逐个看全）才记范围；**部分暂存的文件按「文件 + 哪一侧」记**（`git diff` 与 `--staged` 各只展示一半），两侧都看过才算这个文件看完，输出点名另一半用哪条命令看。**带路径的视图两个方向都核对另一侧**（未暂存视图查范围内的暂存改动、暂存视图查未暂存 + 未跟踪），完全没出现的文件挡住范围级记录并点名补看命令。判据见 [undo-and-verification.md](undo-and-verification.md) |
@@ -60,6 +61,18 @@
 - **交给模型的**：每题一行「问题 → 答案」，跳过的写明「按你自己的判断来，并在回复里说明你选了什么」；全跳过一句话说清。工具行先显示题目短名，答完换成「短名 → 答案」（`summary_from_result` 从交给模型的文字里取回，实时执行和重画历史用同一个函数）。
 - **没卡可弹**：遥控会话（网页 / 手机）、子 Agent、没有界面时不弹卡，工具回「没法弹选择框：原因。把问题和选项写进回复」。
 - **测试注意**：`QTest.keyClicks` 遇到中文字符会让 PySide6 进程直接崩（0xC0000409），测试里键入一律用英文；真实中文输入法走输入法提交事件，同样触发 `textEdited`。
+
+### 「方案好了」卡（propose_plan，2026-12-02，设计稿「消息区 · Plan 方案好了，批准就开干」）
+
+- **什么时候用**：Plan 模式下方案定了，模型调 `propose_plan(title, plan)`（标题截到 24 字，方案 Markdown 不超过 8000 字）。Act 模式下调了直接回「已经是 Act，直接做」，不弹卡。Plan 模式的提示词把以前「提醒用户切到 Act」换成「方案定了就交上来请用户批」
+- **卡片**（`PlanCardMixin`）：和确认卡、选择卡同一个位置、同一套样式。整份方案用 `_md_to_html` 渲染，框高跟着内容走、240 封顶；「执行时」三选一：手动 / 接受编辑 / 自动（`PLAN_EXEC_MODES`，不给「跳过权限确认」），默认是这个会话进 Plan 之前用的执行模式（`default_exec_mode`：Plan 只改 `agent_mode`，`permission_mode` 原样留着；原来是跳过权限确认就退回手动）；意见框写了字「按意见改方案」才能点、Enter 也变成它
+- **三种回答**：
+  - 按这个做：`permission_modes.apply(发方案的会话, 选的模式)`（不是屏幕上当前的会话），工具回「用户批准了方案，已切到 Act（…）模式：现在就按方案开始做」，同一轮接着做——Plan 的限制在 `_execute_tool` 执行时才拦，发给模型的工具表不分 Plan / Act，所以切了模式下一步就放行、缓存不断；Plan 提示在每轮的易变段里，下一轮自然没了
+  - 按意见改方案：留在 Plan，意见原文交给模型，改完再交一次
+  - 先不做（Esc）：留在 Plan，`stop_flag` 停下这一轮
+- **同步方式**同选择卡：`bridge.plan_request` → 主线程弹卡，worker 阻塞；后台会话停靠 `pending_confirm = ("plan", payload, holder, done)`，切过去再弹；停止 / 关窗 / 被新请求取代时 `_release_pending_plan` 不写结果唤醒，工具回「没等到回答」。不在灵犀前面时右下角照样弹「灵犀在等你确认」
+- **工具行**：等的时候是标题，答完换成「标题 → 批准，用「手动」执行 / → 要改：… / → 先不做」（`plan_summary_from_result` 从交给模型的那段文字里认，实时和重画历史同一个函数）
+- 遥控会话、子 Agent、没有界面时不弹卡（`_no_card_reason("propose_plan")`），工具回「把方案写进回复，让用户切到 Act 再说」
 
 ### 搜索与代码地图的共享文件清单
 

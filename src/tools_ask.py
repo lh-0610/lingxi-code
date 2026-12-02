@@ -1,4 +1,4 @@
-"""ask_user：要用户拍板时弹一张选择卡（设计稿「消息区 · 灵犀问你」）。
+"""ask_user：要用户拍板时弹一张选择卡（设计稿「消息区 · 灵犀问你」）；propose_plan：Plan 模式下交方案请用户批。
 
 工具在 worker 线程里调 `state.ui_ref.ask_user(questions)`，界面（ui/ask_card.py）弹卡、等用户选完
 把答案写回再唤醒 worker——和确认卡同一个模式。遥控会话（网页 / 手机）、子 Agent、没有界面时
@@ -6,6 +6,8 @@
 
 这里只放和界面无关的部分：校验整理问题、把答案写成交给模型的文字和工具行上那一行摘要。
 """
+import re
+
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
@@ -113,12 +115,12 @@ def summary_from_result(args, result) -> str:
     return summary(qs, answers)
 
 
-def _no_card_reason() -> str:
+def _no_card_reason(method: str = "ask_user") -> str:
     if getattr(state, "remote_session", False):
         return "这是遥控会话（网页 / 手机）"
     if getattr(_session.current_session(), "is_subagent", False):
         return "你是子 Agent，没有界面"
-    if not hasattr(getattr(state, "ui_ref", None), "ask_user"):
+    if not hasattr(getattr(state, "ui_ref", None), method):
         return "当前没有界面"
     return ""
 
@@ -141,3 +143,74 @@ def ask_user(questions: list[AskQuestion]) -> str:
     if answers is None:
         return "没等到回答：用户停止了这一轮。"
     return result_text(qs, answers)
+
+
+# ══════════════════════════════════════
+# propose_plan：Plan 模式下把方案交给用户批（设计稿「消息区 · Plan 方案好了，批准就开干」）
+# ══════════════════════════════════════
+
+PLAN_TITLE_CHARS = 24
+PLAN_MAX_CHARS = 8000
+PLAN_EXEC_MODES = ("manual", "accept_edits", "auto")   # 卡上能选的执行模式（不给「跳过权限确认」）
+
+
+def default_exec_mode(sess) -> str:
+    """批准后默认用哪个模式执行：这个对话进 Plan 之前用的那个（Plan 只改 agent_mode，
+    permission_mode 原样留着）；是「跳过权限确认」或不认识的就退回「手动」。"""
+    from . import permission_modes as _pm
+    mode = _pm.normalize(getattr(sess, "permission_mode", _pm.DEFAULT))
+    return mode if mode in PLAN_EXEC_MODES else "manual"
+
+
+def plan_result_text(decision: str, mode_name: str = "", feedback: str = "") -> str:
+    """交给模型的。三种回答的开头固定，工具行的摘要靠它认（plan_summary_from_result）。"""
+    if decision == "approve":
+        return (f"用户批准了方案，已切到 Act（{mode_name}）模式：现在就按方案开始做，"
+                "推进计划时用 set_step_status 标进度。")
+    if decision == "revise":
+        return f"用户要改方案：{feedback}\n按这个意见改，改完再用 propose_plan 交上来（还在 Plan 模式）。"
+    return "用户先不做这个方案：停下，别动手，也别再追问。"
+
+
+def plan_summary_from_result(args, result) -> str:
+    """答完以后工具行上的那一行：「标题 → 批准，用「手动」执行」等。没答成返回空串。"""
+    title = str((args or {}).get("title") or "").strip()[:PLAN_TITLE_CHARS] or "方案"
+    text = str(result or "")
+    m = re.match(r"用户批准了方案，已切到 Act（(.+?)）模式", text)
+    if m:
+        return f"{title} → 批准，用「{m.group(1)}」执行"
+    if text.startswith("用户要改方案："):
+        feedback = text[len("用户要改方案："):].split("\n", 1)[0]
+        return f"{title} → 要改：{feedback}"
+    if text.startswith("用户先不做这个方案"):
+        return f"{title} → 先不做"
+    return ""
+
+
+@tool(parse_docstring=True)
+def propose_plan(title: str, plan: str) -> str:
+    """Plan 模式下方案定了，交给用户批准：弹一张卡，用户点「按这个做」就切到 Act，你在这一轮接着按方案做；用户写了意见就按意见改了再交。只在 Plan 模式用。
+
+    Args:
+        title: 方案的短标题，十几个字以内。
+        plan: 整份方案，Markdown：要改哪些文件、改成什么、怎么验证，按步骤列。
+    """
+    title = (title or "").strip()[:PLAN_TITLE_CHARS]
+    plan = (plan or "").strip()
+    if not title or not plan:
+        return "参数不对：title 和 plan 都要给。"
+    if len(plan) > PLAN_MAX_CHARS:
+        return f"参数不对：方案太长（{len(plan)} 字），{PLAN_MAX_CHARS} 字以内，只写步骤和要改的文件。"
+    if getattr(state, "agent_mode", "act") != "plan":
+        return "现在已经是 Act 模式，不用批准，直接按方案做。"
+    reason = _no_card_reason("propose_plan")
+    if reason:
+        return f"没法弹批准卡：{reason}。把方案写进回复，让用户切到 Act 模式再说。"
+    holder = state.ui_ref.propose_plan(title, plan, default_exec_mode(_session.current_session()))
+    decision = holder.get("decision")
+    if decision is None:
+        return "没等到回答：用户停止了这一轮。"
+    if decision == "approve":
+        from . import permission_modes as _pm
+        return plan_result_text("approve", _pm.name(holder.get("mode")))
+    return plan_result_text(decision, feedback=str(holder.get("feedback") or "").strip())

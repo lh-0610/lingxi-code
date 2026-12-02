@@ -36,6 +36,7 @@ from .prefs import _load_ui_prefs, _save_ui_prefs
 from .settings_dialog import SettingsDialog
 from .confirm_bars import ConfirmBarsMixin
 from .ask_card import AskCardMixin
+from .plan_card import PlanCardMixin
 from .desktop_notify import DesktopNotifyMixin
 from .slash_menu import SlashCommandsMixin
 from .markdown_render import MarkdownRenderMixin
@@ -53,7 +54,7 @@ from .quote_input import QuoteInputMixin
 from .config_watch import ConfigWatchMixin
 
 
-class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMixin,
+class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, SlashCommandsMixin,
              MarkdownRenderMixin, SearchOverlayMixin,
              SidebarMixin, HeaderMixin, RagSidebarMixin,
              SendMixin, RunAdmissionMixin, QueueDispatchMixin, RunResultMixin,
@@ -107,6 +108,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
         self.bridge.confirm_request.connect(self._on_confirm_request)
         self.bridge.edit_confirm_request.connect(self._on_edit_confirm_request)
         self.bridge.ask_user_request.connect(self._on_ask_user_request)
+        self.bridge.plan_request.connect(self._on_plan_request)
         self._init_desktop_notify()
         self.bridge.remote_submit.connect(self._on_remote_submit)
         self.bridge.dismiss_confirm.connect(self._on_dismiss_confirm)
@@ -284,6 +286,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
             self._style_edit_confirm_bar()
         if hasattr(self, "ask_user_bar"):
             self._style_ask_user_bar()
+        if hasattr(self, "plan_bar"):
+            self._style_plan_bar()
         if hasattr(self, "_file_completer"):
             self._apply_completer_theme()
         if hasattr(self, "_slash_menu"):
@@ -627,10 +631,11 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
                     if stats:
                         self._append_html(stats, "tool_stat")
                     result = results.get(tc.get("id"))
-                    if name == "ask_user" and result:
-                        # 问用户：工具行写「短名 → 答案」，和实时执行时一样（streaming._execute_tool）
-                        from ..tools_ask import summary_from_result
-                        answered = summary_from_result(args, result)
+                    if name in ("ask_user", "propose_plan") and result:
+                        # 问用户 / 交方案：工具行写「短名 → 答案」，和实时执行时一样（streaming._execute_tool）
+                        from ..tools_ask import plan_summary_from_result, summary_from_result
+                        answered = (summary_from_result if name == "ask_user"
+                                    else plan_summary_from_result)(args, result)
                         if answered:
                             self._append_html(answered, "tool_detail")
                     if result:
@@ -1169,7 +1174,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
         return any(bar is not None and column is not None and bar.isVisibleTo(column)
                    for bar in (getattr(self, "command_confirm_bar", None),
                                getattr(self, "edit_confirm_bar", None),
-                               getattr(self, "ask_user_bar", None)))
+                               getattr(self, "ask_user_bar", None),
+                               getattr(self, "plan_bar", None)))
 
     def _sync_expand_banner(self):
         """放大时灵犀在等你确认：面板顶上提示（不自己把布局变回去——不在你操作页面时挪东西）。"""
@@ -1480,6 +1486,10 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
         # ask_user 选择卡（默认隐藏；模型要你拍板时由 _on_ask_user_request 显示）
         self._build_ask_user_bar()
         wrapper_layout.addWidget(self.ask_user_bar, 0, Qt.AlignHCenter)
+
+        # 「方案好了」卡（默认隐藏；Plan 模式下模型 propose_plan 时由 _on_plan_request 显示）
+        self._build_plan_bar()
+        wrapper_layout.addWidget(self.plan_bar, 0, Qt.AlignHCenter)
         # 确认卡出现 / 收起：浏览器放大着的话面板顶上跟着提示（显示和收起的入口有好几处，在这里统一听）
         self.command_confirm_bar.installEventFilter(self)
         self.edit_confirm_bar.installEventFilter(self)
@@ -1627,6 +1637,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
             self.edit_confirm_bar.setFixedWidth(width)
         if hasattr(self, "ask_user_bar"):
             self.ask_user_bar.setFixedWidth(width)
+        if hasattr(self, "plan_bar"):
+            self.plan_bar.setFixedWidth(width)
         # 输入框宽度变了：补全浮窗若开着，等布局刷完（singleShot 0）再按 input_container
         # 的新尺寸/位置重对齐——立即调会拿到布局未稳定的旧几何，导致位置偏
         if hasattr(self, "_file_completer") and self._file_completer.isVisible():
@@ -1747,12 +1759,15 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
             return True
         if self._handle_ask_bar_keys(obj, event):
             return True
+        if self._handle_plan_bar_keys(obj, event):
+            return True
 
         # 确认卡出现 / 收起（放大时对话区藏着，收不到 Show / Hide，看 ToParent 那一对）
         if (event.type() in (event.Type.ShowToParent, event.Type.HideToParent)
                 and obj in (getattr(self, "command_confirm_bar", None),
                             getattr(self, "edit_confirm_bar", None),
-                            getattr(self, "ask_user_bar", None))):
+                            getattr(self, "ask_user_bar", None),
+                            getattr(self, "plan_bar", None))):
             self._sync_expand_banner()
 
         # 用户在输入框里打字：模型这时真实点击网页，点完把键盘焦点还回来（bridge._mouse）
@@ -2753,6 +2768,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
             self._release_pending_confirm()
             self._release_pending_edit()
             self._release_pending_ask()
+            self._release_pending_plan()
             super().closeEvent(event)
             return
 
@@ -2779,6 +2795,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMi
         self._release_pending_confirm()
         self._release_pending_edit()
         self._release_pending_ask()
+        self._release_pending_plan()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
 

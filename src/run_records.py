@@ -173,6 +173,7 @@ SIDE_EFFECT_FREE_TOOLS = frozenset({
     "get_project_instructions", "search_knowledge",
     "describe_mcp_tools",  # 只读本地已拉到的 MCP 工具说明（转发调用 call_mcp_tool 照常记录）
     "ask_user",  # 只是问用户、等回答，不碰盘
+    "propose_plan",  # 交方案等批准：只改会话的模式，不碰盘
     # 网络只读：GET 语义、不落盘。已知边界见 CLAUDE.md 的 fetch_url DNS 重绑定条目——
     # 重绑定到某个对 GET 有副作用的内网端点时，这里确实不会留记录。
     "fetch_url", "web_search",

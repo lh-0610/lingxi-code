@@ -39,6 +39,8 @@ class SignalBridge(QObject):
     edit_confirm_request = Signal(str, str, object, object)
     # ask_user 弹选择卡：发 (整理好的问题列表, 回传答案的 dict, event)
     ask_user_request = Signal(object, object, object)
+    # propose_plan 弹「方案好了」卡：发 ({title, plan, mode}, 回传结果的 dict, event)
+    plan_request = Signal(object, object, object)
     # /compact 在后台线程里压完：(会话, (压掉几条, 压前 token, 压后 token) 或异常)
     slash_compact_done = Signal(object, object)
     remote_submit = Signal(str)        # Telegram 遥控消息注入（跨线程 → 主线程）
