@@ -332,6 +332,27 @@ def _forbidden(*args, **kwargs):
     raise AssertionError("测试里不许联网 / 调模型")
 
 
+
+def _destroy_window(w, app):
+    """真把窗口销毁：只 deleteLater + processEvents 不会执行延迟删除，窗口和它的定时器一直活着；
+    一个 worker 里跑完几十个用例就攒下几十个窗口，后面别的测试文件的事件循环被拖慢（实测：
+    test_confirmation_ownership 等确认卡等过 5 秒）。顺序同 test_sidebar_load_more._destroy_ui_cleanly。"""
+    import gc
+    import shiboken6
+    from PySide6.QtCore import QEvent
+    if not shiboken6.isValid(w):
+        return
+    if state.ui_ref is w:
+        state.ui_ref = None
+    w.close()                      # 真实 closeEvent：放掉挂着的确认 / 选择 / 方案卡
+    app.processEvents()
+    app.processEvents()
+    w.deleteLater()
+    gc.collect()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
+
+
 @pytest.fixture
 def ui(monkeypatch, isolated_memory):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -369,10 +390,7 @@ def ui(monkeypatch, isolated_memory):
     try:
         yield w, app
     finally:
-        app.processEvents()
-        w.hide()
-        w.deleteLater()
-        app.processEvents()
+        _destroy_window(w, app)
 
 
 def _type(w, app, text):
@@ -462,16 +480,29 @@ def test_arrow_keys_and_tab_complete_the_name(ui):
     assert w.entry.toPlainText() == "/clear "
 
 
+def _notices(w):
+    """消息区里真画出来的程序说明行（不替换 chat_area.notice：以前替换掉了，没发现 MessageView 根本
+    没有这个方法，实测 /help 一回车就抛异常、什么都不发生）。"""
+    from PySide6.QtWidgets import QLabel
+    return [n.text() for n in w.chat_area.findChildren(QLabel) if n.objectName() == "notice"]
+
+
 def test_help_runs_locally_and_clears_the_input(ui):
     from PySide6.QtCore import Qt
     w, app = ui
     before = list(state.chat_history)
-    notices = []
-    w.chat_area.notice = lambda text: notices.append(text)
     _type(w, app, "/he")
     _key(w, Qt.Key_Return)
-    assert notices and "/compact" in notices[0]
+    assert any("/compact" in n for n in _notices(w))
     assert w.entry.toPlainText() == "" and w.sent == [] and list(state.chat_history) == before
+
+
+def test_help_typed_out_and_sent_with_the_button(ui):
+    w, app = ui
+    _type(w, app, "/help")
+    w.send_btn.click()
+    app.processEvents()
+    assert any("/compact" in n for n in _notices(w)) and w.entry.toPlainText() == ""
 
 
 @pytest.mark.parametrize("name,mode", [("plan", "plan"), ("act", "act")])
@@ -529,16 +560,14 @@ def test_compact_runs_in_the_background_and_reports(ui, monkeypatch):
     monkeypatch.setattr(sess, "chat_history", _history(20))
     done = threading.Event()
     monkeypatch.setattr(streaming, "compact_now", lambda hist: (done.set(), (33, 9000, 2100))[1])
-    notices = []
-    w.chat_area.notice = lambda text: notices.append(text)
     assert w._run_builtin("compact") is True
     assert sess in w._compacting
     done.wait(5)
     import time
     deadline = time.monotonic() + 5
-    while not notices and time.monotonic() < deadline:
+    while not _notices(w) and time.monotonic() < deadline:
         app.processEvents()
-    assert notices == ["已压缩：前 33 条 → 摘要（约 9.0k → 2.1k token）。之后发给模型的是摘要加后面的对话，界面上的记录不变。"]
+    assert _notices(w) == ["已压缩：前 33 条 → 摘要（约 9.0k → 2.1k token）。之后发给模型的是摘要加后面的对话，界面上的记录不变。"]
     assert sess not in w._compacting
 
 
@@ -667,9 +696,7 @@ def test_real_send_tags_the_history_message(monkeypatch, isolated_memory):
         assert w.chat_area._cur_user._text == "/review src/a.py"
     finally:
         session.get_active().is_generating = False
-        w.hide()
-        w.deleteLater()
-        app.processEvents()
+        _destroy_window(w, app)
 
 
 def test_command_dialog_keeps_errors_inside(ui):

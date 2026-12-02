@@ -2864,6 +2864,11 @@ class MessageView(QScrollArea):
             self.add_user_turn()
         self._cur_user.set_html(html)
 
+    def notice(self, text):
+        """消息区里一行程序说明（斜杠命令 /help、/compact 的结果这类），挂在当前这段回复下面；
+        还没有回复就起一段不带模型名的（_assistant）。"""
+        self._assistant().notice(text)
+
     def append_user_command(self, label, full_text):
         """自定义斜杠命令发出去的那条：气泡里是小标签 + 可展开的全文（实时发送和重画历史共用）。"""
         if self._cur_user is None:
