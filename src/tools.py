@@ -3415,6 +3415,34 @@ def build_rag_tools() -> list:
     return [search_knowledge]
 
 
+@tool(parse_docstring=True)
+def describe_mcp_tools(server: str) -> str:
+    """列出一个外部工具服务（MCP）有哪些工具，以及每个工具的说明和参数。调用 call_mcp_tool 之前先看这个。
+
+    Args:
+        server: 服务名，系统提示「外部工具服务」那一节列出的名字。
+    """
+    from . import mcp_client
+    return mcp_client.describe(server)
+
+
+@tool(parse_docstring=True)
+def call_mcp_tool(server: str, tool: str, arguments: dict) -> str:
+    """调用外部工具服务（MCP）的一个工具。工具名和参数先用 describe_mcp_tools 查。
+
+    Args:
+        server: 服务名。
+        tool: 工具名，describe_mcp_tools 列出的名字。
+        arguments: 传给这个工具的参数，按它的参数说明填。
+    """
+    from . import mcp_client
+    return mcp_client.call(server, tool, arguments)
+
+
+# 按需加载的 MCP 服务靠这两个工具查说明、转发调用（见 mcp_client「按需加载」）
+MCP_PROXY_TOOLS = [describe_mcp_tools, call_mcp_tool]
+
+
 def get_mcp_tools() -> list:
     """延迟导入 MCP 工具列表（mcp_client.init_mcp 后才填充）。"""
     try:
@@ -3425,13 +3453,19 @@ def get_mcp_tools() -> list:
 
 
 def build_all_tools() -> list:
-    """返回内置工具 + 远程 MCP 工具的完整列表。"""
-    return ALL_TOOLS + get_mcp_tools()
+    """发给模型的工具表：内置工具 + 常驻的 MCP 工具，有按需加载的 MCP 服务时再加两个转发工具。"""
+    try:
+        from . import mcp_client
+        always, on_demand = mcp_client.always_loaded_tools(), mcp_client.on_demand_servers()
+    except Exception:
+        always, on_demand = [], []
+    return ALL_TOOLS + always + (MCP_PROXY_TOOLS if on_demand else [])
 
 
 def get_tool_map() -> dict:
-    """返回内置工具 + MCP 工具的 name→tool 映射（动态，每次调用重新计算）。"""
-    tool_map = {t.name: t for t in ALL_TOOLS}
+    """能执行的工具 name→tool 映射（动态，每次调用重新计算）：比发给模型的工具表多——
+    按需加载的 MCP 工具不在工具表里，但经 call_mcp_tool 转发、或历史里直接调过，都要认得。"""
+    tool_map = {t.name: t for t in ALL_TOOLS + MCP_PROXY_TOOLS}
     for t in get_mcp_tools():
         tool_map[t.name] = t
     # 合并 MCP display names 到 TOOL_DISPLAY_NAMES（运行时注入）
@@ -3505,6 +3539,7 @@ TOOL_DISPLAY_NAMES = {
     "browser_screenshot": "🌐 浏览器截图",
     "browser_tabs": "🌐 浏览器标签",
     "browser_close": "🌐 关闭浏览器",
+    "describe_mcp_tools": "🔌 查看 MCP 服务",
 }
 
 

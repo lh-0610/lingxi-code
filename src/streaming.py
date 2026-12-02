@@ -88,6 +88,12 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = str(args.get("url") or "")
     elif name == "web_search":
         detail = str(args.get("query") or "")
+    elif name == "call_mcp_tool":
+        # 显示成被转发的那个工具，和直接调 MCP 工具时一样（mcp_client 的显示名也是这个格式）
+        display_name = f"🔌 {args.get('tool', '')}（{args.get('server', '')}）"
+        detail = _pretty_args(args.get("arguments") or {})
+    elif name == "describe_mcp_tools":
+        detail = str(args.get("server") or "")
     elif name == "browser_fill_form":
         # 通用参数串会把几百个字段整段铺在头上
         n = len(args.get("fields") or [])
@@ -193,6 +199,7 @@ PLAN_MODE_READONLY_TOOLS = {
     "notify_user",  # 通知用户不该被 Plan 拦
     "read_background_output", "list_background_commands",  # 读后台输出也算只读
     "code_map",  # 代码地图只读扫描
+    "describe_mcp_tools",  # 只是查 MCP 工具的说明，不调用它们
     "git_diff", "git_log", "git_status",  # 只读 git：只看 diff/log/status，绝不碰 commit/add/push
     # 注意 `check_code` **不在**这份白名单里：配了 config 的 `check_command` 之后它就执行
     # 那条命令，那是用户配的任意命令，无法保证只读（`_run_code_check` 先判 check_command、
@@ -503,23 +510,26 @@ def _text_tokens(text: str) -> float:
 _TOOLS_OVERHEAD = {"key": None, "tokens": 0}
 
 
+def _bound_tools() -> list:
+    """当前会话发给模型的那份工具表（知识库模式 / 只读子代理绑的少），和 agent.resolve_bound_llm 同一判据。"""
+    from . import session as _session
+    from .tools import build_all_tools, build_rag_tools
+    sess = _session.current_session()
+    if getattr(sess, "rag_mode", False):
+        return build_rag_tools()
+    tools = build_all_tools()
+    allowed = getattr(sess, "allowed_tools", None)
+    return [t for t in tools if t.name in allowed] if allowed else tools
+
+
 def _tools_overhead_tokens() -> int:
     """每次请求都带着的工具定义（function schema）有多少 token：消息估算里不含它，可它占窗口、
     算钱。实测内置 53 个工具约 1.1 万，加上 MCP 工具，和拟合出的「每轮固定约 1.36 万」对得上。
-    按当前会话实际绑定的那份算（知识库模式 / 只读子代理绑的少），按工具名缓存。算不出来返回 0。"""
+    按当前会话实际绑定的那份算，按工具名缓存。算不出来返回 0。"""
     try:
         import json
         from langchain_core.utils.function_calling import convert_to_openai_tool
-        from . import session as _session
-        from .tools import build_all_tools, build_rag_tools
-        sess = _session.current_session()
-        if getattr(sess, "rag_mode", False):
-            tools = build_rag_tools()
-        else:
-            tools = build_all_tools()
-            allowed = getattr(sess, "allowed_tools", None)
-            if allowed:
-                tools = [t for t in tools if t.name in allowed]
+        tools = _bound_tools()
         key = tuple(sorted(t.name for t in tools))
         if key != _TOOLS_OVERHEAD["key"]:
             schema = json.dumps([convert_to_openai_tool(t) for t in tools], ensure_ascii=False)
@@ -1198,7 +1208,7 @@ def _prepare_stream_history(ui):
         provider=_provider,
         endpoint=_llm_endpoint(),
         messages=_messages_for_record,
-        tools=list(get_tool_map().keys()),
+        tools=[t.name for t in _bound_tools()],
         system_prompt=_system_prompt,
         max_tokens=getattr(state.llm, "max_tokens", None),
     )
@@ -1217,7 +1227,7 @@ def _record_prefix_fingerprint(history_for_send, *, evicted, compacted):
     from .run_ledger import record_cache_event
     try:
         sess = _session.current_session()
-        current = fingerprint_history(history_for_send, get_tool_map().keys())
+        current = fingerprint_history(history_for_send, [t.name for t in _bound_tools()])
         round_index = int(getattr(sess, "run_round_index", 0) or 0) + 1
         event = compare_prefix(getattr(sess, "cache_prefix", None), current,
                                round_index=round_index, evicted=evicted, compacted=compacted)
@@ -1588,6 +1598,7 @@ PARALLEL_SAFE_TOOLS = {
     "list_background_commands", "fetch_url", "web_search",
     "read_image",  # 读图：只读文件 + 视觉识别，无磁盘副作用
     "get_project_instructions",  # 读取项目规则文件，只读
+    "describe_mcp_tools",  # 读已经拉到本地的 MCP 工具说明，不调远程
     # browser_* 一律不并行（连只读的也不）：单页有状态，快照会重置 ref、动作互相踩（§5.3）
 }
 
@@ -1806,8 +1817,11 @@ def _execute_tool(tc, ui, _preinvoked=None):
     logger.info(f"执行工具: {name}({detail})")
 
     # ── MCP / Git 写操作执行前确认 ──
+    # call_mcp_tool 转发的按它实际会调的那个 MCP 工具算：确认、"记住"、改动追踪都和直接调一样
+    from .mcp_client import forwarded_tool_name
+    mcp_name = forwarded_tool_name(name, args)
     _git_write_tools = {"git_stage", "git_unstage", "git_commit"}
-    if name.startswith("mcp_") or name in _git_write_tools:
+    if mcp_name or name in _git_write_tools:
         _ui = ui if hasattr(ui, "confirm_command") else getattr(state, "ui_ref", None)
         if _ui is None and name in _git_write_tools:
             state.chat_history.append(ToolMessage(
@@ -1822,14 +1836,14 @@ def _execute_tool(tc, ui, _preinvoked=None):
                 _msg = build_git_write_confirmation(name, args)
                 _kind = KIND_GIT_WRITE
             else:
-                _display = TOOL_DISPLAY_NAMES.get(name, name)
+                _mcp_args = args if mcp_name == name else args.get("arguments") or {}
                 _msg = (
-                    f"将调用 MCP 工具 {_display}，参数:\n"
-                    + _pretty_args(args)
+                    f"将调用 MCP 工具 {display_name}，参数:\n"
+                    + _pretty_args(_mcp_args)
                 )
                 _kind = KIND_MCP
             # 操作类型明说（放行判定按类型，不从文案开头去猜）；MCP 的"记住"只记这一个工具
-            allowed, user_feedback = _ui.confirm_command(_msg, kind=_kind, tool=name)
+            allowed, user_feedback = _ui.confirm_command(_msg, kind=_kind, tool=mcp_name or name)
             if not allowed:
                 _reject_msg = f"已拒绝：用户不允许执行工具 `{name}`。"
                 if user_feedback:
@@ -1882,7 +1896,7 @@ def _execute_tool(tc, ui, _preinvoked=None):
         _rr.set_current_operation(operation)
 
     try:
-        tracking = track_workspace_changes(_project_cwd()) if name.startswith("mcp_") else nullcontext()
+        tracking = track_workspace_changes(_project_cwd()) if mcp_name else nullcontext()
         with tracking:
             # 并行预取结果只渲染一次；MCP 的本地写入与命令一样使旧验证失效。
             result = _preinvoked if _preinvoked is not None else get_tool_map()[name].invoke(args)

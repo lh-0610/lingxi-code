@@ -62,6 +62,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 #    mcp_client.init_mcp，所以在这里先换掉就一定拿到空的。
 import src.mcp_client as _mcp_client  # noqa: E402
 
+# 原函数留一份：要测它的用例自己换掉读配置和起线程那两步再调
+_mcp_client.real_init_mcp = _mcp_client.init_mcp
 _mcp_client.init_mcp = lambda: []
 
 # 5. 测试大多不挂界面（state.ui_ref = None）。正常程序没有界面时一律拒绝改文件 / 跑命令

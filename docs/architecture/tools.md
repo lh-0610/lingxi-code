@@ -14,7 +14,7 @@
 
 ## 工具列表
 
-内置工具在 `tools.py` 的 `ALL_TOOLS`；MCP 远程工具运行时注入（`mcp_{server}_{tool}`）。`get_tool_map()` 动态合并内置 + MCP。
+内置工具在 `tools.py` 的 `ALL_TOOLS`；MCP 远程工具运行时注入（`mcp_{server}_{tool}`），默认按需加载：发给模型的 `build_all_tools()` 只有常驻服务的工具和两个转发工具 `describe_mcp_tools` / `call_mcp_tool`，能执行的 `get_tool_map()` 合并内置 + 转发 + 全部 MCP 工具（见 subsystems.md「MCP 客户端」）。
 
 | 工具 | 功能 |
 |------|------|

@@ -271,6 +271,12 @@ def get_system_prompt(web_search=None):
     )
     if not _is_web:
         base += _shell_context()
+        # 按需加载的 MCP 服务目录（只看配置，连没连上都不变，不影响前缀缓存）
+        try:
+            from .mcp_client import catalog_text
+            base += catalog_text()
+        except Exception as _mcp_err:
+            logger.warning(f"MCP 服务目录拼不出来: {_mcp_err}")
 
     # 当前激活项目 → 注入项目上下文，让 AI 知道默认工作目录。
     # 注：必须用 isdir 校验（不能只看非空），否则项目目录被删后还会注入失效的上下文，

@@ -342,6 +342,8 @@ class SettingsDialog(dialogs.CardDialog):
             "• server 列表在 config.json 的 mcp_servers 里编辑（暂不支持 UI 增删）\n"
             "  —— config.json 在哪？点本弹窗左下角「config」按钮直达目录\n"
             "• 支持 4 种传输方式：stdio（本地进程）/ sse / streamable_http / auto（自动检测）\n"
+            "• 工具默认按需加载：AI 只看到服务名和 description，要用时再查；\n"
+            "  常用的小服务写 \"load\": \"always\"，工具直接给 AI\n"
             "• stdio 类型的 server 需要你的机器装了 Node.js\n"
             "• 保存设置或改完 config.json 后自动重连，不用重启"
         )

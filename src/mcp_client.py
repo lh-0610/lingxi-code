@@ -48,6 +48,12 @@ _server_ready_events: dict[str, asyncio.Event] = {}
 # 通知 shutdown 的信号
 _shutdown_event: Optional[asyncio.Event] = None
 
+# 本轮 init_mcp 读到、要去连的 server 配置（按需目录从这里出：只看配置，连没连上都不变）
+_configured: dict[str, dict] = {}
+
+# 连不上的 server → 原因（查说明 / 转发调用时回给模型，不然它只知道"没有"）
+_server_errors: dict[str, str] = {}
+
 
 # ═══════════════════════════════════════════════════════
 # Windows / env 补丁
@@ -178,6 +184,7 @@ async def _server_loop(name: str, cfg: dict):
         url = cfg.get("url")
         if not url:
             logger.warning(f"[MCP] {name}: transport={transport} 但缺少 url，跳过")
+            _server_errors[name] = "配置里缺少 url"
             _server_ready_events.get(name) and _server_ready_events[name].set()
             return
 
@@ -215,6 +222,7 @@ async def _server_loop(name: str, cfg: dict):
             logger.info(f"[MCP] {name}: 任务被取消")
         except Exception as e:
             logger.error(f"[MCP] ❌ {name}: 连接失败 - {e}")
+            _server_errors[name] = f"连接失败：{e}"
         finally:
             # 无论成功失败，都标记就绪（避免 _main 永远等不到）
             if name in _server_ready_events and not _server_ready_events[name].is_set():
@@ -231,6 +239,7 @@ async def _server_loop(name: str, cfg: dict):
     command = cfg.get("command")
     if not command:
         logger.warning(f"[MCP] {name}: 缺少 command，跳过")
+        _server_errors[name] = "配置里缺少 command"
         _server_ready_events.get(name) and _server_ready_events[name].set()
         return
 
@@ -241,6 +250,7 @@ async def _server_loop(name: str, cfg: dict):
         # 先查一遍：不然要等起子进程时才报"[WinError 2] 系统找不到指定的文件"，看不出缺的是什么
         logger.error(f"[MCP] ❌ {name}: 找不到启动命令 {command}。请先安装它，"
                      f"或在 config.json 的 mcp_servers 里改成正确的命令 / 把这个 Server 关掉")
+        _server_errors[name] = f"找不到启动命令 {command}"
         _server_ready_events.get(name) and _server_ready_events[name].set()
         return
 
@@ -287,6 +297,7 @@ async def _server_loop(name: str, cfg: dict):
         logger.info(f"[MCP] {name}: 任务被取消")
     except Exception as e:
         logger.error(f"[MCP] ❌ {name}: 启动失败 - {e}")
+        _server_errors[name] = f"启动失败：{e}"
     finally:
         # 无论成功失败，都标记就绪
         if name in _server_ready_events and not _server_ready_events[name].is_set():
@@ -453,6 +464,9 @@ def _wrap_mcp_tool(server_name, mcp_tool, _seen_names, StructuredTool):
         description=f"[MCP:{server_name}] {description}",
         args_schema=args_model,
         func=invoker,
+        # 按需加载用：哪个 server 的哪个工具、原始说明和参数结构（describe_mcp_tools 原样给模型看）
+        metadata={"mcp_server": server_name, "mcp_tool": original_name,
+                  "mcp_description": description, "mcp_schema": input_schema},
     )
     return tool
 
@@ -552,6 +566,7 @@ def init_mcp() -> list:
         return []
 
     logger.info(f"[MCP] 发现 {len(servers)} 个 Server 配置: {list(servers.keys())}")
+    _configured.update(servers)
 
     _bg_thread = threading.Thread(
         target=_background_thread,
@@ -611,6 +626,122 @@ def restart() -> list:
     MCP_DISPLAY_NAMES.clear()
     _exit_stacks.clear()
     _sessions.clear()
+    _configured.clear()
+    _server_errors.clear()
     _mcp_loop = None
     _shutdown_event = None
     return init_mcp()
+
+
+# ═══════════════════════════════════════════════════════
+# 按需加载
+# ═══════════════════════════════════════════════════════
+# 每个 server 在 config.json 里可以写 "load"：
+#   "always"           工具直接放进工具表，每次请求都带上全部说明
+#   "on_demand"（默认） 工具表里不放；系统提示只列一行目录（名字 + "description"），
+#                      模型要用时 describe_mcp_tools 查说明、call_mcp_tool 转发调用
+# 工具表因此一直是那一份：几个 server 的说明动辄几千 token，每次都带太贵；而 server 晚连上、
+# 或用到才把工具加进工具表，都会改动请求前缀，让后面整段对话的缓存失效。
+
+def _meta(tool) -> dict:
+    return getattr(tool, "metadata", None) or {}
+
+
+def _loads_on_demand(cfg) -> bool:
+    return not (isinstance(cfg, dict) and cfg.get("load") == "always")
+
+
+def on_demand_servers() -> list[str]:
+    """按需加载的 server（配置了的就算，不管连没连上）。"""
+    return [n for n, c in _configured.items() if _loads_on_demand(c)]
+
+
+def always_loaded_tools() -> list:
+    """直接放进工具表的 MCP 工具（"load": "always" 的 server）。"""
+    return [t for t in MCP_TOOLS if not _loads_on_demand(_configured.get(_meta(t).get("mcp_server")))]
+
+
+def catalog_text() -> str:
+    """系统提示里的按需服务目录。只看配置，连没连上都不变（不然连上的那一刻前缀就变了）。"""
+    names = on_demand_servers()
+    if not names:
+        return ""
+    lines = []
+    for n in names:
+        desc = str(_configured[n].get("description") or "").strip()
+        lines.append(f"- {n}：{desc}" if desc else f"- {n}")
+    return ("\n\n# 外部工具服务（MCP）\n"
+            "下面这些服务的工具不在工具列表里。要用时先用 describe_mcp_tools 看它有哪些工具、"
+            "参数怎么填，再用 call_mcp_tool 调用。\n" + "\n".join(lines))
+
+
+def _server_problem(server: str) -> str:
+    """server 用不了的原因；能用返回空串。"""
+    if server not in _configured:
+        return f"没有叫 {server} 的 MCP 服务。配置了的有：{'、'.join(_configured) or '（没有）'}"
+    if server in _server_errors:
+        return f"MCP 服务 {server} 没连上：{_server_errors[server]}"
+    if server not in _sessions:
+        return f"MCP 服务 {server} 还没连上（可能还在启动），过一会儿再试。"
+    return ""
+
+
+def _server_tool_list(server: str) -> list:
+    return [t for t in MCP_TOOLS if _meta(t).get("mcp_server") == server]
+
+
+def _schema_text(tool) -> str:
+    schema = dict(_meta(tool).get("mcp_schema") or {})
+    schema.pop("$schema", None)   # 只是声明用的哪版 JSON Schema，对填参数没用
+    return json.dumps(schema, ensure_ascii=False)
+
+
+def describe(server: str) -> str:
+    """一个 server 的全部工具：名字、说明、参数结构。"""
+    problem = _server_problem(server)
+    if problem:
+        return problem
+    blocks = [f"## {_meta(t)['mcp_tool']}\n{str(_meta(t).get('mcp_description') or '').strip()}\n"
+              f"参数：{_schema_text(t)}" for t in _server_tool_list(server)]
+    if not blocks:
+        return f"MCP 服务 {server} 没有提供工具。"
+    return (f"{server} 的工具（用 call_mcp_tool 调用，arguments 按「参数」填）：\n\n"
+            + "\n\n".join(blocks))
+
+
+def find_tool(server, tool):
+    """按 server 名和工具原名找包装好的工具；没有返回 None。"""
+    for t in MCP_TOOLS:
+        if _meta(t).get("mcp_server") == server and _meta(t).get("mcp_tool") == tool:
+            return t
+    return None
+
+
+def forwarded_tool_name(name: str, args) -> Optional[str]:
+    """这次调用实际会调哪个 MCP 工具（包装名）：直接调 mcp_* 就是它自己；call_mcp_tool 转发的按
+    server / tool 找。不是 MCP 调用、或转发找不到工具 / 参数不是对象（什么都不会调）返回 None。
+    执行前的确认卡、工作区改动追踪都按它判断，"记住"的规则也按真实工具记。"""
+    if name.startswith("mcp_"):
+        return name
+    if name == "call_mcp_tool" and isinstance(args, dict) and isinstance(args.get("arguments", {}), dict):
+        found = find_tool(args.get("server"), args.get("tool"))
+        return found.name if found is not None else None
+    return None
+
+
+def call(server: str, tool: str, arguments: dict) -> str:
+    """转发调用一个 MCP 工具。参数不对时把它的参数结构一起回给模型，让它改了再调。"""
+    problem = _server_problem(server)
+    if problem:
+        return problem
+    found = find_tool(server, tool)
+    if found is None:
+        have = "、".join(_meta(t)["mcp_tool"] for t in _server_tool_list(server)) or "（没有）"
+        return f"MCP 服务 {server} 没有工具 {tool}。它有：{have}"
+    from pydantic import ValidationError
+    try:
+        return found.invoke(arguments or {})
+    except ValidationError as e:
+        # 只留哪个参数、错在哪（pydantic 默认的文字还带输入回显和文档链接，对模型没用）
+        wrong = "；".join(f"{'.'.join(map(str, err['loc'])) or '参数'}：{err['msg']}" for err in e.errors())
+        return f"参数不对（{wrong}）。{tool} 的参数：{_schema_text(found)}"
