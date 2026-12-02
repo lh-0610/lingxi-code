@@ -655,6 +655,7 @@ class TestFinishedGuard:
             _on_finished_sess = ChatUI._on_finished_sess
             _settle_resume_card = ChatUI._settle_resume_card    # B04：finished 顺带收拾继续按钮
             _resume_cards_by_session = ChatUI._resume_cards_by_session
+            _desktop_notify = lambda self, *a, **k: False       # 桌面通知不在本用例范围
             # B09a/B09b：finished 收尾会尝试接纳待启动请求、给队列条目记终态并
             # 评估自动推进——借入真实实现（本用例无队列，推进评估空转返回）
             _admit_pending_run_for = ChatUI._admit_pending_run_for

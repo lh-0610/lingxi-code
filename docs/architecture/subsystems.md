@@ -74,6 +74,17 @@
 - 托盘"退出" → `ChatUI.request_quit`：还有对话（worker 线程活着）或后台命令在跑时弹 `QuitConfirmDialog`（默认取消），确认后置 `_quitting` 再 `QApplication.quit()`——Qt 6 的 quit 会去关可见窗口，不置标志 closeEvent 又会把它收进托盘、退出被打断
 - `_restore_window` 唤起时**保留最大化/全屏状态**（不用 `showNormal()`，否则会缩回默认尺寸）
 - 桌面宠物已移除（原 DesktopPet / GIF 动画 / `set_thinking` 钩子全部删除）；`thinking_indicator` 是聊天窗口自己的"思考中…"指示器，与托盘无关
+- 托盘的 `messageClicked` 接 `ChatUI._on_notify_clicked`（点桌面通知，见下一节）
+
+## 桌面通知（src/ui/desktop_notify.py，2026-12-02，设计稿「桌面通知 · 灵犀在后台时提醒你」）
+- **什么时候弹**：灵犀窗口不在最前（`_app_in_front`：可见、没最小化、应用是 active）时，一轮结束（`send._on_finished_sess`，迟到的旧 worker 不算）、要你确认（命令 / MCP / Git / 浏览器 / 改文件两张确认卡的槽）、要你选（选择卡）。窗口在最前不弹也不闪；后台会话停靠的确认也算（你不在灵犀前面时照样弹）
+- **判断要在确认卡 `show()` 之前做**：确认卡的槽会把窗口叫出来，先 show 再判断就永远是「在最前」
+- **不刷屏**：`_notified` 记（会话, 哪件事），切回灵犀（`applicationStateChanged` → Active）前同一件事只弹一次；不同对话、不同事各弹各的
+- **内容**：标题「回复完了 / 灵犀在等你确认 / 灵犀想问你 · 对话标题」；正文默认是一句「点这里回到灵犀…」，`desktop_notify_content` 打开才带内容（回复开头、命令、「改文件：路径」、题目，压成一行截到 120 字）——通知中心和锁屏上别人也看得到
+- **怎么弹**：托盘的 `showMessage`（Windows 10 / 11 上是右下角系统通知、进通知中心）+ `QApplication.alert` 闪任务栏；没有托盘只闪任务栏。点通知：`show_window` 叫出窗口，发通知的对话还在注册表里、不是当前对话就 `_load_session` 切过去
+- **设置**：高级 →「窗口」三个开关（`desktop_notify_confirm` / `desktop_notify_done` 默认开，`desktop_notify_content` 默认关），热更新
+- Windows 开了「勿扰 / 专注」系统不弹、只进通知中心，这是系统行为
+
 
 ## MCP 客户端（src/mcp_client.py，可选功能）
 - 让灵犀连外部 MCP server（filesystem / fetch / context7 等），把远程工具给 AI 用（默认按需加载，见下）。**没装 `mcp` 包 / 没配 `mcp_servers` 时整段静默跳过**（零回归）

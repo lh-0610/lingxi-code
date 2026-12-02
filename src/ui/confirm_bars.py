@@ -489,6 +489,8 @@ class ConfirmBarsMixin:
         # 后台会话（非 active）发起的确认：不弹前台、不取代当前卡——存到该会话，切过去再弹
         from .. import session as _session
         _origin = result_holder.get("_session")
+        # 你不在灵犀前面：右下角说一声。要在下面 show() 把窗口叫出来之前判断
+        self._desktop_notify(_origin or _session.get_active(), "confirm", command)
         if _origin is not None and _origin is not _session.get_active():
             _origin.pending_confirm = ("command", command, result_holder, done_event)
             self._refresh_session_list()   # 侧栏给该会话标「待确认」
@@ -898,6 +900,7 @@ class ConfirmBarsMixin:
         # 后台会话（非 active）发起的编辑确认：不弹前台，存到该会话，切过去再弹
         from .. import session as _session
         _origin = result_holder.get("_session")
+        self._desktop_notify(_origin or _session.get_active(), "confirm", f"改文件：{path}")
         if _origin is not None and _origin is not _session.get_active():
             _origin.pending_confirm = ("edit", path, diff_text, result_holder, done_event)
             self._refresh_session_list()

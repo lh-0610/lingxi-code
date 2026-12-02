@@ -36,6 +36,7 @@ from .prefs import _load_ui_prefs, _save_ui_prefs
 from .settings_dialog import SettingsDialog
 from .confirm_bars import ConfirmBarsMixin
 from .ask_card import AskCardMixin
+from .desktop_notify import DesktopNotifyMixin
 from .markdown_render import MarkdownRenderMixin
 from .search_overlay import SearchOverlayMixin
 from .sidebar import SidebarMixin
@@ -51,7 +52,7 @@ from .quote_input import QuoteInputMixin
 from .config_watch import ConfigWatchMixin
 
 
-class ChatUI(ConfirmBarsMixin, AskCardMixin, MarkdownRenderMixin, SearchOverlayMixin,
+class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderMixin, SearchOverlayMixin,
              SidebarMixin, HeaderMixin, RagSidebarMixin,
              SendMixin, RunAdmissionMixin, QueueDispatchMixin, RunResultMixin,
              TimelineMixin, QuoteInputMixin, ConfigWatchMixin, QMainWindow):
@@ -104,6 +105,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, MarkdownRenderMixin, SearchOverlayM
         self.bridge.confirm_request.connect(self._on_confirm_request)
         self.bridge.edit_confirm_request.connect(self._on_edit_confirm_request)
         self.bridge.ask_user_request.connect(self._on_ask_user_request)
+        self._init_desktop_notify()
         self.bridge.remote_submit.connect(self._on_remote_submit)
         self.bridge.dismiss_confirm.connect(self._on_dismiss_confirm)
         self.bridge.show_plan.connect(self._on_plan_update)

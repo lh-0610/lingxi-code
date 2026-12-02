@@ -281,6 +281,11 @@ RAG_TOP_K: int = _cfg_num(_rag_cfg, "top_k", 5)                   # 检索返回
 RAG_CHUNK_SIZE: int = _cfg_num(_rag_cfg, "chunk_size", 800)       # 每块目标字符数
 RAG_CHUNK_OVERLAP: int = _cfg_num(_rag_cfg, "chunk_overlap", 120)  # 0 = 合法（关闭重叠）
 RAG_MIN_SCORE: float = _cfg_num(_rag_cfg, "min_score", 0.0, cast=float)  # cosine 下限（0=不过滤）
+# 桌面通知（设置 → 高级 →「窗口」，立即生效）：灵犀窗口不在最前时，等你确认 / 选、回复完了
+# 在右下角弹 Windows 通知；默认不带内容（通知中心、锁屏上别人也看得到）。见 ui/desktop_notify.py
+DESKTOP_NOTIFY_CONFIRM: bool = _cfg_bool(_config, "desktop_notify_confirm", True)
+DESKTOP_NOTIFY_DONE: bool = _cfg_bool(_config, "desktop_notify_done", True)
+DESKTOP_NOTIFY_CONTENT: bool = _cfg_bool(_config, "desktop_notify_content", False)
 RAG_RERANK: bool = _cfg_bool(_rag_cfg, "rerank", False)           # 是否两阶段重排（DashScope gte-rerank，付费）
 RAG_RERANK_MODEL: str = _rag_cfg.get("rerank_model", "gte-rerank-v2")
 RAG_RERANK_TOP_N: int = _cfg_num(_rag_cfg, "rerank_top_n", 20)    # 重排前向量粗召回的候选数

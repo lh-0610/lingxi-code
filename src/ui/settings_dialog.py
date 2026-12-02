@@ -330,6 +330,11 @@ class SettingsDialog(dialogs.CardDialog):
                               placeholder="留空 = 「文档」下的「灵犀工作区」")
 
         self._add_section(a, "窗口")
+        self._add_bool(a, "desktop_notify_confirm",
+                       "灵犀等你确认、等你选时弹桌面通知（窗口不在最前时，右下角）", default=True)
+        self._add_bool(a, "desktop_notify_done", "回复完了弹桌面通知", default=True)
+        self._add_bool(a, "desktop_notify_content",
+                       "通知里带内容（回复开头、要执行的命令；锁屏和通知中心别人也看得到）")
         self._add_bool(a, "native_title_bar",
                        "使用系统标题栏（自绘标题栏在你的电脑上显示不对时打开；重启生效）")
 

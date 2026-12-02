@@ -459,6 +459,9 @@ class SendMixin:
             self._refresh_session_list()
             return
         self._settle_resume_card(finished_sess)
+        # 你不在灵犀前面：右下角说一声（窗口在最前时不弹，见 desktop_notify）
+        from .desktop_notify import last_reply_text
+        self._desktop_notify(finished_sess, "done", last_reply_text(finished_sess))
         if finished_sess is not active_sess:
             # 后台会话完成：只刷侧栏列表（显示新标题/状态），不碰前台 UI。
             # 它的队列条目照常记终态，但不自动推进（第一版只自动派发前台会话）。

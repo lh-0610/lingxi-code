@@ -311,6 +311,8 @@ class AskCardMixin:
         # 后台会话问的：存到那个会话，切过去再弹（和确认卡一样）
         from .. import session as _session
         origin = holder.get("_session")
+        self._desktop_notify(origin or _session.get_active(), "ask",
+                             questions[0]["question"] if questions else "")
         if origin is not None and origin is not _session.get_active():
             origin.pending_confirm = ("ask", questions, holder, done)
             self._refresh_session_list()

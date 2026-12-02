@@ -64,6 +64,9 @@ def create_tray(app, chat_window, icon_path=None):
         if reason == QSystemTrayIcon.Trigger:
             _show_chat()
     tray.activated.connect(_on_activated)
+    # 点桌面通知（灵犀在后台时弹的）：窗口到最前、切到发通知的那个对话
+    if hasattr(chat_window, "_on_notify_clicked"):
+        tray.messageClicked.connect(chat_window._on_notify_clicked)
 
     tray.show()
     return tray
