@@ -1407,6 +1407,8 @@ class BrowserView(QWidget):
         view = self._embedded
         if view is None or not shiboken6.isValid(view):
             return
+        if page.take_model_context_click():
+            return          # 灵犀发的右键：网页要的是它自己的菜单，灵犀的不弹
         menu = self.build_page_menu(view.lastContextMenuRequest())
         if menu is None:
             return

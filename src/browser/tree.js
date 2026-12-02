@@ -1082,7 +1082,30 @@
     }
     el.scrollIntoView({ block: "center", inline: "center" });
     if (el.focus) el.focus();
-    el.click();
+    const btn = (opts && opts.button) || "left";
+    const mods = (opts && opts.modifiers) || [];
+    if (btn === "left" && !(opts && opts.double) && !mods.length) {
+      el.click();
+    } else {
+      // 右键 / 中键 / 双击 / 带修饰键：el.click() 只会左键单击，按真实点击的事件顺序自己发
+      const r = el.getBoundingClientRect();
+      const code = { left: 0, middle: 1, right: 2 }[btn];
+      const init = { bubbles: true, cancelable: true, composed: true, view: window,
+                     button: code, buttons: 1 << [0, 2, 1][code],
+                     clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+                     ctrlKey: mods.includes("Control"), shiftKey: mods.includes("Shift"),
+                     altKey: mods.includes("Alt"), metaKey: mods.includes("Meta") };
+      const fire = (type, extra) => el.dispatchEvent(new MouseEvent(type, Object.assign({}, init, extra)));
+      const once = detail => {
+        fire("mousedown", { detail });
+        fire("mouseup", { detail, buttons: 0 });
+        // 同真实浏览器：左键是 click，右键 / 中键是 auxclick（右键随后还有 contextmenu）
+        fire(btn === "left" ? "click" : "auxclick", { detail, buttons: 0 });
+      };
+      once(1);
+      if (opts && opts.double) { once(2); fire("dblclick", { detail: 2, buttons: 0 }); }
+      if (btn === "right") fire("contextmenu", { buttons: 0 });
+    }
     const role = roleOf(el);
     return { ok: true, role, name: nameOf(el, role) };
   }

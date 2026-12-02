@@ -206,6 +206,8 @@ def _console_page_class():
             self._leave_ok_until = 0.0
             self._dialog_blocked = set()   # 用户勾了「这个网页别再弹框了」的来源（这个标签里）
             self.lx_cert_error = None      # 最近一次证书错误（面板据此画证书页）
+            self.lx_pending_upload = None  # browser_upload 放好的文件：网页来要（chooseFiles）时交给它
+            self.lx_upload_taken = False   # 放好的文件被网页取走了没有
             self.loadStarted.connect(self._on_load_started)
             self.certificateError.connect(self._on_certificate_error)
             self.authenticationRequired.connect(self._on_authentication)
@@ -275,6 +277,20 @@ def _console_page_class():
             ok, _ = self._page_dialog("confirm", url, msg)
             self._note("info" if ok else "warn", f"confirm（{'用户同意了' if ok else '已取消'}）: {msg}")
             return ok
+
+        def chooseFiles(self, mode, old_files, accepted_mime_types):
+            """网页要选文件（点了上传按钮）。browser_upload 先把用户批准过的文件放在这儿，再真点
+            上传按钮：网页来要时交给它。模型在操作、却没准备文件时不弹系统文件对话框（模态的，
+            会卡住整个动作），告诉模型用 browser_upload。用户自己点的照旧弹系统对话框。"""
+            files = self.lx_pending_upload
+            if files is not None:
+                self.lx_upload_taken = True      # 用完由 browser_upload 收尾时收回（bridge upload_done）
+                single = mode == QWebEnginePage.FileSelectionMode.FileSelectOpen
+                return list(files[:1] if single else files)
+            if model_acting():
+                model_events.append(("file_chooser", self.url().toString(), ""))
+                return []        # 同用户点了取消（Chromium 取消时清掉原来选的，同 Chrome）
+            return super().chooseFiles(mode, old_files, accepted_mime_types)
 
         def javaScriptPrompt(self, url, msg, default):
             ok, text = self._page_dialog("prompt", url, msg, default)
@@ -632,6 +648,25 @@ def user_typing_recently() -> bool:
 def current_tab_id():
     b = _browser
     return b.current_id if b is not None else None
+
+
+# 灵犀刚发了一次右键（browser_click button="right"）：网页收到 contextmenu 要的就是它自己的菜单，
+# 灵犀的「网页右键菜单」不弹（那是给用户的，模型右键时弹出来会盖在页面上、还得用户去关）
+_MODEL_CONTEXT_WINDOW_S = 1.0
+_model_context_at = 0.0
+
+
+def note_model_context_click():
+    global _model_context_at
+    _model_context_at = time.monotonic()
+
+
+def take_model_context_click() -> bool:
+    """这次右键菜单请求是不是灵犀那一下右键引起的（用掉就清，用户之后自己右键照常弹）。"""
+    global _model_context_at
+    hit = time.monotonic() - _model_context_at < _MODEL_CONTEXT_WINDOW_S
+    _model_context_at = 0.0
+    return hit
 
 
 # 面板跟着用户正看着的那个对话（2026-12-01：两个对话同时用浏览器，面板跟着两边来回跳）。

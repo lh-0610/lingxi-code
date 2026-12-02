@@ -65,6 +65,12 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.startswith("/slow3"):          # 卡 3 秒（slowimg.html 的图片）
+            time.sleep(3)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"x")
+            return
         if self.path.startswith("/slow"):
             time.sleep(8)
             self.send_response(200)
@@ -1427,6 +1433,215 @@ def test_full_page_screenshot_takes_the_whole_page_in_one_call_in_segments(brows
     out = _tool(browser, tb.browser_screenshot.func, "最底下是什么颜色", full_page=True)
     assert "蓝块在最底下" in out and "识别模型 识图" in out, out
     assert len(asked) == 1 and len(asked[0]) == len(out.images) >= 1 and out.to_model is False
+
+
+def test_back_forward_and_reload(browser, servers, trusted_tools, monkeypatch):
+    """后退 / 前进 / 刷新（同面板的 ← → ⟳）：以前模型只能重新打开网址。到了哪一页、新快照都报出来；
+    单页应用只换了地址（pushState）也算到了，不傻等加载信号；没有可退的直接说；刷新先清缓存、
+    页面状态重来。"""
+    tb = trusted_tools
+    monkeypatch.setattr(tb, "_HISTORY_WAIT_S", 5)
+    base = servers[0]
+    assert "已打开" in _tool(browser, tb.browser_open.func, base + "/form.html")
+    bad = _tool(browser, tb.browser_navigate.func, "back")
+    assert "没有可后退的页面" in bad, bad
+    assert "已打开" in _tool(browser, tb.browser_open.func, base + "/states.html")
+
+    out = _tool(browser, tb.browser_navigate.func, "back")
+    assert out.startswith(f"已后退到 {base}/form.html") and "账户" in out, out
+    out = _tool(browser, tb.browser_navigate.func, "forward")
+    assert out.startswith(f"已前进到 {base}/states.html") and "待办" in out, out
+    assert "没有可前进的页面" in _tool(browser, tb.browser_navigate.func, "forward")
+
+    # 单页应用：点链接只换地址（#hash 路由）、不重新加载。要真点：Chromium 后退时跳过没有用户
+    # 操作、由脚本加的历史记录
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('afterbegin', '<a href=\"#step2\">下一步</a>'); true"))
+    snap = _tool(browser, tb.browser_snapshot.func)
+    _tool(browser, tb.browser_click.func, _ref_of(snap, "下一步"))
+    assert _call(browser, "js", code="location.hash")["value"] == "#step2"
+    out = _tool(browser, tb.browser_navigate.func, "back")
+    assert out.startswith(f"已后退到 {base}/states.html") and "#step2" not in out.splitlines()[0], out
+
+    # 页面挂了「确定离开吗」（用户在上面点过）：模型自己发起的后退放行这一次，不卡满超时
+    _tool(browser, tb.browser_open.func, base + "/leave.html")
+    snap = _tool(browser, tb.browser_snapshot.func)
+    _tool(browser, tb.browser_click.func, _ref_of(snap, "删除"))      # 真实点击：有了用户手势
+    out = _tool(browser, tb.browser_navigate.func, "back")
+    assert out.startswith(f"已后退到 {base}/states.html"), out
+    out = _tool(browser, tb.browser_navigate.func, "forward")
+    assert out.startswith(f"已前进到 {base}/leave.html"), out
+    _tool(browser, tb.browser_navigate.func, "back")
+
+    _call(browser, "js", code="document.title = '改过的标题'; true")
+    out = _tool(browser, tb.browser_navigate.func, "reload")
+    assert out.startswith(f"已刷新 {base}/states.html") and "状态页" in out, out
+    assert "改过的标题" not in out, "整页重新加载了"
+    assert "只能是" in _tool(browser, tb.browser_navigate.func, "up")
+
+
+def test_right_double_middle_and_modifier_clicks(browser, servers, trusted_tools, monkeypatch):
+    """点击不只是左键单击：右键（网页自己的右键菜单）、双击（双击编辑）、中键、按住 Ctrl 点。
+    真实鼠标和脚本点击的退路发出去的事件一样；灵犀的右键不让灵犀自己的网页右键菜单弹出来。"""
+    tb = trusted_tools
+    _open_visual(browser, servers, tb, path="/states.html")
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('afterbegin', "
+        "'<button id=pad style=\"width:160px;height:60px\">点我</button>');"
+        "window.__ev = [];"
+        "for (const t of ['click','dblclick','contextmenu','auxclick'])"
+        "  document.getElementById('pad').addEventListener(t, e => { e.preventDefault();"
+        "    __ev.push(t + ':' + e.button + (e.ctrlKey ? '+ctrl' : '') + (e.shiftKey ? '+shift' : '')); });"
+        "true"))
+
+    def events(**kw):
+        _call(browser, "js", code="window.__ev = []; true")
+        snap = _tool(browser, tb.browser_snapshot.func)
+        out = _tool(browser, tb.browser_click.func, _ref_of(snap, "点我"), delta=False, **kw)
+        _call(browser, "settle", ms=200)
+        return out, json.loads(_call(browser, "js", code="JSON.stringify(window.__ev)")["value"])
+
+    def check():
+        out, ev = events(button="right")
+        assert out.startswith("已右键点击") and ev == ["auxclick:2", "contextmenu:2"], (out, ev)
+        out, ev = events(double=True)
+        assert out.startswith("已双击") and ev == ["click:0", "click:0", "dblclick:0"], (out, ev)
+        out, ev = events(modifiers="Control+Shift")
+        assert out.startswith("已按住 Control+Shift 点击") and ev == ["click:0+ctrl+shift"], (out, ev)
+        out, ev = events(button="middle")
+        assert out.startswith("已中键点击") and ev == ["auxclick:1"], (out, ev)
+
+    check()
+
+    # 真实鼠标发不出去时退回脚本点击：发的事件一样
+    real = tb._bridge_call
+    monkeypatch.setattr(tb, "_bridge_call", lambda op, **kw: (
+        {"ok": False, "error": "测试：真实鼠标不可用"} if op == "mouse" else real(op, **kw)))
+    check()
+
+    assert "button 只能是" in _tool(browser, tb.browser_click.func, "e1", button="up")
+    assert "modifiers 只能用" in _tool(browser, tb.browser_click.func, "e1", modifiers="Ctrl")
+
+
+def test_uploading_project_files_to_a_page(browser, servers, trusted_tools, monkeypatch, tmp_path):
+    """文件上传：只传项目目录里的文件，每次都问（卡片列出文件、大小、路径和网站）；文件输入框、
+    点了会打开藏着的输入框的按钮都行；单选框只给第一个；网页自己要选文件、灵犀没准备时不弹系统
+    对话框（模态，会卡住），告诉模型用 browser_upload；放好的文件用完就收回。"""
+    from src import state as _state
+    from src import tools_common
+    from src.browser import security as bsec
+    tb = trusted_tools
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "a.txt").write_text("甲", encoding="utf-8")
+    (proj / "b.png").write_bytes(b"\x89PNG....")
+    (tmp_path / "outside.txt").write_text("外面", encoding="utf-8")
+    monkeypatch.setattr(tools_common, "_project_cwd", lambda: str(proj))
+    cards = []
+
+    class _UI:
+        def confirm_command(self, text, **kw):
+            cards.append((text, kw))
+            return True, ""
+    monkeypatch.setattr(_state, "ui_ref", _UI())
+    _open_visual(browser, servers, tb, path="/states.html")
+    _call(browser, "js", code=(
+        "document.body.insertAdjacentHTML('afterbegin', `"
+        "<input type=file id=many multiple aria-label='附件'>"
+        "<input type=file id=one aria-label='头像'>"
+        "<button id=pick>选文件</button><input type=file id=hid multiple style='display:none'>`);"
+        "document.getElementById('pick').addEventListener('click', () => document.getElementById('hid').click());"
+        "true"))
+
+    def names(el):
+        return json.loads(_call(browser, "js", code=(
+            f"JSON.stringify([...document.getElementById('{el}').files].map(f => f.name))"))["value"])
+
+    snap = _tool(browser, tb.browser_snapshot.func)
+    out = _tool(browser, tb.browser_upload.func, _ref_of(snap, "附件"), ["a.txt", str(proj / "b.png")])
+    assert out.startswith("已把 2 个文件交给") and names("many") == ["a.txt", "b.png"], out
+    card, kw = cards[-1]
+    assert "上传 2 个文件" in card and "a.txt（1 KB）" in card and str(proj / "b.png") in card, card
+    assert "⚠ 文件会发到这个网站" in card and kw.get("browser_consequential") is True, "有后果：每次都问、不给记住"
+
+    out = _tool(browser, tb.browser_upload.func, _ref_of(snap, "头像"), ["a.txt", "b.png"])
+    assert out.startswith("已把") and names("one") == ["a.txt"], "单选的上传框只给第一个"
+    out = _tool(browser, tb.browser_upload.func, _ref_of(snap, "选文件"), ["b.png"])
+    assert out.startswith("已把") and names("hid") == ["b.png"], "点了会打开藏着的输入框的按钮也行"
+
+    # 灵犀点了上传框、没准备文件：不弹系统对话框，告诉它用 browser_upload；上次的文件不会被再用一遍
+    n = len(cards)
+    out = _tool(browser, tb.browser_click.func, _ref_of(snap, "附件"))
+    assert "页面弹出了「选择文件」" in out and "browser_upload" in out, out
+    assert names("many") == [], "同用户点了取消（上次放好的文件已经收回，没被再交一次）"
+
+    # 点的东西不会弹「选择文件」：如实说没传上，放好的文件收回
+    _call(browser, "js", code="document.body.insertAdjacentHTML('afterbegin', '<button>不传</button>'); true")
+    snap = _tool(browser, tb.browser_snapshot.func)
+    monkeypatch.setattr(tb, "_UPLOAD_WAIT_TRIES", 3)
+    out = _tool(browser, tb.browser_upload.func, _ref_of(snap, "不传"), ["a.txt"])
+    assert out.startswith("上传失败") and "没有来要文件" in out, out
+    out = _tool(browser, tb.browser_click.func, _ref_of(snap, "附件"))
+    assert "页面弹出了「选择文件」" in out and names("many") == [], "没取走的文件收回了，不会留给下一次"
+    n = len(cards)
+
+    # 拦在问用户之前
+    assert "只能上传项目目录" in _tool(browser, tb.browser_upload.func, _ref_of(snap, "附件"),
+                                   [str(tmp_path / "outside.txt")])
+    assert "不存在" in _tool(browser, tb.browser_upload.func, _ref_of(snap, "附件"), ["没有.txt"])
+    assert "最多传 10 个" in _tool(browser, tb.browser_upload.func, _ref_of(snap, "附件"), ["a.txt"] * 11)
+    monkeypatch.setattr(tb, "_UPLOAD_MAX_BYTES", 2)
+    assert "超过" in _tool(browser, tb.browser_upload.func, _ref_of(snap, "附件"), ["a.txt"])
+    monkeypatch.setattr(tb, "_UPLOAD_MAX_BYTES", 50 * 1024 * 1024)
+    # 往公网传：文件里有配置里的密钥就不传
+    (proj / "key.txt").write_text("token=sk-test-0123456789abcdef", encoding="utf-8")
+    monkeypatch.setattr(bsec, "is_localhost", lambda u: False)
+    monkeypatch.setattr("src.secret_mask.collect_secrets",
+                        lambda: {"sk-test-0123456789abcdef": ("api_key", False)})
+    out = _tool(browser, tb.browser_upload.func, _ref_of(snap, "附件"), ["key.txt"])
+    assert out.startswith("已拒绝") and "密钥" in out, out
+    assert len(cards) == n, "这几种都没走到问用户"
+
+
+def test_holding_a_key(browser, servers, trusted_tools, monkeypatch):
+    """按住键（游戏里一直往前走、长按）：同真实键盘，按下 0.5 秒后连发 repeat 的 keydown，到时间才
+    keyup；不给 hold_ms 就按一下。上限截住，写错了直说。"""
+    tb = trusted_tools
+    _open_visual(browser, servers, tb, path="/states.html")
+    _call(browser, "js", code=(
+        "window.__keys = []; window.__t0 = 0;"
+        "document.addEventListener('keydown', e => { if (!__t0) __t0 = performance.now();"
+        "  __keys.push((e.repeat ? 'r' : 'd') + ':' + e.key); });"
+        "document.addEventListener('keyup', e => __keys.push('u:' + e.key + ':' + Math.round(performance.now() - __t0)));"
+        "true"))
+
+    def pressed(**kw):
+        _call(browser, "js", code="window.__keys = []; window.__t0 = 0; true")
+        out = _tool(browser, tb.browser_press_key.func, "ArrowRight", delta=False, **kw)
+        return out, json.loads(_call(browser, "js", code="JSON.stringify(__keys)")["value"])
+
+    out, keys = pressed()
+    assert out.startswith("已按 ArrowRight") and keys[0] == "d:ArrowRight" and keys[1].startswith("u:ArrowRight"), keys
+    out, keys = pressed(hold_ms=1200)
+    assert out.startswith("已按住 ArrowRight 1.2 秒后松开"), out
+    assert keys[0] == "d:ArrowRight" and keys.count("r:ArrowRight") >= 5, keys
+    held = int(keys[-1].split(":")[-1])
+    assert keys[-1].startswith("u:ArrowRight") and 1100 <= held <= 2500, keys
+    monkeypatch.setattr(tb, "_KEY_HOLD_MAX_MS", 300)
+    out, keys = pressed(hold_ms=5000)
+    assert "0.3 秒" in out and int(keys[-1].split(":")[-1]) < 1000, (out, keys)
+    assert "hold_ms 要是毫秒数" in _tool(browser, tb.browser_press_key.func, "ArrowRight", hold_ms="久一点")
+
+
+def test_going_back_waits_until_the_page_has_loaded(browser, servers, trusted_tools, monkeypatch):
+    """后退到一个还在加载的页面：等它加载完再快照，不拿半截页面当结果；等不到就如实说没加载完。"""
+    tb = trusted_tools
+    monkeypatch.setattr(tb, "_HISTORY_WAIT_S", 1)
+    # 先让它正常加载完（图片卡 3 秒）：还在加载时就跳走，浏览器会把这一条历史替换掉
+    assert "已打开" in _tool(browser, tb.browser_open.func, servers[0] + "/slowimg.html", timeout=15)
+    assert "已打开" in _tool(browser, tb.browser_open.func, servers[0] + "/form.html")
+    out = _tool(browser, tb.browser_navigate.func, "back")
+    assert "没加载完" in out, "后退到还在加载的页面：等不到就如实说，不拿半截页面当结果"
 
 
 def test_full_page_segments_are_in_page_pixels_on_high_dpi(browser):

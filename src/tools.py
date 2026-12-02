@@ -3372,6 +3372,7 @@ from .tools_browser import (  # noqa: E402
     browser_click, browser_type, browser_console, browser_close, browser_screenshot,
     browser_tabs, browser_press_key, browser_drag,
     browser_click_at, browser_scroll, browser_hover, browser_wait, browser_fill_form,
+    browser_navigate, browser_upload,
 )
 
 # 导出
@@ -3402,6 +3403,7 @@ ALL_TOOLS = [
     browser_click, browser_type, browser_console, browser_close, browser_screenshot,
     browser_tabs, browser_press_key, browser_drag,
     browser_click_at, browser_scroll, browser_hover, browser_wait, browser_fill_form,
+    browser_navigate, browser_upload,
 ]
 
 
@@ -3485,6 +3487,8 @@ TOOL_DISPLAY_NAMES = {
     "search_knowledge": "📚 知识库检索",
     "get_project_instructions": "📜 项目规则",
     "browser_open": "🌐 浏览器打开",
+    "browser_navigate": "🌐 浏览器后退 / 前进 / 刷新",
+    "browser_upload": "🌐 浏览器上传文件",
     "browser_snapshot": "🌐 浏览器快照",
     "browser_find": "🌐 浏览器找元素",
     "browser_read_text": "🌐 浏览器读正文",

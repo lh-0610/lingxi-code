@@ -1317,6 +1317,49 @@ def test_globe_button_shows_the_browser_is_open_and_collapses_it(browser_ui, qap
     assert ui.file_panel.isVisible() and btn.isChecked()
 
 
+def test_lingxi_right_click_does_not_pop_lingxis_own_page_menu(browser_ui, qapp, browser_server,
+                                                              monkeypatch):
+    """灵犀右键点网页（browser_click button="right"）：网页收到 contextmenu，要的是网页自己的菜单；
+    灵犀给用户的「网页右键菜单」不弹出来盖在页面上。用户自己右键照常弹。"""
+    import re
+
+    from src import permission_modes as pm
+    from src import session as _s
+    from src import state as _state
+    from src import tools_browser as tb
+    from src.browser import page
+    from src.browser import security as sec
+    from src.ui import browser_panel
+    ui = browser_ui
+    sess = _s.get_active()
+    pm.apply(sess, "manual")
+    sess.browser_origin_allowlist.add(sec.parse_origin(browser_server))
+
+    class _UI:
+        def confirm_command(self, text, **kw):
+            return True, ""
+    monkeypatch.setattr(_state, "ui_ref", _UI())
+    built = []
+    monkeypatch.setattr(browser_panel.BrowserView, "build_page_menu", lambda self, req: built.append(1))
+    ui.file_panel.open_browser(browser_server + "/form.html")
+    _pump(qapp)
+    assert _wait_page(qapp, lambda: "form.html" in page.get_browser().page.url().toString())
+    snap = _fp_run(qapp, tb.browser_snapshot.func)
+    ref = re.search(r'button "保存" \[ref=(e\d+)\]', snap).group(1)
+    # 标记的有效期调长：下面用户紧接着右键时它还没过期，要靠「用掉就清」才弹得出来
+    monkeypatch.setattr(page, "_MODEL_CONTEXT_WINDOW_S", 30.0)
+    out = _fp_run(qapp, tb.browser_click.func, ref, button="right")
+    assert out.startswith("已右键点击"), out
+    _wait_page(qapp, lambda: bool(built), timeout=0.8)            # 网页的菜单请求到了、被跳过
+    assert built == [], "灵犀的右键：灵犀自己的网页菜单不弹"
+    view = page.get_browser().view
+    view.customContextMenuRequested.emit(view.rect().center())    # 用户紧接着自己右键
+    _pump(qapp)
+    assert built == [1], "用户右键照常弹"
+    ui.file_panel.close_all()
+    _pump(qapp, 20)
+
+
 def test_expanding_the_browser_takes_over_the_chat_area_and_restores_as_it_was(browser_ui, qapp,
                                                                                browser_server):
     """设计稿「浏览器面板 · 放大与还原」：开着网页时标签条「收起 ×」左边有放大键；放大 = 对话区

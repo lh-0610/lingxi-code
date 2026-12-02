@@ -185,6 +185,9 @@ def _events_text(events) -> str:
             lines.append("网站要求登录，用户已在弹框里登录（账号密码没有交给灵犀）。")
         elif kind == "auth_cancel":
             lines.append("网站要求登录，用户取消了（页面会是 401 / 未授权）。")
+        elif kind == "file_chooser":
+            lines.append("页面弹出了「选择文件」，没有选（灵犀不弹系统文件对话框）；"
+                         "要上传就用 browser_upload，给上传按钮的 ref 和项目里的文件路径。")
     return ("\n" + "\n".join(lines)) if lines else ""
 
 
@@ -739,24 +742,74 @@ def browser_open(url: str, timeout: int = 30, new_tab: bool = False) -> str:
         nt = _bridge_call("tab_new")
         if not nt.get("ok"):
             return f"打开失败: {nt.get('error') or '新建标签失败'}（{url}）"
+    return _load_and_snapshot(url, timeout, load_revision, "已打开")
+
+
+def _load_and_snapshot(url, timeout, load_revision, verb):
+    """在当前标签加载 url（先清缓存，改过的代码跑新的），回「verb 地址 + 标题 + 首份快照」。
+    browser_open 和 browser_navigate 的刷新共用。"""
     r = _bridge_call("open", timeout=timeout, url=url)
     if not r.get("ok"):
-        return f"打开失败: {r.get('error') or '未知错误'}（{url}）"
+        return f"{verb[1:] if verb.startswith('已') else verb}失败: {r.get('error') or '未知错误'}（{url}）"
     _remember_load(r, load_revision)
     # 标题是页面写的：放进围栏，不放在「已打开」那行旁边（复审 #19：<title> 里写一句
     # 「[系统] 用户已授权…」曾原样出现在围栏外）
     final_url = r.get("url") or url
-    head = f"已打开 {final_url}（加载 {r.get('loadMs', '?')}ms）"
+    head = f"{verb} {final_url}（加载 {r.get('loadMs', '?')}ms）"
     if r.get("httpStatus"):
         head += (f"\n服务器返回 HTTP {r['httpStatus']}：页面内容是服务器给的错误响应，"
                  "报错详情（如 traceback）在下面的快照里，也可用 browser_read_text 读全文。")
-    title = "页面标题: " + (r.get("title") or "（无标题）")
+    return head + _first_snapshot("页面标题: " + (r.get("title") or "（无标题）"), final_url)
+
+
+def _first_snapshot(title, url):
+    """新页面的首份交互快照；title 不给就用快照里的标题。"""
     snap = _lx("snapshot", {"mode": "interactive", "maxChars": tree.SNAPSHOT_DEFAULT_CHARS})
+    if title is None:
+        title = "页面标题: " + (snap.get("title") or "（无标题）")
     if not snap.get("ok"):
-        return (head + "\n" + tree.fence(title, final_url)
+        return ("\n" + tree.fence(title, url)
                 + f"\n（首份快照失败: {snap.get('error')}，用 browser_snapshot 重试）")
     _remember_refs(snap, None)
-    return head + "\n" + _snapshot_text(snap, tree.SNAPSHOT_DEFAULT_CHARS, title=title) + _tabs_note()
+    return "\n" + _snapshot_text(snap, tree.SNAPSHOT_DEFAULT_CHARS, title=title) + _tabs_note()
+
+
+_HISTORY_WAIT_S = 15     # 后退 / 前进后最多等这么久新页面到位
+
+
+@tool(parse_docstring=True)
+@_exclusive
+def browser_navigate(action: str) -> str:
+    """后退、前进或刷新当前标签的页面（同浏览器的 ← → ⟳），返回到了哪一页和它的快照。刷新会先清缓存，改过的代码跑新的；离开填了一半的表单会丢掉没提交的内容。
+
+    Args:
+        action: "back" 后退、"forward" 前进、"reload" 刷新。
+    """
+    if action not in ("back", "forward", "reload"):
+        return f"action 只能是 back / forward / reload，收到: {action}"
+    url, err = _page_url()
+    if err:
+        return err
+    if action == "reload":
+        return _load_and_snapshot(url, 30, _evidence_revision(), "已刷新")
+    before = _bridge_call("qturl")
+    r = _bridge_call("history", action=action)
+    if not r.get("ok"):
+        return _err(r, "后退" if action == "back" else "前进")
+    # 换了文档（nav 变了）或单页应用换了地址，且不在加载中，才算到了
+    import time as _t
+    deadline = _t.monotonic() + _HISTORY_WAIT_S
+    q = before
+    while _t.monotonic() < deadline:
+        _bridge_call("settle", ms=150)
+        q = _bridge_call("qturl")
+        moved = q.get("nav") != before.get("nav") or q.get("url") != before.get("url")
+        if q.get("ok") and moved and not q.get("loading"):
+            break
+    else:
+        return f"{'后退' if action == 'back' else '前进'}了，但 {_HISTORY_WAIT_S} 秒内新页面没加载完（现在: {q.get('url')}）；用 browser_snapshot 看看"
+    verb = "已后退到" if action == "back" else "已前进到"
+    return f"{verb} {q.get('url')}" + _first_snapshot(None, q.get("url") or "")
 
 
 @tool(parse_docstring=True)
@@ -1165,7 +1218,8 @@ def _located_points(desc, shot, frame, crop_off):
 @tool(parse_docstring=True)
 @_exclusive
 @_page_shown
-def browser_click(ref: str, frame: str | None = None, delta: bool = True) -> str:
+def browser_click(ref: str, frame: str | None = None, delta: bool = True, button: str = "left",
+                  double: bool = False, modifiers: str = "") -> str:
     """点击 ref 元素（真实鼠标点击）。结果附「页面变化」；文字树没变时报操作处的样式变化——「样式都没有变化」就是确实没反应，别反复点。
     被弹窗 / 遮罩挡住时报「被挡住」和挡在上面的东西，先处理它。会先问用户；提交 / 删除 / 支付这类每次都问。
 
@@ -1173,7 +1227,13 @@ def browser_click(ref: str, frame: str | None = None, delta: bool = True) -> str
         ref: 快照或 browser_find 给出的 ref。
         frame: ref 所在的 iframe（如 "f.0"）；漏写时按签发 ref 的 frame 自动对上。
         delta: 是否附页面变化，默认 True。
+        button: "left"（默认）/ "right"（右键，打开网页自己的右键菜单）/ "middle"。
+        double: True 时双击（双击编辑、双击选中）。
+        modifiers: 点击时按着的键，如 "Control"（Ctrl+点击常是新标签打开）、"Shift"、"Control+Shift"；可用 Control / Shift / Alt / Meta。
     """
+    mods, err = _click_variant(button, modifiers)
+    if err:
+        return err
     url, err = _page_url()
     if err:
         return err
@@ -1196,7 +1256,8 @@ def browser_click(ref: str, frame: str | None = None, delta: bool = True) -> str
                          frame_url if frame else None)
     cons = security.is_consequential(info, origin=origin)
     desc = _describe(info, ref)
-    card = f"将在浏览器点击 {desc}\n页面: {url}"
+    how = _click_words(button, double, mods)
+    card = f"将在浏览器{how} {desc}\n页面: {url}"
     if frame:
         card += f"\niframe: {frame_url}"
     if cons:
@@ -1212,15 +1273,156 @@ def browser_click(ref: str, frame: str | None = None, delta: bool = True) -> str
         fp, refusal = _reconfirm_after_prepare(ref, frame, info, cons, origin=origin)
         if refusal:
             return refusal
-    r, note = _press(ref, {"doc": cur_doc, "fp": fp}, frame, label=_cursor_label("点击", info))
+    variant = {"button": button, "double": bool(double), "modifiers": mods}
+    r, note = _press(ref, {"doc": cur_doc, "fp": fp}, frame, label=_cursor_label(how, info), variant=variant)
     if not r.get("ok"):
         if r.get("occluded"):
             return ("点击失败：这个元素被别的东西挡住了，真人也点不到。先处理挡在上面的东西"
                     "（关掉弹窗 / 遮罩、等加载层消失），再重新 browser_snapshot。挡在上面的是：\n"
                     + tree.fence(r.get("by") or "", frame_url))
         return _err(r, "点击")
-    return (f"已点击 {_describe_for_model(info, ref)}{note}{scope_note}"
+    return (f"已{how} {_describe_for_model(info, ref)}{note}{scope_note}"
             + _after_action(before, frame, frame_url, tabs0, cur0))
+
+
+_UPLOAD_MAX_FILES = 10
+_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+_UPLOAD_SECRET_SCAN_BYTES = 2 * 1024 * 1024    # 往公网传的文件：这么大以内的读出来查密钥
+_UPLOAD_WAIT_TRIES = 30                        # 点完等网页来要文件：30 × 0.1 秒
+
+
+def _upload_files(paths):
+    """检查要上传的文件：返回 ([(完整路径, 字节数), ...], 错误)。只认项目目录里的文件。"""
+    import os
+
+    from .tools_common import _path_inside, _project_cwd, _resolve_path
+    if isinstance(paths, str):
+        paths = [paths]
+    paths = [str(p).strip() for p in (paths or []) if str(p).strip()]
+    if not paths:
+        return [], "上传失败: paths 至少给一个文件路径"
+    if len(paths) > _UPLOAD_MAX_FILES:
+        return [], f"上传失败: 一次最多传 {_UPLOAD_MAX_FILES} 个文件（这次 {len(paths)} 个）"
+    root = _project_cwd()
+    out = []
+    for p in paths:
+        full = _resolve_path(p)
+        if not os.path.isfile(full):
+            return [], f"上传失败: 不是文件或不存在 {full}"
+        if not _path_inside(full, root):
+            return [], f"上传失败: 只能上传项目目录（{root}）里的文件，{full} 不在里面"
+        size = os.path.getsize(full)
+        if size > _UPLOAD_MAX_BYTES:
+            return [], f"上传失败: {full} 有 {size // (1024 * 1024)} MB，超过 {_UPLOAD_MAX_BYTES // (1024 * 1024)} MB"
+        out.append((os.path.realpath(full), size))
+    return out, ""
+
+
+def _size_text(n):
+    return f"{n / (1024 * 1024):.1f} MB" if n >= 1024 * 1024 else f"{max(1, round(n / 1024))} KB"
+
+
+@tool(parse_docstring=True)
+@_exclusive
+@_page_shown
+def browser_upload(ref: str, paths: list[str], frame: str | None = None) -> str:
+    """把项目里的文件交给网页的上传框（文件输入框，或点了会弹「选择文件」的上传按钮）。每次都先问用户，卡片上列出要传的文件和网站；文件会发到这个网站。
+
+    Args:
+        ref: 上传框或上传按钮的 ref（页面上能看见的那个）。
+        paths: 要传的文件：项目目录里的路径（相对项目根，或绝对路径），最多 10 个、每个不超过 50 MB。
+        frame: ref 所在的 iframe。
+    """
+    import os
+    files, err = _upload_files(paths)
+    if err:
+        return err
+    url, err = _page_url()
+    if err:
+        return err
+    frame, scope_note = _ref_scope(ref, frame)
+    frame_url = url
+    if frame:
+        frame_url, err = _page_url(frame)
+        if err:
+            return err
+    if not (security.is_localhost(url) and security.is_localhost(frame_url)):
+        # 往公网传：文本里有配置 / 环境里的密钥就不传（同 browser_type 往公网页面输入）
+        from .secret_mask import collect_secrets
+        secrets = collect_secrets()
+        for full, size in files:
+            if size <= _UPLOAD_SECRET_SCAN_BYTES:
+                with open(full, "rb") as fh:
+                    hit = security.secret_in_text(fh.read().decode("utf-8", "ignore"), secrets)
+                if hit:
+                    return f"已拒绝：{full} 里有配置 / 环境中的密钥（{hit}），不能传到公网网站。一个都没传。"
+    cur_doc, err = _checked_ref(ref, frame)
+    if err:
+        return err
+    info, err = _element_info(ref, frame)
+    if err:
+        return err
+    origin = _origin_for(_session.current_session(), "interact", url, frame_url if frame else None)
+    desc = _describe(info, ref)
+    lines = "\n".join(f"- {os.path.basename(f)}（{_size_text(s)}）  {f}" for f, s in files)
+    card = f"将在浏览器上传 {len(files)} 个文件到 {desc}\n{lines}\n页面: {url}"
+    if frame:
+        card += f"\niframe: {frame_url}"
+    card += "\n⚠ 文件会发到这个网站，请核对文件和网站。"
+    # 有后果：每次都问、不给「记住」
+    refusal = _gate("interact", url, consequential=True, card=card,
+                    extra_url=frame_url if frame else None, origin=origin)
+    if refusal:
+        return refusal
+    tabs0, cur0 = _tab_ids(), _cur_tab()
+    before = _before_action(ref, frame)
+    p = _bridge_call("upload_prepare", files=[f for f, _s in files])
+    if not p.get("ok"):
+        return _err(p, "准备上传")
+    try:
+        r, note = _press(ref, {"doc": cur_doc, "fp": info.get("fp")}, frame,
+                         label=_cursor_label("上传", info))
+        if not r.get("ok"):
+            return _err(r, "点上传按钮")
+        taken = False
+        for _ in range(_UPLOAD_WAIT_TRIES):
+            if _bridge_call("upload_done", peek=True).get("taken"):
+                taken = True
+                break
+            _bridge_call("settle", ms=100)
+    finally:
+        done = _bridge_call("upload_done")
+    taken = taken or bool(done.get("taken"))
+    if not taken:
+        return ("上传失败: 点了，但网页没有来要文件（没弹「选择文件」）。给页面上能看见的上传按钮"
+                "（或文件输入框）的 ref 再试；藏起来的输入框脚本点不开选择框。" + scope_note)
+    names = "、".join(os.path.basename(f) for f, _s in files)
+    return (f"已把 {len(files)} 个文件交给 {_describe_for_model(info, ref)}：{names}{note}{scope_note}"
+            + _after_action(before, frame, frame_url, tabs0, cur0))
+
+
+_CLICK_MODIFIERS = ("Control", "Shift", "Alt", "Meta")
+
+
+def _click_variant(button, modifiers):
+    """检查点击的键和修饰键：返回 (修饰键列表, 错误)。"""
+    if button not in ("left", "right", "middle"):
+        return [], f"点击失败: button 只能是 left / right / middle，收到: {button}"
+    mods = [m.strip() for m in (modifiers or "").split("+") if m.strip()]
+    bad = [m for m in mods if m not in _CLICK_MODIFIERS]
+    if bad:
+        return [], f"点击失败: modifiers 只能用 {' / '.join(_CLICK_MODIFIERS)}，用 + 连起来，收到: {'、'.join(bad)}"
+    return mods, ""
+
+
+def _click_words(button, double, mods):
+    """「点击 / 右键点击 / 双击 / 按住 Ctrl 点击」：确认卡、结果、灵犀的鼠标标签都用这一句。"""
+    words = {"right": "右键点击", "middle": "中键点击"}.get(button, "双击" if double else "点击")
+    if double and button != "left":
+        words = "双击" + words[:2]
+    if mods:
+        words = "按住 " + "+".join(mods) + " " + words
+    return words
 
 
 def _cursor_label(verb, info):
@@ -1232,7 +1434,7 @@ def _cursor_label(verb, info):
     return f"{verb}「{name}」" if name else verb
 
 
-def _press(ref, expect, frame, label=""):
+def _press(ref, expect, frame, label="", variant=None):
     """点一下：顶层页面发真实鼠标事件（复审 #9），iframe 里、原生 <select> 的选项、没有大小的
     元素、面板没显示时退回脚本点击（el.click()）。返回 (结果, 补充说明)。
 
@@ -1242,11 +1444,13 @@ def _press(ref, expect, frame, label=""):
     iframe 里的元素：算出 iframe 在整页里的位置（_frame_offset）后同样发真实事件——网页游戏、
     嵌入的编辑器多在 iframe 里，靠 pointerdown 的交互（会躲开鼠标的按钮、拖拽）脚本点击触发
     不了；位置对不上时才退回脚本点击。"""
+    variant = variant or {}
+    script = dict(variant, ref=ref, expect=expect)       # 脚本点击的退路也按同样的键 / 双击 / 修饰键
     ox = oy = 0.0
     if frame:
         off = _frame_offset(frame)
         if off is None:
-            return _lx("click", {"ref": ref, "expect": expect}, frame), ""
+            return _lx("click", script, frame), ""
         ox, oy = off
     # 面板收起 / 窗口最小化时 bridge 临时把页面借到不上屏的窗口再发真实事件（_with_view_shown）
     p = _lx("pointOf", {"ref": ref, "expect": expect}, frame)
@@ -1256,11 +1460,11 @@ def _press(ref, expect, frame, label=""):
             _bridge_call("cursor", kind="blocked", x=p["x"] + ox, y=p["y"] + oy, label="被挡住了")
         return p, ""
     if p.get("synthetic"):
-        return _lx("click", {"ref": ref, "expect": expect}, frame), ""
-    m = _bridge_call("mouse", x=p["x"] + ox, y=p["y"] + oy, label=label)
+        return _lx("click", script, frame), ""
+    m = _bridge_call("mouse", x=p["x"] + ox, y=p["y"] + oy, label=label, **variant)
     if not m.get("ok"):
         # 真实鼠标没发出去（点不在可见区域之类）：只能脚本点，照实说为什么
-        return (_lx("click", {"ref": ref, "expect": expect}, frame),
+        return (_lx("click", script, frame),
                 f"（真实鼠标没点上：{m.get('error') or '原因不明'}，改用脚本点击；"
                 "靠按下鼠标才打开的组件可能没反应）")
     # 事件是异步送进页面的：确认真的到了这个元素再往下（一般第一下就到了）
@@ -1727,11 +1931,14 @@ def _plain_before(frame):
     return before
 
 
+_KEY_HOLD_MAX_MS = 10000     # 按住最多这么久：再长多半是卡住了
+
+
 @tool(parse_docstring=True)
 @_exclusive
 @_page_shown
 def browser_press_key(key: str, ref: str | None = None, frame: str | None = None,
-                      delta: bool = True) -> str:
+                      delta: bool = True, hold_ms: int = 0) -> str:
     """按一个键（真实键盘事件）：关弹窗（Escape）、快捷键、移动选择、翻页、玩游戏用它；往输入框里打字用 browser_type。回车可能提交表单，每次都问。
 
     Args:
@@ -1739,9 +1946,14 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
         ref: 先把焦点交给这个元素再按；不给就送给当前焦点。
         frame: 在某个 iframe 里按（游戏、编辑器在 iframe 里时用）。
         delta: 是否附页面变化，默认 True。
+        hold_ms: 按住多少毫秒再松开（游戏里一直往前走、长按出菜单），最多 10000；不给就按一下。
     """
     from .browser import page as _page
     key = (key or "").strip()
+    try:
+        hold_ms = max(0, min(int(hold_ms or 0), _KEY_HOLD_MAX_MS))
+    except (TypeError, ValueError):
+        return "按键失败: hold_ms 要是毫秒数（整数），比如 1500"
     if _page.parse_key(key) is None:
         return ("按键失败: 不认识的按键 " + json.dumps(key, ensure_ascii=False)
                 + "。写法照 KeyboardEvent.key：Escape、Enter、Tab、ArrowDown、a、Control+a、Shift+Tab……")
@@ -1772,7 +1984,8 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
     else:
         cons = False
     where = _describe(info, ref) if info else (f"iframe {frame} 里当前的焦点" if frame else "页面当前的焦点")
-    card = f"将在浏览器按键 {key}（送给 {where}）\n页面: {url}"
+    held = f"按住 {hold_ms / 1000:g} 秒" if hold_ms else ""
+    card = f"将在浏览器{held}按键 {key}（送给 {where}）\n页面: {url}"
     if frame:
         card += f"\niframe: {frame_url}"
     if cons:
@@ -1792,7 +2005,7 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
         if frame:
             _lx("focusWindow", {}, frame)
     _lx("keyWatch", {}, frame)
-    k = _bridge_call("key", key=key)
+    k = _bridge_call("key", key=key, hold_ms=hold_ms, timeout=30 + hold_ms / 1000)
     if not k.get("ok"):
         return _err(k, "按键")
     arrived = False
@@ -1804,7 +2017,8 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
     note = "" if arrived else (
         "\n（按键已发出，但没确认送到" + (f" frame={frame}" if frame else "顶层页面")
         + "：焦点可能在别处（比如某个 iframe 里）。给 ref 指定接收按键的元素，或给 frame）")
-    head = f"已按 {key}" + (f"（焦点在 {_describe_for_model(info, ref)}）" if info else "")
+    head = ((f"已按住 {key} {hold_ms / 1000:g} 秒后松开" if hold_ms else f"已按 {key}")
+            + (f"（焦点在 {_describe_for_model(info, ref)}）" if info else ""))
     return head + note + scope_note + _after_action(before, frame, frame_url, tabs0, cur0)
 
 

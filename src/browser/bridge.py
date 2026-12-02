@@ -17,7 +17,7 @@ import threading
 import time
 
 import shiboken6
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 
 from src import state
 
@@ -132,6 +132,7 @@ class BrowserBridge(QObject):
     _ACTIVITY_LABELS = {"open": "打开页面", "js": "执行脚本", "frames": "列框架",
                         "settle": "等待页面", "close": "关闭浏览器",
                         "qturl": "读地址", "console": "读控制台", "grab": "截图", "grab_full": "截整页",
+                        "history": "后退 / 前进", "upload_prepare": "准备上传", "upload_done": "上传",
                         "mouse": "点击", "wheel": "滚动", "tabs": "列标签", "tab_select": "切换标签",
                         "tab_close": "关闭标签", "tab_new": "新建标签"}
     _LX_LABELS = {"snapshot": "快照", "find": "查找", "click": "点击", "type": "输入",
@@ -196,6 +197,34 @@ class BrowserBridge(QObject):
                 self._qturl(req, args.get("frame"))
             elif op == "console":
                 self._console(req, args)
+            elif op == "upload_prepare":
+                # browser_upload：把用户批准过的文件放在当前页面上，接下来网页要选文件时交给它
+                pg = self._browser.page
+                pg.lx_pending_upload = list(args.get("files") or [])
+                pg.lx_upload_taken = False
+                self._reply(req, {"ok": True})
+            elif op == "upload_done":
+                # 网页取走了没有（peek 只看）；不是 peek 就收尾：没取走的收回来，不能留给之后
+                # 用户自己点的上传按钮
+                pg = self._browser.page
+                taken = bool(getattr(pg, "lx_upload_taken", False))
+                if not args.get("peek"):
+                    pg.lx_pending_upload = None
+                    pg.lx_upload_taken = False
+                self._reply(req, {"ok": True, "taken": taken})
+            elif op == "history":
+                # 后退 / 前进（同面板的 ← →）：先看有没有可退 / 可进的，没有就直说，不傻等超时
+                from src.browser import page as page_mod
+                pg = self._browser.page
+                back = args.get("action") == "back"
+                hist = pg.history()
+                if not (hist.canGoBack() if back else hist.canGoForward()):
+                    self._reply(req, {"ok": False,
+                                      "error": "没有可后退的页面" if back else "没有可前进的页面"})
+                else:
+                    page_mod.allow_leave(pg)    # 模型要走：页面的「确定离开吗」放行（同 open）
+                    pg.triggerAction(pg.WebAction.Back if back else pg.WebAction.Forward)
+                    self._reply(req, {"ok": True})
             elif op == "grab_full":
                 self._grab_full(req, args)
             elif op == "grab":
@@ -547,12 +576,23 @@ class BrowserBridge(QObject):
             # 焦点交给网页（有的页面靠 document 有焦点才处理键盘 / focus 事件）
             target.setFocus(Qt.FocusReason.MouseFocusReason)
         local, glob = QPointF(pt), QPointF(target.mapToGlobal(pt))
-        left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
-        for etype, button, buttons in ((QEvent.Type.MouseMove, none, none),
-                                       (QEvent.Type.MouseButtonPress, left, left),
-                                       (QEvent.Type.MouseButtonRelease, left, none)):
-            QApplication.sendEvent(target, QMouseEvent(etype, local, glob, button, buttons,
-                                                       Qt.KeyboardModifier.NoModifier))
+        none = Qt.MouseButton.NoButton
+        # 哪个键（右键 / 中键）、双击、按着哪些修饰键（Ctrl+点击在新标签打开之类）
+        btn = {"right": Qt.MouseButton.RightButton,
+               "middle": Qt.MouseButton.MiddleButton}.get(args.get("button"), Qt.MouseButton.LeftButton)
+        mods = Qt.KeyboardModifier.NoModifier
+        for name in args.get("modifiers") or []:
+            mods |= _MODIFIERS.get(name, Qt.KeyboardModifier.NoModifier)
+        seq = [(QEvent.Type.MouseMove, none, none),
+               (QEvent.Type.MouseButtonPress, btn, btn),
+               (QEvent.Type.MouseButtonRelease, btn, none)]
+        if args.get("double"):
+            seq += [(QEvent.Type.MouseButtonDblClick, btn, btn),
+                    (QEvent.Type.MouseButtonRelease, btn, none)]
+        if btn == Qt.MouseButton.RightButton:
+            page_mod.note_model_context_click()     # 网页收到 contextmenu，灵犀自己的右键菜单不弹
+        for etype, button, buttons in seq:
+            QApplication.sendEvent(target, QMouseEvent(etype, local, glob, button, buttons, mods))
         # 画在网页上的「灵犀的鼠标」：滑过去 + 点一下的涟漪（只是给人看，不碍事件）
         self.cursor_event.emit(self._browser.current_id, pt.x() / zoom, pt.y() / zoom,
                                "click", str(args.get("label") or ""))
@@ -661,10 +701,33 @@ class BrowserBridge(QObject):
             return
         qt_key, mods, text = parsed
         typing_in = self._take_focus(target)
-        for etype in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-            QApplication.sendEvent(target, QKeyEvent(etype, qt_key, mods, text))
-        self._give_back_focus(typing_in, target)
-        self._reply(req, {"ok": True})
+        hold_ms = int(args.get("hold_ms") or 0)
+        QApplication.sendEvent(target, QKeyEvent(QEvent.Type.KeyPress, qt_key, mods, text))
+        if hold_ms <= 0:
+            QApplication.sendEvent(target, QKeyEvent(QEvent.Type.KeyRelease, qt_key, mods, text))
+            self._give_back_focus(typing_in, target)
+            self._reply(req, {"ok": True})
+            return
+        # 按住（游戏、长按）：同真实键盘，按下 _KEY_REPEAT_DELAY_MS 后开始连发「重复按下」，
+        # 到时间再抬起；抬起后才回包，下一个动作不会插在按住期间
+        t0 = time.monotonic()
+
+        def repeat():
+            if req.get("cancelled") or not shiboken6.isValid(target):
+                return
+            if (time.monotonic() - t0) * 1000 >= hold_ms:
+                QApplication.sendEvent(target, QKeyEvent(QEvent.Type.KeyRelease, qt_key, mods, text))
+                self._give_back_focus(typing_in, target)
+                self._reply(req, {"ok": True})
+                return
+            if (time.monotonic() - t0) * 1000 >= self._KEY_REPEAT_DELAY_MS:
+                QApplication.sendEvent(target, QKeyEvent(QEvent.Type.KeyPress, qt_key, mods, text, True))
+            QTimer.singleShot(self._KEY_REPEAT_MS, self, repeat)
+
+        QTimer.singleShot(self._KEY_REPEAT_MS, self, repeat)
+
+    _KEY_REPEAT_DELAY_MS = 500       # 按住多久开始连发（同常见键盘设置）
+    _KEY_REPEAT_MS = 50              # 连发间隔
 
     def _drag(self, req, args):
         """真实鼠标拖拽：移到起点、按下、分几步移到终点（每步之间让页面处理一下 pointermove）、
@@ -1011,6 +1074,11 @@ class BrowserBridge(QObject):
             b.page.runJavaScript(code, page_mod.script_world(), cb)
         except TypeError:
             b.page.runJavaScript(code, cb)
+
+
+# 点击时按着的修饰键（工具给的名字同网页 KeyboardEvent.key）→ Qt 的修饰键
+_MODIFIERS = {"Control": Qt.KeyboardModifier.ControlModifier, "Shift": Qt.KeyboardModifier.ShiftModifier,
+              "Alt": Qt.KeyboardModifier.AltModifier, "Meta": Qt.KeyboardModifier.MetaModifier}
 
 
 def _nearly_blank(img, grid: int = 48, spread: int = 6) -> bool:
