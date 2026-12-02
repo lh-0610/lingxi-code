@@ -1,0 +1,219 @@
+"""斜杠命令（设计稿「输入框 · 斜杠命令与常用提示」）：输入框开头打 / 弹列表。
+
+- 内置命令（BUILTINS）在本机执行，不发给模型（界面层 ui/slash_menu.py 执行）；
+- 自己的命令是「一段常发的话」：一个 .md 文件，可选 frontmatter 的 description，正文里的
+  $ARGUMENTS 换成命令后面打的字，展开后照普通消息发出去。写法和 Claude Code 的自定义命令一样。
+  - 我的：数据目录 chat_memory/commands（所有项目都能用）
+  - 本项目：<项目>/.lingxi/commands（可以提交进仓库，大家共用）
+  同名时本项目盖过我的；内置命令的名字不能被盖。
+
+文件随时读（不缓存）：改了文件不用重启，下次打 / 就是新的。
+"""
+import os
+import re
+from dataclasses import dataclass
+
+from . import paths
+
+NAME_RE = re.compile(r"^[A-Za-z0-9一-鿿][A-Za-z0-9_\-一-鿿]{0,39}$")
+ARGS_TOKEN = "$ARGUMENTS"
+SOURCE_BUILTIN, SOURCE_PROJECT, SOURCE_MINE = "builtin", "project", "mine"
+MAX_FILE_BYTES = 64 * 1024
+
+
+@dataclass(frozen=True)
+class Command:
+    name: str
+    description: str
+    source: str            # builtin / project / mine
+    body: str = ""         # 自定义命令的内容（内置命令为空）
+    path: str = ""         # 自定义命令的文件
+
+
+BUILTINS = (
+    Command("compact", "现在就压缩上下文，早先的对话换成摘要", SOURCE_BUILTIN),
+    Command("clear", "开新对话（这段对话留在侧栏里）", SOURCE_BUILTIN),
+    Command("plan", "切到 Plan：只调研、出方案", SOURCE_BUILTIN),
+    Command("act", "切到 Act：动手改", SOURCE_BUILTIN),
+    Command("help", "列出所有命令和它们存在哪", SOURCE_BUILTIN),
+)
+BUILTIN_NAMES = frozenset(c.name for c in BUILTINS)
+
+
+def mine_dir() -> str:
+    """我的命令：调用时取（测试隔离、切数据根都跟着走），不在导入期拼成常量。"""
+    return os.path.join(paths.memory_dir(), "commands")
+
+
+def project_dir(project: str | None = None) -> str:
+    """本项目的命令目录；没有项目返回空串。"""
+    if project is None:
+        from . import state
+        project = getattr(state, "current_project", None)
+    return os.path.join(project, ".lingxi", "commands") if project else ""
+
+
+def dir_for(source: str, project: str | None = None) -> str:
+    return project_dir(project) if source == SOURCE_PROJECT else mine_dir()
+
+
+def parse_file(text: str) -> tuple[str, str]:
+    """.md 文件 → (description, body)。frontmatter 只认 description，其余键忽略。"""
+    text = (text or "").replace("\r\n", "\n").lstrip("\ufeff")
+    description = ""
+    m = re.match(r"^---\n(.*?)\n---[ \t]*(?:\n|$)", text, re.S)
+    if m:
+        for line in m.group(1).splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip().lower() == "description":
+                description = value.strip().strip("'\"")
+        text = text[m.end():]
+    return description, text.strip("\n")
+
+
+def render_file(description: str, body: str) -> str:
+    description = " ".join((description or "").split())
+    head = f"---\ndescription: {description}\n---\n" if description else ""
+    return head + (body or "").strip("\n") + "\n"
+
+
+def _load_dir(directory: str, source: str) -> list[Command]:
+    out = []
+    if not directory or not os.path.isdir(directory):
+        return out
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return out
+    for fn in names:
+        stem, ext = os.path.splitext(fn)
+        full = os.path.join(directory, fn)
+        if ext.lower() != ".md" or not NAME_RE.match(stem) or not os.path.isfile(full):
+            continue
+        try:
+            if os.path.getsize(full) > MAX_FILE_BYTES:
+                continue
+            with open(full, encoding="utf-8") as f:
+                description, body = parse_file(f.read())
+        except (OSError, UnicodeDecodeError):
+            continue
+        if not body.strip():
+            continue
+        out.append(Command(stem, description, source, body, full))
+    return out
+
+
+def custom_commands(project: str | None = None) -> list[Command]:
+    """自己的命令：本项目在前、我的在后；同名本项目盖过我的；和内置同名的不要。"""
+    seen, out = set(BUILTIN_NAMES), []
+    for cmd in _load_dir(project_dir(project), SOURCE_PROJECT) + _load_dir(mine_dir(), SOURCE_MINE):
+        key = cmd.name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(cmd)
+    return out
+
+
+def all_commands(project: str | None = None) -> list[Command]:
+    return list(BUILTINS) + custom_commands(project)
+
+
+def matching(prefix: str, project: str | None = None) -> list[Command]:
+    """按名字开头匹配（不分大小写），列表顺序：内置、本项目、我的。"""
+    p = (prefix or "").lower()
+    return [c for c in all_commands(project) if c.name.lower().startswith(p)]
+
+
+def find(name: str, project: str | None = None) -> Command | None:
+    n = (name or "").lower()
+    return next((c for c in all_commands(project) if c.name.lower() == n), None)
+
+
+def split_input(text: str) -> tuple[str, str] | None:
+    """输入是不是一条斜杠命令：开头就是 /名字（后面空白再跟参数）。是返回 (名字, 参数)，否则 None。
+    句子中间的 /、路径（/usr/bin）不算——名字后面紧跟的不是空白就不是命令。"""
+    m = re.match(r"^/([^\s/]+)(?:\s+(.*))?$", text or "", re.S)
+    if not m:
+        return None
+    return m.group(1), (m.group(2) or "").strip()
+
+
+def expand(cmd: Command, args: str) -> str:
+    """自定义命令展开成发给模型的全文：$ARGUMENTS 换成参数；内容里没写 $ARGUMENTS 但带了参数，
+    参数接在后面（不丢用户打的字）。"""
+    args = (args or "").strip()
+    if ARGS_TOKEN in cmd.body:
+        return cmd.body.replace(ARGS_TOKEN, args).strip()
+    return f"{cmd.body.strip()}\n\n{args}" if args else cmd.body.strip()
+
+
+def display_label(name: str, args: str) -> str:
+    """气泡里那个小标签：/review src/tools.py。"""
+    return f"/{name} {args}".strip() if args else f"/{name}"
+
+
+def validate_name(name: str) -> str:
+    """名字不合格返回原因，合格返回空串。"""
+    name = (name or "").strip()
+    if not name:
+        return "名字不能为空"
+    if not NAME_RE.match(name):
+        return "名字只能用字母、数字、汉字、- 和 _，不超过 40 个字，开头不能是符号"
+    if name.lower() in BUILTIN_NAMES:
+        return f"/{name} 是内置命令，换个名字"
+    return ""
+
+
+def save(name: str, description: str, body: str, source: str,
+         project: str | None = None, replace: Command | None = None) -> str:
+    """新建 / 改一个自己的命令，返回文件路径。出错抛 ValueError（原因可直接给用户看）。
+    replace 是正在编辑的那条：改名时删掉旧文件；新建时同名文件已存在就拒绝，不覆盖。"""
+    name = (name or "").strip()
+    err = validate_name(name)
+    if err:
+        raise ValueError(err)
+    if not (body or "").strip():
+        raise ValueError("内容不能为空")
+    if source not in (SOURCE_MINE, SOURCE_PROJECT):
+        raise ValueError("存到哪里只能是「我的」或「本项目」")
+    directory = dir_for(source, project)
+    if not directory:
+        raise ValueError("现在没有打开项目，只能存到「我的」")
+    path = os.path.join(directory, f"{name}.md")
+    same_file = replace is not None and os.path.normcase(os.path.abspath(replace.path)) == \
+        os.path.normcase(os.path.abspath(path))
+    if os.path.exists(path) and not same_file:
+        raise ValueError(f"已经有一个 /{name} 了（{path}）")
+    os.makedirs(directory, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(render_file(description, body))
+    os.replace(tmp, path)
+    if replace is not None and replace.path and not same_file and os.path.isfile(replace.path):
+        os.remove(replace.path)
+    return path
+
+
+def delete(cmd: Command) -> None:
+    if not cmd.path:                   # 内置命令没有文件
+        raise ValueError("内置命令不能删")
+    if os.path.isfile(cmd.path):
+        os.remove(cmd.path)
+
+
+def help_text(project: str | None = None) -> str:
+    """/help 在消息区列出的那段（纯文字：消息区的说明行不渲染 Markdown）。"""
+    lines = ["内置命令（在本机执行，不发给模型）："]
+    lines += [f"  /{c.name}　{c.description}" for c in BUILTINS]
+    custom = custom_commands(project)
+    where = {SOURCE_PROJECT: "本项目", SOURCE_MINE: "我的"}
+    if custom:
+        lines.append("自己的命令（展开后照普通消息发出去）：")
+        lines += [f"  /{c.name}（{where[c.source]}）　{c.description or '没写说明'}" for c in custom]
+    else:
+        lines.append("还没有自己的命令：打 / 选「新建命令…」，或在设置 →「命令」里新建。")
+    lines.append(f"我的命令存在 {mine_dir()}")
+    if project_dir(project):
+        lines.append(f"本项目的存在 {project_dir(project)}")
+    return "\n".join(lines)

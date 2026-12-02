@@ -85,6 +85,15 @@
 - **设置**：高级 →「窗口」三个开关（`desktop_notify_confirm` / `desktop_notify_done` 默认开，`desktop_notify_content` 默认关），热更新
 - Windows 开了「勿扰 / 专注」系统不弹、只进通知中心，这是系统行为
 
+## 斜杠命令（src/slash_commands.py + src/ui/slash_menu.py，2026-12-02，设计稿「输入框 · 斜杠命令与常用提示」）
+- **触发**：输入框**开头**打 `/` 且光标还在开头那个名字里（`_slash_prefix`：名字里没有空白和 /）才弹列表；句子中间的 /、路径不触发。列表是主窗口子控件，样式同 @ 文件补全；按名字开头匹配，顺序内置 → 本项目 → 我的，最多列 9 条
+- **按键**（`_handle_slash_keys`，在输入框的事件过滤器里排在 @ 补全前面）：↑ ↓ 选、Tab 补全名字、Enter 执行、Esc 关。一个都没匹配上时谁都不选，Enter 照原样发出去（不吞字）；最后一行「新建命令…」
+- **内置命令**（`BUILTINS`）在本机执行、不发给模型：`/compact`（后台线程调 `streaming.compact_now`，压完消息区一行说明；正在干活时只提示，压的过程中发送先拦住）、`/clear`（同侧栏新对话）、`/plan` / `/act`（同底栏模式开关，`/act` 回到这个会话原来的执行模式）、`/help`（消息区列出所有命令和存放位置）
+- **自己的命令**：一个 `.md` 文件，可选 frontmatter 只认 `description`，正文里的 `$ARGUMENTS` 换成命令后面打的字（没写 `$ARGUMENTS` 又带了参数就接在后面）。「我的」在 `chat_memory/commands/`（`mine_dir()`，调用时取，跟数据根走），「本项目」在 `<项目>/.lingxi/commands/`；同名（不分大小写）本项目盖过我的，内置命令的名字盖不了。每次打 / 都重读文件（不缓存），超过 64KB、名字不合格、内容为空的文件跳过
+- **发出去**：`send._send_message` 先 `_resolve_slash_input`：内置的执行完清输入框；自定义的展开成全文照普通消息走（排队、启动闸、@ 引用提示都照旧），`_do_send(command=标签)` 在气泡里只画「/review src/tools.py」小标签 + 「展开看发出去的全文」（`UserTurn.set_command`），历史消息的 `additional_kwargs["lingxi_command"]` 记标签（`memory` 元数据白名单，只认用户消息上 / 开头的串；`lingxi_` 开头不进前缀指纹），重画历史同样画成小标签。模型收到的是全文。运行中打的命令进排队时存的是全文，不带标签
+- **新建 / 管理**：三个入口共用 `CommandDialog`（名字 / 说明 / 内容 / 存到我的或本项目；名字重复、不合格的原因留在对话框里，新建不覆盖已有文件，改名会删旧文件）——列表最后一行、设置的「命令」标签（列出自己的命令，编辑 / 删除 / 打开命令文件夹，改动直接写文件、不等「保存」）、用户气泡悬停按钮里的「存成命令」（内容填好这条消息原文，去掉程序追加的提示）
+- 遥控（网页 / 手机 / Telegram）不认斜杠命令：`_on_remote_submit` 直接走 `_do_send`
+- **测试注意**：`QTest.keyClicks` 遇到中文、换行这类字符会让 PySide6 进程直接崩，测试里键入只用可打印 ASCII；测「弹出的第一帧」要在列表开着时 `insertPlainText` 接着打（`setPlainText` 会先把列表关掉）
 
 ## MCP 客户端（src/mcp_client.py，可选功能）
 - 让灵犀连外部 MCP server（filesystem / fetch / context7 等），把远程工具给 AI 用（默认按需加载，见下）。**没装 `mcp` 包 / 没配 `mcp_servers` 时整段静默跳过**（零回归）
@@ -207,6 +216,7 @@
 | `chat_memory/role_config.json` | 当前激活的角色卡名 |
 | `chat_memory/ui_prefs.json` | UI 偏好（如关闭按钮记住的选择） |
 | `chat_memory/theme_config.json` | 主题选择（light / dark） |
+| `chat_memory/commands/<名字>.md` | 「我的」斜杠命令（所有项目都能用）；`<项目>/.lingxi/commands/<名字>.md` 是本项目的 |
 | `logs/YYYYMMDD.log` | 按日期分的日志 |
 | `logs/crash_<时间>_<pid>.log` | 崩溃时所有线程的 Python 堆栈（`src/crash_log.py`，main.py 启动时开 faulthandler）。正常退出且为空就删；有内容但正常退出的，末尾注明「不是崩溃」（Windows 上被接住的访问违例也会记） |
 

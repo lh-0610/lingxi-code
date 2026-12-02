@@ -42,14 +42,15 @@ class TestUserActionButtons:
         mv.handle("修一下登录\n\n", "user_msg")
         return mv
 
-    def test_three_buttons_added(self, qt_app):
+    def test_four_buttons_added(self, qt_app):
         from PySide6.QtWidgets import QPushButton
         mv = self._view_with_user(qt_app)
         mv.add_user_actions(1)
         mv.show()
         qt_app.processEvents()
         btns = [b for b in mv.findChildren(QPushButton) if b.objectName() == "msgAction"]
-        assert len(btns) == 3
+        assert [b.toolTip() for b in btns][3].startswith("存成命令")   # 编辑 / 回退 / 分叉 / 存成命令
+        assert len(btns) == 4
         mv.close()
 
     def test_buttons_emit_index(self, qt_app):
@@ -377,7 +378,7 @@ class TestChatUIWiring:
         qt_app.processEvents()
         rows = _user_action_rows(chat_ui)
         assert len(rows) == 2                      # 两条用户消息各一行
-        assert all(len(_row_buttons(r)) == 3 for r in rows)
+        assert all(len(_row_buttons(r)) == 4 for r in rows)
 
     def test_edit_button_truncates_and_resends(self, chat_ui, qt_app, monkeypatch):
         s = self._populate(chat_ui)

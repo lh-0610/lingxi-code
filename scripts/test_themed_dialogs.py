@@ -592,8 +592,8 @@ class TestSettingsCard:
         assert (size.width(), size.height()) == (800, 600 - 2 * dialogs.CardDialog.MARGIN)
         assert save_default is True
         assert bar_visible is False
-        assert idx == 3 and checked == [False, False, False, True, False]
-        assert [b.text() for b in settings.nav_buttons] == ["模型", "远程", "知识库", "权限", "高级"]
+        assert idx == 3 and checked == [False, False, False, True, False, False]
+        assert [b.text() for b in settings.nav_buttons] == ["模型", "远程", "知识库", "权限", "命令", "高级"]
         assert settings.hint_label.text() == "保存后立即生效"
         assert settings.cancel_btn.role == dialogs.SECONDARY
 

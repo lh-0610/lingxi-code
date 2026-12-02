@@ -817,7 +817,7 @@ def _compact_history(
     """
     est = _estimate_tokens(messages)
     if est <= budget:
-        return messages, 0
+        return _apply_forced_summary(messages)
 
     # 分离：system + tail（保留最近 keep_recent 条原始消息）
     has_system = bool(messages) and isinstance(messages[0], SystemMessage)
@@ -890,6 +890,39 @@ def _compact_history(
     result = ([system_msg] if system_msg else []) + [summary_msg] + list(tail)
     dropped = len(messages) - len(result)
     return result, dropped
+
+
+def _apply_forced_summary(messages):
+    """/compact 压过之后，没超预算的轮次也用那段摘要：摘要盖住的 [1, forced_upto) 换成摘要，
+    后面的原样发（不再调模型；超预算时照常滚动压缩）。没压过 / 摘要对不上就原样返回。"""
+    comp = state.compaction
+    upto = comp.get("forced_upto", 0)
+    summary = comp.get("summary", "")
+    if not summary or not isinstance(upto, int) or upto <= 1 or upto > len(messages):
+        return messages, 0
+    has_system = bool(messages) and isinstance(messages[0], SystemMessage)
+    head = [messages[0]] if has_system else []
+    result = head + [SystemMessage(content=f"[历史摘要]:\n{summary}")] + list(messages[upto:])
+    # 压掉的条数报 0：这不是「这一轮因为超长才压」（那句提示每轮都出就是假信号）；
+    # /compact 后第一次发送的前缀变化由 forced_fresh 交代（_prepare_stream_history）
+    return result, 0
+
+
+def compact_now(messages, keep_recent=HISTORY_KEEP_RECENT):
+    """/compact：不看预算，现在就把中段压成摘要，之后没超预算的轮次也用它（_apply_forced_summary）。
+    返回 (压掉几条, 压前估算 token, 压后估算 token)。没有可压的、或调模型失败返回 (0, 压前, 压前)，
+    不留半截状态（失败时 _compact_history 会退到裁剪，那不算压缩成功）。"""
+    before = _estimate_tokens(messages)
+    cut = len(messages) - keep_recent
+    if cut <= 1:
+        return 0, before, before
+    result, _dropped = _compact_history(messages, budget=0, keep_recent=keep_recent)
+    comp = state.compaction
+    if not comp.get("summary") or comp.get("covered_upto") != cut:
+        return 0, before, before
+    comp["forced_upto"] = cut
+    comp["forced_fresh"] = True       # 下一次发送前缀会变：记成压缩，不报前缀断裂
+    return cut - 1, before, _estimate_tokens(result)
 
 
 def _wrap_system_for_cache(messages, fresh_system_text: str, provider: str):
@@ -1184,6 +1217,7 @@ def _prepare_stream_history(ui):
 
     # 会话历史压缩：超过预算时用 LLM 压缩中段为摘要（滚动缓存，失败降级裁剪）。
     # state.chat_history 本身不改，UI 上保留完整历史，只是发给 LLM 的 history_for_send 被压缩。
+    _fresh_forced = bool(state.compaction.pop("forced_fresh", False))   # 刚 /compact 过
     history_for_send, _trimmed = _compact_history(history_for_send, budget=_budget)
     if _trimmed > 0:
         logger.info(f"会话历史超阈值，本轮压缩裁剪 {_trimmed} 条旧消息")
@@ -1218,7 +1252,8 @@ def _prepare_stream_history(ui):
         system_prompt=_system_prompt,
         max_tokens=getattr(state.llm, "max_tokens", None),
     )
-    _record_prefix_fingerprint(history_for_send, evicted=_evicted > 0, compacted=_trimmed > 0)
+    _record_prefix_fingerprint(history_for_send, evicted=_evicted > 0,
+                               compacted=_trimmed > 0 or _fresh_forced)
     return history_for_send, debug_rec
 
 

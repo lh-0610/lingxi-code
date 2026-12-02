@@ -72,7 +72,7 @@ class TestUserActions:
         row = next(w for w in mv.findChildren(object) if getattr(w, "objectName", lambda: "")() == "userActions")
         assert row.parentWidget() is ut, "按钮在气泡那一行里，不另起一行"
         buttons = row.findChildren(QPushButton)
-        assert len(buttons) == 3
+        assert len(buttons) == 4                       # 编辑 / 回退 / 分叉 / 存成命令
         h0, bubble_w = ut.height(), ut.bubble.width()
         assert not any(b.isVisible() for b in buttons), "平时不显示"
         _enter(ut)

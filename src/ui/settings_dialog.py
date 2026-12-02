@@ -254,6 +254,12 @@ class SettingsDialog(dialogs.CardDialog):
         p.addStretch()
         tabs.addTab(p_scroll, self._settings_icon("lock.svg"), "权限")
 
+        # ── 命令 tab（斜杠命令：自己的命令新建 / 编辑 / 删除；改动直接写文件，不等「保存」）──
+        c_scroll, c = self._make_tab()
+        self._add_commands_section(c)
+        c.addStretch()
+        tabs.addTab(c_scroll, self._settings_icon("terminal.svg"), "命令")
+
         # ── ⚙ 高级 tab ──
         a_scroll, a = self._make_tab()
 
@@ -458,6 +464,131 @@ class SettingsDialog(dialogs.CardDialog):
         icon.addPixmap(_render(on), QIcon.Normal, QIcon.On)
         icon.addPixmap(_render(on), QIcon.Active, QIcon.On)
         return icon
+
+    # ── 斜杠命令（设计稿「输入框 · 斜杠命令」④）──────────────────
+
+    def _add_commands_section(self, layout):
+        from .. import slash_commands as sc
+        self._add_section(layout, "自己的命令")
+        hint = QLabel(
+            "在输入框开头打 / 就能用。一条命令就是一段常发的话，里面的 $ARGUMENTS 换成命令后面打的字。\n"
+            "• 我的：所有项目都能用；本项目：存在项目的 .lingxi/commands 里，可以提交进仓库大家共用\n"
+            "• 存成 .md 文件，直接改文件也行，不用重启；新建、编辑、删除立即生效（不用点「保存」）"
+        )
+        hint.setObjectName("providerCardHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        new_btn = QPushButton("＋ 新建命令")
+        new_btn.setObjectName("ruleRevokeBtn")
+        new_btn.setCursor(Qt.PointingHandCursor)
+        new_btn.clicked.connect(lambda: self._edit_command(None))
+        bar.addWidget(new_btn)
+        for text, source in (("打开我的命令文件夹", sc.SOURCE_MINE), ("打开本项目命令文件夹", sc.SOURCE_PROJECT)):
+            b = QPushButton(text)
+            b.setObjectName("ruleRevokeBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, s=source: self._open_commands_dir(s))
+            if source == sc.SOURCE_PROJECT and not sc.project_dir(self._commands_project()):
+                b.setEnabled(False)
+                b.setToolTip("现在没有打开项目")
+            bar.addWidget(b)
+        bar.addStretch(1)
+        layout.addLayout(bar)
+        self._commands_container = QWidget()
+        self._commands_layout = QVBoxLayout(self._commands_container)
+        self._commands_layout.setContentsMargins(0, 0, 0, 0)
+        self._commands_layout.setSpacing(8)
+        layout.addWidget(self._commands_container)
+        self._add_section(layout, "内置命令")
+        builtin = QLabel("\n".join(f"/{c.name}　{c.description}" for c in sc.BUILTINS)
+                         + "\n（在本机执行，不发给模型；只能看，不能改）")
+        builtin.setObjectName("providerCardHint")
+        builtin.setWordWrap(True)
+        layout.addWidget(builtin)
+        self._refresh_commands_ui()
+
+    @staticmethod
+    def _commands_project():
+        from .. import session as _session
+        return _session.current_project() or None
+
+    def _refresh_commands_ui(self):
+        from .. import slash_commands as sc
+        while self._commands_layout.count():
+            w = self._commands_layout.takeAt(0).widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        cmds = sc.custom_commands(self._commands_project())
+        if not cmds:
+            empty = QLabel("（还没有自己的命令——点「新建命令」，或在发过的消息上点「存成命令」）")
+            empty.setObjectName("providerCardHint")
+            empty.setWordWrap(True)
+            self._commands_layout.addWidget(empty)
+            return
+        for cmd in cmds:
+            self._commands_layout.addWidget(self._build_command_row(cmd))
+
+    def _build_command_row(self, cmd):
+        from .. import slash_commands as sc
+        row = QFrame()
+        row.setObjectName("providerCard")
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(10)
+        name = QLabel(f"/{cmd.name}")
+        name.setObjectName("providerCardTitle")
+        name.setStyleSheet(f"font-family: {MONO_CSS};")
+        name.setMinimumWidth(110)
+        lay.addWidget(name)
+        desc = QLabel(cmd.description or "（没写说明）")
+        desc.setObjectName("providerCardHint")
+        desc.setWordWrap(True)
+        desc.setToolTip(cmd.path)
+        lay.addWidget(desc, 1)
+        where = QLabel("本项目" if cmd.source == sc.SOURCE_PROJECT else "我的")
+        where.setObjectName("providerCardHint")
+        lay.addWidget(where)
+        for text, slot in (("编辑", lambda _=False, c=cmd: self._edit_command(c)),
+                           ("删除", lambda _=False, c=cmd: self._delete_command(c))):
+            b = QPushButton(text)
+            b.setObjectName("ruleRevokeBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            lay.addWidget(b)
+        return row
+
+    def _edit_command(self, cmd):
+        from .slash_menu import open_command_dialog
+        if cmd is None:
+            open_command_dialog(self, project=self._commands_project())
+        else:
+            open_command_dialog(self, name=cmd.name, description=cmd.description, body=cmd.body,
+                                source=cmd.source, project=self._commands_project(), editing=cmd)
+        self._refresh_commands_ui()
+
+    def _delete_command(self, cmd):
+        from .. import slash_commands as sc
+        if not dialogs.confirm_danger(self, f"删除 /{cmd.name}？", "命令文件会被删掉，不能恢复。",
+                                      "删除", glyph="trash", detail=cmd.path):
+            return
+        try:
+            sc.delete(cmd)
+        except (OSError, ValueError) as e:
+            dialogs.critical(self, "没删掉", str(e))
+        self._refresh_commands_ui()
+
+    def _open_commands_dir(self, source):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from .. import slash_commands as sc
+        d = sc.dir_for(source, self._commands_project())
+        if not d:
+            return
+        os.makedirs(d, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(d))
 
     # ── 权限规则（确认卡上「允许并记住」落盘的那层）──────────────────
 

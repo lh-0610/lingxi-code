@@ -19,7 +19,7 @@ Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG �
 | [background.md](docs/architecture/background.md) | 后台进程管理（B10a）、后台任务面板（B10b，右侧停靠栏的「后台」标签） | `background.py` `ui/background_panel.py` |
 | [undo-and-verification.md](docs/architecture/undo-and-verification.md) | 文件改动的安全撤销（B11a）、验证闭环与自动修复 | `file_history.py` `file_transaction.py` `verification.py`，以及写盘工具 |
 | [tools.md](docs/architecture/tools.md) | 工具列表、计划稳定性、改后自我校验 | `tools*.py`：新增或修改工具 |
-| [subsystems.md](docs/architecture/subsystems.md) | 子 Agent 与 worktree、代码导航、持久化、会话历史、角色卡、托盘、MCP、RAG、长期记忆、侧栏浏览器、主题弹窗、右键菜单、自绘标题栏、持久化文件清单 | `subagent.py` `worktree.py` `lsp_client.py` `codeintel.py` `memory*.py` `mcp_client.py` `rag/` `floating.py` `browser/` `tools_browser.py` `ui/browser_panel.py` `ui/dialogs.py` `ui/context_menus.py` `ui/titlebar.py` |
+| [subsystems.md](docs/architecture/subsystems.md) | 子 Agent 与 worktree、代码导航、持久化、会话历史、角色卡、托盘、桌面通知、斜杠命令、MCP、RAG、长期记忆、侧栏浏览器、主题弹窗、右键菜单、自绘标题栏、持久化文件清单 | `subagent.py` `worktree.py` `lsp_client.py` `codeintel.py` `memory*.py` `mcp_client.py` `rag/` `floating.py` `ui/desktop_notify.py` `slash_commands.py` `ui/slash_menu.py` `browser/` `tools_browser.py` `ui/browser_panel.py` `ui/dialogs.py` `ui/context_menus.py` `ui/titlebar.py` |
 
 `docs/architecture/` 跟代码一起改、一起提交；`docs/` 下其余资料（规格、方案、评审记录）只在本地，不进仓库。
 

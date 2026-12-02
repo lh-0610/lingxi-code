@@ -188,7 +188,7 @@ def test_at_most_five_quotes(ui, qt_app, monkeypatch):
 def test_quote_alone_can_be_sent_and_send_clears_the_cards(ui, qt_app, monkeypatch):
     """只引用不打字也能发；发出去的是 Markdown 引用；发送后卡片清掉。"""
     sent = []
-    monkeypatch.setattr(ui, "_do_send", lambda text, images=None, message_id=None: sent.append(text) or True)
+    monkeypatch.setattr(ui, "_do_send", lambda text, images=None, message_id=None, command=None: sent.append(text) or True)
     monkeypatch.setattr(ui, "_gate_new_run_request", lambda *a, **k: "start")
     ui.context_menu_quote("一段")
     _pump(qt_app)

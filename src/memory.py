@@ -638,6 +638,10 @@ def _msg_to_dict(msg):
         kind = kwargs.get("lingxi_kind")
         if isinstance(kind, str) and kind in _ts.VALID_MESSAGE_KINDS:
             d["lingxi_kind"] = kind
+    # 用斜杠命令发的：气泡里显示的那个小标签（/review src/tools.py），不发给模型
+    command = kwargs.get("lingxi_command")
+    if isinstance(msg, HumanMessage) and isinstance(command, str) and command.startswith("/"):
+        d["lingxi_command"] = command[:200]
     return d
 
 
@@ -669,7 +673,11 @@ def _dict_to_msg(d):
     if t == "SystemMessage":
         msg = SystemMessage(content=d["content"])
     elif t == "HumanMessage":
-        msg = HumanMessage(content=d["content"], additional_kwargs=internal)
+        hk = dict(internal)
+        command = d.get("lingxi_command")
+        if isinstance(command, str) and command.startswith("/"):
+            hk["lingxi_command"] = command[:200]
+        msg = HumanMessage(content=d["content"], additional_kwargs=hk)
     elif t == "AIMessage":
         ak = dict(internal)
         if "reasoning_content" in d:

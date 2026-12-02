@@ -144,6 +144,22 @@ class SendMixin:
         active = _session.get_active()
         if not text and not images:
             return
+        # 斜杠命令（slash_menu.py）：内置的在本机执行、不发给模型；自己的命令展开成全文照普通消息发，
+        # 气泡里只放「/review src/tools.py」小标签。不是命令（或没这个命令）照原样发
+        command_label = None
+        slash = self._resolve_slash_input(text)
+        if slash is not None:
+            kind, value, extra = slash
+            if kind == "builtin":
+                if self._run_builtin(value, extra):
+                    self.entry.clear()
+                    self._has_input = False
+                    self._sync_send_btn()
+                return
+            text, command_label = value, extra
+        if active in getattr(self, "_compacting", ()):
+            self._show_toast("正在压缩上下文，压完再发", 2500)
+            return
         # 知识库模式：未配置目录 / 索引不可用时拦截发送，避免无意义的模型 API 调用；
         # 索引恢复可用后自然放行（每次发送即时校验）。
         if getattr(active, "session_kind", "code") == "rag":
@@ -187,7 +203,7 @@ class SendMixin:
         # 原样保留（不清空、不画成已发送、不提前进历史），接纳成功才清理。
         if self._gate_new_run_request(active, "send", text=text, images=images) != "start":
             return
-        if not self._do_send(text, images):
+        if not self._do_send(text, images, command=command_label):
             return
         # 只有真的启动了新一轮才清理输入；等待接纳期间修改过的草稿不受影响
         self.entry.clear()
@@ -200,7 +216,7 @@ class SendMixin:
         """显示用户消息（MessageView 用户气泡）：开头的引用画成引用块，@文件引用靛蓝加粗。"""
         self.chat_area.append_user_text(text)
 
-    def _do_send(self, text: str, images=None, message_id=None) -> bool:
+    def _do_send(self, text: str, images=None, message_id=None, command=None) -> bool:
         """核心发送逻辑，GUI 和远程共用。返回是否真的启动了新一轮 worker。
 
         message_id 非空 = B09b 队列条目的正式接纳：沿用入队时分配的稳定消息 ID
@@ -258,7 +274,10 @@ class SendMixin:
         self._append_html("你\n", "user_label")
         if images:
             self._insert_images_in_chat(images)
-        if display_text:
+        if command:
+            # 斜杠命令：小标签 + 可展开的全文（全文就是展开后的命令，不含程序追加的提示）
+            self.chat_area.append_user_command(command, display_text)
+        elif display_text:
             self._append_user_text(display_text + "\n\n")
         self.chat_area.add_user_actions(_user_index)
         # 发消息后强制滚到底：看到自己刚发的 + 贴底后 AI 回复会自动跟随
@@ -289,6 +308,8 @@ class SendMixin:
         else:
             user_msg = HumanMessage(content=send_text)
         _ts.tag_user_message(user_msg, msg_id=message_id)
+        if command:
+            user_msg.additional_kwargs["lingxi_command"] = command   # 只给界面用，不发给模型
         agent.chat_history.append(user_msg)
         _ts.sync_user_requests(sess)
 

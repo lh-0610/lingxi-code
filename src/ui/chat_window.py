@@ -37,6 +37,7 @@ from .settings_dialog import SettingsDialog
 from .confirm_bars import ConfirmBarsMixin
 from .ask_card import AskCardMixin
 from .desktop_notify import DesktopNotifyMixin
+from .slash_menu import SlashCommandsMixin
 from .markdown_render import MarkdownRenderMixin
 from .search_overlay import SearchOverlayMixin
 from .sidebar import SidebarMixin
@@ -52,7 +53,8 @@ from .quote_input import QuoteInputMixin
 from .config_watch import ConfigWatchMixin
 
 
-class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderMixin, SearchOverlayMixin,
+class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, SlashCommandsMixin,
+             MarkdownRenderMixin, SearchOverlayMixin,
              SidebarMixin, HeaderMixin, RagSidebarMixin,
              SendMixin, RunAdmissionMixin, QueueDispatchMixin, RunResultMixin,
              TimelineMixin, QuoteInputMixin, ConfigWatchMixin, QMainWindow):
@@ -284,6 +286,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderM
             self._style_ask_user_bar()
         if hasattr(self, "_file_completer"):
             self._apply_completer_theme()
+        if hasattr(self, "_slash_menu"):
+            self._style_slash_menu()
         # 已存在的搜索浮层销毁，下次再显示用新主题重建
         if getattr(self, "_search_widget", None) is not None:
             try:
@@ -543,11 +547,16 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderM
                 # 本地路径）剥掉，和实时发送时一样（以前重画后气泡里多出一大段方括号）；
                 # 缩略图和实时一样 480 宽
                 from .timeline import strip_injected_hints
+                # 用斜杠命令发的：气泡里是「/review src/tools.py」小标签 + 可展开的全文（同实时发送）
+                _cmd = (getattr(msg, "additional_kwargs", None) or {}).get("lingxi_command")
                 if isinstance(msg.content, list):
+                    _cmd_texts = []
                     for part in msg.content:
                         if isinstance(part, dict) and part.get("type") == "text":
                             shown = strip_injected_hints(part["text"])
-                            if shown:
+                            if shown and _cmd:
+                                _cmd_texts.append(shown)
+                            elif shown:
                                 self._append_html(shown + "\n", "user_msg")
                         elif isinstance(part, dict) and part.get("type") == "image_url":
                             url = part["image_url"]["url"]
@@ -561,7 +570,11 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderM
                                 img = QImage()
                                 img.loadFromData(base64.b64decode(source["data"]))
                                 self.chat_area.add_image(img, max_w=480)
+                    if _cmd:
+                        self.chat_area.append_user_command(_cmd, "\n".join(_cmd_texts))
                     self._append_html("\n", "spacer")
+                elif _cmd:
+                    self.chat_area.append_user_command(_cmd, strip_injected_hints(msg.content))
                 else:
                     self._append_html(strip_injected_hints(msg.content) + "\n\n", "user_msg")
                 # 用户气泡下挂时间轴操作（编辑/回退/分叉），idx 是绝对历史下标
@@ -742,6 +755,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderM
         self.chat_area.quote_requested.connect(self.context_menu_quote)
         self.chat_area.user_rewind_requested.connect(self._on_user_rewind)
         self.chat_area.user_fork_requested.connect(self._on_user_fork)
+        self.chat_area.user_save_command_requested.connect(self._on_user_save_command)
         self.chat_area.meta_provider = self._stream_meta               # 回复上方那行小字里的模式
         self.chat_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         parent_layout.addWidget(self.chat_area, 1)
@@ -1535,6 +1549,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderM
         self._file_completer_files = None  # 缓存的文件列表
         self._file_completer_cache_key = None  # 缓存对应的项目路径
         self._apply_completer_theme()  # 初始就给 delegate 设好 text_color/sel_bg，否则选中项白字看不清
+        self._build_slash_menu()       # 输入框开头打 / 弹的命令列表（slash_menu.py）
         self._file_completer.hide()    # 必须显式隐藏：它是主窗口子控件，不 hide 的话窗口一 show
                                        # 就会空着冒出来（停在 0,0，缩放窗口时被 _resize_input_container 重定位到输入框上方）
 
@@ -1781,6 +1796,9 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderM
             y = self.entry.height() - 40
             self.img_btn.move(4, y)
         if obj == self.entry and event.type() == event.Type.KeyPress:
+            # 斜杠命令列表开着：↑ ↓ / Tab / Enter / Esc 归它
+            if self._handle_slash_keys(event):
+                return True
             # @文件补全浮窗激活时，拦截导航/确认/取消键，不触发发送或换行
             if (hasattr(self, '_file_completer')
                     and self._file_completer.isVisible()):
@@ -1841,6 +1859,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, DesktopNotifyMixin, MarkdownRenderM
 
         # @文件补全触发
         self._check_at_mention()
+        # 开头打 / ：命令列表
+        self._check_slash_command()
 
     # ── @文件名补全 ──
 

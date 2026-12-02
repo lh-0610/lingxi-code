@@ -213,6 +213,7 @@ SVG_FORK = _svg('<circle cx="4" cy="3.3" r="1.7"/><circle cx="4" cy="12.7" r="1.
 SVG_TERMINAL = _svg('<rect x="1.8" y="2.5" width="12.4" height="11" rx="1.5"/><path d="M4.5 6l2 2-2 2M8.5 10h3"/>')
 SVG_FILE = _svg('<path d="M9 1.8H4.5A1.5 1.5 0 003 3.3v9.4a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5V5.8z"/><path d="M9 1.8v4h4"/>')
 SVG_PEN = _svg('<path d="M10.5 2.5l3 3L6 13H3v-3z"/>')
+SVG_BOOKMARK = _svg('<path d="M4 2.5h8v11l-4-2.6-4 2.6z"/>')
 SVG_SEARCH = _svg('<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5l3.5 3.5"/>')
 SVG_TOOL = _svg('<path d="M10 2.2a3.3 3.3 0 00-3.9 4.3L2.3 10.3a1.4 1.4 0 002 2l3.8-3.8A3.3 3.3 0 0012.4 4.6l-2 2-1.7-.4-.4-1.7z"/>')
 SVG_CHEVRON_RIGHT = _svg('<path d="M6 4l4 4-4 4"/>')
@@ -1921,7 +1922,9 @@ class UserTurn(QWidget):
         row.addStretch(1)
         self._row = row
         self._text = ""
-        self.actions = None          # _HoverButtons：编辑 / 回退 / 分叉，悬停才出现
+        self.actions = None          # _HoverButtons：编辑 / 回退 / 分叉 / 存成命令，悬停才出现
+        self._cmd_toggle = None      # 斜杠命令：「展开看发出去的全文」
+        self._cmd_full = None
 
     def set_actions(self, widget, buttons):
         """操作按钮放在气泡右边同一行、贴底（不另占一行），鼠标移到这条消息上才出现。"""
@@ -1951,6 +1954,55 @@ class UserTurn(QWidget):
         self._set_quotes(quotes)
         self.body.setVisible(bool(rest.strip()) or not quotes)
         self.set_html(_user_html(rest))
+
+    def set_command(self, label: str, full_text: str):
+        """自定义斜杠命令（设计稿「输入框 · 斜杠命令」②）：气泡里只放「/review src/tools.py」这个
+        小标签，下面「展开看发出去的全文」——模型收到的是全文。"""
+        name, _sep, args = (label or "").partition(" ")
+        html = (f'<span style="color:{_P["indigo"]}; font-family:{MONO_CSS}; font-weight:600;">'
+                f'{_esc(name)}</span>')
+        if args:
+            html += f' <span style="color:{_P["text_sec"]};">{_esc(args)}</span>'
+        self._text = label or ""
+        self._set_quotes([])
+        self.body.setVisible(True)
+        self.set_html(html)
+        if self._cmd_toggle is None:
+            box = self.bubble.layout()
+            self._cmd_toggle = QLabel()
+            self._cmd_toggle.setObjectName("userCmdToggle")
+            self._cmd_toggle.setTextFormat(Qt.RichText)
+            self._cmd_toggle.setCursor(Qt.PointingHandCursor)
+            self._cmd_toggle.linkActivated.connect(lambda _href: self._toggle_command_text())
+            box.addWidget(self._cmd_toggle)
+            self._cmd_full = QLabel()
+            self._cmd_full.setObjectName("userCmdFull")
+            self._cmd_full.setWordWrap(True)
+            self._cmd_full.setTextFormat(Qt.PlainText)
+            self._cmd_full.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self._cmd_full.setStyleSheet(
+                f"QLabel#userCmdFull {{ color: {_P['text']}; background: {_P['card_bg']};"
+                f" border: 1px solid {_P['chip_border']}; border-radius: 8px; padding: 8px 10px;"
+                f" margin-top: 4px; font-family: {MONO_CSS}; font-size: 12px; }}")
+            box.addWidget(self._cmd_full)
+        self._cmd_full.setText(full_text or "")
+        self._cmd_full.setVisible(False)
+        self._sync_command_toggle()
+
+    def _toggle_command_text(self):
+        if self._cmd_full is not None:
+            self._cmd_full.setVisible(not self._cmd_full.isVisible())
+            self._sync_command_toggle()
+
+    def _sync_command_toggle(self):
+        shown = self._cmd_full is not None and not self._cmd_full.isHidden()
+        word = "收起发出去的全文" if shown else "展开看发出去的全文"
+        self._cmd_toggle.setText(
+            f'<a href="#toggle" style="color:{_P["text_sec"]}; text-decoration:none; font-size:12px;">'
+            f'{"▾" if shown else "▸"} {word}</a>')
+
+    def command_full_text(self) -> str:
+        return self._cmd_full.text() if self._cmd_full is not None else ""
 
     def quotes(self) -> list:
         return list(self._quotes)
@@ -2477,6 +2529,7 @@ class MessageView(QScrollArea):
     user_edit_requested = Signal(int)     # 编辑这条消息并重发
     user_rewind_requested = Signal(int)   # 回退到这条之前（丢弃它及之后）
     user_fork_requested = Signal(int)     # 从这条之前分叉出新对话
+    user_save_command_requested = Signal(int)   # 把这条消息存成斜杠命令
     quote_requested = Signal(str)         # 选中文字后点了浮条上的「引用」
 
     def __init__(self, parent=None):
@@ -2811,6 +2864,12 @@ class MessageView(QScrollArea):
             self.add_user_turn()
         self._cur_user.set_html(html)
 
+    def append_user_command(self, label, full_text):
+        """自定义斜杠命令发出去的那条：气泡里是小标签 + 可展开的全文（实时发送和重画历史共用）。"""
+        if self._cur_user is None:
+            self.add_user_turn()
+        self._cur_user.set_command(label, full_text)
+
     def append_user_text(self, text):
         """用户原文（实时发送时用；重画历史走 handle("user_msg")，同一套渲染）：
         开头的引用画成引用块，@文件 靛蓝加粗。"""
@@ -2833,6 +2892,7 @@ class MessageView(QScrollArea):
             (SVG_PEN, "编辑并重发", self.user_edit_requested),
             (SVG_UNDO, "回退到这里（丢弃这一轮及之后）", self.user_rewind_requested),
             (SVG_FORK, "从这里分叉新对话", self.user_fork_requested),
+            (SVG_BOOKMARK, "存成命令（以后打 / 就能再发）", self.user_save_command_requested),
         ]
         for svg, tip, sig in specs:
             b = QPushButton()
