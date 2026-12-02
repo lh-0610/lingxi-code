@@ -3367,6 +3367,7 @@ from .tools_explore import explore  # noqa: E402
 from .tools_code import run_code  # noqa: E402
 from .tools_fs import delete_path, move_path, copy_path, make_directory  # noqa: E402
 from .tools_image import read_image, _IMAGE_EXTS  # noqa: E402  _IMAGE_EXTS 供 read_file 指向 read_image
+from .tools_ask import ask_user  # noqa: E402
 from .tools_browser import (  # noqa: E402
     browser_open, browser_snapshot, browser_find, browser_read_text,
     browser_click, browser_type, browser_console, browser_close, browser_screenshot,
@@ -3391,6 +3392,7 @@ ALL_TOOLS = [
     set_step_status,
     get_project_instructions,
     notify_user,
+    ask_user,
     read_background_output, list_background_commands, stop_background_command,
     code_map,
     git_diff, git_log,
@@ -3540,6 +3542,7 @@ TOOL_DISPLAY_NAMES = {
     "browser_tabs": "🌐 浏览器标签",
     "browser_close": "🌐 关闭浏览器",
     "describe_mcp_tools": "🔌 查看 MCP 服务",
+    "ask_user": "🙋 问你",
 }
 
 

@@ -38,6 +38,7 @@
 | `update_plan` / `set_step_status` | 任务计划：创建或显式调整 / 增量改单步状态（Plan 放行；驱动计划面板） |
 | `get_project_instructions` | 读目标路径适用的项目规则（CLAUDE.md / AGENTS.md / .lingxirules；只读、Plan 放行） |
 | `notify_user` | 主动给用户推 Telegram 通知（分级；本地安全、Plan 放行） |
+| `ask_user` | 要用户拍板时弹选择卡（`tools_ask.py` + `ui/ask_card.py`，见下面「选择卡」）；没副作用，Plan 放行、不写执行前记录 |
 | `code_map` | 代码库符号地图（命名组正则提取函数/类，commonpath 防越界；Plan 只读放行）；`path` 给单个文件就只列这一个 |
 | `run_tests` | 跑项目测试，**自动认测试工具**（`test_runners.detect`）：Python→pytest、package.json→npm/pnpm/yarn test、pom.xml/build.gradle→Maven/Gradle（优先 mvnw/gradlew）、go.mod→go test、Cargo.toml→cargo test、.sln/.csproj→dotnet test；`k` 按名字筛用例各家语法各自映射。认不出的项目返回说明、改用 `run_command` 跑它自己的测试命令。Python 解释器由 `_resolve_python()` 选：项目 venv → 开发期 sys.executable → PATH；精炼失败定位 + 总耗时；`encoding=utf-8` 防 GBK 崩 |
 | `git_diff` / `git_log` / `git_status` | 只读 git（看改动/历史/状态；commonpath 越界防护；Plan 只读放行）。`git_diff` **不指到单个文件时一次最多 8000 字，`max_chars` 传得再大也不超过**（模型常传 2–3 万把全部改动再看一遍，和它自己发出的改动重复）；超了按文件整段取舍，列出没展示的文件和各自的 `+增 −删`。**指到单个文件不设这个上限**——那是看全一个大改动的唯一办法，非 Git 项目的审阅义务也靠它了结。"还有没覆盖到的改动"那句在截断之后才附上，不会被截掉。**路径与范围都相对项目根**（`git diff --relative`）：项目根是仓库子目录时默认输出相对仓库根，按项目根拼会拼出不存在的路径；顺带把已跟踪改动的范围也收到项目内，与未跟踪新文件一致。截断时**整段展示出来的文件按文件记审阅**、范围看全了（或范围里的改动已被逐个看全）才记范围；**部分暂存的文件按「文件 + 哪一侧」记**（`git diff` 与 `--staged` 各只展示一半），两侧都看过才算这个文件看完，输出点名另一半用哪条命令看。**带路径的视图两个方向都核对另一侧**（未暂存视图查范围内的暂存改动、暂存视图查未暂存 + 未跟踪），完全没出现的文件挡住范围级记录并点名补看命令。判据见 [undo-and-verification.md](undo-and-verification.md) |
@@ -49,6 +50,16 @@
 | `fetch_url` / `web_search` | 网络只读：`fetch_url` 抓网址（http(s) only、二进制拒绝、无需 key；网站自己拒绝（401/403/429/451/5xx、超时、连接失败）且有 DeepSeek key 时改用 DeepSeek Fetch API 再读一次，被我们 SSRF 检查拦下的和 404 绝不转给第三方；解码依次信响应头 charset → 页面 meta charset → 能完整按 UTF-8 解开 → GB18030（响应头没写 charset 时 requests 给 ISO-8859-1，中文页曾经整页乱码）；HTML 只留正文——去掉导航 / 页眉页脚 / 侧栏 / 维基目录和引用角标，优先取 main / article，表格按行转成「列 | 列」；请求头中文优先，User-Agent 如实写灵犀，冒充 Chrome 实测无益反而被部分站拒）；`web_search` 用 DeepSeek / Tavily / 博查。DeepSeek 是它自家的 Search API（`/v1/tools/search`，和模型共用 `deepseek_api_key`，按成功请求计费、失败和空结果不收；时间范围用查询语法 `after:日期`，查询限 128 字；深度搜索时带 `need_content` 直接拿正文），实测中文结果最好、每次不到 1 秒、都带发布时间，英文会混进其它语言。（`web_search_provider`：auto = 中文先 DeepSeek → 博查 → Tavily，其余先 Tavily → DeepSeek → 博查，没配 key 的跳过；一个出错（超时 / 4xx / 额度用完 / 业务错误码）换下一个；deepseek / tavily / bocha = 只用它、不偷偷换。博查只接普通 Web Search，不接带大模型总结的 AI Search——总结由灵犀自己的模型做；time_range→freshness，news 没给范围按一周。深度搜索开关 `web_search_deep`：并发读前 3 个结果的原文（`_fetch_text`，与 fetch_url 同一套 SSRF/正文提取），按问题词（英文按词、中文按相邻两字）覆盖度挑 3 段，其余结果只留一句话；评测里每次结果更小更准，但模型照样多次追问，总 token 不一定更省，所以默认关。设置 → 高级 → 网络搜索 改这几项即时生效；可选 topic=news、time_range=day/week/month/year，depth=advanced 时段落挑得更准但每次多花一份额度，说明里要求先 basic；开 include_answer 把直接答案放最前；Tavily 的 content 是用 [...] 隔开的几段相关原文，按段保留、每段限 350 字、清掉引用标记——整条硬截会把后几段相关内容砍掉）。均进 Plan 只读、**不进遥控白名单**（网络外发默认不给远程） |
 
 > 写盘类（edit/write/append）与路径类（delete/move/copy）工具共用 `tools.py:_confirm_file_write(full, old, new, op="edit", preview="")`：算 unified diff（`preview` 非空就直接用它——移动没有内容 diff，要展示的是"从哪挪到哪"）→ `ui.confirm_edit(path, diff_text, op)` 弹卡片 → worker 阻塞等审批。`op` 决定卡片标题/图标/徽标（`confirm_bars._PATH_OP_CARDS`）和能不能"记住"；它随 `result["_op"]` 走，Qt Signal 签名和侧栏 `pending_confirm` 回放都不用改。**无界面时默认拒绝**（`_no_ui_refusal`，按 op 说清是"不能改文件"还是"不能删除文件"），只有显式打开 `state.headless_auto_approve`（测试这类明确的无界面环境）才放行——以前 `ui_ref is None` 就直接放行，等于哪条路径没挂上界面就什么都不问。
+
+### 选择卡（ask_user，2026-12-02，设计稿「消息区 · 灵犀问你」）
+
+- **什么时候用**：只在要用户拍板时（几种做法选哪个、按不按某个方案改、用户的偏好），能自己查到、有惯例可循的不问。提示词「怎么选工具」里有一句：别把问题写在回复里结束这一轮。
+- **参数**：1–4 道题，每题 2–4 个选项（`label` / `description` / `recommended`），`header` 是题目短名（截到 8 个字，进标签和工具行），`multi_select` 可多选。`tools_ask.normalize` 校验并整理成纯 dict：推荐项排到最前（稳定排序），单选只认第一个推荐。不合格直接回「参数不对：…」，不弹卡。
+- **卡片**（`AskCardMixin`）：和确认卡同一个位置、同一套样式，配色键 `ask_*`。推荐项默认选中，直接 Enter 就是同意推荐；数字键选（多选是勾 / 取消），最后一个数字进「其他」输入框；Enter 下一题 / 提交，← → 切题，Esc 跳过整张卡（「跳过，你看着办」：模型按自己的判断继续）。单选题写了「其他」就不算选了上面哪项，删空又回到原来选的；多选题「其他」是附加的。提交时还有没答的题：跳到第一道没答的提醒一次，再按就交（没答的算跳过）。「其他」输入框里按 Esc 只是回到卡片，不跳过、不丢字。
+- **线程模型**同确认卡：worker 调 `ChatUI.ask_user` → `bridge.ask_user_request` → 主线程弹卡，worker 阻塞在 `done.wait()`，答案写进 `holder["answers"]`（每题 `{"picked": [...], "other": str}` 或 None）。后台会话问的停进 `sess.pending_confirm = ("ask", questions, holder, done)`，切过去再弹；停止 / 关窗 / 被新请求取代时 `_release_pending_ask` 不写答案直接唤醒，工具回「没等到回答」。侧栏停止后台会话取元组最后两项（holder, done），各种挂起请求通用。
+- **交给模型的**：每题一行「问题 → 答案」，跳过的写明「按你自己的判断来，并在回复里说明你选了什么」；全跳过一句话说清。工具行先显示题目短名，答完换成「短名 → 答案」（`summary_from_result` 从交给模型的文字里取回，实时执行和重画历史用同一个函数）。
+- **没卡可弹**：遥控会话（网页 / 手机）、子 Agent、没有界面时不弹卡，工具回「没法弹选择框：原因。把问题和选项写进回复」。
+- **测试注意**：`QTest.keyClicks` 遇到中文字符会让 PySide6 进程直接崩（0xC0000409），测试里键入一律用英文；真实中文输入法走输入法提交事件，同样触发 `textEdited`。
 
 ### 搜索与代码地图的共享文件清单
 

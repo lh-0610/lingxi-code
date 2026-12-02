@@ -778,10 +778,9 @@ class SidebarMixin:
         pc = getattr(sess, "pending_confirm", None)
         if pc:
             try:
-                if pc[0] == "command":
-                    _, _, result_holder, done_event = pc
-                else:
-                    _, _, _, result_holder, done_event = pc
+                # 各种挂起请求的元组最后两项都是 (回传结果的 dict, event)；选择卡不写答案，
+                # 工具回「没等到回答」
+                result_holder, done_event = pc[-2], pc[-1]
                 if result_holder is not None:
                     result_holder["allow"] = False
                 done_event.set()
@@ -942,6 +941,8 @@ class SidebarMixin:
             target.pending_confirm = None
             if pc[0] == "command":
                 self._on_confirm_request(pc[1], pc[2], pc[3])
+            elif pc[0] == "ask":
+                self._on_ask_user_request(pc[1], pc[2], pc[3])
             else:  # "edit"
                 self._on_edit_confirm_request(pc[1], pc[2], pc[3], pc[4])
 

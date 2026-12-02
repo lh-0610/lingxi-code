@@ -218,6 +218,7 @@ SVG_TOOL = _svg('<path d="M10 2.2a3.3 3.3 0 00-3.9 4.3L2.3 10.3a1.4 1.4 0 002 2l
 SVG_CHEVRON_RIGHT = _svg('<path d="M6 4l4 4-4 4"/>')
 SVG_CHEVRON_DOWN = _svg('<path d="M4 6l4 4 4-4"/>')
 SVG_CHEVRON_UP = _svg('<path d="M4 10l4-4 4 4"/>')
+SVG_QUESTION = _svg('<circle cx="8" cy="8" r="6"/><path d="M6.2 6.2a1.9 1.9 0 013.7.6c0 1.3-1.9 1.9-1.9 1.9M8 11.2h.01"/>')
 SVG_GLOBE = _svg('<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c1.8 1.7 2.6 3.7 2.6 6S9.8 12.3 8 14c-1.8-1.7-2.6-3.7-2.6-6S6.2 3.7 8 2z"/>')
 
 # 工具名（显示名）里出现这些词，就用对应图标
@@ -227,6 +228,7 @@ _TOOL_ICONS = (
     (("搜索", "查找", "跳转", "检索", "探索"), SVG_SEARCH),
     (("读取", "目录", "文件", "地图", "改动", "历史", "状态", "查看"), SVG_FILE),
     (("计划", "步骤"), SVG_CLIPBOARD),
+    (("问你",), SVG_QUESTION),
 )
 
 

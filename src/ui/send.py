@@ -35,6 +35,7 @@ class SendMixin:
         state.stop_flag = True
         self._release_pending_confirm()
         self._release_pending_edit()
+        self._release_pending_ask()
         if wait and thread and thread is not threading.current_thread():
             thread.join(timeout)
             if thread.is_alive():

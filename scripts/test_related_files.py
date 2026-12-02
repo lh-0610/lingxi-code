@@ -45,16 +45,19 @@ class TestFindTests:
         assert "scripts/test_tools.py" in _norm(result)
 
     def test_finds_test_related_files_for_tools_py(self):
-        """find_tests(path='src/tools.py') 也应找到本测试文件。
+        """找 src/tools.py 的测试时，本测试文件算候选（分数过了「指定目标」的 10 分门槛）。
 
-        显式给足 max_results：本文件只靠"import 匹配 + 同目录"得分，和其它一堆测试
-        并列，默认只显示前 20 条时会被挤出去——那时失败的是名额，不是查找能力。
-        仓库里每多一个 import src.tools 的测试文件就可能踢掉它一次。
+        直接打分，不看 find_tests 的输出：本文件只靠"import 匹配 + 同目录"得分，和一堆测试
+        同分、同分按文件名排，显示名额最多 50 条——仓库里 import src.tools 的测试一多就被挤出去，
+        那时失败的是名额，不是查找能力（2026-12-02 候选涨到 75 个时实测挤掉了）。
         """
-        from src.tools import find_tests
+        from src.tools import _score_test_candidate
 
-        result = find_tests.func("src/tools.py", max_results=50)
-        assert "scripts/test_related_files.py" in _norm(result)
+        sc, reasons = _score_test_candidate(
+            os.path.join(ROOT, "scripts", "test_related_files.py"), "scripts/test_related_files.py",
+            target_stem="tools", target_module="src.tools", symbol="", root=ROOT,
+        )
+        assert sc > 10 and any("import" in r for r in reasons), (sc, reasons)
 
     def test_tools_py_scores_high_for_test_tools(self):
         """scripts/test_tools.py 应有高分（文件名+import+目录）。"""

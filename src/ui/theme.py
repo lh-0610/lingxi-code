@@ -116,6 +116,12 @@ THEMES = {
         "badge_run_text":    "#5b6cf0",
         "badge_run_bg":      "#ffffff",
         "badge_run_border":  "transparent",
+        # 选择卡（ask_user）：选中行底色、数字键底色、「推荐」小标
+        "ask_sel_bg":        "#f3f4fe",
+        "ask_num_bg":        "#eef0f4",
+        "ask_rec_bg":        "#fdeee4",
+        "ask_rec_text":      "#9a4a1c",
+        "ask_rec_border":    "#f3c9ae",
         # 会话行运行态底色（生成中=靛蓝软底,对齐 design active 行 / 待确认浅琥珀）
         "row_gen_bg":        "#eef0fe",
         "row_pending_bg":    "#fbf2e0",
@@ -473,6 +479,12 @@ THEMES = {
         "badge_run_text":    "#a3adff",
         "badge_run_bg":      "#1d2133",
         "badge_run_border":  "#3e4680",
+        # 选择卡（ask_user）
+        "ask_sel_bg":        "#262b38",
+        "ask_num_bg":        "#2c313b",
+        "ask_rec_bg":        "#3a2a20",
+        "ask_rec_text":      "#f3b48f",
+        "ask_rec_border":    "#6e4a33",
         # 会话行运行态底色
         "row_gen_bg":        "#1d2133",
         "row_pending_bg":    "#2a2318",

@@ -94,6 +94,11 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = _pretty_args(args.get("arguments") or {})
     elif name == "describe_mcp_tools":
         detail = str(args.get("server") or "")
+    elif name == "ask_user":
+        # 题目短名（答完以后 _execute_tool 换成「短名 → 答案」）；通用参数串会把整套选项铺在头上
+        from .tools_ask import normalize, summary
+        questions, _ = normalize(args.get("questions") or [])
+        detail = summary(questions) if questions else ""
     elif name == "browser_fill_form":
         # 通用参数串会把几百个字段整段铺在头上
         n = len(args.get("fields") or [])
@@ -197,6 +202,7 @@ PLAN_MODE_READONLY_TOOLS = {
     "update_plan",  # 列计划是 Plan 模式的核心动作
     "set_step_status",  # 更新单步状态是 Plan 模式的核心动作
     "notify_user",  # 通知用户不该被 Plan 拦
+    "ask_user",  # 问用户选哪个方案正是 Plan 模式该做的
     "read_background_output", "list_background_commands",  # 读后台输出也算只读
     "code_map",  # 代码地图只读扫描
     "describe_mcp_tools",  # 只是查 MCP 工具的说明，不调用它们
@@ -1954,6 +1960,12 @@ def _execute_tool(tc, ui, _preinvoked=None):
         if len(display_result) > TOOL_RESULT_PREVIEW_CHARS:
             display_result = display_result[:TOOL_RESULT_PREVIEW_CHARS] + "\n... [结果已截断]"
         ui.show_message(f"{display_result}\n", "tool_result")
+    # 问用户：答完把工具行那一行换成「短名 → 答案」（重画历史时 chat_window 用同一个函数）
+    if name == "ask_user":
+        from .tools_ask import summary_from_result
+        _answered = summary_from_result(args, result)
+        if _answered:
+            ui.show_message(_answered, "tool_detail")
     # 这次看的图进当前工具行（界面上看得到截了什么）
     from .tool_images import view_path
     for _name in view_names:
