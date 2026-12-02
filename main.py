@@ -47,6 +47,9 @@ if __name__ == "__main__":
         from src import crash_log as _crash_log
         from src.paths import LOG_DIR as _LOG_DIR
         _crash_log.enable(_LOG_DIR)
+        # 界面里没接住的 Python 异常（槽函数、事件处理、后台线程）写进日志：pythonw 启动没有标准错误，
+        # 不记就悄悄没了，只看得到「点了没反应」
+        _crash_log.install_exception_logging()
     except Exception:
         pass
     QApplication.setHighDpiScaleFactorRoundingPolicy(

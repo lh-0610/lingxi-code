@@ -62,3 +62,76 @@ def enable(log_dir: str) -> str | None:
 
     atexit.register(_close)
     return path
+
+
+# ══════════════════════════════════════
+# 没接住的 Python 异常写进日志
+# ══════════════════════════════════════
+# 起因（2026-12-02）：/help 一回车就抛 AttributeError，界面上「按了没反应」，日志里一个字没有——
+# 槽函数 / 事件过滤器里没接住的异常，Python 打到标准错误，pythonw 启动没有标准错误，就悄悄没了。
+# 这里接管 sys.excepthook（主线程：Qt 的槽、事件处理）和 threading.excepthook（后台线程），
+# 把完整报错写进日志，再交给原来的钩子（有控制台时照旧打印）。
+# 同一处（异常类型 + 出错的文件和行）反复抛的——比如每次重绘都错——只记前 FULL_REPEATS 次完整堆栈，
+# 之后每 EVERY_N 次记一行计数，日志不会被刷爆。
+
+FULL_REPEATS = 3
+EVERY_N = 100
+_seen: dict = {}
+_installed = False
+
+
+def _where(tb) -> str:
+    """出错的最深那一帧：文件名 + 行号（同一处反复出错按它认）。"""
+    last = None
+    while tb is not None:
+        last = tb
+        tb = tb.tb_next
+    if last is None:
+        return "?"
+    code = last.tb_frame.f_code
+    return f"{os.path.basename(code.co_filename)}:{last.tb_lineno}"
+
+
+def log_uncaught(exc_type, exc, tb, where_from: str = "主线程") -> bool:
+    """记一个没接住的异常；被去重压掉（只计数）返回 False。"""
+    from .paths import logger
+    key = (getattr(exc_type, "__name__", str(exc_type)), _where(tb))
+    n = _seen.get(key, 0) + 1
+    _seen[key] = n
+    if n <= FULL_REPEATS:
+        logger.error(f"没接住的异常（{where_from}）：{key[0]}: {exc}", exc_info=(exc_type, exc, tb))
+        return True
+    if n % EVERY_N == 0:
+        logger.error(f"没接住的异常（{where_from}）又出现了：{key[0]} @ {key[1]}，累计 {n} 次")
+    return False
+
+
+def install_exception_logging() -> None:
+    """装上两个钩子（重复调用不会套两层）。Ctrl+C（KeyboardInterrupt）不记，照旧交给原来的钩子。"""
+    import sys
+    import threading
+    global _installed
+    if _installed:
+        return
+    _installed = True
+    prev_sys, prev_thread = sys.excepthook, threading.excepthook
+
+    def _sys_hook(exc_type, exc, tb):
+        if not issubclass(exc_type, KeyboardInterrupt):
+            try:
+                log_uncaught(exc_type, exc, tb)
+            except Exception:
+                pass
+        prev_sys(exc_type, exc, tb)
+
+    def _thread_hook(args):
+        if args.exc_type is not None and not issubclass(args.exc_type, SystemExit):
+            name = getattr(args.thread, "name", "") or "?"
+            try:
+                log_uncaught(args.exc_type, args.exc_value, args.exc_traceback, f"线程 {name}")
+            except Exception:
+                pass
+        prev_thread(args)
+
+    sys.excepthook = _sys_hook
+    threading.excepthook = _thread_hook

@@ -217,7 +217,7 @@
 | `chat_memory/ui_prefs.json` | UI 偏好（如关闭按钮记住的选择） |
 | `chat_memory/theme_config.json` | 主题选择（light / dark） |
 | `chat_memory/commands/<名字>.md` | 「我的」斜杠命令（所有项目都能用）；`<项目>/.lingxi/commands/<名字>.md` 是本项目的 |
-| `logs/YYYYMMDD.log` | 按日期分的日志 |
+| `logs/YYYYMMDD.log` | 按日期分的日志。**没接住的 Python 异常也记在这里**（`crash_log.install_exception_logging`，main.py 开崩溃记录后紧接着装）：`sys.excepthook` 接主线程（Qt 的槽、定时器、事件过滤器——跑在 `app.exec()` 里时 PySide6 都交给它）、`threading.excepthook` 接后台线程（写明线程名），完整堆栈写进日志再交给原来的钩子；Ctrl+C、线程里的 SystemExit 不记。同一处（异常类型 + 出错的文件和行）反复抛的只记前 3 次完整堆栈、之后每 100 次记一行计数。起因：pythonw 启动没有标准错误，`/help` 抛 AttributeError 时界面上只是「按了没反应」、日志一个字没有（2026-12-02）。测试里用 `processEvents` 驱动时 PySide6 会把槽的异常抛回调用方、不走钩子，端到端的用例放在子进程里跑真的事件循环 |
 | `logs/crash_<时间>_<pid>.log` | 崩溃时所有线程的 Python 堆栈（`src/crash_log.py`，main.py 启动时开 faulthandler）。正常退出且为空就删；有内容但正常退出的，末尾注明「不是崩溃」（Windows 上被接住的访问违例也会记） |
 
 这些位置全部由 `src/paths.py` 的函数在**调用时**按当前数据根算出（`memory_dir()` / `memory_index()` /
