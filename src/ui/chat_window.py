@@ -2763,8 +2763,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
         # main.py 挂上系统托盘后会把 _hide_on_close 置 True；没挂（测试里直接建的窗口）就是普通关窗。
         # _quitting：request_quit 已确认退出，QApplication.quit() 关窗时走到这里，要真关
         if not getattr(self, "_hide_on_close", False) or getattr(self, "_quitting", False):
-            # 关窗前先唤醒任何还挂着的命令 / edit diff 确认请求——否则 worker 线程
-            # 会卡满 5 分钟才超时，期间 agent 线程整段挂死
+            # 关窗前先唤醒任何还挂着的确认 / 选择 / 方案卡——worker 在 done.wait() 上无限等，
+            # 不唤醒的话 agent 线程会一直挂着
             self._release_pending_confirm()
             self._release_pending_edit()
             self._release_pending_ask()

@@ -1044,9 +1044,9 @@ class ConfirmBarsMixin:
           3. 精确字符串命中旧版白名单 → 放行（向后兼容，仅 shell 命令）
           4. 其它 → 弹卡片让用户选
 
-        手机遥控模式（remote_session + REMOTE_TELEGRAM_CONFIRM）下，
-        同时把确认推到 Telegram inline 按钮，PC ↔ Telegram 双向竞争，
-        先点先到。
+        开了 REMOTE_TELEGRAM_CONFIRM（设置 → 远程「命令确认推送到手机」）就同时把确认推到
+        Telegram inline 按钮，不分电脑还是手机发起的（人在电脑前走开也能掏手机批），
+        PC ↔ Telegram 双向竞争，先点先到。
 
         done.wait() 无限等待，由用户点击按钮或关窗 _release 唤醒。
 

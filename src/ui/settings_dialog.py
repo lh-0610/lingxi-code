@@ -265,7 +265,7 @@ class SettingsDialog(dialogs.CardDialog):
 
         self._add_section(a, "Agent 主循环")
         self._add_text(a, "agent_max_rounds", "单次交互的最大轮次（0 = 不限）",
-                       placeholder="50", default=str(_AGENT_MAX_ROUNDS_DEFAULT))
+                       placeholder=str(_AGENT_MAX_ROUNDS_DEFAULT), default=str(_AGENT_MAX_ROUNDS_DEFAULT))
         rounds_hint = QLabel(
             "一轮 = 一次模型调用 + 它请求的工具执行。到达上限会自动停下并说明原因。\n"
             "• 正常编码任务 10~20 轮封顶，触顶通常意味着模型陷进了循环\n"
