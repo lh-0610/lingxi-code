@@ -340,3 +340,128 @@ def test_fingerprint_and_debug_record_use_the_bound_tools(monkeypatch, isolated_
     _history, record = streaming._prepare_stream_history(HeadlessUI())
     assert seen == [["only_bound"]]
     assert record["request"]["tools"] == ["only_bound"]
+
+
+# ── 子 Agent 只能调声明只读的 MCP 工具；完全没有界面时默认拒绝 ──
+
+@pytest.mark.parametrize("annotations, expect", [
+    (SimpleNamespace(read_only_hint=True), True),          # mcp 2.x 写法
+    (SimpleNamespace(readOnlyHint=True), True),             # mcp 1.x 写法
+    (SimpleNamespace(read_only_hint=False), False),
+    (SimpleNamespace(read_only_hint="yes"), False),         # 不是 true 就不算
+    (SimpleNamespace(), False),
+    (None, False),
+])
+def test_read_only_is_taken_from_the_servers_annotation(annotations, expect):
+    tool = _Tool("t")
+    tool.annotations = annotations
+    assert mcp_client._declares_read_only(tool) is expect
+
+
+@pytest.fixture()
+def read_only_return(monkeypatch, servers):
+    """kiwi 的 search-return 声明只读，search-flight 没声明。"""
+    server_tools = dict(mcp_client._server_tools)
+    ro = _Tool("search-return")
+    ro.annotations = SimpleNamespace(read_only_hint=True)
+    server_tools["kiwi"] = [_Tool("search-flight", FLIGHT_SCHEMA), ro]
+    monkeypatch.setattr(mcp_client, "_server_tools", server_tools)
+    monkeypatch.setattr(mcp_client, "MCP_TOOLS", mcp_client._build_mcp_tools())
+    return servers
+
+
+def _run_in(sess, name, args, ui):
+    from src import session, streaming
+    session.bind_thread(sess)
+    try:
+        streaming._execute_tool({"name": name, "args": args, "id": "c1"}, ui)
+        return sess.chat_history[-1].content if sess.chat_history else ""
+    finally:
+        session.unbind_thread()
+
+
+def _subagent():
+    from src import session
+    s = session.Session()
+    s.is_subagent = True
+    s.chat_history = []
+    return s
+
+
+@pytest.mark.parametrize("name, args", [
+    ("mcp_kiwi_search_flight", {"flyFrom": "TYO"}),
+    ("call_mcp_tool", {"server": "kiwi", "tool": "search-flight", "arguments": {"flyFrom": "TYO"}}),
+])
+def test_subagent_cannot_call_an_mcp_tool_that_is_not_declared_read_only(read_only_return, name, args):
+    from src.subagent import HeadlessUI
+    out = _run_in(_subagent(), name, args, HeadlessUI())
+    assert out.startswith("已拒绝：子 Agent 只能调用声明了只读的 MCP 工具") and "mcp_kiwi_search_flight" in out
+    assert read_only_return["kiwi"].calls == []          # 根本没发到 server
+
+
+@pytest.mark.parametrize("name, args", [
+    ("mcp_kiwi_search_return", {}),
+    ("call_mcp_tool", {"server": "kiwi", "tool": "search-return", "arguments": {}}),
+])
+def test_subagent_may_call_a_read_only_mcp_tool(read_only_return, name, args):
+    from src.subagent import HeadlessUI
+    out = _run_in(_subagent(), name, args, HeadlessUI())
+    assert "search-return 的结果" in out
+    assert read_only_return["kiwi"].calls == [("search-return", {})]
+
+
+def test_subagent_can_still_read_mcp_descriptions(read_only_return):
+    from src.subagent import HeadlessUI
+    out = _run_in(_subagent(), "describe_mcp_tools", {"server": "kiwi"}, HeadlessUI())
+    assert "search-flight" in out
+
+
+class _DisplayOnlyUI:
+    """能显示、没有确认卡（没有 confirm_command）的界面。"""
+
+    def show_message(self, *a, **k):
+        pass
+
+
+def test_without_any_confirmation_ui_mcp_calls_are_refused(read_only_return, monkeypatch):
+    from src import session, state
+    monkeypatch.setattr(state, "ui_ref", None)
+    monkeypatch.setattr(state, "headless_auto_approve", False, raising=False)
+    s = session.Session()
+    s.chat_history = []
+    out = _run_in(s, "mcp_kiwi_search_flight", {"flyFrom": "TYO"}, _DisplayOnlyUI())
+    assert out.startswith("已拒绝：现在没有确认界面，不能调用 MCP 工具")
+    assert read_only_return["kiwi"].calls == []
+
+
+def test_headless_auto_approve_lets_mcp_run_without_ui(read_only_return, monkeypatch):
+    from src import session, state
+    monkeypatch.setattr(state, "ui_ref", None)
+    monkeypatch.setattr(state, "headless_auto_approve", True, raising=False)
+    s = session.Session()
+    s.chat_history = []
+    out = _run_in(s, "mcp_kiwi_search_flight", {"flyFrom": "TYO"}, _DisplayOnlyUI())
+    assert "search-flight 的结果" in out
+
+
+def test_main_session_still_goes_through_the_confirmation_card(read_only_return, isolated_memory):
+    from src import session
+    from src.subagent import HeadlessUI
+
+    class AskUI(HeadlessUI):
+        asked = []
+
+        def confirm_command(self, msg, kind="command", tool=""):
+            self.asked.append(tool)
+            return False, ""
+
+    s = session.Session()
+    s.chat_history = []
+    ui = AskUI()
+    out = _run_in(s, "mcp_kiwi_search_return", {}, ui)
+    assert ui.asked == ["mcp_kiwi_search_return"] and out.startswith("已拒绝：用户不允许")
+
+
+def test_an_unknown_tool_is_not_read_only(read_only_return):
+    assert mcp_client.declared_read_only("mcp_nope_x") is False
+    assert mcp_client.declared_read_only("mcp_kiwi_search_return") is True

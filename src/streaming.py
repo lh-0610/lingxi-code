@@ -1726,6 +1726,27 @@ def _parallel_invoke(tool_calls):
     return results
 
 
+def _mcp_call_refusal(mcp_name: str, ui) -> str:
+    """调 MCP 工具前的两道拦截，返回拒绝说明；放行返回空串（之后照常走确认卡）。
+
+    - 子 Agent：只放行 server 声明了只读的工具（readOnlyHint）。子 Agent 的确认是自动放行的
+      （HeadlessUI），改文件没问题——它在自己的 worktree 里；MCP 工具不在隔离里，调一下就作用于
+      外部服务和真实数据，派出时那次同意管不到这一下（同浏览器：子 Agent 遇到有后果的动作直接拒绝）。
+    - 完全没有确认界面：和写盘一样默认拒绝（tools._no_ui_refusal），以前是不问直接调。"""
+    from . import session as _session
+    if getattr(_session.current_session(), "is_subagent", False):
+        from .mcp_client import declared_read_only
+        if declared_read_only(mcp_name):
+            return ""
+        return (f"已拒绝：子 Agent 只能调用声明了只读的 MCP 工具，`{mcp_name}` 没有声明。"
+                "MCP 工具不在 worktree 隔离里，调用会直接作用于外部服务和真实数据。"
+                "把要做的这一步写进结果，交回主会话由用户确认后再做。")
+    if not hasattr(ui, "confirm_command") and getattr(state, "ui_ref", None) is None:
+        from .tools import _no_ui_refusal
+        return _no_ui_refusal("调用 MCP 工具")
+    return ""
+
+
 def _execute_tool(tc, ui, _preinvoked=None):
     name = tc.get("name", "") if isinstance(tc, dict) else tc["name"]
     args = tc.get("args", {}) if isinstance(tc, dict) else tc["args"]
@@ -1864,6 +1885,12 @@ def _execute_tool(tc, ui, _preinvoked=None):
     # call_mcp_tool 转发的按它实际会调的那个 MCP 工具算：确认、"记住"、改动追踪都和直接调一样
     from .mcp_client import forwarded_tool_name
     mcp_name = forwarded_tool_name(name, args)
+    if mcp_name:
+        _mcp_refusal = _mcp_call_refusal(mcp_name, ui)
+        if _mcp_refusal:
+            state.chat_history.append(ToolMessage(content=_mcp_refusal, tool_call_id=call_id))
+            logger.warning(f"拒绝 MCP 调用 {mcp_name}：{_mcp_refusal[:40]}")
+            return
     _git_write_tools = {"git_stage", "git_unstage", "git_commit"}
     if mcp_name or name in _git_write_tools:
         _ui = ui if hasattr(ui, "confirm_command") else getattr(state, "ui_ref", None)

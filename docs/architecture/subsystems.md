@@ -8,6 +8,7 @@
 - **恢复与兼容**：缺失/损坏元数据或身份变化时保留隔离区，拒绝自动恢复/合并，仍允许用户显式丢弃。旧版隔离区不猜基点自动迁移。`worktree.changed_files()` 使用临时 index 获取已提交、未提交和未跟踪净变化；读取失败不能伪装成没有改动。
 - 子 Agent 是 `is_subagent=True` 的会话，`ui_ref=None`（不弹前台确认）；文件/命令严格限定在自己 worktree（`tools_common._subagent_path_rejection` / `_subagent_command_rejection` best-effort 沙箱）
 - `worktree.py` 管隔离区生命周期；`Session.worktree` 路由该会话所有文件/命令落点（`_project_cwd` 优先返回 worktree）
+- **子 Agent 只能调声明了只读的 MCP 工具**（`streaming._mcp_call_refusal`，2026-12-03）：子 Agent 的确认是 HeadlessUI 自动放行的，改文件没问题——它在自己的 worktree 里；MCP 工具不在隔离里，调一下就作用于外部服务和真实数据，派出时那次同意管不到这一下（同浏览器：子 Agent 遇到有后果的动作直接拒绝）。只放行 server 在工具注解里声明 `readOnlyHint: true` 的（`mcp_client._declares_read_only`，包装时记进工具 metadata 的 `mcp_read_only`；没写、写 false、写成别的都算没声明——这是 server 的自述，宁可少放），其余拒绝并让它把这一步写进结果交回主会话；`describe_mcp_tools`（只读本地说明）照常
 
 ## 只读探索子代理（src/tools_explore.py）
 - `explore(question, thoroughness)`：主 Agent 把要翻好几个文件才弄得清的问题派出去，子代理在自己的上下文里搜、读，只交回带 `路径:行号` 的报告。七家主流 coding agent 都这么做；评测 011 里主循环挨个读文件要 60 轮
@@ -102,7 +103,7 @@
 - **致命坑（已避开）**：不要在 loop 自己的线程上对同一 loop 用 `run_coroutine_threadsafe().result()` —— 自死锁。`_build_mcp_tools` 是纯同步、读 `_server_loop` 提前缓存好的 `_server_tools`
 - **包装工具**：`_wrap_mcp_tool` 逐个包装，一个工具出错只跳过它并记日志（异常冒到守护线程会让整个 loop 退出、已连上的 server 一起断）。`requirements` 是 `mcp>=1.9`：1.x 的字段是驼峰（`inputSchema` / `isError`），2.x 改成下划线（`input_schema` / `is_error`），统一走 `_field` 两种都认；参数 `type` 可能是列表（如 `["integer", "null"]`）。工具结果 `is_error` 时返回「MCP 工具报错：…」。stdio 启动前先查命令存不存在，找不到直接说缺哪个命令
 - **按需加载**（2026-12-02）：工具说明每次请求都整份带上，实测 6 个服务 22 个工具 10,177 token（kiwi 2980、12306 2313、huggingface 2079、context7 1404、microsoft-learn 1077、deepwiki 322）。现在每个 server 的 `"load"` 默认 `"on_demand"`：工具不进工具表，系统提示里只列一行目录（`catalog_text`：名字 + 配置里的 `"description"`，`roles.get_system_prompt` 桌面端拼在 `_shell_context` 后面），工具表里加两个固定的转发工具 `describe_mcp_tools(server)`（名字、说明、原始参数结构，去掉 `$schema`）和 `call_mcp_tool(server, tool, arguments)`（按 server + 原名找包装好的工具调用；参数不对回「哪个参数错在哪」+ 参数结构；服务没配置 / 连接失败（`_server_errors` 记原因）/ 还没连上都直说）。改后每次只带 485 token（转发工具 279 + 目录 206），用到哪个服务才多一次查说明（313–3498）。`"load": "always"` 的服务工具照旧直接进工具表；全是常驻时不加转发工具。**工具表一直是那一份**：目录只看配置（`init_mcp` 一开始记下的 `_configured`），连没连上都不变——服务晚连上、或用到才往工具表里加工具，都会改请求前缀、让后面整段缓存失效。`build_all_tools` 是发出去的那份，`get_tool_map` 是能执行的那份（多了按需服务的包装工具：历史里直接调过的照样认得）；前缀指纹和调试记录按发出去的那份算（`streaming._bound_tools`，以前用 `get_tool_map`，按需服务一连上就报一次假的前缀断裂）
-- 工具名加 `mcp_{server}_{tool}` 前缀（防撞内置工具）；`_execute_tool` 里实际会调 MCP 工具的（`mcp_client.forwarded_tool_name`：直接调 `mcp_*`，或 `call_mcp_tool` 能找到工具、arguments 是对象）走**执行前确认**（MCP 工具能干任意事），确认卡显示真实工具名和它的参数，「记住」、本地改动追踪也按真实工具；转发找不到工具时什么都不调、不问。`describe_mcp_tools` 只读本地已拉到的说明：进 Plan 只读白名单、可并行、不写执行前记录；MCP 工具本身 Plan 模式当写工具拦截
+- 工具名加 `mcp_{server}_{tool}` 前缀（防撞内置工具）；`_execute_tool` 里实际会调 MCP 工具的（`mcp_client.forwarded_tool_name`：直接调 `mcp_*`，或 `call_mcp_tool` 能找到工具、arguments 是对象）走**执行前确认**（MCP 工具能干任意事；完全没有确认界面时和写盘一样默认拒绝——`tools._no_ui_refusal`，以前不问直接调；子 Agent 只能调声明只读的，见上面子 Agent 一节），确认卡显示真实工具名和它的参数，「记住」、本地改动追踪也按真实工具；转发找不到工具时什么都不调、不问。`describe_mcp_tools` 只读本地已拉到的说明：进 Plan 只读白名单、可并行、不写执行前记录；MCP 工具本身 Plan 模式当写工具拦截
 - 启动时 `agent.py` 后台线程调 `init_mcp()`，工具就绪后清 `_BOUND_LLM_CACHE` 让下次 stream 重新 `bind_tools`；关窗 `main.py` 调 `shutdown()`；`mcp_servers` / `mcp_enabled` 改了由设置热更新在后台 `restart()` 重连（见 core.md「设置热更新」）
 - 打包：`lingxi.spec` 用 `collect_submodules('mcp')` + `collect_data_files('jsonschema_specifications')`（懒导入 + 数据文件，静态分析抓不到）
 

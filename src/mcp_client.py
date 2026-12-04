@@ -464,11 +464,22 @@ def _wrap_mcp_tool(server_name, mcp_tool, _seen_names, StructuredTool):
         description=f"[MCP:{server_name}] {description}",
         args_schema=args_model,
         func=invoker,
-        # 按需加载用：哪个 server 的哪个工具、原始说明和参数结构（describe_mcp_tools 原样给模型看）
+        # 按需加载用：哪个 server 的哪个工具、原始说明和参数结构（describe_mcp_tools 原样给模型看）。
+        # mcp_read_only：server 自己声明的只读（MCP 规范的 readOnlyHint）——子 Agent 只能调这种
         metadata={"mcp_server": server_name, "mcp_tool": original_name,
-                  "mcp_description": description, "mcp_schema": input_schema},
+                  "mcp_description": description, "mcp_schema": input_schema,
+                  "mcp_read_only": _declares_read_only(mcp_tool)},
     )
     return tool
+
+
+def _declares_read_only(mcp_tool) -> bool:
+    """server 有没有声明这个工具只读（annotations.readOnlyHint 为 true）。没写、写 false、
+    写成别的都算没声明——这只是 server 的自述，拿来放宽子 Agent 的限制，宁可少放不能多放。"""
+    annotations = getattr(mcp_tool, "annotations", None)
+    if annotations is None:
+        return False
+    return _field(annotations, "read_only_hint", "readOnlyHint") is True
 
 
 # ═══════════════════════════════════════════════════════
@@ -727,6 +738,14 @@ def forwarded_tool_name(name: str, args) -> Optional[str]:
         found = find_tool(args.get("server"), args.get("tool"))
         return found.name if found is not None else None
     return None
+
+
+def declared_read_only(wrapped_name: str) -> bool:
+    """包装名对应的 MCP 工具是否由 server 声明为只读；找不到工具算没声明。"""
+    for t in MCP_TOOLS:
+        if t.name == wrapped_name:
+            return _meta(t).get("mcp_read_only") is True
+    return False
 
 
 def call(server: str, tool: str, arguments: dict) -> str:
