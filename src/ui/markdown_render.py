@@ -101,10 +101,39 @@ _LOCALHOST_URL = re.compile(
 _MD_LINK = re.compile(r"\[[^\]]*\]\([^)]*\)")
 
 
-def _linkify_localhost(md_text: str) -> str:
-    """把行内代码里整段的 localhost URL、以及裸文本里的 localhost URL 换成 markdown 链接。
+# 行内代码里整段是一个网址时也变成链接（2026-12-03：模型把 `xpert.bytedance.com` 写成行内代码，
+# 等宽显示、点不了，只能手动复制）。没写协议的域名只认这些后缀，点开补 https://。刻意不收的：
+# .info（logger.info）、.app / .dev / .me / .top / .site / .xyz（常见的属性名、方法名）、
+# .cc / .so（C++ 源文件、动态库）；.md / .py / .json 这类文件后缀本来就不在里面
+_CODE_DOMAIN = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"(?:com|cn|net|org|io|ai|edu|gov|co|uk|jp|de|hk|tw|us)"
+    r"(?::\d{1,5})?(?:/[A-Za-z0-9\-._~/?#@!$&'*+,;=%]*)?",
+    re.IGNORECASE)
 
-    代码块不动；已是 markdown 链接/autolink 的不重复包。链接文字保留原样（行内代码仍带反引号）。
+
+def _code_span_url(text: str) -> str:
+    """行内代码里的文字整段就是一个网址时返回链接地址，否则空串。
+    括号、空白进不了 Markdown 链接地址，带这些的不处理。"""
+    text = (text or "").strip()
+    if not text or any(ch in text for ch in "()<> \t"):
+        return ""
+    if _LOCALHOST_URL.fullmatch(text):
+        return text
+    if _BARE_URL.fullmatch(text):
+        url, tail = _trim_url(text)
+        return url if not tail and len(url) > len("https://") else ""
+    if _CODE_DOMAIN.fullmatch(text):
+        return "https://" + text
+    return ""
+
+
+def _linkify_localhost(md_text: str) -> str:
+    """把行内代码里整段是网址的（localhost、公网完整网址、带常见后缀的域名）、以及裸文本里的
+    localhost URL 换成 markdown 链接。名字沿用最早只认 localhost 时的叫法。
+
+    代码块不动。行内代码已经在链接文字里的（模型写的 [`x.com`](https://x.com/zh)）这里会再包一层，
+    Markdown 不认链接里套链接，渲染出来仍是外面那一个（有测试守着）。链接文字保留原样（行内代码仍带反引号）。
     """
     if not md_text:
         return md_text
@@ -114,9 +143,9 @@ def _linkify_localhost(md_text: str) -> str:
         if i % 2 == 1:
             if seg.startswith(("```", "~~~")):
                 continue
-            m = _LOCALHOST_URL.fullmatch(_code_inner(seg))
-            if m:
-                parts[i] = f"[{seg}]({m.group(0)})"
+            href = _code_span_url(_code_inner(seg))
+            if href:
+                parts[i] = f"[{seg}]({href})"
         else:
             stash = []
 

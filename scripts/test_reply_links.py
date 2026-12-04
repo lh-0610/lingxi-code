@@ -82,6 +82,42 @@ def test_code_spans_with_a_url_keep_code_style():
     assert "color:#5b6cf0" in html.split('<a href="http://localhost:5173/"', 1)[1].split("</a>")[0]
 
 
+@pytest.mark.parametrize("md, href", [
+    ("官网 `xpert.bytedance.com`（对外站点）", "https://xpert.bytedance.com"),
+    ("见 `corexpertdata.com`。", "https://corexpertdata.com"),
+    ("仓库 `github.com/user/repo`", "https://github.com/user/repo"),
+    ("文档 `https://docs.python.org/3/library/re.html`", "https://docs.python.org/3/library/re.html"),
+    ("站点 `bytedance.com.cn`", "https://bytedance.com.cn"),
+])
+def test_a_code_span_that_is_a_web_address_becomes_a_link(md, href):
+    """2026-12-03：模型把网址写成行内代码，等宽显示、点不了。整段是网址的行内代码也变成链接，保留代码样式。"""
+    html = render(md)
+    assert f'<a href="{href}"' in html and "↗" in html
+    link = html.split(f'<a href="{href}"', 1)[1].split("</a>")[0]
+    assert "<code" in link and "color:#5b6cf0" in link
+
+
+@pytest.mark.parametrize("code", [
+    "logger.info", "self.app", "obj.me", "point.xyz", "stack.top", "foo.dev",   # 方法 / 属性名
+    "main.cc", "libc.so", "README.md", "tools.py", "config.json",             # 文件
+    "os.path", "1.2.3", "https://", "x.com (y)", "a.com b.com",                 # 其它
+    "https://en.wikipedia.org/wiki/Foo_(bar)",   # 括号进不了 Markdown 链接地址，包了会把链接拆坏
+    "https://a.com/x.",                          # 末尾的标点是代码的一部分：整段不是一个网址
+])
+def test_code_spans_that_are_not_web_addresses_stay_plain(code):
+    assert "<a href" not in render(f"看 `{code}` 这里")
+
+
+def test_an_existing_link_around_a_code_span_is_not_wrapped_again():
+    html = render("官网 [`xpert.bytedance.com`](https://xpert.bytedance.com/zh)")
+    assert html.count("<a href") == 1 and 'href="https://xpert.bytedance.com/zh"' in html
+
+
+def test_web_addresses_in_code_blocks_stay_plain():
+    html = render("```\ncurl xpert.bytedance.com\n```")
+    assert 'href="http' not in html            # 代码块自带的「复制」按钮也是 <a>（action:copy_code），不算
+
+
 # ── 点击和悬停 ──────────────────────────────────────────────────
 
 class _Chat:
