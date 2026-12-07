@@ -642,6 +642,12 @@ def _msg_to_dict(msg):
     command = kwargs.get("lingxi_command")
     if isinstance(msg, HumanMessage) and isinstance(command, str) and command.startswith("/"):
         d["lingxi_command"] = command[:200]
+    # 钩子跑过的那几行（界面重画用，不发给模型）：工具结果、回答、完成前检查交回的内部消息上才有
+    if isinstance(msg, (ToolMessage, AIMessage)) or d.get("lingxi_internal") is True:
+        from .hooks import clean_views
+        rows = clean_views(kwargs.get("lingxi_hooks"))
+        if rows:
+            d["lingxi_hooks"] = rows
     return d
 
 
@@ -696,6 +702,13 @@ def _dict_to_msg(d):
                           additional_kwargs={**internal, "lingxi_images": shown} if shown else internal)
     else:
         msg = HumanMessage(content=d["content"], additional_kwargs=internal)
+
+    if msg is not None and d.get("lingxi_hooks") and (
+            t in ("ToolMessage", "AIMessage") or d.get("lingxi_internal") is True):
+        from .hooks import clean_views
+        rows = clean_views(d.get("lingxi_hooks"))
+        if rows:
+            msg.additional_kwargs = {**(msg.additional_kwargs or {}), "lingxi_hooks": rows}
 
     if mid and isinstance(mid, str):
         msg.id = mid

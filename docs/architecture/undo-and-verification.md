@@ -22,7 +22,7 @@
 - **测试**：`scripts/test_b11a_file_history.py`（42 条，真实入口 `_execute_tool` 驱动写入；含 CRLF/BOM 逐字节恢复、连续修改逐次撤销、预检后再改拒绝、双会话/linked worktree 归属隔离、暂存区/用户 stash/无关文件不变、撤销后旧验证结论作废并落盘、新解释器子进程恢复、并发一致性；复核修复回归：写后指纹不被用户保存内容认领、写后核对不一致 post_failed、写入临界区串行且后到者被拒、版本链缺口拒绝、恢复未校验仍作废验证结论、损坏 pre 字段不误删原文件、追加保留外部并发写入、追加新建文件可撤销、指纹/时间戳类型损坏不连累其它记录）与 `scripts/test_b11a_undo_button.py`（11 条真实 ChatUI：worker 未退出不撤销/超时取消、准入闸被占住、切会话取消、冲突提示、恢复未校验仍作废验证并如实报告、结果分开报告）。10 组针对性变异（去写后指纹比较、去会话归属核对、去材料指纹校验、去写前核对、去版本链核对、去 pre.existed 严格校验、写后指纹改回读回磁盘现状、追加改回整文件覆盖、追加新建文件记成未知、校验对非字符串指纹抛 TypeError 且无兜底）在副本上验证全部被对应测试抓住。
 
 ## 验证闭环与自动修复（src/verification.py，编码核心）
-- **完成闸门**：编码任务声称"完成"前要先验证（改了代码须 `run_tests` / `git_diff`）。会话级 `verification` 状态记 dirty 文件 / check 结果 / 测试是否过。`tests_passed=None` 表示未验证，必须保留原因，不等同于通过。
+- **完成闸门**：编码任务声称"完成"前要先验证（改了代码须 `run_tests` / `git_diff`）。会话级 `verification` 状态记 dirty 文件 / check 结果 / 测试是否过。`tests_passed=None` 表示未验证，必须保留原因，不等同于通过。闸门之后还有用户配的「说完成之前」钩子（`agent._finish_hooks_gate`，见 subsystems.md「钩子」）。
 - **命令与 MCP 本地写入**：`workspace_changes.py` 在调用前后追踪项目文件，工具执行及完成检查时复查；变化使旧测试/diff 失效。Git 项目遵循 ignore，非 Git 项目跳过依赖/构建目录。无法完整枚举（权限、子模块、文件数上限等）保持未验证；它不是进程沙箱，不保证跟踪项目外或任务结束后的写入。
 - **自动修复循环**：`check_code` 的 `[REPAIR_INFO]` / `status=failed|checker=...` 是失败识别依据之一，不能只依赖展示 emoji。`run_tests` / `check_code` 失败后由 `agent_loop` 注入诊断提示，修复次数封顶。
 - **终态契约**：`agent_loop` 返回不可变的 `AgentResult(status, reason)`：`completed / failed / cancelled / unverified / limit_reached`。线程返回、工具结果和任务完成是不同事实。评测必须检查状态，不能仅凭文件断言通过。Claude CLI 的外部验收无法核实，即使收到 success 也返回 `unverified`。

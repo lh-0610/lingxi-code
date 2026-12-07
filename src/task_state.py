@@ -68,6 +68,7 @@ INTERNAL_MESSAGE_KINDS = frozenset({
     "recovery",        # 异常中断后的恢复提示
     "repair",          # 验证失败后的自动修复提示
     "gate",            # 试图完成任务时的验证闸门提示
+    "hook",            # 完成前检查的钩子没通过、交回给模型修
     "vision_bridge",   # 视觉模型识别转述说明
 })
 

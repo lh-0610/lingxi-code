@@ -37,6 +37,7 @@ from .settings_dialog import SettingsDialog
 from .confirm_bars import ConfirmBarsMixin
 from .ask_card import AskCardMixin
 from .plan_card import PlanCardMixin
+from .hook_trust_card import HookTrustCardMixin
 from .desktop_notify import DesktopNotifyMixin
 from .slash_menu import SlashCommandsMixin
 from .markdown_render import MarkdownRenderMixin
@@ -54,7 +55,7 @@ from .quote_input import QuoteInputMixin
 from .config_watch import ConfigWatchMixin
 
 
-class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, SlashCommandsMixin,
+class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, DesktopNotifyMixin, SlashCommandsMixin,
              MarkdownRenderMixin, SearchOverlayMixin,
              SidebarMixin, HeaderMixin, RagSidebarMixin,
              SendMixin, RunAdmissionMixin, QueueDispatchMixin, RunResultMixin,
@@ -109,6 +110,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
         self.bridge.edit_confirm_request.connect(self._on_edit_confirm_request)
         self.bridge.ask_user_request.connect(self._on_ask_user_request)
         self.bridge.plan_request.connect(self._on_plan_request)
+        self.bridge.hooks_trust_request.connect(self._on_hooks_trust_request)
         self._init_desktop_notify()
         self.bridge.remote_submit.connect(self._on_remote_submit)
         self.bridge.dismiss_confirm.connect(self._on_dismiss_confirm)
@@ -288,6 +290,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
             self._style_ask_user_bar()
         if hasattr(self, "plan_bar"):
             self._style_plan_bar()
+        if hasattr(self, "hook_trust_bar"):
+            self._style_hook_trust_bar()
         if hasattr(self, "_file_completer"):
             self._apply_completer_theme()
         if hasattr(self, "_slash_menu"):
@@ -521,6 +525,15 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
         # 工具看过的图（截图、读图）存在 chat_memory/tool_images：和实时一样进那一行
         from ..tool_images import view_names, view_path
         pictures = {m.tool_call_id: view_names(m) for m in history_snapshot if isinstance(m, ToolMessage)}
+        # 钩子跑过的那几行（改完文件后 / 执行命令前）：和实时一样挂在那一行下面
+        from ..hooks import clean_views
+        import json as _json
+        hook_rows = {m.tool_call_id: clean_views((getattr(m, "additional_kwargs", None) or {}).get("lingxi_hooks"))
+                     for m in history_snapshot if isinstance(m, ToolMessage)}
+
+        def _draw_hooks(rows):
+            for row in rows:
+                self._append_html(_json.dumps(row, ensure_ascii=False), "hook_row")
         # 正在生成：最后那条 AIMessage 里还没有结果的工具调用不画——正在跑的那个由 render_log
         # 重放画，还没轮到的等它开始时实时画。以前这里先画一遍，重放又画一遍正在跑的那个，
         # 还没开始的也提前画出来，像是跑过了、没有结果
@@ -535,6 +548,11 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
         plan = []
         for idx, msg in enumerate(history_snapshot):
             if self._is_hidden_bridge_message(msg):
+                # 完成前检查没通过、交回给模型的那条：消息本身不画，钩子那几行照实时一样画出来
+                _drawn = clean_views((getattr(msg, "additional_kwargs", None) or {}).get("lingxi_hooks"))
+                if _drawn:
+                    rendered_any = True
+                    _draw_hooks(_drawn)
                 continue
             note = self._recovery_note_text(msg)
             if note is not None:
@@ -603,6 +621,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
                     self._append_html(f"{model}\n", "ai_label")
                     labeled = True
 
+                # 最后一次完成前检查没通过（不再交回）：那几行在回答前面，和实时一样
+                _draw_hooks(clean_views((getattr(msg, "additional_kwargs", None) or {}).get("lingxi_hooks")))
                 # 有正文就渲染正文（定格 markdown 富文本）
                 if _has_text:
                     self._msg_buffers[str(len(self._msg_buffers))] = _ai_content
@@ -644,6 +664,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
                         self._append_html(result + "\n", "tool_result")
                     for pic in pictures.get(tc.get("id")) or []:
                         self._append_html(view_path(pic), "tool_image")
+                    _draw_hooks(hook_rows.get(tc.get("id")) or [])
                     self._append_html("", "reset_ai_reply")
                     new_plan = replay_plan_change(plan, name, args, result)
                     if new_plan is not None:
@@ -1175,7 +1196,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
                    for bar in (getattr(self, "command_confirm_bar", None),
                                getattr(self, "edit_confirm_bar", None),
                                getattr(self, "ask_user_bar", None),
-                               getattr(self, "plan_bar", None)))
+                               getattr(self, "plan_bar", None),
+                               getattr(self, "hook_trust_bar", None)))
 
     def _sync_expand_banner(self):
         """放大时灵犀在等你确认：面板顶上提示（不自己把布局变回去——不在你操作页面时挪东西）。"""
@@ -1490,6 +1512,9 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
         # 「方案好了」卡（默认隐藏；Plan 模式下模型 propose_plan 时由 _on_plan_request 显示）
         self._build_plan_bar()
         wrapper_layout.addWidget(self.plan_bar, 0, Qt.AlignHCenter)
+        # 「项目带了钩子，要运行吗？」卡（默认隐藏；第一次要跑没信任过的项目钩子时由 _on_hooks_trust_request 显示）
+        self._build_hook_trust_bar()
+        wrapper_layout.addWidget(self.hook_trust_bar, 0, Qt.AlignHCenter)
         # 确认卡出现 / 收起：浏览器放大着的话面板顶上跟着提示（显示和收起的入口有好几处，在这里统一听）
         self.command_confirm_bar.installEventFilter(self)
         self.edit_confirm_bar.installEventFilter(self)
@@ -1639,6 +1664,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
             self.ask_user_bar.setFixedWidth(width)
         if hasattr(self, "plan_bar"):
             self.plan_bar.setFixedWidth(width)
+        if hasattr(self, "hook_trust_bar"):
+            self.hook_trust_bar.setFixedWidth(width)
         # 输入框宽度变了：补全浮窗若开着，等布局刷完（singleShot 0）再按 input_container
         # 的新尺寸/位置重对齐——立即调会拿到布局未稳定的旧几何，导致位置偏
         if hasattr(self, "_file_completer") and self._file_completer.isVisible():
@@ -1761,13 +1788,16 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
             return True
         if self._handle_plan_bar_keys(obj, event):
             return True
+        if self._handle_hook_trust_keys(obj, event):
+            return True
 
         # 确认卡出现 / 收起（放大时对话区藏着，收不到 Show / Hide，看 ToParent 那一对）
         if (event.type() in (event.Type.ShowToParent, event.Type.HideToParent)
                 and obj in (getattr(self, "command_confirm_bar", None),
                             getattr(self, "edit_confirm_bar", None),
                             getattr(self, "ask_user_bar", None),
-                            getattr(self, "plan_bar", None))):
+                            getattr(self, "plan_bar", None),
+                            getattr(self, "hook_trust_bar", None))):
             self._sync_expand_banner()
 
         # 用户在输入框里打字：模型这时真实点击网页，点完把键盘焦点还回来（bridge._mouse）
@@ -2769,6 +2799,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
             self._release_pending_edit()
             self._release_pending_ask()
             self._release_pending_plan()
+            self._release_pending_hook_trust()
             super().closeEvent(event)
             return
 
@@ -2796,6 +2827,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, DesktopNotifyMixin, 
         self._release_pending_edit()
         self._release_pending_ask()
         self._release_pending_plan()
+        self._release_pending_hook_trust()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
 

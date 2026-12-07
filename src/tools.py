@@ -977,10 +977,15 @@ def run_command(command: str, timeout: int | None = None, background: bool = Fal
         stdin: 交给命令标准输入的文本。
     """
     from .workspace_changes import track_workspace_changes
+    from . import hooks as _hooks
+    # 执行命令前的钩子：在确认卡之前判断，拦下就不执行（「跳过权限确认」也拦）；放行不等于免确认
+    blocked, hook_note = _hooks.before_command(command, stdin=stdin)
+    if blocked:
+        return blocked
     root = _project_cwd()
     with track_workspace_changes(root) as changed:
         result = _run_command(command, timeout, background, stdin)
-    return result + _report_command_changes(root, changed)
+    return result + _report_command_changes(root, changed) + (f"\n\n{hook_note}" if hook_note else "")
 
 
 # 工具结果里最多列这么多个被命令改动的文件（界面上的卡片另有自己的上限）

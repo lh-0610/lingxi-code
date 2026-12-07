@@ -308,6 +308,11 @@ def agent_loop(ui, *, resume=None) -> AgentResult:
             _post_run_notify(ui, result, clean_text)
         except Exception as _post_err:
             logger.debug(f"收尾通知失败（已忽略）: {_post_err}")
+        try:
+            from . import hooks as _hooks
+            _hooks.after_turn_async(sess, result.status, clean_text)   # 一轮结束后的钩子：后台跑，不挡下一轮
+        except Exception as _hook_err:
+            logger.debug(f"一轮结束后的钩子没起来（已忽略）: {_hook_err}")
 
 
 def _deliver_result(ui, sess, snapshot):
@@ -532,7 +537,14 @@ def _agent_loop_body(ui):
             result, clean_text, rerun = _completion_gate(ui, clean_text)
             if rerun:
                 continue
-            state.chat_history.append(_build_ai_message(gathered, clean_text, []))
+            result, clean_text, rerun, finish_views = _finish_hooks_gate(ui, result, clean_text)
+            if rerun:
+                continue
+            final_msg = _build_ai_message(gathered, clean_text, [])
+            if finish_views:
+                # 最后一次没通过、不再交回：钩子那几行随回答落盘，重画历史照样画
+                final_msg.additional_kwargs["lingxi_hooks"] = finish_views
+            state.chat_history.append(final_msg)
             if clean_text:
                 ui.render_final_markdown(clean_text)
             # 最终回答已进历史 → 清 render_log（同中间轮）。不清的话收尾（存盘、写运行记录）
@@ -937,6 +949,54 @@ def _completion_gate(ui, clean_text):
         logger.warning(result.reason)
         clean_text = f"{result.reason}\n\n{clean_text}"
     return result, clean_text, False
+
+
+def _finish_hooks_gate(ui, result, clean_text):
+    """「说完成之前」的钩子：模型想结束、而这一轮改过文件时跑。返回 (result, clean_text, rerun, 钩子行)。
+
+    没通过且还没交回满 2 次：把脚本输出作为内部要求交给模型，rerun=True 再跑一轮。
+    交回满了仍没通过：允许结束，结果记为 unverified，回复最前面照实写「完成前检查没通过」。
+    子 Agent 不跑（改动合并回主项目后由主会话跑）；Plan / 知识库模式、已停止、这一轮没改文件也不跑。
+    钩子行只在不再交回时返回（交回时随内部要求那条消息落盘）。"""
+    sess = _session_mod.current_session()
+    if (state.stop_flag or getattr(sess, "is_subagent", False)
+            or getattr(state, "agent_mode", "act") == "plan" or getattr(state, "rag_mode", False)):
+        return result, clean_text, False, []
+    v = sess.verification
+    if not v.get("dirty_files"):
+        return result, clean_text, False, []
+    from . import hooks
+    handbacks = int(v.get("finish_hook_handbacks") or 0)
+    hooks.begin_tool_call()
+    try:
+        failed, detail = hooks.before_finish(handbacks)
+    except Exception as e:
+        logger.warning(f"完成前检查的钩子没跑完（按通过处理）: {e}")
+        failed, detail = [], ""
+    views = hooks.end_tool_call()[0]
+    if not failed or state.stop_flag:
+        return result, clean_text, False, views
+    if handbacks < hooks.FINISH_MAX_HANDBACKS:
+        v["finish_hook_handbacks"] = handbacks + 1
+        from . import task_state as _ts
+        msg = _ts.tag_internal_message(HumanMessage(content=(
+            "[完成前检查没通过]\n"
+            "你刚才想结束这一轮，但项目设置的完成前检查（钩子）没通过：\n\n"
+            + detail
+            + f"\n\n请先修好再结束（第 {handbacks + 1} / {hooks.FINISH_MAX_HANDBACKS} 次交回）。"
+              "确实修不了的话，说明原因后再结束。"
+        )), kind="hook")
+        msg.additional_kwargs["lingxi_hooks"] = views
+        state.chat_history.append(msg)
+        return result, clean_text, True, []
+    names = "、".join(f"「{r.name}」" for r in failed)
+    reason = f"完成前检查没通过：钩子{names}"
+    if result.status == "unverified" and result.reason:
+        reason = f"{result.reason}\n{reason}"           # 验证缺口也还在：两条都留着
+    result = AgentResult("unverified", reason)
+    clean_text = (f"完成前检查没通过：钩子{names}（已经交回修过 {handbacks} 次）。\n\n"
+                  + (clean_text or ""))
+    return result, clean_text, False, views
 
 
 def _report_loop_error(ui, e):

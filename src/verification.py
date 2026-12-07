@@ -48,6 +48,7 @@ def new_verification() -> dict:
         "browser_check": None,
         "diff_reviewed": False,   # 是否调过 git_diff（写入后）
         "gate_prompted": False,   # 完成闸门是否已提示过一次（两次尝试机制）
+        "finish_hook_handbacks": 0,   # 说完成之前的钩子没通过、已交回给模型修的次数（封顶 2）
         # ── 检查落在哪儿（B04 复核）──
         # 义务是按目录记的（盲区根目录、改动文件的实际位置），放行却只看上面两个全局标志的话，
         # A 目录里的改动能被 B 目录的一次检查清掉。所以还要记：本轮测试通过时实际在哪个目录跑、
@@ -100,6 +101,7 @@ def reset_verification(v: dict) -> None:
     v["evidence"] = []
     v["change_revision"] = 0
     v["evidence_revision"] = 0
+    v["finish_hook_handbacks"] = 0
     v.pop("workspace_snapshots", None)
     v.pop("tracking_errors", None)
     # 盲区同样在这里清、随后由 restore_obligations 按已保存的义务填回——

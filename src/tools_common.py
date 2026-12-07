@@ -187,6 +187,12 @@ def _mark_current_dirty(full_path: str) -> None:
                       abs_path=os.path.realpath(_resolve_path(full_path)))
     except Exception as e:
         logger.debug(f"验证状态标记 dirty 失败: {e}")
+    # 这次工具调用写过哪些文件：写文件工具结束后按它们跑「改完文件后」的钩子
+    try:
+        from .hooks import note_written
+        note_written(os.path.realpath(_resolve_path(full_path)))
+    except Exception as e:
+        logger.debug(f"记录写过的文件失败: {e}")
 
 
 def _mark_current_check(full_path: str, passed, checker: str = "") -> None:

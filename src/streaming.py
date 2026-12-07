@@ -1093,7 +1093,7 @@ def _current_history_budget() -> int:
     return budget
 
 
-def _append_volatile_context(messages):
+def _append_volatile_context(messages, extra: str = ""):
     """把 roles.get_volatile_context() 作为一条 HumanMessage 追加到发送历史末尾。
 
     位置必须是**最末尾**：前面任何一条消息变了，Anthropic 的前缀缓存就从那里断掉，
@@ -1118,7 +1118,11 @@ def _append_volatile_context(messages):
     # （任务七、八各白付一次 5 万 / 8 万 token 的未命中），计划建好之前每轮还在重复发这些思考。
     # lingxi_kind 只给本地指纹用（发送时被各 provider 的转换器忽略），标记"这条是每轮
     # 都会变的尾巴"，比对前缀时把它排除，否则每轮都会误报一次断裂。
-    return list(messages) + [HumanMessage(content=text or _EMPTY_VOLATILE,
+    content = text or _EMPTY_VOLATILE
+    if extra:
+        # 「发消息前」钩子的补充：和运行态一样每轮都可能变，所以也只能放在尾巴里（不打断前缀缓存）
+        content += f"\n\n<system-reminder>\n{extra}\n</system-reminder>"
+    return list(messages) + [HumanMessage(content=content,
                                           additional_kwargs={"lingxi_kind": "volatile"})]
 
 
@@ -1126,12 +1130,15 @@ def _append_volatile_context(messages):
 _EMPTY_VOLATILE = "<system-reminder>\n当前会话暂无计划和待验证事项。\n</system-reminder>"
 
 
-def _prepare_stream_history(ui):
+def _prepare_stream_history(ui, hook_context: str = ""):
     """构造本轮真正发给 LLM 的 history + 建 Debug record。
 
     依次：归一化图片 → 剥跟随轮图片 / 文本模型图片 / DeepSeek reasoning →
     （文本模型有图时提示一次）→ 按需重渲染 system prompt（画图按需注入 +
     .lingxirules + Anthropic 缓存）→ 滑动窗口裁剪 → 开 Debug record。
+
+    hook_context 是「发消息前」钩子打印的补充，跟易变运行态放在一起（只有实时发送才有，
+    离线回放不跑钩子）。
 
     返回 (history_for_send, debug_rec)。
     """
@@ -1172,7 +1179,7 @@ def _prepare_stream_history(ui):
     # cache_control 块每轮都不同 → prompt caching 必然 miss。放尾部则 system + 前面
     # 整段历史保持逐字节稳定，缓存能真正命中，而模型照样每轮看到最新值。
     # 只改发送副本，不动 state.chat_history（跟压缩同一个原则：UI/持久化保留原始对话）。
-    history_for_send = _append_volatile_context(history_for_send)
+    history_for_send = _append_volatile_context(history_for_send, extra=hook_context)
 
     # 工具结果回收（水位线式，见 _trim_tool_results）：以前折过的照原样折好；涨过高水位再折一批。
     # 放在最前：平时就靠它把上下文压在高水位以下，后面两步（硬上限、LLM 压缩）只在它折不动、
@@ -1573,7 +1580,14 @@ def _stream_with_tools(ui):
     hb_thread = _threading.Thread(target=_heartbeat, daemon=True)
     hb_thread.start()
 
-    history_for_send, _debug_rec = _prepare_stream_history(ui)
+    # 「发消息前」的钩子：脚本打印的内容作为运行态补充（在等待响应的指示下跑，不另起一行）
+    hook_context = ""
+    try:
+        from . import hooks as _hooks
+        hook_context = _hooks.before_send()
+    except Exception as _hook_err:
+        logger.warning(f"发消息前的钩子没跑完（这次不带补充）: {_hook_err}")
+    history_for_send, _debug_rec = _prepare_stream_history(ui, hook_context)
 
     try:
         # 用【本会话】model 的 llm_with_tools（worker 线程绑的会话），不读全局 state.llm_with_tools
@@ -1966,6 +1980,9 @@ def _execute_tool(tc, ui, _preinvoked=None):
         # B11a：写文件工具建立撤销记录时从这里取本次调用的运行归属。
         _rr.set_current_operation(operation)
 
+    from . import hooks as _hooks
+    # 钩子：收集这次调用里跑过的钩子（随工具结果落盘，重画历史照样画）和写过的文件（改完文件后的钩子用）
+    _hooks.begin_tool_call()
     try:
         tracking = track_workspace_changes(_project_cwd()) if mcp_name else nullcontext()
         with tracking:
@@ -1984,6 +2001,18 @@ def _execute_tool(tc, ui, _preinvoked=None):
         refresh_workspace_tracking(verification)
         if operation is not None:
             _rr.clear_current_operation()
+
+    # 改完文件后的钩子：写文件工具真的写进了文件才跑（失败 / 被拒的写入不记 written），
+    # 输出追加到这次的工具结果里给模型看。放在打码之前：脚本输出里的密钥同样要打码
+    try:
+        _written = _hooks.end_tool_call(keep=True)[1]
+        if name in _hooks.EDIT_TOOLS and _written:
+            _note = _hooks.after_edit(_written)
+            if _note:
+                result = str(result) + _note
+    except Exception as _hook_err:
+        logger.warning(f"改完文件后的钩子没跑完（不影响这次写入）: {_hook_err}")
+    hook_views = _hooks.end_tool_call()[0]
 
     # 截图 / 读图直接交给主模型看的原图（tool_images.WithImages）：打码只管文字，图先取下来，
     # 存进历史时再拼成「文字 + 图片块」。界面、日志、账本照旧只看文字
@@ -2041,9 +2070,14 @@ def _execute_tool(tc, ui, _preinvoked=None):
     ui.show_message("", "reset_ai_reply")
 
     from .tool_images import tool_content as _tool_content
+    _tool_kwargs = {}
+    if view_names:
+        _tool_kwargs["lingxi_images"] = view_names
+    if hook_views:
+        _tool_kwargs["lingxi_hooks"] = hook_views      # 钩子那几行（界面重画用，不发给模型）
     state.chat_history.append(ToolMessage(
         content=_tool_content(str(result), model_images), tool_call_id=call_id,
-        additional_kwargs={"lingxi_images": view_names} if view_names else {}))
+        additional_kwargs=_tool_kwargs))
     # 自动任务台账（M1）：记"已改文件/已跑命令"，逐轮注入 system prompt、不受压缩影响
     # 持快照锁改：save_session 会在同一把锁内一次性取走"计划 + 台账"，不加锁的话
     # 存盘可能拍到台账改了一半的中间态。临界区只有这一个纯 dict 操作，极短。

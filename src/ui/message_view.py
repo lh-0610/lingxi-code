@@ -10,6 +10,7 @@
 
 配色全部取当前主题的 mv_* token（_P）；已经画出来的块不会自己变色，切主题后由 ChatUI 重绘。
 """
+import json
 import math
 from collections import deque
 from contextlib import contextmanager
@@ -118,6 +119,19 @@ def mv_qss() -> str:
 {mv} QPlainTextEdit#toolOut QScrollBar::sub-page:vertical, {mv} QPlainTextEdit#toolScript QScrollBar::sub-page:vertical {{ background:transparent; }}
 {mv} QLabel[mv="toolBoxLabel"] {{ color:{P['muted']}; font-size:12px; padding-left:2px; }}
 {mv} QLabel[mv="toolScriptInfo"] {{ color:{P['muted2']}; font-size:12px; }}
+{mv} #hookHead {{ background:transparent; border:none; border-left:2px solid {P['card_border']}; }}
+{mv} #hookHead[failed="true"] {{ background:{P['err_bg']}; border-left:2px solid {P['err_border']};
+    border-top-right-radius:6px; border-bottom-right-radius:6px; }}
+{mv} QLabel[mv="hookKind"] {{ color:{P['indigo']}; font-size:12px; font-weight:600; }}
+{mv} #hookHead[failed="true"] QLabel[mv="hookKind"] {{ color:{P['bad']}; }}
+{mv} QLabel[mv="hookName"] {{ color:{P['text_sec']}; font-size:12px; }}
+{mv} QLabel[mv="hookCmd"] {{ color:{P['muted']}; font-family:{_MONO}; font-size:11.5px; }}
+{mv} QLabel[mv="hookStatus"] {{ color:{P['muted']}; font-size:12px; }}
+{mv} QLabel[mv="hookStatus"][tone="ok"] {{ color:{P['ok']}; }}
+{mv} QLabel[mv="hookStatus"][tone="bad"] {{ color:{P['bad']}; }}
+{mv} QLabel[mv="hookStatus"][tone="warn"] {{ color:{P['orange']}; }}
+{mv} QPlainTextEdit#hookOut {{ background:{P['result_bg']}; color:{P['text_sec']};
+    border:1px solid {P['result_border']}; border-radius:7px; padding:4px 6px; }}
 {mv} #notice {{ color:{P['text_sec']}; font-size:12px; background:{P['header_bg']};
     border-radius:8px; padding:6px 10px; }}
 {mv} QLabel[mv="stepTitle"] {{ color:{P['text']}; font-size:13px; font-weight:600; }}
@@ -220,6 +234,7 @@ SVG_CHEVRON_RIGHT = _svg('<path d="M6 4l4 4-4 4"/>')
 SVG_CHEVRON_DOWN = _svg('<path d="M4 6l4 4 4-4"/>')
 SVG_CHEVRON_UP = _svg('<path d="M4 10l4-4 4 4"/>')
 SVG_QUESTION = _svg('<circle cx="8" cy="8" r="6"/><path d="M6.2 6.2a1.9 1.9 0 013.7.6c0 1.3-1.9 1.9-1.9 1.9M8 11.2h.01"/>')
+SVG_ANCHOR = _svg('<circle cx="8" cy="3.6" r="1.7"/><path d="M8 5.3V14M5 8H2.6a5.4 5.4 0 0010.8 0H11"/>')
 SVG_GLOBE = _svg('<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c1.8 1.7 2.6 3.7 2.6 6S9.8 12.3 8 14c-1.8-1.7-2.6-3.7-2.6-6S6.2 3.7 8 2z"/>')
 
 # 工具名（显示名）里出现这些词，就用对应图标
@@ -995,6 +1010,7 @@ class ToolCallCard(QFrame):
         self._out = None
         self._fitted_width = -1
         self._images = []            # 这次看的图（截图、读图）的文件路径：行最右端各一张缩略图
+        self._hook_rows = []         # 这次调用前后跑过的钩子（HookRow），挂在这一行下面
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -1186,6 +1202,20 @@ class ToolCallCard(QFrame):
         files.setToolTip("<p>这条命令运行期间项目里变了的文件（点文件名看差异）：<br>"
                          + "<br>".join(_esc(p) for p in paths) + "</p>")
         files.setVisible(True)
+
+    def add_hook_row(self, view: dict):
+        """钩子在这次调用前后跑了一次：挂在这一行下面。执行命令前被拦下时这一行也标「被钩子拦下」。"""
+        row = HookRow(view, nested=True)
+        self.layout().addWidget(row)
+        self._hook_rows.append(row)
+        if view.get("failed") and view.get("event") == "before_command":
+            self.tone, self.status_text = "bad", "被钩子拦下"
+            self._sync()
+            self.state_changed.emit()
+        return row
+
+    def hook_rows(self) -> list:
+        return list(self._hook_rows)
 
     def changed_files_text(self) -> str:
         files = self._files
@@ -1464,6 +1494,149 @@ class ToolCallCard(QFrame):
             self.header.style().unpolish(self.header)
             self.header.style().polish(self.header)
         self._sync_chevron()
+
+
+_HOOK_HEADS = {
+    "after_edit": "钩子", "before_command": "钩子", "before_finish": "完成前检查",
+    "before_send": "发消息前的钩子", "after_turn": "一轮结束后的钩子",
+}
+
+
+def hook_row_view(text: str):
+    """hook_row 那条消息（JSON）→ 一行的数据；坏的返回 None。"""
+    try:
+        from ..hooks import clean_views
+        rows = clean_views([json.loads(text)])
+    except Exception:
+        return None
+    return rows[0] if rows else None
+
+
+class _HookHead(QFrame):
+    """钩子那一行的头：有输出时整行可点（展开 / 收起）。"""
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+
+class HookRow(QFrame):
+    """钩子跑了一次 = 一行小字（设计稿「钩子」①）：⚓ 钩子 · 名字 · 命令 · 状态。
+
+    挂在对应的工具行下面（改完文件后 / 执行命令前），完成前检查单独一行。默认收着，点开看脚本
+    输出（框最多 40 行高，多的在框里滚）；拦下 / 没通过的标红、默认展开——原因要一眼看到。"""
+
+    OUT_MAX_LINES = 40
+
+    def __init__(self, view: dict, nested: bool = False, parent=None):
+        super().__init__(parent)
+        self.view = view
+        self.setObjectName("hookRow")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        failed = bool(view.get("failed"))
+        self.setProperty("failed", "true" if failed else "false")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(26 if nested else 0, 0, 0, 0)
+        v.setSpacing(0)
+        self.head = _HookHead()
+        self.head.setObjectName("hookHead")
+        self.head.setAttribute(Qt.WA_StyledBackground, True)
+        self.head.setProperty("failed", self.property("failed"))
+        self.head.setFixedHeight(26)
+        h = QHBoxLayout(self.head)
+        h.setContentsMargins(8, 0, 8, 0)
+        h.setSpacing(7)
+        icon = QLabel()
+        icon.setFixedSize(13, 13)
+        icon.setPixmap(_icon(SVG_ANCHOR, _P["bad"] if failed else _P["muted"], 13))
+        h.addWidget(icon, 0, Qt.AlignVCenter)
+        event = view.get("event", "")
+        head = _HOOK_HEADS.get(event, "钩子")
+        if failed and event == "before_command":
+            head = "钩子拦下"
+        self.kind_label = QLabel(head)
+        self.kind_label.setProperty("mv", "hookKind")
+        h.addWidget(self.kind_label, 0, Qt.AlignVCenter)
+        if view.get("name") and event != "before_finish":
+            name = QLabel(view["name"])
+            name.setProperty("mv", "hookName")
+            h.addWidget(name, 0, Qt.AlignVCenter)
+        cmd = _ElidedLabel()
+        cmd.setProperty("mv", "hookCmd")
+        cmd.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        cmd.set_full(view.get("cmd", ""))
+        h.addWidget(cmd, 1, Qt.AlignVCenter)
+        status = view.get("status", "")
+        if view.get("note"):
+            status += f" → {view['note']}"
+        self.status_label = QLabel(status)
+        self.status_label.setProperty("mv", "hookStatus")
+        outcome = view.get("outcome")
+        tone = "bad" if failed else ("ok" if outcome == "ok" else "warn")
+        self.status_label.setProperty("tone", tone)
+        h.addWidget(self.status_label, 0, Qt.AlignVCenter)
+        v.addWidget(self.head)
+        self._out = None
+        self._open = False
+        if (view.get("out") or "").strip():
+            self.head.setCursor(Qt.PointingHandCursor)
+            self.head.setToolTip("点开看脚本输出")
+            self.head.clicked.connect(self.toggle)
+            if failed:
+                self.toggle()
+
+    def output_text(self) -> str:
+        return self.view.get("out") or ""
+
+    def is_open(self) -> bool:
+        return self._open
+
+    def toggle(self):
+        if not self.output_text().strip():
+            return
+        self._open = not self._open
+        if self._open and self._out is None:
+            box = QPlainTextEdit()
+            box.setObjectName("hookOut")
+            box.setReadOnly(True)
+            box.setFrameShape(QFrame.NoFrame)
+            box.setFont(mono_font(11))
+            box.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            box.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            box.setPlainText(self.output_text())
+            box.document().documentLayout().documentSizeChanged.connect(lambda _s: self._fit())
+            box.installEventFilter(self)
+            wrap = QWidget()
+            wl = QVBoxLayout(wrap)
+            wl.setContentsMargins(8, 2, 0, 4)
+            wl.addWidget(box)
+            self._out = box
+            self._out_wrap = wrap
+            self.layout().addWidget(wrap)
+        if self._out is not None:
+            self._out_wrap.setVisible(self._open)
+            if self._open:
+                self._fit()
+
+    def eventFilter(self, obj, event):
+        if obj is self._out and event.type() in (QEvent.Show, QEvent.Resize):
+            QTimer.singleShot(0, self, self._fit)
+        return super().eventFilter(obj, event)
+
+    def _fit(self):
+        box = self._out
+        if box is None:
+            return
+        doc = box.document()
+        lines = max(1, int(round(doc.size().height())))
+        shown = min(lines, self.OUT_MAX_LINES)
+        line_h = QFontMetricsF(box.font()).lineSpacing()
+        scrolls = lines > self.OUT_MAX_LINES
+        chrome = doc.documentMargin() * 2 + 8 + 2 + (0 if scrolls else 4)
+        box.setFixedHeight((math.floor if scrolls else math.ceil)(shown * line_h + chrome))
+        box.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if scrolls else Qt.ScrollBarAlwaysOff)
 
 
 class _GroupHead(QWidget):
@@ -2293,6 +2466,15 @@ class AssistantTurn(QWidget):
         if self._cur_tool is not None and path:
             self._cur_tool.add_image(path)
 
+    def hook_row(self, view: dict):
+        """钩子跑了一次：改完文件后 / 执行命令前的挂在当前工具行下面，其余（完成前检查……）单独一行。"""
+        self.clear_waiting()
+        if view.get("event") in ("after_edit", "before_command") and self._cur_tool is not None:
+            return self._cur_tool.add_hook_row(view)
+        self.end_body()
+        return self._add(HookRow(view), top_gap=8, node="dot", process=True,
+                         color="bad" if view.get("failed") else "muted2", dy=13)
+
     def tool_files(self, text):
         """命令改动的文件（每行一个路径）：进当前工具卡；返回那张卡，没有当前卡返回 None。"""
         if self._cur_tool is None:
@@ -3045,6 +3227,10 @@ class MessageView(QScrollArea):
             self._assistant().tool_image(text.strip())   # text = 这次看的图的本地路径
         elif tag == "tool_stat":
             self._assistant().tool_stat(text.strip())
+        elif tag == "hook_row":
+            view = hook_row_view(text)
+            if view is not None:
+                self._assistant().hook_row(view)
         elif tag == "ai_image":
             self.add_image(QPixmap(text.strip()))   # text = 图片本地路径
         elif tag == "reset_ai_reply":

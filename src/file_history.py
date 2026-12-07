@@ -623,6 +623,33 @@ def complete_write(record, *, expected_bytes=None) -> tuple:
         return current["phase"] == PHASE_UNDOABLE, current["reason"]
 
 
+def adopt_hook_rewrite(path: str, before: bytes, after: bytes) -> bool:
+    """「改完文件后」的钩子（格式化）又改了刚写好的文件：把这次写入的写后版本改认成钩子改完的样子。
+
+    不认的话撤销时核对写后指纹对不上，会说「文件在本次写入之后又被修改」而拒绝——可那正是这次
+    写入自带的一步。只在稳妥时认：这个路径最新的一条记录是可撤销的写入、它的写后指纹恰好等于
+    钩子运行前的磁盘内容（就是刚写完那份）。别的情况（记录不对应、之后还有操作）一律不动。
+    撤销仍恢复写前的内容，钩子的格式化跟着这次写入一起撤掉。返回是否改认了。"""
+    want = _norm(path)
+    before_sha, after_sha = _sha(before), _sha(after)
+    with _LOCK:
+        latest, latest_key = None, ""
+        for _cid, record, _error in _scan_records():
+            if record is None or _norm(record.get("path")) != want:
+                continue
+            key = record.get("created_at") or ""
+            if latest is None or key >= latest_key:
+                latest, latest_key = record, key
+        if latest is None or latest.get("phase") != PHASE_UNDOABLE:
+            return False
+        # 删除 / 移动的记录没有写后指纹（空串），对不上：这一条同时挡掉了它们
+        if ((latest.get("post") or {}).get("sha256") or "") != before_sha:
+            return False
+        latest["post"] = {"sha256": after_sha, "size": len(after)}
+        latest["post_adopted_from_hook"] = before_sha
+        return _persist(latest)
+
+
 def _finalize(record, *, ok: bool, reason: str) -> tuple:
     """删除/移动完成后的定格：与 complete_write 同一套纪律（锁内重载、只认 prepared、
     原子落盘、淘汰），只是"写后状态"由调用方核对好再传进来。"""

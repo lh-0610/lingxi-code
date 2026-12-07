@@ -96,6 +96,20 @@
 - 遥控（网页 / 手机 / Telegram）不认斜杠命令：`_on_remote_submit` 直接走 `_do_send`
 - **测试注意**：`QTest.keyClicks` 遇到中文、换行这类字符会让 PySide6 进程直接崩，测试里键入只用可打印 ASCII；测「弹出的第一帧」要在列表开着时 `insertPlainText` 接着打（`setPlainText` 会先把列表关掉）
 
+## 钩子（src/hooks.py + ui/hook_trust_card.py + ui/hook_dialog.py，2026-12-07，设计稿「钩子 · 到了时机自动跑你的脚本」）
+- **五个时机**，接在这几处：
+  - `after_edit` 改完文件后：`streaming._execute_tool` 在工具跑完、打码之前。只对 `hooks.EDIT_TOOLS`（write / edit / append / apply_patch），文件取这次调用**真写进去**的（`tools_common._mark_current_dirty` → `hooks.note_written`，被拒 / 失败的写入不记）。输出追加到工具结果给模型看；钩子改了文件（格式化）就加一句「再编辑前先重新读一遍」，并 `file_history.adopt_hook_rewrite` 把撤销记录的写后指纹改认成钩子改完的样子（只在最新一条记录的写后指纹正好等于钩子跑之前的磁盘内容时认），否则撤销会说「之后又被改过」
+  - `before_command` 执行命令前：`tools.run_command` 最前面，在确认卡之前。拦下就不执行、确认卡也不弹（「跳过权限确认」也拦）；放行不等于免确认
+  - `before_finish` 说完成之前：`agent._finish_hooks_gate`，排在验证闸门（`_completion_gate`）之后。只在这一轮改过文件（`verification["dirty_files"]`）、Act 模式、不是子 Agent 时跑；没通过就带脚本输出插一条内部消息（`lingxi_kind="hook"`）让模型接着修，`verification["finish_hook_handbacks"]` 计数，封顶 2 次；还不过就允许结束、结果记 unverified、回复前面写「完成前检查没通过」
+  - `before_send` 发消息前：`streaming._stream_with_tools` 跑完把输出交给 `_prepare_stream_history(hook_context=)`，拼进尾巴那条易变运行态（不打断前缀缓存）。离线回放（`replay_sessions.py`）直接调 `_prepare_stream_history`，不跑钩子
+  - `after_turn` 一轮结束后：`agent_loop` 收尾后起后台线程跑（把线程本地的数据根带过去），只做事、不影响结果；项目的钩子只跑已经信任过的（这时不弹卡）
+- **退出码**：0 通过、2 拦下（错误输出当原因）。其它退出码：执行命令前 / 发消息前 / 一轮结束后算脚本出错，按这个钩子的 `on_error` 放行（默认，带一句提示）或拦下；改完文件后、说完成之前是「检查」，pytest / ruff check 没过退出码是 1，所以非 0 都算没通过。命令根本没找到（cmd /c 退出码是 1，只能认它那句「不是内部或外部命令」；9009 / 127 也算）一律算脚本出错。超时（默认 60 秒、最多 1800）按 `taskkill /T` 杀整棵进程树；用户点停止也杀掉，记成「已停止」
+- **脚本拿到的**：工作目录是 `_project_cwd()`（子 Agent 是它的 worktree）；环境变量 `LINGXI_EVENT` / `LINGXI_FILE` / `LINGXI_COMMAND` / `LINGXI_PROJECT_DIR` / `LINGXI_SESSION_ID`；标准输入一段 JSON（event / session_id / project_dir / file / command，命令带 stdin 时多一个 stdin，一轮结束后多 status / reply）；`{file}` 换成相对路径（`list2cmdline` 加引号）。钩子跑的命令不再过钩子
+- **配置**：我的 `chat_memory/hooks.json`、本项目 `<项目>/.lingxi/hooks.json`，两份都生效（我的在前），按会话锚定的项目找（子 Agent 用主项目的）。每次用到都重读（不缓存），改了立即生效。`match` 是字符串（`|` 隔开）或列表：改完文件后按相对路径和文件名 fnmatch（不分大小写），执行命令前按整条命令和 `&&` / `||` / `|` / `;` / `&` 拆开的每一段的开头。坏条目跳过、在设置页标红说明
+- **信任**：本项目的钩子第一次要跑时弹信任卡（`HookTrustCardMixin`，确认卡同一个位置；后台会话停在 `pending_confirm=("hooks_trust", …)`，切过去再弹；停止 / 关窗唤醒 worker、不记选择）。「信任并运行」记 `chat_memory/hooks_trust.json`（项目根 → hooks.json 的 sha256，内容一变再问）；「这次不运行」（Esc）记在会话上（`Session.hooks_declined`，不落盘）；没设 Enter。子 Agent、遥控、没有界面都不问、不跑没信任过的。我的钩子不用确认
+- **界面**：`hook_row` 消息（JSON，`HookRun.view()`）→ `MessageView`：改完文件后 / 执行命令前的挂在当前工具行下面（`ToolCallCard.add_hook_row`），执行命令前被拦下时那一行标「被钩子拦下」；完成前检查等单独一行。拦下 / 没通过的标红、默认展开输出（框最多 40 行高）。发消息前、一轮结束后通过的不画（每次都画太吵）。钩子行随消息落盘（`lingxi_hooks`：ToolMessage、回答、完成前检查那条内部消息上才认，`hooks.clean_views` 过滤），重画历史照样画
+- **设置**：「钩子」标签按时机分组列出，开关 / 编辑 / 删除 / 打开配置文件，右边是上次结果（`hooks.last_run`，只在内存里，重启后是「没运行过」）；新建 / 编辑用 `HookDialog`。改动直接写配置文件（`save_hook` 原位改、保留不认识的键；换时机或存放位置先删原来那条）
+
 ## MCP 客户端（src/mcp_client.py，可选功能）
 - 让灵犀连外部 MCP server（filesystem / fetch / context7 等），把远程工具给 AI 用（默认按需加载，见下）。**没装 `mcp` 包 / 没配 `mcp_servers` 时整段静默跳过**（零回归）
 - 配置在 `config.json` 的 `mcp_servers`（dict，key=server 名）：`transport` 支持 `stdio`（command+args）/ `sse`（url）/ `streamable_http`（url；mcp 2.x 的函数叫 `streamable_http_client`、返回 2 个值，1.x 叫 `streamablehttp_client`、返回 3 个，`_connect_http` 两个都认——锁定的 2.3.0 里只有新名，以前只认旧名时远程 MCP 全连不上）。不用密钥的远程服务连得快（不起 npx）：Kiwi 机票 `https://mcp.kiwi.com`（2 个工具、约 3000 token）、DeepWiki `https://mcp.deepwiki.com/mcp`（问任意 GitHub 仓库，3 个工具、约 300 token）。工具说明的 token 见下面按需加载一条
@@ -218,6 +232,8 @@
 | `chat_memory/ui_prefs.json` | UI 偏好（如关闭按钮记住的选择） |
 | `chat_memory/theme_config.json` | 主题选择（light / dark） |
 | `chat_memory/commands/<名字>.md` | 「我的」斜杠命令（所有项目都能用）；`<项目>/.lingxi/commands/<名字>.md` 是本项目的 |
+| `chat_memory/hooks.json` | 「我的」钩子（所有项目都生效）；`<项目>/.lingxi/hooks.json` 是本项目的 |
+| `chat_memory/hooks_trust.json` | 信任过的项目钩子：项目根（normcase + realpath）→ 当时 hooks.json 的 sha256 |
 | `logs/YYYYMMDD.log` | 按日期分的日志。**没接住的 Python 异常也记在这里**（`crash_log.install_exception_logging`，main.py 开崩溃记录后紧接着装）：`sys.excepthook` 接主线程（Qt 的槽、定时器、事件过滤器——跑在 `app.exec()` 里时 PySide6 都交给它）、`threading.excepthook` 接后台线程（写明线程名），完整堆栈写进日志再交给原来的钩子；Ctrl+C、线程里的 SystemExit 不记。同一处（异常类型 + 出错的文件和行）反复抛的只记前 3 次完整堆栈、之后每 100 次记一行计数。起因：pythonw 启动没有标准错误，`/help` 抛 AttributeError 时界面上只是「按了没反应」、日志一个字没有（2026-12-02）。测试里用 `processEvents` 驱动时 PySide6 会把槽的异常抛回调用方、不走钩子，端到端的用例放在子进程里跑真的事件循环 |
 | `logs/crash_<时间>_<pid>.log` | 崩溃时所有线程的 Python 堆栈（`src/crash_log.py`，main.py 启动时开 faulthandler）。正常退出且为空就删；有内容但正常退出的，末尾注明「不是崩溃」（Windows 上被接住的访问违例也会记） |
 

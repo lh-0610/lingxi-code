@@ -260,6 +260,12 @@ class SettingsDialog(dialogs.CardDialog):
         c.addStretch()
         tabs.addTab(c_scroll, self._settings_icon("terminal.svg"), "命令")
 
+        # ── 钩子 tab（到了时机自动跑的命令：按时机分组、能开关、看上次结果；改动直接写配置文件）──
+        h_scroll, hk = self._make_tab()
+        self._add_hooks_section(hk)
+        hk.addStretch()
+        tabs.addTab(h_scroll, self._settings_icon("anchor.svg"), "钩子")
+
         # ── ⚙ 高级 tab ──
         a_scroll, a = self._make_tab()
 
@@ -589,6 +595,170 @@ class SettingsDialog(dialogs.CardDialog):
             return
         os.makedirs(d, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(d))
+
+    # ── 钩子（设计稿「钩子」③）──────────────────────────────
+
+    def _add_hooks_section(self, layout):
+        from .. import hooks
+        self._add_section(layout, "钩子")
+        hint = QLabel(
+            "到了时机自动运行你写的命令或脚本：改完文件后格式化、执行命令前拦下不想要的操作、说完成之前跑测试……\n"
+            "• 退出码 0 = 通过，2 = 拦下（错误输出当原因）；「改完文件后」「说完成之前」非 0 都算没通过，输出交给灵犀接着处理\n"
+            "• 我的：所有项目都生效；本项目：存在项目的 .lingxi/hooks.json 里，别人项目里带的钩子第一次运行前会问你\n"
+            "• 改了立即生效，不用重启，也不用点「保存」"
+        )
+        hint.setObjectName("providerCardHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        new_btn = QPushButton("＋ 新建钩子")
+        new_btn.setObjectName("ruleRevokeBtn")
+        new_btn.setCursor(Qt.PointingHandCursor)
+        new_btn.clicked.connect(lambda: self._edit_hook(None))
+        bar.addWidget(new_btn)
+        for text, scope in (("打开我的配置文件", hooks.SCOPE_MINE), ("打开本项目配置文件", hooks.SCOPE_PROJECT)):
+            b = QPushButton(text)
+            b.setObjectName("ruleRevokeBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, sc=scope: self._open_hooks_file(sc))
+            if scope == hooks.SCOPE_PROJECT and not hooks.project_path(self._commands_project()):
+                b.setEnabled(False)
+                b.setToolTip("现在没有打开项目")
+            bar.addWidget(b)
+        bar.addStretch(1)
+        layout.addLayout(bar)
+        self._hooks_container = QWidget()
+        self._hooks_layout = QVBoxLayout(self._hooks_container)
+        self._hooks_layout.setContentsMargins(0, 0, 0, 0)
+        self._hooks_layout.setSpacing(8)
+        layout.addWidget(self._hooks_container)
+        self._refresh_hooks_ui()
+
+    def _refresh_hooks_ui(self):
+        from .. import hooks
+        while self._hooks_layout.count():
+            w = self._hooks_layout.takeAt(0).widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        found, errors = hooks.all_hooks(self._commands_project())
+        for problem in errors:
+            err = QLabel(f"⚠ {problem}")
+            err.setObjectName("providerCardHint")
+            err.setStyleSheet(f"color: {theme_color('mv_bad')};")
+            err.setWordWrap(True)
+            self._hooks_layout.addWidget(err)
+        if not found:
+            empty = QLabel("（还没有钩子——点「新建钩子」，或直接写配置文件）")
+            empty.setObjectName("providerCardHint")
+            empty.setWordWrap(True)
+            self._hooks_layout.addWidget(empty)
+            return
+        for event in hooks.EVENTS:
+            group = [h for h in found if h.event == event]
+            if not group:
+                continue
+            head = QLabel(hooks.EVENT_LABELS[event])
+            head.setObjectName("providerCardHint")
+            self._hooks_layout.addWidget(head)
+            for hook in group:
+                self._hooks_layout.addWidget(self._build_hook_row(hook))
+
+    @staticmethod
+    def _hook_last_text(hook):
+        """上次结果：「✓ 0.3s · 2 分钟前」/「拦下 · 退出码 2 · 5 分钟前」/「没运行过」。返回 (文字, 是否没通过)。"""
+        import time as _time
+        from .. import hooks
+        last = hooks.last_run(hook)
+        if last is None:
+            return "没运行过", False
+        run, at = last
+        ago = max(0, int(_time.time() - at))
+        when = "刚刚" if ago < 60 else f"{ago // 60} 分钟前" if ago < 3600 else f"{ago // 3600} 小时前"
+        return f"{run.status()} · {when}", run.failed
+
+    def _build_hook_row(self, hook):
+        from .. import hooks
+        row = QFrame()
+        row.setObjectName("providerCard")
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(10)
+        switch = QCheckBox()
+        switch.setChecked(hook.enabled)
+        switch.setCursor(Qt.PointingHandCursor)
+        switch.setToolTip("开着才会运行")
+        switch.toggled.connect(lambda on, h=hook: self._toggle_hook(h, on))
+        lay.addWidget(switch)
+        name = QLabel(hook.label)
+        name.setObjectName("providerCardTitle")
+        name.setMinimumWidth(72)
+        lay.addWidget(name)
+        run = QLabel(hook.run + (f"　（{' | '.join(hook.match)}）" if hook.match else ""))
+        run.setObjectName("providerCardHint")
+        run.setStyleSheet(f"font-family: {MONO_CSS};")
+        run.setWordWrap(True)
+        run.setToolTip(hook.path)
+        lay.addWidget(run, 1)
+        where = QLabel("本项目" if hook.scope == hooks.SCOPE_PROJECT else "我的")
+        where.setObjectName("providerCardHint")
+        lay.addWidget(where)
+        text, failed = self._hook_last_text(hook)
+        last = QLabel(text)
+        last.setObjectName("providerCardHint")
+        if failed:
+            last.setStyleSheet(f"color: {theme_color('mv_bad')};")
+        lay.addWidget(last)
+        for label, slot in (("编辑", lambda _=False, h=hook: self._edit_hook(h)),
+                            ("删除", lambda _=False, h=hook: self._delete_hook(h))):
+            b = QPushButton(label)
+            b.setObjectName("ruleRevokeBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            lay.addWidget(b)
+        return row
+
+    def _toggle_hook(self, hook, on):
+        from .. import hooks
+        try:
+            hooks.set_enabled(hook, on)
+        except (ValueError, OSError) as e:
+            dialogs.critical(self, "没改成", str(e))
+            self._refresh_hooks_ui()
+
+    def _edit_hook(self, hook):
+        from .hook_dialog import open_hook_dialog
+        open_hook_dialog(self, project=self._commands_project(), editing=hook)
+        self._refresh_hooks_ui()
+
+    def _delete_hook(self, hook):
+        from .. import hooks
+        if not dialogs.confirm_danger(self, f"删除钩子「{hook.label}」？", "会从配置文件里删掉这一项。",
+                                      "删除", glyph="trash", detail=hook.run):
+            return
+        try:
+            hooks.delete_hook(hook)
+        except (ValueError, OSError) as e:
+            dialogs.critical(self, "没删掉", str(e))
+        self._refresh_hooks_ui()
+
+    def _open_hooks_file(self, scope):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from .. import hooks
+        path = hooks.path_for(scope, self._commands_project())
+        if not path:
+            return
+        if not os.path.exists(path):
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("{}\n")
+            except OSError as e:
+                dialogs.critical(self, "没建好配置文件", str(e))
+                return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     # ── 权限规则（确认卡上「允许并记住」落盘的那层）──────────────────
 
