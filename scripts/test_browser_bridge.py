@@ -4023,9 +4023,13 @@ def test_steps_stop_at_the_first_failure(browser, servers, trusted_tools, bad, w
     """第 2 步没做成：停在那里，第 3 步不做；前面做了的照实说。"""
     tb = trusted_tools
     _open_steps(browser, tb, servers[0])
+    t0 = time.monotonic()
     out = _steps(browser, tb, [{"action": "click", "name": "下一张"}, bad,
                                {"action": "click", "name": "下一张"}])
+    took = time.monotonic() - t0
     assert out.startswith("做了 1 / 3 步，第 2 步没做成，后面的没做："), out
+    if why.startswith("对上了"):
+        assert took < tb._STEP_READY_WAIT_S, took     # 写法问题等也没用：当场停，不白等
     assert "\n2. ✗" in out and why in out, out
     assert _call(browser, "js", code="document.getElementById('n').textContent")["value"] == "1"
 
@@ -4128,4 +4132,23 @@ def test_steps_click_a_button_nobody_has_seen_yet(browser, servers, trusted_tool
         time.sleep(0.1)
     out = _steps(browser, tb, [{"action": "click", "name": "慢慢出来"}])
     assert out.startswith("做完了 1 步："), out
+    assert _call(browser, "js", code="document.getElementById('slowed').textContent")["value"] == "点到了"
+
+
+def test_steps_wait_until_the_button_can_really_be_clicked(browser, servers, trusted_tools):
+    """开包动画期间「下一包」已经在页面里，但先是 0×0、再隐藏；太早点会被页面悄悄忽略、却报「已点击」。
+    连做时点击前要等它真的点得到（2026-12-08 抽卡站实测：0×0 约 1.2 秒、隐藏到约 2 秒）：开两包 = 4 步、一次调用。"""
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    out = _steps(browser, tb, [{"action": "click", "name": "开包"}, {"action": "click", "name": "下一包"}] * 2)
+    assert out.startswith("做完了 4 步："), out
+    assert _call(browser, "js", code="document.getElementById('packs').textContent")["value"] == "2"
+
+
+def test_steps_wait_for_a_button_that_is_not_there_yet(browser, servers, trusted_tools):
+    """「慢慢出来」点完 1.5 秒才出现：同一批里按名字点它，不用模型自己加 wait。"""
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    out = _steps(browser, tb, [{"action": "click", "name": "慢领取"}, {"action": "click", "name": "慢慢出来"}])
+    assert out.startswith("做完了 2 步："), out
     assert _call(browser, "js", code="document.getElementById('slowed').textContent")["value"] == "点到了"

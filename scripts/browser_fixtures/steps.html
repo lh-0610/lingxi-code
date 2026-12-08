@@ -13,6 +13,25 @@
 <p id="claimed"></p>
 <button id="slow" onclick="setTimeout(() => { const b = document.createElement('button'); b.textContent = '慢慢出来'; b.onclick = () => { document.getElementById('slowed').textContent = '点到了' }; document.body.appendChild(b) }, 1500)">慢领取</button>
 <p id="slowed"></p>
+<!-- 学抽卡站：开包后「下一包」先 0×0（1.5 秒）、再隐藏（到 2.5 秒）才点得到；太早点被悄悄忽略 -->
+<button id="openpack" onclick="openPack()">开包</button>
+<button id="nextpack" style="width:0;height:0;padding:0;border:0;overflow:hidden" onclick="nextPack()">下一包</button>
+<p>开了 <span id="packs">0</span> 包</p>
+<script>
+  let packReady = false;
+  function openPack() {
+    const b = document.getElementById('nextpack');
+    packReady = false;
+    setTimeout(() => { b.style.cssText = 'width:120px;height:32px;visibility:hidden'; }, 1500);
+    setTimeout(() => { b.style.visibility = 'visible'; packReady = true; }, 2500);
+  }
+  function nextPack() {
+    if (!packReady) return;
+    packReady = false;
+    document.getElementById('packs').textContent = +document.getElementById('packs').textContent + 1;
+    document.getElementById('nextpack').style.cssText = 'width:0;height:0;padding:0;border:0;overflow:hidden';
+  }
+</script>
 <button id="del" onclick="document.getElementById('gone').textContent = 'deleted ' + (++window.dels || (window.dels = 1))">删除</button>
 <p id="gone"></p>
 <button id="mask" onclick="document.getElementById('cover').style.display = 'block'">盖上遮罩</button>

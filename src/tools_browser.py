@@ -2503,19 +2503,52 @@ def _step_of(raw) -> BrowserStep:
 
 
 def _ref_by_name(name, frame):
-    """按可见文字找到正好一个元素的 ref。返回 (ref, 错误)。名字完全相同的优先（「下一张」不撞「下一张卡包」）。"""
+    """按可见文字找到正好一个元素的 ref。返回 (ref, 错误, 是不是「还没出来」)。名字完全相同的优先
+    （「下一张」不撞「下一张卡包」）。只有「没找到」值得再等等，对上好几个是写法问题、等也没用。"""
     r = _lx("find", {"text": name, "limit": 10}, frame)
     if not r.get("ok"):
-        return None, _err(r, "查找")
+        return None, _err(r, "查找"), False
     _remember_refs(r, frame)
     matches = r.get("matches") or []
     exact = [m for m in matches if (m.get("name") or "").strip() == name.strip()]
     pick = exact or matches
     if len(pick) == 1:
-        return pick[0].get("ref"), ""
+        return pick[0].get("ref"), "", False
     if not pick:
-        return None, f"没找到文字是「{name}」的元素（可能还没出来：前面加一步 wait）"
-    return None, f"「{name}」对上了 {len(pick)} 个元素，这一步改用 ref 指定是哪个"
+        return None, f"没找到文字是「{name}」的元素（等了 {_STEP_READY_WAIT_S} 秒也没出来）", True
+    return None, f"「{name}」对上了 {len(pick)} 个元素，这一步改用 ref 指定是哪个", False
+
+
+_STEP_READY_WAIT_S = 6       # 点击 / 输入之前最多等目标「点得到」这么久
+
+
+def _ready_target(step, frame):
+    """点击 / 输入之前先等目标真的能操作：按名字找得到、有大小、中心点没被别的东西挡着。
+    返回 (ref, 错误)。
+
+    为什么要等：页面动画期间按钮常常已经在 DOM 里，但还是 0×0 或 visibility:hidden。2026-12-08
+    在抽卡站实测：开包后「下一包」前 1.2 秒是 0×0、到 1.9 秒是隐藏的，2 秒才点得到；太早点会被
+    页面悄悄忽略。单个工具碰到 0×0 会退回脚本点击、报「已点击」，连做几步时这就成了假的成功，
+    后面每一步都跟着错。单步调用时模型自己会等（中间隔着它想的那两三秒），连做时只能由这里等。
+
+    判据就是 tree.js pointOf（真实点击取落点的那个）：给出落点（没被挡）就算好了。原生下拉框的
+    选项、滚不进可见区域的元素 pointOf 本来就只能脚本点，不等；0×0、被挡住才等。等不到也不硬拦：
+    把 ref 交给单个工具，由它照常报「被挡住」或退回脚本点击。"""
+    import time as _t
+    deadline = _t.monotonic() + _STEP_READY_WAIT_S
+    while True:
+        ref, err, retry = step.ref, "", False
+        if not ref:
+            ref, err, retry = _ref_by_name(step.name, frame)
+            if err and not retry:
+                return None, err
+        if ref:
+            p = _lx("pointOf", {"ref": ref}, frame)
+            if p.get("ok") and (not p.get("synthetic") or p.get("why") != "no-box"):
+                return ref, ""
+        if _t.monotonic() >= deadline or state.stop_flag:
+            return ref, ("" if ref else err)
+        _bridge_call("settle", ms=_WAIT_POLL_MS)
 
 
 def steps_summary(steps) -> str:
@@ -2546,10 +2579,10 @@ def _step_ok(action, out) -> bool:
 def _run_step(step, frame):
     """做一步：照常走单个工具的全部检查（确认卡、ref 是否失效、被挡住、密钥……），返回结果文字。"""
     ref = step.ref
-    if step.action in ("click", "type") and not ref:
-        if not (step.name or "").strip():
+    if step.action in ("click", "type"):
+        if not ref and not (step.name or "").strip():
             return f"{step.action} 要给 ref 或 name。"
-        ref, err = _ref_by_name(step.name, frame)
+        ref, err = _ready_target(step, frame)
         if err:
             return err
     if step.action == "click":
@@ -2569,7 +2602,7 @@ def _run_step(step, frame):
 @_exclusive
 @_page_shown
 def browser_steps(steps: list[BrowserStep], frame: str | None = None) -> str:
-    """按顺序做几步页面操作（点击 / 输入 / 按键 / 等待），一次调用做完，最后附整体的页面变化。连点「下一张」、点开再关掉、填完再点按钮这类不用看中间结果的操作用它，省掉每步一轮。每一步照样问用户、照样查「被挡住」；有一步没做成就停在那里，后面的不做。
+    """按顺序做几步页面操作（点击 / 输入 / 按键 / 等待），一次调用做完，最后附整体的页面变化。连点「下一张」、点开再关掉、填完再点按钮这类不用看中间结果的操作用它，省掉每步一轮。每一步照样问用户、照样查「被挡住」；点击 / 输入前会等目标出来、点得到（动画放完）再点，中间不用加 wait。有一步没做成就停在那里，后面的不做。
 
     Args:
         steps: 要做的步骤，最多 10 步，每项如 {"action": "click", "name": "下一张"}、{"action": "press_key", "key": "Escape"}、{"action": "wait", "text": "已领取"}。
