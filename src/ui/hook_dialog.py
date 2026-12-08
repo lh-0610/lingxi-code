@@ -52,11 +52,8 @@ class HookDialog(dialogs.CardDialog):
             f"QComboBox:focus {{ border: 1px solid {t('dlg_input_focus')}; }}"
             f"QComboBox::drop-down {{ border: none; width: 28px; }}"
             f"QComboBox::down-arrow {{ image: url({arrow}); width: 12px; height: 12px; }}"
-            f"QPushButton#hookSeg {{ background: {t('dlg_secondary_bg')}; color: {t('dlg_body')};"
-            f" border: 1px solid {t('dlg_secondary_border')}; padding: 4px 12px; font-size: 12.5px; }}"
-            f"QPushButton#hookSeg:checked {{ background: {t('dlg_nav_active_bg')};"
-            f" color: {t('dlg_nav_active_text')}; font-weight: 600; }}"
-            f"QPushButton#hookSeg:disabled {{ color: {t('dlg_secondary_border')}; }}"
+            + dialogs.segment_qss("hookSeg") +
+            f"QLabel#hookNote {{ color: {t('dlg_secondary_text')}; font-size: 12px; }}"
             f"QLabel#hookError {{ color: {t('dlg_err_fg')}; font-size: 12px; }}")
         col = QVBoxLayout(self.body)
         col.setContentsMargins(24, 16, 24, 12)
@@ -107,11 +104,10 @@ class HookDialog(dialogs.CardDialog):
         field("脚本出错 / 超时时")
         self.err_allow, self.err_block = self._seg(col, ("放行并提示", "拦下"))
         field("存到")
-        self.scope_mine, self.scope_project = self._seg(col, ("我的（所有项目）", "本项目"))
         has_project = bool(hooks.project_path(project))
+        self.scope_mine, self.scope_project = self._seg(
+            col, ("我的（所有项目）", "本项目"), note="" if has_project else "现在没有打开项目，只能存到我的")
         self.scope_project.setEnabled(has_project)
-        if not has_project:
-            self.scope_project.setToolTip("现在没有打开项目")
 
         self.error = QLabel("")
         self.error.setObjectName("hookError")
@@ -135,7 +131,7 @@ class HookDialog(dialogs.CardDialog):
         self.add_button("保存", dialogs.PRIMARY, self._save, default=True)
         (self.run_edit if h is not None else self.event_box).setFocus()
 
-    def _seg(self, col, labels):
+    def _seg(self, col, labels, note=""):
         row = QHBoxLayout()
         row.setSpacing(0)
         group = QButtonGroup(self)
@@ -148,6 +144,12 @@ class HookDialog(dialogs.CardDialog):
             group.addButton(b)
             row.addWidget(b)
             btns.append(b)
+        dialogs.mark_segments(btns)
+        if note:
+            row.addSpacing(10)
+            lab = QLabel(note)
+            lab.setObjectName("hookNote")
+            row.addWidget(lab)
         row.addStretch(1)
         col.addLayout(row)
         return btns

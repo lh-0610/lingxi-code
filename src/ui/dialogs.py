@@ -99,6 +99,31 @@ def tok(key: str) -> str:
     return _theme.color(key)
 
 
+def segment_qss(name: str) -> str:
+    """分段按钮（设计稿里的「放行并提示 | 拦下」「我的 | 本项目」）：一个圆角外框，段与段之间一条
+    竖线，选中的那段着色。按钮要先 mark_segments 标好第一段 / 最后一段。"""
+    b = f"QPushButton#{name}"
+    border, radius = tok("dlg_secondary_border"), 8
+    return (
+        f"{b} {{ background: {tok('dlg_input_bg')}; color: {tok('dlg_secondary_text')};"
+        f" border: 1px solid {border}; border-left: none; border-radius: 0; padding: 5px 14px;"
+        f" font-size: 12.5px; }}"
+        f"{b}[seg=\"first\"] {{ border-left: 1px solid {border};"
+        f" border-top-left-radius: {radius}px; border-bottom-left-radius: {radius}px; }}"
+        f"{b}[seg=\"last\"] {{ border-top-right-radius: {radius}px; border-bottom-right-radius: {radius}px; }}"
+        f"{b}:hover {{ background: {tok('dlg_secondary_hover')}; }}"
+        f"{b}:checked {{ background: {tok('dlg_nav_active_bg')}; color: {tok('dlg_nav_active_text')};"
+        f" font-weight: 600; }}"
+        f"{b}:disabled {{ background: {tok('dlg_input_bg')}; color: {border}; }}"
+    )
+
+
+def mark_segments(buttons) -> None:
+    """给一排分段按钮标上第一段 / 最后一段（segment_qss 按它画圆角和外框）。"""
+    for i, b in enumerate(buttons):
+        b.setProperty("seg", "first" if i == 0 else "last" if i == len(buttons) - 1 else "mid")
+
+
 _RGBA_RE = re.compile(r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)")
 
 

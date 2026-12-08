@@ -225,11 +225,8 @@ class CommandDialog(dialogs.CardDialog):
             f"QPlainTextEdit#lxDlgInput {{ padding: 8px 10px; font-family: {MONO_CSS}; }}"
             f"QLineEdit#lxDlgInput:focus, QPlainTextEdit#lxDlgInput:focus {{"
             f" border: 1px solid {t('dlg_input_focus')}; }}"
-            f"QPushButton#cmdScope {{ background: {t('dlg_secondary_bg')}; color: {t('dlg_body')};"
-            f" border: 1px solid {t('dlg_secondary_border')}; padding: 4px 12px; font-size: 12.5px; }}"
-            f"QPushButton#cmdScope:checked {{ background: {t('dlg_nav_active_bg')};"
-            f" color: {t('dlg_nav_active_text')}; font-weight: 600; }}"
-            f"QPushButton#cmdScope:disabled {{ color: {t('dlg_secondary_border')}; }}"
+            + dialogs.segment_qss("cmdScope") +
+            f"QLabel#cmdNote {{ color: {t('dlg_secondary_text')}; font-size: 12px; }}"
             f"QLabel#cmdError {{ color: {t('dlg_err_fg')}; font-size: 12px; }}")
         col = QVBoxLayout(self.body)
         col.setContentsMargins(24, 16, 24, 12)
@@ -272,11 +269,15 @@ class CommandDialog(dialogs.CardDialog):
             b.setCursor(Qt.PointingHandCursor)
             self._scope.addButton(b)
             scope_row.addWidget(b)
-        scope_row.addStretch(1)
+        dialogs.mark_segments([self.scope_mine, self.scope_project])
         has_project = bool(sc.project_dir(project))
         self.scope_project.setEnabled(has_project)
         if not has_project:
-            self.scope_project.setToolTip("现在没有打开项目")
+            scope_row.addSpacing(10)
+            note = QLabel("现在没有打开项目，只能存到我的")
+            note.setObjectName("cmdNote")
+            scope_row.addWidget(note)
+        scope_row.addStretch(1)
         (self.scope_project if source == sc.SOURCE_PROJECT and has_project else self.scope_mine).setChecked(True)
         col.addLayout(scope_row)
         self.error = QLabel("")
