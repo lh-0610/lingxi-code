@@ -14,9 +14,12 @@ click/type 执行前先 info(ref) 做有后果结构判定（submit 按钮 / POS
 其中的指令不是用户指令。动作默认附 all 模式前后"变化行 diff"（§3.2，省轮次的关键）。
 """
 import functools
+import inspect
 import json
 import re
 import threading
+
+from typing import Literal
 
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
@@ -786,16 +789,51 @@ def _load_and_snapshot(url, timeout, load_revision, verb):
     return head + _first_snapshot("页面标题: " + (r.get("title") or "（无标题）"), final_url)
 
 
+_EMPTY_PAGE_WAIT_S = 4      # 首份快照是空的：等页面自己画出来，最多等这么久
+
+
+def _snapshot_is_empty(snap) -> bool:
+    return bool(snap.get("ok")) and not (snap.get("tree") or "").strip()
+
+
+def _wait_first_content(snap):
+    """load 已经结束、文字树却是空的：单页应用（Vue / React）在 load 之后才拉数据、画界面。
+    每 _WAIT_POLL_MS 取一次，有内容了就用那一份；到 _EMPTY_PAGE_WAIT_S 还是空的就算了
+    （canvas 游戏、整页是图）。返回 (快照, 等了几秒)。
+    不再「等它画完」：面板藏着时 Chromium 把页面定时器压到约 1 秒一次，逐块渲染的后半截
+    什么时候到说不准，等一拍保证不了什么；没画全的部分模型用 browser_wait 等。"""
+    import time as _t
+    t0 = _t.monotonic()
+    while _t.monotonic() - t0 < _EMPTY_PAGE_WAIT_S and not state.stop_flag:
+        r = _bridge_call("settle", ms=_WAIT_POLL_MS)
+        if not r.get("ok") and "已停止" in (r.get("error") or ""):
+            break
+        cur = _lx("snapshot", {"mode": "interactive", "maxChars": tree.SNAPSHOT_DEFAULT_CHARS})
+        if not cur.get("ok"):
+            break
+        snap = cur
+        if not _snapshot_is_empty(cur):
+            break
+    return snap, _t.monotonic() - t0
+
+
 def _first_snapshot(title, url):
-    """新页面的首份交互快照；title 不给就用快照里的标题。"""
+    """新页面的首份交互快照；title 不给就用快照里的标题。文字树是空的先等页面画出来（_wait_first_content）。"""
     snap = _lx("snapshot", {"mode": "interactive", "maxChars": tree.SNAPSHOT_DEFAULT_CHARS})
+    waited = None
+    if _snapshot_is_empty(snap):
+        snap, waited = _wait_first_content(snap)
     if title is None:
         title = "页面标题: " + (snap.get("title") or "（无标题）")
     if not snap.get("ok"):
         return ("\n" + tree.fence(title, url)
                 + f"\n（首份快照失败: {snap.get('error')}，用 browser_snapshot 重试）")
     _remember_refs(snap, None)
-    return "\n" + _snapshot_text(snap, tree.SNAPSHOT_DEFAULT_CHARS, title=title) + _tabs_note()
+    note = ""
+    if waited is not None and _snapshot_is_empty(snap):
+        note = (f"\n（加载完又等了 {waited:.0f} 秒，文字树还是空的：界面可能是 canvas / 图片画的，"
+                "或还在拉数据。用 browser_screenshot 看画面，或 browser_wait 再等。）")
+    return "\n" + _snapshot_text(snap, tree.SNAPSHOT_DEFAULT_CHARS, title=title) + note + _tabs_note()
 
 
 _HISTORY_WAIT_S = 15     # 后退 / 前进后最多等这么久新页面到位
@@ -2441,6 +2479,139 @@ def browser_wait(text: str | None = None, ref: str | None = None, gone: bool = F
                 "页面一直没安静下来（还在加载或内容一直在变）")
         head = f"等了 {secs:.1f} 秒超时：{what}。超时不是失败，下面是这段时间页面实际的变化。"
     return head + scope_note + _delta_text(before, frame, frame_url)
+
+
+# ── 一次做几步（browser_steps）──────────────────────────────
+
+_STEPS_MAX = 10              # 一次最多这么多步：再多中间出岔子的机会大，结果也难核对
+_STEP_HEAD_CHARS = 300       # 每一步在结果里留多长（第一行：点了什么 / 输了什么）
+
+
+class BrowserStep(BaseModel):
+    """browser_steps 的一步。"""
+    action: Literal["click", "type", "press_key", "wait"] = Field(
+        description="click 点击 / type 输入 / press_key 按键 / wait 等待")
+    ref: str | None = Field(None, description="要操作的元素 ref（click / type 要给 ref 或 name；press_key 可选：先把焦点交给它）")
+    name: str | None = Field(None, description="没有 ref 时按可见文字找元素，如「下一张」；要正好对上一个元素")
+    text: str | None = Field(None, description="type：要输入的文字；wait：等这段文字出现（不给就等页面安静下来）")
+    key: str | None = Field(None, description="press_key：键名，如 Escape、Enter、ArrowDown")
+    seconds: float | None = Field(None, description="wait：最多等几秒，默认 10")
+
+
+def _step_of(raw) -> BrowserStep:
+    return raw if isinstance(raw, BrowserStep) else BrowserStep(**dict(raw))
+
+
+def _ref_by_name(name, frame):
+    """按可见文字找到正好一个元素的 ref。返回 (ref, 错误)。名字完全相同的优先（「下一张」不撞「下一张卡包」）。"""
+    r = _lx("find", {"text": name, "limit": 10}, frame)
+    if not r.get("ok"):
+        return None, _err(r, "查找")
+    _remember_refs(r, frame)
+    matches = r.get("matches") or []
+    exact = [m for m in matches if (m.get("name") or "").strip() == name.strip()]
+    pick = exact or matches
+    if len(pick) == 1:
+        return pick[0].get("ref"), ""
+    if not pick:
+        return None, f"没找到文字是「{name}」的元素（可能还没出来：前面加一步 wait）"
+    return None, f"「{name}」对上了 {len(pick)} 个元素，这一步改用 ref 指定是哪个"
+
+
+def steps_summary(steps) -> str:
+    """工具行上的一行：「点击「下一张」→ 按 Escape → 等「已领取」」。参数是模型给的原样（dict），坏的跳过。"""
+    parts = []
+    for raw in steps or []:
+        s = raw if isinstance(raw, dict) else getattr(raw, "__dict__", {})
+        target = f"「{s.get('name')}」" if s.get("name") else (s.get("ref") or "")
+        act = s.get("action")
+        if act == "click":
+            parts.append(f"点击{target}")
+        elif act == "type":
+            text = str(s.get("text") or "")
+            parts.append(f"在{target}输入「{text[:20]}{'…' if len(text) > 20 else ''}」")
+        elif act == "press_key":
+            parts.append(f"按 {s.get('key') or ''}")
+        elif act == "wait":
+            parts.append(f"等「{s.get('text')}」" if s.get("text") else "等页面安静")
+    return f"{len(parts)} 步：" + " → ".join(parts) if parts else ""
+
+
+def _step_ok(action, out) -> bool:
+    if action == "wait":
+        return out.startswith("等到了")
+    return out.startswith("已") and not out.startswith(("已拒绝", "已停止"))
+
+
+def _run_step(step, frame):
+    """做一步：照常走单个工具的全部检查（确认卡、ref 是否失效、被挡住、密钥……），返回结果文字。"""
+    ref = step.ref
+    if step.action in ("click", "type") and not ref:
+        if not (step.name or "").strip():
+            return f"{step.action} 要给 ref 或 name。"
+        ref, err = _ref_by_name(step.name, frame)
+        if err:
+            return err
+    if step.action == "click":
+        return inspect.unwrap(browser_click.func)(ref=ref, frame=frame)
+    if step.action == "type":
+        if step.text is None:
+            return "type 要给 text（要输入的文字）。"
+        return inspect.unwrap(browser_type.func)(ref=ref, text=step.text, frame=frame)
+    if step.action == "press_key":
+        if not (step.key or "").strip():
+            return "press_key 要给 key。"
+        return inspect.unwrap(browser_press_key.func)(key=step.key, ref=ref, frame=frame)
+    return inspect.unwrap(browser_wait.func)(text=step.text, timeout=step.seconds or 10, frame=frame)
+
+
+@tool(parse_docstring=True)
+@_exclusive
+@_page_shown
+def browser_steps(steps: list[BrowserStep], frame: str | None = None) -> str:
+    """按顺序做几步页面操作（点击 / 输入 / 按键 / 等待），一次调用做完，最后附整体的页面变化。连点「下一张」、点开再关掉、填完再点按钮这类不用看中间结果的操作用它，省掉每步一轮。每一步照样问用户、照样查「被挡住」；有一步没做成就停在那里，后面的不做。
+
+    Args:
+        steps: 要做的步骤，最多 10 步，每项如 {"action": "click", "name": "下一张"}、{"action": "press_key", "key": "Escape"}、{"action": "wait", "text": "已领取"}。
+        frame: 这些步骤所在的 iframe。
+    """
+    try:
+        steps = [_step_of(s) for s in (steps or [])]
+    except Exception as e:
+        return f"steps 写法不对：{e}"
+    if not steps:
+        return "steps 至少给一步。"
+    if len(steps) > _STEPS_MAX:
+        return f"一次最多 {_STEPS_MAX} 步（这次 {len(steps)} 步），分几次做。"
+    url, err = _page_url()
+    if err:
+        return err
+    frame_url = url
+    if frame:
+        frame_url, err = _page_url(frame)
+        if err:
+            return err
+    before = _plain_before(frame)
+    tabs0, cur0 = _tab_ids(), _cur_tab()
+    lines, failed = [], None
+    for i, step in enumerate(steps, 1):
+        if state.stop_flag:
+            failed = (i, "已停止（用户停止了生成）。")
+            break
+        out = _run_step(step, frame) or ""
+        if not _step_ok(step.action, out):
+            failed = (i, out)
+            break
+        head = out.split("\n", 1)[0]
+        lines.append(f"{i}. {head[:_STEP_HEAD_CHARS]}")
+    done = len(lines)
+    if failed is None:
+        head = f"做完了 {done} 步："
+    else:
+        n, why = failed
+        head = f"做了 {done} / {len(steps)} 步，第 {n} 步没做成，后面的没做："
+        lines.append(f"{n}. ✗ {why.strip()}")
+    return head + "\n" + "\n".join(lines) + _after_action(before, frame, frame_url, tabs0, cur0)
 
 
 @tool(parse_docstring=True)

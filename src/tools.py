@@ -3378,7 +3378,7 @@ from .tools_browser import (  # noqa: E402
     browser_click, browser_type, browser_console, browser_close, browser_screenshot,
     browser_tabs, browser_press_key, browser_drag,
     browser_click_at, browser_scroll, browser_hover, browser_wait, browser_fill_form,
-    browser_navigate, browser_upload,
+    browser_navigate, browser_upload, browser_steps,
 )
 
 # 导出
@@ -3411,7 +3411,7 @@ ALL_TOOLS = [
     browser_click, browser_type, browser_console, browser_close, browser_screenshot,
     browser_tabs, browser_press_key, browser_drag,
     browser_click_at, browser_scroll, browser_hover, browser_wait, browser_fill_form,
-    browser_navigate, browser_upload,
+    browser_navigate, browser_upload, browser_steps,
 ]
 
 
@@ -3540,6 +3540,7 @@ TOOL_DISPLAY_NAMES = {
     "browser_fill_form": "🌐 浏览器填表",
     "browser_press_key": "🌐 浏览器按键",
     "browser_drag": "🌐 浏览器拖拽",
+    "browser_steps": "🌐 浏览器连做几步",
     "browser_scroll": "🌐 浏览器滚动",
     "browser_hover": "🌐 浏览器悬停",
     "browser_wait": "🌐 浏览器等待",

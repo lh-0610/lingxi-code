@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>晚渲染的单页应用</title></head>
+<body style="margin:0;font:14px sans-serif">
+<div id="app"></div>
+<script>
+  // 像 Vue / React 应用那样：load 之后才拉数据、再把界面画出来（?ms= 控制晚多久）
+  const late = Number(new URLSearchParams(location.search).get('ms') || 800);
+  setTimeout(() => {
+    document.getElementById('app').innerHTML =
+      '<h1>四万分之一</h1><p>把喜欢的角色抽回家</p>' +
+      '<button id="open">点击开包</button><button id="about">关于</button>';
+  }, late);
+</script>
+</body>
+</html>

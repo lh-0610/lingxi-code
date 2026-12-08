@@ -3937,3 +3937,195 @@ def test_show_waits_until_the_borrowed_page_is_drawn(qapp):
     assert r["holder"]["result"]["borrowed"] is True and _SlowView.calls >= 3, "等到画出内容才回复"
     bridge._unshow({"holder": {}, "ev": _th.Event()})
     box.close()
+
+
+def test_open_waits_for_a_page_that_renders_after_load(browser, servers, trusted_tools):
+    """单页应用 load 之后才把界面画出来：首份快照要等到内容，不能回一份空的（2026-12-08 实测
+    ani.linxy.dev 打开后「快照 0 行 / 0 个 ref」，模型得自己再截图、读正文才知道页面上有什么）。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    out = _tool(browser, tb.browser_open.func, base_a + "/spa_late.html?ms=800")
+    assert "点击开包" in out and "[ref=" in out, out
+
+
+def test_open_says_so_when_the_page_never_draws_text(browser, servers, trusted_tools):
+    """一直是空的（canvas 游戏、还在拉数据）：等满上限照实说，指去截图 / 再等，不假装有内容。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    t0 = time.monotonic()
+    out = _tool(browser, tb.browser_open.func, base_a + "/spa_late.html?ms=60000")
+    took = time.monotonic() - t0
+    assert "文字树还是空的" in out and "browser_screenshot" in out, out
+    assert tb._EMPTY_PAGE_WAIT_S <= took < tb._EMPTY_PAGE_WAIT_S + 6, took
+
+
+def test_open_does_not_wait_when_the_page_has_content(browser, servers, trusted_tools, monkeypatch):
+    """一打开就有内容的页面不多等：首份快照只取一次。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    calls = []
+    real = tb._lx
+
+    def counting(method, args=None, frame=None):
+        if method == "snapshot":
+            calls.append(method)
+        return real(method, args, frame)
+
+    monkeypatch.setattr(tb, "_lx", counting)
+    out = _tool(browser, tb.browser_open.func, base_a + "/form.html")
+    assert "[ref=" in out and "文字树还是空的" not in out, out
+    assert len(calls) == 1, calls
+
+
+# ── browser_steps：一次做几步 ──
+
+def _steps(browser, tb, steps, **kw):
+    return _tool(browser, tb.browser_steps.func, steps, **kw)
+
+
+def _open_steps(browser, tb, base):
+    out = _tool(browser, tb.browser_open.func, base + "/steps.html")
+    assert "下一张" in out, out
+
+
+def test_steps_click_three_times_in_one_call(browser, servers, trusted_tools):
+    """连点三下「下一张」：一次调用做完（以前是三轮），结果逐步列出，最后附整体变化。"""
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    out = _steps(browser, tb, [{"action": "click", "name": "下一张"}] * 3)
+    assert out.startswith("做完了 3 步："), out
+    assert "\n1. 已点击" in out and "\n3. 已点击" in out, out
+    assert "页面变化" in out and "3" in out, out
+    assert _call(browser, "js", code="document.getElementById('n').textContent")["value"] == "3"
+
+
+def test_steps_type_click_and_wait(browser, servers, trusted_tools):
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    out = _steps(browser, tb, [
+        {"action": "type", "name": "搜索", "text": "玛修"},
+        {"action": "click", "name": "领取"},
+        {"action": "wait", "text": "已领取", "seconds": 5},
+        {"action": "press_key", "key": "Escape"},
+    ])
+    assert out.startswith("做完了 4 步："), out
+    assert "\n3. 等到了" in out and "\n4. 已按 Escape" in out, out
+    assert _call(browser, "js", code="document.getElementById('q').value")["value"] == "玛修"
+
+
+@pytest.mark.parametrize("bad,why", [
+    ({"action": "click", "name": "重复"}, "对上了 2 个元素"),
+    ({"action": "click", "name": "没有这个按钮"}, "没找到文字是「没有这个按钮」的元素"),
+    ({"action": "click"}, "要给 ref 或 name"),
+    ({"action": "wait", "text": "永远不会出现", "seconds": 1}, "超时"),
+])
+def test_steps_stop_at_the_first_failure(browser, servers, trusted_tools, bad, why):
+    """第 2 步没做成：停在那里，第 3 步不做；前面做了的照实说。"""
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    out = _steps(browser, tb, [{"action": "click", "name": "下一张"}, bad,
+                               {"action": "click", "name": "下一张"}])
+    assert out.startswith("做了 1 / 3 步，第 2 步没做成，后面的没做："), out
+    assert "\n2. ✗" in out and why in out, out
+    assert _call(browser, "js", code="document.getElementById('n').textContent")["value"] == "1"
+
+
+def test_steps_stop_when_something_covers_the_button(browser, servers, trusted_tools):
+    """真实点击才看得出被遮罩挡住：照单个工具一样报「被挡住」并停下，不穿过遮罩点。"""
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    out = _steps(browser, tb, [{"action": "click", "name": "盖上遮罩"},
+                               {"action": "click", "name": "下一张"}])
+    assert "第 2 步没做成" in out and "挡住" in out, out
+    assert _call(browser, "js", code="document.getElementById('n').textContent")["value"] == "0"
+
+
+def test_steps_still_ask_for_each_consequential_click(browser, servers, trusted_tools, monkeypatch):
+    """有后果的一步照样问用户（每次都问）；用户不同意就停在那一步。"""
+    from src import state as _state
+    tb = trusted_tools
+    asked = []
+
+    class _UI:
+        def confirm_command(self, text, **kw):
+            asked.append(text)
+            return len(asked) < 2, ""          # 第一次同意，第二次不同意
+
+    _open_steps(browser, tb, servers[0])
+    monkeypatch.setattr(_state, "ui_ref", _UI())
+    out = _steps(browser, tb, [{"action": "click", "name": "删除"}, {"action": "click", "name": "删除"},
+                               {"action": "click", "name": "下一张"}])
+    assert len(asked) == 2 and all("删除" in a for a in asked), asked
+    assert "第 2 步没做成" in out and "已拒绝" in out, out
+    assert _call(browser, "js", code="document.getElementById('gone').textContent")["value"] == "deleted 1"
+
+
+def test_steps_honour_stop(browser, servers, trusted_tools, monkeypatch):
+    """用户在中途点了停止：后面的步骤不做。"""
+    from src import state as _state
+    tb = trusted_tools
+
+    class _UI:
+        def confirm_command(self, text, **kw):
+            _state.stop_flag = True             # 问到第 2 步时用户点了停止（同意了这一步）
+            return True, ""
+
+    _open_steps(browser, tb, servers[0])
+    monkeypatch.setattr(_state, "ui_ref", _UI())
+    out = _steps(browser, tb, [{"action": "click", "name": "下一张"}, {"action": "click", "name": "删除"},
+                               {"action": "click", "name": "下一张"}])
+    _state.stop_flag = False
+    assert "第 3 步没做成" in out and "已停止" in out, out
+    assert _call(browser, "js", code="document.getElementById('n').textContent")["value"] == "1"
+
+
+@pytest.mark.parametrize("steps,why", [([], "至少给一步"), ([{"action": "wait"}] * 11, "一次最多 10 步")])
+def test_steps_reject_bad_lists(browser, servers, trusted_tools, steps, why):
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    assert why in _steps(browser, tb, steps)
+
+
+def test_steps_prefer_the_exact_name(browser, servers, trusted_tools):
+    """「下一张」也搜得到「下一张卡包」：名字完全相同的那个才是要点的。"""
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    out = _steps(browser, tb, [{"action": "click", "name": "下一张"}])
+    assert out.startswith("做完了 1 步："), out
+    assert _call(browser, "js", code="document.getElementById('pack').textContent")["value"] == ""
+
+
+def test_steps_summary_on_the_tool_row():
+    from src import streaming
+    name, detail = streaming.describe_tool_call("browser_steps", {"steps": [
+        {"action": "click", "name": "下一张"}, {"action": "click", "ref": "e9"},
+        {"action": "type", "ref": "e3", "text": "一二三四五六七八九十一二三四五六七八九十多"},
+        {"action": "press_key", "key": "Escape"}, {"action": "wait", "text": "已领取"}, {"action": "wait"},
+        "坏的一步"]})
+    assert name == "🌐 浏览器连做几步"
+    assert detail == ("6 步：点击「下一张」 → 点击e9 → 在e3输入「一二三四五六七八九十一二三四五六七八九十…」"
+                      " → 按 Escape → 等「已领取」 → 等页面安静")
+
+
+def test_steps_click_a_button_that_appears_midway(browser, servers, trusted_tools):
+    """「收下」是点了「领取」才冒出来的：同一批里按名字找到它再点（模型事先拿不到它的 ref）。"""
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    out = _steps(browser, tb, [{"action": "click", "name": "领取"}, {"action": "wait", "text": "已领取", "seconds": 5},
+                               {"action": "click", "name": "收下"}])
+    assert out.startswith("做完了 3 步："), out
+    assert _call(browser, "js", code="document.getElementById('claimed').textContent")["value"] == "收下了"
+
+
+def test_steps_click_a_button_nobody_has_seen_yet(browser, servers, trusted_tools):
+    """按钮是在两次调用之间自己冒出来的（点完 1.5 秒后），之前没有任何快照 / 变化见过它：按名字找到它就要能点。"""
+    tb = trusted_tools
+    _open_steps(browser, tb, servers[0])
+    _steps(browser, tb, [{"action": "click", "name": "慢领取"}])
+    deadline = time.time() + 8
+    while not _call(browser, "js", code="document.body.innerText.includes('慢慢出来')")["value"]:
+        assert time.time() < deadline
+        time.sleep(0.1)
+    out = _steps(browser, tb, [{"action": "click", "name": "慢慢出来"}])
+    assert out.startswith("做完了 1 步："), out
+    assert _call(browser, "js", code="document.getElementById('slowed').textContent")["value"] == "点到了"

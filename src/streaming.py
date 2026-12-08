@@ -101,6 +101,10 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         from .tools_ask import normalize, summary
         questions, _ = normalize(args.get("questions") or [])
         detail = summary(questions) if questions else ""
+    elif name == "browser_steps":
+        # 一行写成「点击「下一张」→ 按 Escape → 等「已领取」」，通用参数串会把每步的 JSON 铺开
+        from .tools_browser import steps_summary
+        detail = steps_summary(args.get("steps") or [])
     elif name == "browser_fill_form":
         # 通用参数串会把几百个字段整段铺在头上
         n = len(args.get("fields") or [])
@@ -264,6 +268,10 @@ _PLAN_REJECT_NOTES = {
     "browser_press_key": (
         "Plan 模式只调研：浏览器按键会改页面状态（回车还可能提交表单）。"
         "可以用只读的浏览器工具看页面，把要按什么写进方案，由用户切到 Act 后再操作。"
+    ),
+    "browser_steps": (
+        "Plan 模式只调研：连做几步里的点击、输入、按键会改页面状态。"
+        "可以用只读的浏览器工具看页面，把要做的步骤写进方案，由用户切到 Act 后再操作。"
     ),
     "browser_drag": (
         "Plan 模式只调研：浏览器拖拽会改页面状态。"

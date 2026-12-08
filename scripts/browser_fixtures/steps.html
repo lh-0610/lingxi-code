@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>连做几步</title></head>
+<body style="margin:0;font:14px sans-serif">
+<p>翻到第 <span id="n">0</span> 张</p>
+<button id="next" onclick="document.getElementById('n').textContent = +document.getElementById('n').textContent + 1">下一张</button>
+<button onclick="document.getElementById('pack').textContent='换包了'">下一张卡包</button><span id="pack"></span>
+<button onclick="document.getElementById('a').textContent='A'">重复</button>
+<button onclick="document.getElementById('b').textContent='B'">重复</button>
+<span id="a"></span><span id="b"></span>
+<input id="q" aria-label="搜索" value="">
+<button id="claim" onclick="setTimeout(() => { document.getElementById('claimed').textContent = '已领取'; const b = document.createElement('button'); b.textContent = '收下'; b.onclick = () => { document.getElementById('claimed').textContent = '收下了' }; document.body.appendChild(b) }, 400)">领取</button>
+<p id="claimed"></p>
+<button id="slow" onclick="setTimeout(() => { const b = document.createElement('button'); b.textContent = '慢慢出来'; b.onclick = () => { document.getElementById('slowed').textContent = '点到了' }; document.body.appendChild(b) }, 1500)">慢领取</button>
+<p id="slowed"></p>
+<button id="del" onclick="document.getElementById('gone').textContent = 'deleted ' + (++window.dels || (window.dels = 1))">删除</button>
+<p id="gone"></p>
+<button id="mask" onclick="document.getElementById('cover').style.display = 'block'">盖上遮罩</button>
+<div id="cover" style="display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.3)"></div>
+</body>
+</html>
