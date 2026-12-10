@@ -86,8 +86,8 @@ def mv_qss() -> str:
     border-radius:8px; padding:3px 10px; color:{P['text_sec']}; font-size:12px; }}
 {mv} #thinkChip:hover {{ border-color:{P['chip_hover']}; }}
 {mv} #thinkPanel {{ background:{P['header_bg']}; border-left:2px solid {P['panel_accent']};
-    border-top-right-radius:8px; border-bottom-right-radius:8px;
-    color:{P['muted']}; font-size:13px; padding:12px 14px; }}
+    border-top-right-radius:8px; border-bottom-right-radius:8px; }}
+{mv} QLabel[mv="thinkText"] {{ color:{P['muted']}; font-size:13px; background:transparent; }}
 {mv} #toolRowHead {{ background:transparent; border-radius:7px; }}
 {mv} #toolRowHead:hover {{ background:{P['header_bg']}; }}
 {mv} #toolRow[open="true"] #toolRowHead {{ background:{P['header_bg']}; }}
@@ -576,30 +576,17 @@ def _draw_node(p, kind, c, w, info):
 
 # ── 块 ────────────────────────────────────────────────────────
 
-class BodyText(QLabel):
-    """正文段落。富文本，流式时是转义后的纯文本，结束后换成渲染好的 markdown。
+class _HfwCachedLabel(QLabel):
+    """自动换行的富文本标签，自己记着「这个宽度要多高」。
 
-    回复里的项目文件路径渲染成链接（见 markdown_render），点了发 link_clicked。
-    文字照常能选中复制——链接和选择两种交互 Qt 里可以并存。
-    """
-    link_clicked = Signal(str)     # 点了正文里的链接（原样转发 href）
+    QLabel 不缓存，每问一次就把整段富文本重新排一遍版。布局一轮要问好几次、还按不同宽度问（实测
+    流式时每来一段，前面写完的每一段都被问了 782 / 266 两个宽度），文字一长每段就要几十毫秒。
+    文字 / 字体 / 样式一变就清。正文段落（BodyText）和思考块的分块都用它。"""
 
-    def __init__(self, text: str = "", parent=None):
-        super().__init__(parent)
-        self.setWordWrap(True)
-        self.setTextFormat(Qt.RichText)
-        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
-        self.setProperty("mv", "body")
-        self.linkActivated.connect(self.link_clicked)
-        # 右键菜单要知道点在哪个链接上：QLabel 不给按位置查链接，跟着悬停记下来
-        self.linkHovered.connect(lambda href: self.setProperty("lx_hover_link", href or ""))
-        self.linkHovered.connect(self._show_link_tip)
+    def __init__(self, parent=None):
         self._hfw_cache = {}
-        self.setText(text)
+        super().__init__(parent)
 
-    # 「这个宽度要多高」自己记着：QLabel 不缓存，每问一次就把整段富文本重新排一遍版。布局一轮
-    # 要问好几次、还按不同宽度问（实测流式时每来一段，前面写完的每一段都被问了 782 / 266 两个
-    # 宽度），回复一长每段就要几十毫秒。文字 / 字体 / 样式一变就清
     def setText(self, text):
         self._hfw_cache = {}
         super().setText(text)
@@ -617,6 +604,27 @@ class BodyText(QLabel):
         if event.type() in (QEvent.FontChange, QEvent.StyleChange, QEvent.ContentsRectChange):
             self._hfw_cache = {}
         super().changeEvent(event)
+
+
+class BodyText(_HfwCachedLabel):
+    """正文段落。富文本，流式时是转义后的纯文本，结束后换成渲染好的 markdown。
+
+    回复里的项目文件路径渲染成链接（见 markdown_render），点了发 link_clicked。
+    文字照常能选中复制——链接和选择两种交互 Qt 里可以并存。
+    """
+    link_clicked = Signal(str)     # 点了正文里的链接（原样转发 href）
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.RichText)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
+        self.setProperty("mv", "body")
+        self.linkActivated.connect(self.link_clicked)
+        # 右键菜单要知道点在哪个链接上：QLabel 不给按位置查链接，跟着悬停记下来
+        self.linkHovered.connect(lambda href: self.setProperty("lx_hover_link", href or ""))
+        self.linkHovered.connect(self._show_link_tip)
+        self.setText(text)
 
     def _show_link_tip(self, href):
         """悬停链接：完整网址 + 点了会怎样（设计稿「回复里的链接」）。链接上只显示标题或
@@ -687,7 +695,20 @@ class MetaLine(QWidget):
 
 
 class ThinkingChip(QWidget):
-    """思考块：一个小按钮（思考中… / 思考了 N 秒），点开看思考内容。"""
+    """思考块：一个小按钮（思考中… / 思考了 N 秒），点开看思考内容。
+
+    思考常有几千字，以前每来一小段就把整段重新 setText：展开着时每次都要重排全文，2026-12-08
+    在长会话里实测排版吃掉主线程七成（每次 4ms、最长 45ms，每秒只画得出 46 帧）。现在：
+    - 收着时不往标签里填字，点开（或 Ctrl+F 搜到它）时才填（_fill）；
+    - 展开着、还在写：内容按换行切成几块（每块到 _BLOCK_CHARS 字左右就在换行处封住），封住的块
+      不再动，每次只改最后一块——排版量不随思考长度增长；新来的字攒一下，最多每 _FLUSH_MS 刷一次
+      （每秒来几十段，每段都重排一次富文本折行太贵；思考不用逐字跟上）；
+    - 写完（set_live(False) 之后 AssistantTurn._close_think 交一次全文，走 update_content 的
+      不在写那一支）合回一整块，跨段选中、复制和以前一样。"""
+
+    _BLOCK_CHARS = 300
+    _FLUSH_MS = 66
+
     def __init__(self, char_count: int = 0, content: str = "", parent=None):
         super().__init__(parent)
         self._open = False
@@ -696,6 +717,12 @@ class ThinkingChip(QWidget):
         self._char_count = char_count
         self._t0 = time.monotonic()
         self._secs = None
+        self._blocks = []            # 正文标签：写完 / 没在写时一块，写的过程中按换行切成几块
+        self._sealed = 0             # 前面几块已经封住，共占 _content 的前 _sealed_len 个字
+        self._sealed_len = 0
+        self._filled = False         # 标签里的字是不是跟 _content 对得上（收着时不填）
+        self._flush_pending = False  # 展开着在写：攒着的字等定时刷
+        self._label_state = None
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(8)
@@ -713,17 +740,87 @@ class ThinkingChip(QWidget):
         chip_wrap.addStretch(1)
         v.addLayout(chip_wrap)
 
-        self.panel = QLabel()
+        # 底色 + 左边那条线在容器上，字在里面的标签上（QSS 的内边距对容器不起作用，用布局边距）
+        self.panel = QWidget()
         self.panel.setObjectName("thinkPanel")
-        self.panel.setWordWrap(True)
-        self.panel.setTextFormat(Qt.RichText)
-        self.panel.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.panel.setAttribute(Qt.WA_StyledBackground, True)
+        self._pv = QVBoxLayout(self.panel)
+        self._pv.setContentsMargins(14, 12, 14, 12)
+        self._pv.setSpacing(0)
         self.panel.setVisible(False)
         v.addWidget(self.panel)
 
-        self.update_content(content)
+        self._refresh_label()
         self.btn.clicked.connect(self._toggle)
+
+    # —— 正文标签 ——
+    def _new_block(self) -> QLabel:
+        lbl = _HfwCachedLabel()
+        lbl.setProperty("mv", "thinkText")
+        lbl.setWordWrap(True)
+        lbl.setTextFormat(Qt.RichText)
+        lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._pv.addWidget(lbl)
+        self._blocks.append(lbl)
+        return lbl
+
+    @staticmethod
+    def _html(text: str) -> str:
+        return _esc(text).replace("\n", "<br>")
+
+    def _reset_blocks(self):
+        for lbl in self._blocks[1:]:
+            self._pv.removeWidget(lbl)
+            lbl.setParent(None)
+            lbl.deleteLater()
+        self._blocks = self._blocks[:1]
+        if not self._blocks:
+            self._new_block()
+        self._sealed = 0
+        self._sealed_len = 0
+
+    def _fill(self):
+        """把 _content 填进标签：写完了是一整块；还在写就从头按块切好。"""
+        self._reset_blocks()
+        if self._live:
+            self._sealed_len = 0
+            self._blocks[0].setText("")
+            self._stream_tail()
+        else:
+            self._blocks[0].setText(self._html(self._content))
+        self._filled = True
+
+    def _stream_tail(self):
+        """还在写：没封住的那一截放在最后一块里；够长了就在换行处封住、另起一块。"""
+        while True:
+            tail = self._content[self._sealed_len:]
+            cut = -1
+            if len(tail) > self._BLOCK_CHARS:
+                # 在 _BLOCK_CHARS 字以内最后一个换行处封；这一截里没有换行就用它之后的第一个换行
+                # （一次攒了好几百字再刷时，不能整段塞进一块）
+                cut = tail.rfind("\n", 0, self._BLOCK_CHARS + 1)
+                if cut <= 0:
+                    cut = tail.find("\n", self._BLOCK_CHARS)
+                if cut >= len(tail) - 1:
+                    cut = -1                     # 换行就在末尾：等后面的字来了再封
+            if cut <= 0:
+                html = self._html(tail)
+                last = self._blocks[-1]
+                if last.text() != html:
+                    last.setText(html)
+                return
+            # 换行留在这一块的末尾之后（下一块从新的一行开始），和一整块时的换行一样
+            self._blocks[-1].setText(self._html(tail[:cut]))
+            self._sealed_len += cut + 1
+            self._new_block()
+
+    def ensure_filled(self):
+        """搜索要搜到收着的思考内容时用：标签还没填就先填上（保持收着）。"""
+        if not self._filled:
+            self._fill()
+
+    def text(self) -> str:
+        return self._content
 
     def _refresh_label(self):
         if self._live:
@@ -733,6 +830,10 @@ class ThinkingChip(QWidget):
         else:
             n = self._char_count if self._content == "" else len(self._content)
             text = f"思考过程 {n} 字"
+        state = (text, self._open)
+        if state == self._label_state:          # 流式时每段都会来一次：没变就别重设按钮
+            return
+        self._label_state = state
         self.btn.setText(text)
         chevron = SVG_CHEVRON_DOWN if self._open else SVG_CHEVRON_RIGHT
         self.btn.setIcon(QIcon(_icon(chevron, _P["text_sec"], 12)))
@@ -743,14 +844,28 @@ class ThinkingChip(QWidget):
         self._live = live
         self._refresh_label()
 
+    def _flush(self):
+        self._flush_pending = False
+        if self._open and self._filled and self._live:
+            self._stream_tail()
+
     def update_content(self, content: str):
         self._content = content
-        self.panel.setText(_esc(content).replace("\n", "<br>"))
+        if self._open and self._filled and self._live:
+            if not self._flush_pending:
+                self._flush_pending = True
+                QTimer.singleShot(self._FLUSH_MS, self, self._flush)
+        elif self._open:
+            self._fill()
+        else:
+            self._filled = False
         self._refresh_label()
 
     def _toggle(self):
         _hold_scroll(self)
         self._open = not self._open
+        if self._open and not self._filled:
+            self._fill()
         self.panel.setVisible(self._open)
         self._refresh_label()
         _settle_layout(self)
@@ -2817,6 +2932,10 @@ class MessageView(QScrollArea):
         hits = []
         if needle:
             # 工具参数要展开才生成（见 ToolCallCard）：参数里有要找的字、还没生成的先补建出来
+            # 收着的思考块不往标签里填字（见 ThinkingChip）：内容里有要找的字就先填出来
+            for chip in self._content.findChildren(ThinkingChip):
+                if self._alive(chip) and needle in chip.text().lower():
+                    chip.ensure_filled()
             for row in self._content.findChildren(ToolCallCard):
                 if not self._alive(row):
                     continue

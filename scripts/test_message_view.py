@@ -135,6 +135,7 @@ class TestToolCards:
 class TestRounds:
     def test_new_round_folds_the_previous_process_but_keeps_the_reply(self, qt_app):
         from src.ui.message_view import BodyText, ThinkingChip, ToolCallCard, _ProcessSummary
+        from PySide6.QtWidgets import QLabel
         mv = _view()
         _round_with_reply(mv)
         mv.handle("", "think_header")
@@ -153,7 +154,7 @@ class TestRounds:
         assert not card.isVisibleTo(mv) and not chip.isVisibleTo(mv)
         assert body.isVisibleTo(mv), "上一轮的回复正文照常显示"
         summary = mv.findChildren(_ProcessSummary)[0]
-        assert summary.findChildren(type(body).__mro__[1])[0].text() == "调用了 1 次工具，思考 1 次"
+        assert summary.findChildren(QLabel)[0].text() == "调用了 1 次工具，思考 1 次"
         summary.btn.click()
         _pump(qt_app)
         assert card.isVisibleTo(mv) and summary.is_open() and summary.toolTip() == "收起过程"
@@ -821,3 +822,112 @@ def doc_has_formats(doc):
             return True
         block = block.next()
     return False
+
+
+class TestThinkingChip:
+    """思考块流式时不能每段都重排全文（2026-12-08 实测：展开着时排版吃掉主线程七成）。"""
+
+    LINE = "先看登录函数的限流逻辑，确认计数键带不带来源地址。"
+
+    def _stream(self, mv, text, step=17):
+        for i in range(0, len(text), step):
+            mv.handle(text[i:i + step], "think_msg")
+
+    def _chip(self, mv):
+        from src.ui.message_view import ThinkingChip
+        return mv.findChildren(ThinkingChip)[-1]
+
+    @staticmethod
+    def _plain(lbl):
+        from src.ui.message_view import _label_plain_text
+        return _label_plain_text(lbl)
+
+    def _blocks_text(self, chip):
+        return "\n".join(self._plain(b) for b in chip._blocks)
+
+    def test_collapsed_chip_does_not_lay_out_the_text(self, qt_app):
+        mv = _view()
+        _round_with_reply(mv)
+        mv.handle("", "think_header")
+        text = "\n".join([self.LINE] * 60)
+        self._stream(mv, text)
+        chip = self._chip(mv)
+        assert chip.text() == text and chip.btn.text() == "思考中…"
+        assert all(self._plain(b) == "" for b in chip._blocks), "收着时不往标签里填字"
+        chip._toggle()
+        assert self._blocks_text(chip) == text, "点开时一次填齐"
+
+    def test_open_live_chip_only_rewrites_the_last_block(self, qt_app):
+        import time
+        mv = _view()
+        _round_with_reply(mv)
+        mv.handle("", "think_header")
+        chip = self._chip(mv)
+        chip._toggle()
+        text = "\n".join([self.LINE] * 60)
+        self._stream(mv, text[:len(text) // 2])
+        time.sleep(chip._FLUSH_MS / 1000 + 0.05)
+        _pump(qt_app)
+        assert len(chip._blocks) > 2, "长思考要切成几块"
+        sealed = [(b, b.text()) for b in chip._blocks[:-1]]
+        self._stream(mv, text[len(text) // 2:])
+        time.sleep(chip._FLUSH_MS / 1000 + 0.05)
+        _pump(qt_app)
+        assert all(b.text() == t for b, t in sealed), "封住的块不再动"
+        assert self._blocks_text(chip) == text, "拼起来就是全文，换行一个不多一个不少"
+        assert all(len(self._plain(b)) <= chip._BLOCK_CHARS + len(self.LINE) + 1 for b in chip._blocks)
+
+    def test_updates_are_coalesced_while_open(self, qt_app):
+        import time
+        mv = _view()
+        _round_with_reply(mv)
+        mv.handle("", "think_header")
+        chip = self._chip(mv)
+        chip._toggle()
+        mv.handle("第一段", "think_msg")
+        mv.handle("第二段", "think_msg")
+        assert self._blocks_text(chip) == "", "攒着，等定时刷"
+        time.sleep(chip._FLUSH_MS / 1000 + 0.05)
+        _pump(qt_app)
+        assert self._blocks_text(chip) == "第一段第二段"
+
+    def test_finished_chip_is_one_block_again(self, qt_app):
+        import time
+        mv = _view()
+        _round_with_reply(mv)
+        mv.handle("", "think_header")
+        chip = self._chip(mv)
+        chip._toggle()
+        text = "\n".join([self.LINE] * 60)
+        self._stream(mv, text)
+        time.sleep(chip._FLUSH_MS / 1000 + 0.05)
+        _pump(qt_app)
+        mv.handle("", "think_collapse")
+        assert len(chip._blocks) == 1 and self._plain(chip._blocks[0]) == text, "写完合回一整块：跨段选中、复制"
+        assert chip.btn.text().startswith("思考了")
+
+    def test_finished_while_collapsed_fills_on_open(self, qt_app):
+        mv = _view()
+        _round_with_reply(mv)
+        mv.handle("", "think_header")
+        text = "\n".join([self.LINE] * 20)
+        self._stream(mv, text)
+        mv.handle("", "think_collapse")
+        chip = self._chip(mv)
+        assert self._blocks_text(chip) == ""
+        chip._toggle()
+        assert len(chip._blocks) == 1 and self._plain(chip._blocks[0]) == text
+
+    def test_find_reaches_text_in_a_collapsed_chip(self, qt_app):
+        mv = _view()
+        _round_with_reply(mv)
+        mv.handle("", "think_header")
+        self._stream(mv, "先看登录函数\n再查计数键的来源维度")
+        mv.handle("", "think_collapse")
+        mv.handle("改好了。", "ai_msg")
+        mv.show()
+        _pump(qt_app)
+        chip = self._chip(mv)
+        assert mv.find_text("来源维度") == (1, 1)
+        assert chip._open, "命中在收着的思考里：展开给你看"
+        mv.close()
