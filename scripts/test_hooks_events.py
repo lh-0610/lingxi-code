@@ -586,13 +586,22 @@ def test_session_end_on_delete_runs_in_the_background(proj):
 
 
 def test_session_end_at_exit_is_capped_so_quitting_never_hangs(proj, monkeypatch):
+    """退出时所有会话的「会话结束时」钩子共用一个总时限：开着几个会话也不会等几倍
+    （原来每个钩子各封顶，CI 上 1 秒的上限等了 12.9 秒）。"""
     monkeypatch.setattr(hooks, "SESSION_END_EXIT_TIMEOUT", 1)
     mine({"SessionEnd": [{"timeout": 600, "command": rec(proj / "r.jsonl", sleep=30)}]})
     sess = session.current_session()
     sess.hooks_started = "startup"
+    extra = []
+    for _ in range(4):
+        other = session.Session()
+        other.hooks_started = "startup"
+        session.register(other)
+        extra.append(other)
+    monkeypatch.setattr(session, "live_sessions", lambda: [sess] + extra)
     t0 = time.monotonic()
     hooks.session_end_all("exit")
-    assert time.monotonic() - t0 < 10
+    assert time.monotonic() - t0 < 3
 
 
 # ── 子 Agent ──

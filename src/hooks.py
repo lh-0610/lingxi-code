@@ -101,7 +101,7 @@ ALLOW, DENY, ASK = "allow", "deny", "ask"
 _RANK = {"": 0, ALLOW: 1, ASK: 2, DENY: 3}
 
 TOOL_RESPONSE_CHARS = 20000     # PostToolUse 交给脚本的工具结果（取开头）
-SESSION_END_EXIT_TIMEOUT = 10   # 退出灵犀时每个「会话结束时」钩子最多等这么久（别让退出卡住）
+SESSION_END_EXIT_TIMEOUT = 10   # 退出灵犀时所有「会话结束时」钩子**一共**最多等这么久（别让退出卡住）
 
 SCOPE_MINE, SCOPE_PROJECT = "mine", "project"
 ON_ERROR_ALLOW, ON_ERROR_BLOCK = "allow", "block"
@@ -1562,16 +1562,19 @@ def subagent_stop(agent_id: str, handbacks: int, last_message: str) -> tuple:
     return (_blocked_detail(runs) if runs and handbacks < FINISH_MAX_HANDBACKS else ""), None
 
 
-def session_end(sess, reason: str, *, wait: bool = False) -> None:
+def session_end(sess, reason: str, *, wait: bool = False, deadline: float | None = None) -> None:
     """会话结束时：reason 是 delete（删掉会话）/ exit（退出灵犀）。只对这次启动后跑过
     「会话开始时」的会话跑一次；只做事，项目的钩子只跑信任过的（这时不弹信任卡）。
 
-    wait=False 在后台跑；退出灵犀时 wait=True 当场跑完，每个钩子最多等 SESSION_END_EXIT_TIMEOUT 秒。"""
+    wait=False 在后台跑；退出灵犀时 wait=True 当场跑完，到 deadline（time.monotonic 的时刻，
+    默认从现在起 SESSION_END_EXIT_TIMEOUT 秒）为止，没轮到的钩子不再跑、记一行日志。"""
     if not getattr(sess, "hooks_started", "") or getattr(sess, "is_subagent", False):
         return
     sess.hooks_started = ""
     from . import session as _session
     data_dir = getattr(paths._data_ctx, "dir", None)
+    if wait and deadline is None:
+        deadline = time.monotonic() + SESSION_END_EXIT_TIMEOUT
 
     def _job():
         prev = _session.get_bound()
@@ -1581,8 +1584,13 @@ def session_end(sess, reason: str, *, wait: bool = False) -> None:
         try:
             project, cwd = _context()
             for hook in hooks_for(SESSION_END, project, root=cwd, source=reason, ask_trust=False):
-                run_hook(hook, cwd=cwd, extra={"reason": reason},
-                         timeout=SESSION_END_EXIT_TIMEOUT if wait else None)
+                left = None
+                if wait:
+                    left = deadline - time.monotonic()
+                    if left < 0.2:
+                        logger.warning(f"退出时间到了，「会话结束时」钩子 {hook.name} 没跑")
+                        continue
+                run_hook(hook, cwd=cwd, extra={"reason": reason}, timeout=left)
         except Exception as e:
             logger.warning(f"会话结束时的钩子没跑完: {e}")
         finally:
@@ -1598,11 +1606,14 @@ def session_end(sess, reason: str, *, wait: bool = False) -> None:
 
 
 def session_end_all(reason: str = "exit") -> None:
-    """退出灵犀：打开过的会话挨个跑「会话结束时」（当场跑完，每个钩子封顶几秒）。"""
+    """退出灵犀：打开过的会话挨个跑「会话结束时」，当场跑完。所有会话的钩子**共用**
+    SESSION_END_EXIT_TIMEOUT 秒：按每个钩子各自封顶算的话，开着几个会话退出就要等几倍
+    （CI 上实测 1 秒的上限等了 12.9 秒）。"""
     from . import session as _session
+    deadline = time.monotonic() + SESSION_END_EXIT_TIMEOUT
     for sess in _session.live_sessions():
         try:
-            session_end(sess, reason, wait=True)
+            session_end(sess, reason, wait=True, deadline=deadline)
         except Exception as e:
             logger.warning(f"会话结束时的钩子没跑完: {e}")
 
