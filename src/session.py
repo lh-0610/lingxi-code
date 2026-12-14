@@ -132,7 +132,7 @@ class Session:
         "last_worker", "resume_pending", "model_user_choice",
         "last_run_save_failed",
         "background_owner_id", "replay_pending",
-        "hooks_declined",
+        "hooks_declined", "headless", "ephemeral",
     )
 
     # 旧的布尔开关保留为派生视图（不是存储字段）：读 = 档位不是 off；写 = 开→high、关→off。
@@ -218,6 +218,11 @@ class Session:
         # 即便收尾的补存成功，"本轮保存失败"这一事实也要求先暂停、由用户决定是否继续）。
         self.last_run_save_failed = False
         self.is_subagent = False
+        # 命令行无界面运行（main.py -p，见 cli.py）：照常写运行记录、走权限闸门，但不起标题、
+        # 不推完成通知、不改"上次用的模型"（那是给界面下次打开用的）
+        self.headless = False
+        # 不落盘、不进会话列表（命令行没加 --save）：save_session 跳过，和子 Agent 一样
+        self.ephemeral = False
         # 本轮生成开始时冻结的角色卡快照（roles.capture_active_role() 的返回 dict）。
         # None = 用全局当前角色。worker 在 _run_agent 起手拍下、finally 清回 None：
         # 让后台会话生成途中、前台换了角色卡，也不会把这个会话的人格中途换掉；

@@ -120,6 +120,8 @@ def _no_card_reason(method: str = "ask_user") -> str:
         return "这是遥控会话（网页 / 手机）"
     if getattr(_session.current_session(), "is_subagent", False):
         return "你是子 Agent，没有界面"
+    if getattr(_session.current_session(), "headless", False):
+        return "这是命令行无界面运行（main.py -p），没有人能回答"
     if not hasattr(getattr(state, "ui_ref", None), method):
         return "当前没有界面"
     return ""
@@ -136,6 +138,10 @@ def ask_user(questions: list[AskQuestion]) -> str:
     if err:
         return err
     reason = _no_card_reason()
+    if reason and getattr(_session.current_session(), "headless", False):
+        # 无界面运行没有"下一条消息"：让它问了就停，任务就白跑了。按推荐项接着做、把替用户做的决定说清楚
+        return (f"没法弹选择框：{reason}。不要停下来等回答：按你推荐的那项（没有就选最稳妥、改动最小的做法）"
+                "接着做，并在最终回复里写明你替用户做了哪个选择、为什么。")
     if reason:
         return f"没法弹选择框：{reason}。把问题和选项（1、2、3…）写进回复，让用户回复你。"
     holder = state.ui_ref.ask_user(qs)
@@ -204,6 +210,10 @@ def propose_plan(title: str, plan: str) -> str:
     if getattr(state, "agent_mode", "act") != "plan":
         return "现在已经是 Act 模式，不用批准，直接按方案做。"
     reason = _no_card_reason("propose_plan")
+    if reason and getattr(_session.current_session(), "headless", False):
+        # 无界面运行没人批准，也不会自己切到 Act：方案就是这次运行的交付物
+        return (f"没法弹批准卡：{reason}。别动手改：把完整方案写进最终回复，这次运行就到此为止；"
+                "用户要执行会换执行模式（--mode accept_edits / auto）重新运行。")
     if reason:
         return f"没法弹批准卡：{reason}。把方案写进回复，让用户切到 Act 模式再说。"
     holder = state.ui_ref.propose_plan(title, plan, default_exec_mode(_session.current_session()))

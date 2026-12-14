@@ -231,7 +231,9 @@ def _init_mcp_bg():
         logger.warning(f"MCP 初始化失败: {e}", exc_info=True)
 
 
-_threading.Thread(target=_init_mcp_bg, daemon=True).start()
+# 起名字：命令行无界面运行（cli.py）开跑前要等它连上，不然第一轮模型看不到 MCP 工具
+MCP_INIT_THREAD = _threading.Thread(target=_init_mcp_bg, name="mcp-init", daemon=True)
+MCP_INIT_THREAD.start()
 
 # 2. 对话历史（先用纯 SYSTEM_PROMPT 占位）
 state.chat_history = [SystemMessage(content=SYSTEM_PROMPT)]
@@ -273,7 +275,8 @@ def agent_loop(ui, *, resume=None) -> AgentResult:
     if not recovery.before_run(sess, ui=ui, resume=resume):
         return AgentResult("failed", "恢复检查未通过，没有启动新的一轮。")
     run = run_records.begin_run(sess, ui=ui)
-    if not getattr(sess, "is_subagent", False):
+    # 命令行无界面运行（cli.py）不改界面下次默认选哪个模型、不花一次调用起标题（标题取首句）
+    if not getattr(sess, "is_subagent", False) and not getattr(sess, "headless", False):
         # 真开跑了才记：下次打开默认选这次用的模型（子 Agent 用的模型不算用户的选择）
         from .models import remember_last_model
         remember_last_model(sess.current_model_index)
@@ -339,6 +342,9 @@ def _post_run_notify(ui, result, clean_text):
     from . import session as _session
     _title_sess = _session.current_session()
     if getattr(_title_sess, "is_subagent", False):
+        return
+    # 命令行无界面运行：结果直接打印在终端上，不推手机通知；进程马上退出，不起标题线程
+    if getattr(_title_sess, "headless", False):
         return
 
     # Telegram 通知：任务完成——不分端都把【完整】回复发回手机（长则分段不截断）。

@@ -1140,9 +1140,14 @@ def get_bridge() -> BrowserBridge:
     global _bridge
     with _bridge_lock:
         if _bridge is None:
-            b = BrowserBridge()
             from PySide6.QtWidgets import QApplication
             app = QApplication.instance()
+            if app is None:
+                # 无界面运行（main.py -p / 评测）：用到浏览器才建 QApplication，叫醒主线程建好再往下走。
+                # 桥必须在 QApplication 之后建，才能挪到主线程、靠主线程的事件循环处理请求
+                from src import headless
+                app = headless.request_qt_app()
+            b = BrowserBridge()
             if app is not None:
                 b.moveToThread(app.thread())
             _bridge = b

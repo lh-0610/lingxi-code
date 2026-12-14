@@ -13,7 +13,7 @@ Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG �
 | 文档 | 内容 | 改这些之前先读 |
 |---|---|---|
 | [overview.md](docs/architecture/overview.md) | 目录与模块一览；支持的模型、自定义模型 | 找文件在哪、加模型 |
-| [core.md](docs/architecture/core.md) | 对话核心、项目（工作区）、`agent` facade、多会话并发、Prompt 缓存分层与前缀断裂检测、设置热更新、主循环边界与错误恢复 | `agent.py` `streaming.py` `session.py` `state.py` `roles.py` `cache_fingerprints.py` `llm_errors.py` `projects.py` `config.py` `config_apply.py` `ui/config_watch.py` |
+| [core.md](docs/architecture/core.md) | 对话核心、项目（工作区）、`agent` facade、多会话并发、Prompt 缓存分层与前缀断裂检测、设置热更新、主循环边界与错误恢复、命令行无界面运行（`-p`：审批、输出、退出码、Ctrl+C） | `agent.py` `streaming.py` `session.py` `state.py` `roles.py` `cache_fingerprints.py` `llm_errors.py` `projects.py` `config.py` `config_apply.py` `ui/config_watch.py` `cli.py` `headless.py` |
 | [runs-and-recovery.md](docs/architecture/runs-and-recovery.md) | 运行记录与中断恢复（B03）、运行账本（用量/费用/工具统计）、工具边界 inflight sidecar、运行结果卡（B06）、恢复检查与继续任务（B04） | `run_records.py` `run_ledger.py` `result_view.py` `ui/result_card.py` `ui/run_results.py` `recovery.py` `workspace_anchor.py` |
 | [tasks-and-input-queue.md](docs/architecture/tasks-and-input-queue.md) | 任务身份与要求/计划分离（B05）、统一退出屏障（B09a）、运行中输入队列（B09b） | `task_state.py` `ui/task_panel.py` `input_queue.py` `ui/queue_panel.py` `ui/send.py` `ui/run_admission.py` `ui/queue_dispatch.py` |
 | [background.md](docs/architecture/background.md) | 后台进程管理（B10a）、后台任务面板（B10b，右侧停靠栏的「后台」标签） | `background.py` `ui/background_panel.py` |
@@ -55,6 +55,13 @@ cp config.example.json config.json   # 编辑填入密钥
 ollama serve && ollama pull qwen3.5:latest
 
 python main.py
+
+# 无界面跑一个任务就退出（不开窗口；需要确认的操作默认拒绝，--mode 放宽；细节见 core.md「命令行无界面运行」）
+python main.py -p "修好 test_calc.py 里失败的用例" --project D:\some\repo --mode accept_edits --output json
+#   --mode plan|manual|accept_edits|auto|bypass（默认 manual）  --output text|json|stream-json（默认 text）
+#   --model 名字片段  --save（存进会话列表，默认不存）  --max-rounds N  --verbose
+#   退出码：0 完成 · 1 失败 · 2 参数/配置不对 · 3 改了没验证 · 4 到轮数上限 · 130 Ctrl+C
+#   打包版 exe 是窗口程序（没有控制台），命令行模式只在源码运行时用
 
 # 测试：全量并行跑约 3.5 分钟（串行约 20 分钟）；改代码时先只跑相关的测试文件
 # --capture=sys 不能省：pytest 默认按文件描述符捕获输出，conftest 导入 PySide6 后

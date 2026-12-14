@@ -40,22 +40,20 @@ _pending_lock = threading.Lock()
 _confirm_counter = [0]
 
 def _trustable_path(path) -> bool:
-    """能不能"信任对此文件的修改"：得是真实文件。apply_patch 的确认用占位名 "(patch)"——
-    一次可能改好几个文件，信任它等于以后所有补丁、改任何文件都不再问。"""
-    p = (path or "").strip()
-    return bool(p) and not (p.startswith("(") and p.endswith(")"))
+    """能不能"信任对此文件的修改"（判据在 permission_modes.trustable_path，无界面运行共用）。"""
+    from ..permission_modes import trustable_path
+    return trustable_path(path)
 
 
 # 路径级操作的确认卡文案：(标题, 徽章, 图标, 手机推送标题)。
-# 删除和移动**每次必问、不给"记住"**：它们让文件从这个路径上消失，是永久数据丢失那一类，
-# 与危险命令 / Git 写操作同一取舍——"接受编辑 / 自动"模式也不放行。
+# 删除和移动每次必问、不给"记住"（permission_modes.ALWAYS_ASK_PATH_OPS）。
 _PATH_OP_CARDS = {
     "edit": ("确认应用修改", "需要确认", "file-pen.svg", "编辑文件确认"),
     "copy": ("确认复制文件", "需要确认", "copy_lucide.svg", "复制文件确认"),
     "delete": ("确认删除文件", "会删文件", "trash_lucide.svg", "删除文件确认"),
     "move": ("确认移动文件", "会移走文件", "file-pen.svg", "移动文件确认"),
 }
-_ALWAYS_ASK_PATH_OPS = ("delete", "move")
+from ..permission_modes import ALWAYS_ASK_PATH_OPS as _ALWAYS_ASK_PATH_OPS  # noqa: E402
 
 
 def _remember_persistently(kind: str, value: str, sess) -> None:
@@ -1056,38 +1054,14 @@ class ConfirmBarsMixin:
         from .. import permission_modes as _pm
         from .. import session as _session
         _sess = _session.current_session()      # 发起确认的会话（worker 线程绑的）
-        # 危险操作必须每次确认，永不被白名单绕过
-        # 脚本里用 subprocess 调 rm -rf / git reset --hard，和直接写在命令行里一样危险
-        is_destructive = kind in _pm.ALWAYS_ASK_KINDS or (
-            kind == _pm.KIND_COMMAND
-            and self._is_destructive_command(command + ("\n" + stdin if stdin else ""))) or (
-            kind == _pm.KIND_BROWSER and browser_consequential)
-        # 跑"会写文件的脚本"和 edit_file 一样是改文件操作：每次必问、不给"记住"。
-        # 不然模型写个脚本批量改文件，逐处确认就全绕过了（真实任务里实测出现过）
-        script_write, script_write_reason = False, ""
-        if kind == _pm.KIND_COMMAND and not is_destructive:
-            from ..tools_common import _shell_cwd
-            script_write_reason = _pm.script_write_reason(command, stdin, _shell_cwd())
-            script_write = bool(script_write_reason)
-        risky = is_destructive or script_write
-        # 权限模式（输入框底栏的"模式"菜单）：自动放行普通命令，跳过权限确认全部放行。
-        # browser 和 MCP 一样判到要问就必弹卡：问不问已由 tools_browser 按模式×动作×来源
-        # 先判过（security.decide_action），这里再按模式放行会把"localhost 首次点击要问"绕掉
-        if _pm.allows_command(_pm.current(_sess),
-                              risky=risky or kind in (_pm.KIND_MCP, _pm.KIND_BROWSER)):
+        # 用不用问：危险命令 / 脚本改文件 / Git 写 / 派子 Agent 永远问（跳过权限确认除外），
+        # 其余看模式、记住过的同类、持久规则。判定在 permission_modes，无界面运行（-p）共用同一份
+        chk = _pm.check_command(_sess, command, kind=kind, tool=tool, stdin=stdin,
+                                browser_consequential=browser_consequential)
+        if chk.allowed:
             return True, ""
-        # browser 的"允许并记住"是会话级来源白名单（第 5 步接），不走命令前缀那套、更不落盘
-        remember_key = "" if risky or kind == _pm.KIND_BROWSER else self._remember_key(command, kind, tool)
-        if remember_key and remember_key in _sess.command_prefix_allowlist:
-            return True, ""
-        # 持久规则：重启 / 新会话后照样生效（设置 → 权限 可撤销）。risky 时 remember_key 为空，
-        # 所以落盘规则同样绕不过危险判定
-        if remember_key and _rules.allows_command(remember_key, _session.project_of(_sess)):
-            return True, ""
-        # 旧版精确白名单只认整条命令串：带 stdin 时同一条 "python -" 后面跟的是别的代码，不算
-        if (not risky and kind == _pm.KIND_COMMAND and not stdin
-                and self._normalize_command(command) in _sess.command_allowlist):
-            return True, ""
+        is_destructive, risky, remember_key = chk.destructive, chk.risky, chk.remember_key
+        script_write, script_write_reason = chk.script_write, chk.script_write_reason
 
         # 携带发起会话（主线程槽据此判断是否后台、把"记住"加对会话），以及卡片要的判定结果——
         # 卡片不再自己从文案里重新猜一遍"危险不危险"
@@ -1167,17 +1141,9 @@ class ConfirmBarsMixin:
         _sess = _session.current_session()      # 发起编辑确认的会话（worker 线程绑的）
         op = op if op in _PATH_OP_CARDS else "edit"
         always_ask = op in _ALWAYS_ASK_PATH_OPS
-        if always_ask:
-            if _pm.current(_sess) == "bypass":
-                return True, ""
-        else:
-            if _trustable_path(path) and path in _sess.edit_path_allowlist:
-                return True, ""
-            if _rules.allows_edit(path, _session.project_of(_sess)):
-                return True, ""
-            # 权限模式：接受编辑 / 自动 / 跳过权限确认 下写文件不用问（撤销记录照样在写之前建好）
-            if _pm.allows_edit(_pm.current(_sess)):
-                return True, ""
+        # 信任过的文件、持久规则、接受编辑 / 自动 / 跳过权限确认模式：不用问（判定与无界面运行共用）
+        if _pm.check_edit(_sess, path, op):
+            return True, ""
 
         result = {"_session": _sess, "_op": op}   # 携带发起会话与操作类型（同 confirm_command）
         done = threading.Event()
@@ -1230,91 +1196,25 @@ class ConfirmBarsMixin:
     # 静态辅助
     # ══════════════════════════════════════
 
+    # 下面几个判定搬到了 permission_modes（无界面运行共用），这里留同名入口给界面和测试用
     @staticmethod
     def _normalize_command(command: str) -> str:
-        """允许列表用的命令规范化：去首尾空白 + 折叠中间连续空格，便于"相同命令"匹配。"""
-        return " ".join((command or "").split())
+        from ..permission_modes import normalize_command
+        return normalize_command(command)
 
     def _remember_key(self, command: str, kind: str, tool: str) -> str:
-        """"记住同类"记的是什么：shell 命令记 base 命令（git / python …）；MCP 记 "mcp:工具名"
-        ——以前从文案取第一个词，记住一个 MCP 工具等于以后所有 MCP 工具都不再问。"""
-        from .. import permission_modes as _pm
-        if kind == _pm.KIND_COMMAND:
-            return self._extract_base_command(command)
-        if kind == _pm.KIND_MCP and tool:
-            return f"mcp:{tool}"
-        return ""
+        from ..permission_modes import remember_key
+        return remember_key(command, kind, tool)
 
     @staticmethod
     def _extract_base_command(command: str) -> str:
-        """从命令字符串里抽出 base（第一个 token），用作前缀白名单的 key。
-
-        例：
-          "git status --short"   → "git"
-          "  python  -m pytest"  → "python"
-          "dir /b"               → "dir"
-          ""                     → ""
-
-        注意：对 `cd foo && git status` 这种复合命令，返回的是 "cd"——这是有意为之，
-        让用户**不能**通过"信任 cd"绕过后面接的危险操作（destructive 判定会先把
-        整个字符串扫一遍，命中就拒绝白名单短路）。
-        """
-        s = (command or "").strip()
-        if not s:
-            return ""
-        # 第一个空白前的内容
-        first = s.split(None, 1)[0]
-        # 如果带路径前缀（如 /usr/bin/git 或 C:\Tools\python.exe），取 basename
-        # 这样不同安装路径的同一工具能匹配同一前缀
-        import os as _os
-        return _os.path.basename(first).lower()
+        from ..permission_modes import base_command
+        return base_command(command)
 
     @staticmethod
     def _is_destructive_command(command: str) -> bool:
-        """启发式判断命令是否"危险"（永久数据丢失类）。匹配则**不**给"记住"选项。
-
-        匹配规则保守：宁可多问一次，不要漏给 AI 永久授权后被 rm -rf。
-        """
-        import re as _re
-        if not command:
-            return False
-        c = command.lower()
-        c_no_sql_comments = _re.sub(r'/\*.*?\*/', ' ', c, flags=_re.S)
-        patterns = [
-            r'\brm\b(?=.*(?:\s|^)(?:-\w*r\w*|-\w*f\w*|--recursive|--force)\b)',
-            r'\bdel\s+(?:/[sfqa]\b|/[sfqa]\s)',          # del /s /f /q
-            r'\brmdir\s+(?:/s|/q)',
-            r'\brd\s+(?:/s|/q)',                         # rd /s /q 是 rmdir 的简写
-            r'\berase\s+(?:/[sfq]\b|/[sfq]\s)',
-            # git 里丢数据、改写历史的那几条（"自动"模式靠这份清单拦，漏了就不问直接跑）：
-            r'\bgit\s+clean\b(?=.*\s(?:-\w*f|--force))',  # 删掉所有没进 git 的文件
-            r'\bgit\s+reset\b(?=.*--hard)',
-            r'\bgit\s+checkout\b(?=.*\s(?:--(?:\s|$)|\.(?:\s|$)|-f\b|--force))',  # 丢弃工作区改动
-            r'\bgit\s+restore\b',
-            r'\bgit\s+push\b(?=.*\s(?:--force|-f\b|--force-with-lease|--delete|-d\b|\+\S))',
-            r'\bgit\s+branch\b(?=.*\s-d\b)',             # 命令已转小写：-D 和 -d 一起拦
-            r'\bgit\s+stash\s+(?:drop|clear)\b',
-            r'\bgit\s+(?:filter-branch|filter-repo|update-ref\s+-d)\b',
-            r'\bremove-item\b.*-(?:recurse|force)',
-            r'\bformat\s+[a-z]:',                        # format C:
-            r'\bmkfs\b',
-            r'\bdd\s+(?:if|of)=',
-            r'\bsudo\b',
-            r'\brunas\b',
-            r'\bshutdown\b',
-            r'\breboot\b',
-            r'\bchmod\s+777',
-            r'>\s*/dev/sd',                              # 直接写裸盘
-            r':>\s*/',                                   # truncate root
-        ]
-        sql_patterns = [
-            r'\bdrop\s+(?:table|database|schema)\b',
-            r'\btruncate\s+table\b',
-        ]
-        return (
-            any(_re.search(p, c) for p in patterns)
-            or any(_re.search(p, c_no_sql_comments) for p in sql_patterns)
-        )
+        from ..permission_modes import is_destructive_command
+        return is_destructive_command(command)
 
     @staticmethod
     def _format_diff_html(diff_text: str) -> str:

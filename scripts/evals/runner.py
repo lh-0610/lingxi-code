@@ -201,69 +201,17 @@ def resolve_model(name_hint: str) -> int:
     return usable[0][0]
 
 
-_QT_APP = None
-
-
-def _qt_app():
-    """评测进程里的 QApplication（无界面模式），第一次用到时建。
-
-    浏览器工具靠桥把操作投递到主线程执行、自己在 worker 线程里等结果（src/browser/bridge.py）。
-    所以主线程必须有 QApplication、并且一直在处理事件；agent 主循环放在 worker 线程跑。
-    不用浏览器的用例照样这样跑，只是多一个空转的事件循环。"""
-    global _QT_APP
-    if _QT_APP is None:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
-        from PySide6.QtCore import QCoreApplication, Qt
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is None:
-            # WebEngine 要求在创建 QApplication 之前设（main.py 同一处理）
-            QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
-            app = QApplication([])
-        _QT_APP = app
-    return _QT_APP
-
-
-def _pump(app, rounds=30):
-    for _ in range(rounds):
-        app.processEvents()
-        time.sleep(0.01)
-
+# 线程 / 泵事件 / 收尾 / 账本摘要和命令行 -p 共用一份（src/headless.py）。
+# 评测一开始就建 QApplication（用例可能用浏览器，和以前一样先建好）；收尾关浏览器、停本会话的后台命令。
 
 def _ledger_summary(sess):
-    """运行账本的摘要：轮数、各类 token、每个工具的调用次数和结果字数。
-
-    比 rounds（数 AIMessage）和 session_token_usage 更全：带缓存命中和思考 token，子 Agent /
-    explore 的用量也并在里面。没有账本（老路径、Claude Code 之外的异常）返回 None。"""
-    ledger = getattr(sess, "run_ledger", None)
-    if ledger is None:
-        return None
-    from src.config import MODEL_PRICING
-    snap = ledger.snapshot(MODEL_PRICING)
-    total = snap.get("total") or {}
-    return {
-        **{key: total.get(key) for key in ("rounds", "input", "output", "cache_read", "reasoning")},
-        "tools": {name: dict(counts) for name, counts in (snap.get("tools") or {}).items()},
-        "cache_breaks": len(snap.get("cache_breaks") or []),
-        "cost": snap.get("cost"),
-    }
+    from src.headless import ledger_summary
+    return ledger_summary(sess)
 
 
 def _cleanup_side_effects(sess):
-    """一次运行结束：关掉浏览器、停掉这个会话起的后台命令。
-
-    不停的话模型起的 dev server 一直占着工作区（Windows 上临时目录删不掉），下一次运行
-    还可能撞端口；浏览器不关，下一次运行会接着用上一次的页面。没用到浏览器就不 import
-    WebEngine（sys.modules 里没有就说明没开过）。"""
-    page = sys.modules.get("src.browser.page")
-    if page is not None and page.is_browser_open():
-        page.close_browser()
-        _pump(_qt_app())
-    from src import background as _bg
-    for snap in _bg.list_snapshots(owner_id=getattr(sess, "background_owner_id", None)):
-        if snap.get("running") is not False:
-            _bg.stop(snap["bg_id"], wait_timeout=5.0)
+    from src.headless import cleanup_side_effects
+    cleanup_side_effects(sess)
 
 
 @contextlib.contextmanager
@@ -289,12 +237,13 @@ def _served(workdir):
 def run_once(case, workdir, model_index):
     """在 workdir 上跑一遍 agent。返回 (输出文本, 指标 dict, 错误 或 None)。
 
-    agent 主循环在 worker 线程跑，主线程处理 Qt 事件（浏览器工具要，见 _qt_app）。"""
+    agent 主循环在 worker 线程跑，主线程处理 Qt 事件（浏览器工具要，见 src/headless.run_in_worker）。"""
     from langchain_core.messages import HumanMessage, SystemMessage
     from src import session as _session, state, task_state as _ts
     from src.roles import get_system_prompt
     from src.subagent import HeadlessUI
     from src import agent as _agent
+    from src import headless
     from src.agent_result import AgentResult
 
     sess = _session.Session()
@@ -312,7 +261,6 @@ def run_once(case, workdir, model_index):
     _session.bind_thread(sess)
     ui = HeadlessUI(label=case["name"])
     err = None
-    app = _qt_app()
     t0 = time.time()
     try:
         state.current_project = workdir
@@ -321,25 +269,15 @@ def run_once(case, workdir, model_index):
         sess.chat_history = [SystemMessage(content=system_prompt),
                              _ts.tag_user_message(HumanMessage(content=case["prompt"]))]
         _session.register(sess)
-        box = {}
 
         def _work():
             _session.bind_thread(sess)
             try:
-                box["result"] = _agent.agent_loop(ui)
-            except Exception as exc:          # 交回主线程统一记成 err
-                box["error"] = exc
+                return _agent.agent_loop(ui)
             finally:
                 _session.unbind_thread()
 
-        worker = threading.Thread(target=_work, name="eval-agent", daemon=True)
-        worker.start()
-        while worker.is_alive():
-            app.processEvents()
-            worker.join(0.02)
-        if "error" in box:
-            raise box["error"]
-        result = box.get("result")
+        result = headless.run_in_worker(_work, name="eval-agent", eager_qt=True)
         if not isinstance(result, AgentResult):
             err = f"Agent 未返回有效运行结果: {result!r}"
         elif result.status != "completed":
