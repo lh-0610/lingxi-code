@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QWidget
+from PySide6.QtWidgets import QLabel, QApplication, QLineEdit, QPlainTextEdit, QWidget
 
 from src import config, state
 from src.ui import dialogs, theme
@@ -427,10 +427,34 @@ class TestCallSites:
         assert chat_ui._confirm_bypass_mode() is True
 
     def test_rewind_default_cancel(self, chat_ui):
+        """回退会丢对话：Enter 等于取消；没有文件改动时只有「回退」一个出口。"""
         drive(chat_ui, lambda d: key(d, Qt.Key_Return))
-        assert chat_ui._confirm_rewind() is False
-        drive(chat_ui, lambda d: click(d, dialogs.Ok))
-        assert chat_ui._confirm_rewind() is True
+        assert chat_ui._confirm_rewind() is None
+        drive(chat_ui, lambda d: click(d, chat_ui.REWIND_CHAT))
+        assert chat_ui._confirm_rewind() == chat_ui.REWIND_CHAT
+
+    def test_rewind_with_files_offers_both_and_lists_them(self, chat_ui):
+        plan = {"records": [{"path": "D:/p/app.py"}, {"path": "D:/p/app.py"}, {"path": "D:/p/b.js"}],
+                "conflicts": [], "skipped": []}
+        chat_ui._rewind_root = "D:/p"
+        seen = []
+        drive(chat_ui, lambda d: key(d, Qt.Key_Return), seen)
+        assert chat_ui._confirm_rewind(plan) is None
+        d = seen[0]
+        assert set(d.buttons) >= {chat_ui.REWIND_BOTH, chat_ui.REWIND_CHAT}
+        assert "2 个文件" in d.text_label.text()           # 同一文件改两次只算一个
+        shown = " ".join(w.text() for w in d.findChildren(QLabel))
+        assert "app.py" in shown and "b.js" in shown and "D:/p" not in shown   # 相对项目显示
+        drive(chat_ui, lambda d: click(d, chat_ui.REWIND_BOTH))
+        assert chat_ui._confirm_rewind(plan) == chat_ui.REWIND_BOTH
+
+    def test_rewind_with_conflicts_never_offers_files(self, chat_ui):
+        plan = {"records": [{"path": "D:/p/app.py"}],
+                "conflicts": [{"path": "D:/p/app.py", "reason": "文件之后被外部改过"}], "skipped": []}
+        seen = []
+        drive(chat_ui, lambda d: click(d, chat_ui.REWIND_CHAT), seen)
+        assert chat_ui._confirm_rewind(plan) == chat_ui.REWIND_CHAT
+        assert chat_ui.REWIND_BOTH not in seen[0].buttons
 
     def test_rename_through_real_dialog(self, chat_ui, qapp, project_dir):
         from langchain_core.messages import AIMessage, HumanMessage, SystemMessage

@@ -87,7 +87,7 @@ src/                     # 主代码
     run_results.py       # RunResultMixin：运行结果卡（B06）与「继续任务」（B04）的 UI 侧
     browser_dialogs.py   # 侧栏浏览器里网页弹的框、下载、Basic 登录：问用户的主题卡片（browser/page.py 同步调）
     config_watch.py      # ConfigWatchMixin：监视 config.json、设置保存后刷新界面并提示（热更新的界面一半）
-    timeline.py          # TimelineMixin：用户气泡的编辑/回退/分叉（后端在 memory.truncate_history/rewind_session/fork_session；只动对话与运行态，不撤销磁盘改动）
+    timeline.py          # TimelineMixin：用户气泡的编辑/回退/分叉（后端在 memory.truncate_history/rewind_session/fork_session；回退可选连文件一起恢复：file_history.plan_rewind/rewind_files）
     message_view.py      # 消息流时间线：每轮一条线串起用户消息、思考、工具调用（一行一条，连续的收成可折叠的组）、计划步骤分段和结果卡；新一轮开始时上一轮的过程收成一行；样式一张表 mv_qss
     fonts.py             # 字体族与字号（界面 / 等宽），全界面唯一来源
     result_card.py       # 运行结果卡控件（只画 result_view 算好的结论；判断在那边、画在这边）

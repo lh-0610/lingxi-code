@@ -116,6 +116,9 @@ class Operation:
     paths: list = field(default_factory=list)
     started_at: str = ""
     task_id: str = ""
+    # 这一轮是哪条用户消息发起的（lingxi_message_id）。文件撤销记录带上它，
+    # 时间轴「回退到这条消息」才知道哪些文件改动要一起恢复。
+    source_message_id: str = ""
 
 
 # 当前线程正在执行的工具操作（`_execute_tool` 在 begin_operation 成功后设置、invoke
@@ -943,6 +946,16 @@ def _inflight_lock(sess):
     return lock
 
 
+def _source_message_id(sess, run_id) -> str:
+    """本轮来源用户消息的 id（只认同一轮的运行记录，不拿上一轮的来源充数）。"""
+    run = getattr(sess, "last_run", None)
+    if not isinstance(run, dict) or not run_id or run.get("id") != run_id:
+        return ""
+    source = run.get("source") if isinstance(run.get("source"), dict) else {}
+    mid = source.get("message_id")
+    return mid if isinstance(mid, str) else ""
+
+
 def begin_operation(sess, *, tool, tool_call_id, args=None, paths=None):
     """有副作用的工具进入调用**前**，可靠写下这次操作的记录。
 
@@ -974,6 +987,7 @@ def begin_operation(sess, *, tool, tool_call_id, args=None, paths=None):
         paths=list(paths) if paths is not None else extract_paths(args),
         started_at=_now(),
         task_id=task_id,
+        source_message_id=_source_message_id(sess, run_id),
     )
     work_root = _operation_root(sess, tool)
     entry = {

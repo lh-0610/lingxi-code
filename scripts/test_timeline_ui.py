@@ -94,6 +94,8 @@ class _Host(TimelineMixin):
         self.edit_result = "edited text"
         self.edit_seen = None
         self.confirm = True
+        self.rewind_choice = "chat"
+        self.rewind_plan = None
 
     def _worker_alive(self, sess):
         return self.busy
@@ -131,8 +133,11 @@ class _Host(TimelineMixin):
         self.edit_seen = (old_text, note)
         return self.edit_result.strip() if isinstance(self.edit_result, str) else self.edit_result
 
-    def _confirm_rewind(self):
-        return self.confirm
+    def _confirm_rewind(self, plan=None):
+        self.rewind_plan = plan
+        if self.confirm is True:
+            return self.rewind_choice
+        return self.confirm or None
 
 
 def _active_with_history():
@@ -394,7 +399,7 @@ class TestChatUIWiring:
 
     def test_rewind_button_truncates(self, chat_ui, qt_app, monkeypatch, project_dir):
         s = self._populate(chat_ui)
-        monkeypatch.setattr(chat_ui, "_confirm_rewind", lambda: True)
+        monkeypatch.setattr(chat_ui, "_confirm_rewind", lambda plan=None: chat_ui.REWIND_CHAT)
         qt_app.processEvents()
         _row_buttons(_user_action_rows(chat_ui)[1])[1].click()   # 第二行回退按钮（index 3）
         qt_app.processEvents()

@@ -50,6 +50,7 @@ session_id / run_id / task_id（可为空）/ operation_id / 工具名，**不�
   最新的可撤销记录受保护，绝不淘汰。
 """
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -182,6 +183,43 @@ def _blob_path(checkpoint_id: str) -> str:
     return os.path.join(records_dir(), _blob_name(checkpoint_id))
 
 
+# 淘汰掉的记录留一条墓碑（会话 + 来源消息 + 路径）：记录和备份删了，时间轴回退就不知道
+# "这期间还有过一次改动"，只恢复较新的几处会把文件停在中间状态还报"已恢复"。
+# 后缀不是 .json，_scan_records 不会把它当记录读。
+_TOMBSTONE_MAX = 2000
+
+
+def _tombstone_path() -> str:
+    return os.path.join(records_dir(), "_pruned.jsonl")
+
+
+def _read_tombstones() -> list:
+    try:
+        with open(_tombstone_path(), encoding="utf-8") as stream:
+            lines = stream.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and all(isinstance(item.get(k), str)
+                                          for k in ("session_id", "source_message_id", "path")):
+            out.append(item)
+    return out
+
+
+def _write_tombstones(items) -> None:
+    items = list(items)[-_TOMBSTONE_MAX:]
+    data = "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items).encode("utf-8")
+    try:
+        _atomic_write_bytes(_tombstone_path(), data)
+    except Exception as error:      # 墓碑写不进去不能打断淘汰本身
+        logger.warning(f"写淘汰墓碑失败: {error}")
+
+
 def session_workspace() -> str:
     """当前线程所属会话的实际工作区根（realpath）。撤销按钮在主线程调用时即
     前台会话的根；写工具在 worker 里调用时即该会话的根——与工具解析路径用的是
@@ -233,6 +271,9 @@ def _valid_record(raw) -> bool:
                 "tool", "workspace", "path", "phase"):
         if not raw.get(key):
             return False
+    # 来源消息 id 是后加的字段：旧记录没有（等于空），有就必须是字符串
+    if not isinstance(raw.get("source_message_id", ""), str):
+        return False
     if raw.get("phase") not in (PHASE_PREPARED, PHASE_UNDOABLE, PHASE_POST_FAILED,
                                 PHASE_BACKUP_FAILED, PHASE_UNDO_FAILED, PHASE_UNDONE):
         return False
@@ -512,6 +553,8 @@ def prepare_write(tool: str, target: str, *, expected_raw=None,
         "run_id": operation.run_id,
         "task_id": getattr(operation, "task_id", "") or "",
         "operation_id": operation.operation_id,
+        # 发起这一轮的用户消息：时间轴回退按它找出"这条消息之后"的文件改动
+        "source_message_id": getattr(operation, "source_message_id", "") or "",
         "tool": tool,
         "workspace": workspace,
         "path": resolved,
@@ -717,6 +760,7 @@ def _summary(record) -> dict:
         "run_id": record["run_id"],
         "task_id": record.get("task_id") or "",
         "operation_id": record["operation_id"],
+        "source_message_id": record.get("source_message_id") or "",
         "tool": record["tool"],
         "workspace": record["workspace"],
         "path": record["path"],
@@ -1156,6 +1200,140 @@ def apply_undo_to_session(sess, undo_result) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════
+# 时间轴回退：回到某条用户消息时，把它之后的文件改动一起恢复
+# ══════════════════════════════════════════════════════════════
+
+_UNREADABLE = "?"            # 现场读不出来：既不是"不存在"，也说不出指纹
+
+
+def _disk_state(path):
+    """路径现在的状态：None = 不存在，_UNREADABLE = 读不了，其余为内容指纹。"""
+    if not os.path.lexists(path):
+        return None
+    try:
+        with open(path, "rb") as stream:
+            return _sha(stream.read())
+    except OSError:
+        return _UNREADABLE
+
+
+def _post_state(record):
+    """这条操作做完之后，它动过的路径应该是什么样：{路径: 状态}（状态同 _disk_state）。"""
+    kind = record.get("kind") or KIND_WRITE
+    pre_sha = (record.get("pre") or {}).get("sha256") or ""
+    if kind == KIND_DELETE:
+        return {_norm(record["path"]): None}
+    if kind == KIND_MOVE:
+        return {_norm(record["path"]): None, _norm(record["dest"]): pre_sha}
+    return {_norm(record["path"]): (record.get("post") or {}).get("sha256") or ""}
+
+
+def _pre_state(record):
+    """撤销这条操作之后，它动过的路径会回到什么样。"""
+    kind = record.get("kind") or KIND_WRITE
+    pre = record.get("pre") or {}
+    before = pre.get("sha256") if pre.get("existed") else None
+    if kind == KIND_MOVE:
+        return {_norm(record["path"]): before, _norm(record["dest"]): None}
+    return {_norm(record["path"]): before}
+
+
+def plan_rewind(session_id: str, workspace: str, message_ids) -> dict:
+    """回退到某条用户消息之前，要恢复哪些文件改动、能不能恢复。**只读，不改任何文件。**
+
+    message_ids：要回退掉的那些用户消息（回退点那条及之后）的 lingxi_message_id。
+    只认本会话、本工作区、来源消息在其中的记录。按从新到旧的顺序在内存里推演一遍：
+    每一步都要求路径的现状正好是这条操作做完的样子——中途被外部改过、或者后面还有
+    别的会话 / 别处没撤销的改动压着，就列进 conflicts，整体不执行（不做半截恢复）。
+
+    返回 {"records": [从新到旧的摘要], "conflicts": [{"path", "reason"}],
+          "skipped": [{"path", "reason"}]}。
+    skipped 是这些消息里本来就没法撤销的改动（写入没定格、备份失败、材料缺失），
+    回退时照实告诉用户，不挡住其余可恢复的部分。
+    """
+    out = {"records": [], "conflicts": [], "skipped": []}
+    ids = {m for m in (message_ids or ()) if isinstance(m, str) and m}
+    if not session_id or not ids:
+        return out
+    want_ws = _norm(workspace)
+    with _LOCK:
+        mine, others = [], []
+        for _cid, record, _error in _scan_records():
+            if record is None or _norm(record.get("workspace")) != want_ws:
+                continue
+            if record.get("phase") == PHASE_UNDONE:
+                continue
+            if record.get("session_id") == session_id and record.get("source_message_id") in ids:
+                mine.append(record)
+            else:
+                others.append(record)
+        mine.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+        for stone in _read_tombstones():
+            if stone["session_id"] == session_id and stone["source_message_id"] in ids \
+                    and _norm(stone.get("workspace") or workspace) == want_ws:
+                out["conflicts"].append({
+                    "path": stone["path"],
+                    "reason": "这期间有一次改动的恢复材料已被清理（撤销记录有数量上限），没法完整恢复"})
+        candidates = []
+        for record in mine:
+            if record["phase"] not in (PHASE_UNDOABLE, PHASE_UNDO_FAILED) \
+                    or not _materials_present(record):
+                out["skipped"].append({"path": record["path"],
+                                       "reason": "这次改动没有完整的恢复材料，无法自动恢复"})
+                continue
+            candidates.append(record)
+        if not candidates:
+            return out
+        # 回退范围之外、但比最早一条候选还晚、又动了同一路径的改动：不能越过它恢复
+        oldest = candidates[-1].get("created_at") or ""
+        touched = set()
+        for record in candidates:
+            touched |= set(_post_state(record))
+        for other in others + [r for r in mine if r not in candidates]:
+            if (other.get("created_at") or "") <= oldest:
+                continue
+            paths = {_norm(other.get("path"))}
+            if other.get("dest"):
+                paths.add(_norm(other["dest"]))
+            hit = paths & touched
+            if hit:
+                reason = ("这条消息之后有一次没法自动恢复的改动压在上面" if other in mine
+                          else "之后还有不在这次回退范围里的改动（比如其它会话）")
+                out["conflicts"].append({"path": sorted(hit)[0], "reason": reason})
+        # 从新到旧推演：每条操作撤销前，路径现状必须正好是它做完后的样子
+        state = {}
+        for record in candidates:
+            for path, expected in _post_state(record).items():
+                current = state[path] if path in state else _disk_state(path)
+                if current != expected:
+                    why = ("现在读不了" if current == _UNREADABLE else
+                           "已被删除" if current is None else "之后被外部改过")
+                    out["conflicts"].append({"path": path, "reason": f"文件{why}，和 AI 改完时不一致"})
+            state.update(_pre_state(record))
+            out["records"].append(_summary(record))
+    return out
+
+
+def rewind_files(plan: dict, *, session_id: str, workspace: str) -> dict:
+    """按 plan_rewind 给出的顺序（从新到旧）逐条撤销。每条都走 execute_undo 的全套锁内复核；
+    任何一条没成功就停下，不再往更早的改动走（否则会在没撤干净的新改动上叠旧内容）。
+
+    返回 {"results": [每条 execute_undo 的结果], "stopped": 停下的原因或 ""}。
+    调用方对 changed 的结果做会话簿记（apply_undo_to_session）。
+    """
+    results, stopped = [], ""
+    if plan.get("conflicts"):
+        return {"results": results, "stopped": "有冲突，未执行"}
+    for summary in plan.get("records") or []:
+        result = execute_undo(summary["checkpoint_id"], session_id=session_id, workspace=workspace)
+        results.append(result)
+        if result.get("status") != "ok":
+            stopped = result.get("reason") or "恢复失败"
+            break
+    return {"results": results, "stopped": stopped}
+
+
+# ══════════════════════════════════════════════════════════════
 # 生命周期
 # ══════════════════════════════════════════════════════════════
 
@@ -1173,6 +1351,10 @@ def discard_session(session_id: str) -> None:
                             os.remove(path)
                     except OSError as error:
                         logger.warning(f"删除恢复记录失败 {path}: {error}")
+        stones = _read_tombstones()
+        kept = [t for t in stones if t.get("session_id") != session_id]
+        if len(kept) != len(stones):
+            _write_tombstones(kept)
 
 
 def _undoable_key(record):
@@ -1213,6 +1395,7 @@ def _prune_locked() -> None:
     candidates = [entry for entry in all_records if entry[1] is not None]
     candidates.sort(key=lambda entry: entry[1].get("created_at") or "")
     removed = 0
+    tombstones = []
     for cid, record, _error in candidates:
         if removed >= excess:
             break
@@ -1220,6 +1403,10 @@ def _prune_locked() -> None:
             continue
         if _is_latest_undoable_for_its_session(record, all_records):
             continue
+        if record.get("source_message_id") and record.get("phase") != PHASE_UNDONE:
+            tombstones.append({"session_id": record["session_id"],
+                               "source_message_id": record["source_message_id"],
+                               "path": record["path"], "workspace": record.get("workspace") or ""})
         for path in (_record_path(cid), _blob_path(cid)):
             try:
                 if os.path.exists(path):
@@ -1227,3 +1414,5 @@ def _prune_locked() -> None:
             except OSError as error:
                 logger.warning(f"淘汰恢复记录失败 {path}: {error}")
         removed += 1
+    if tombstones:
+        _write_tombstones(_read_tombstones() + tombstones)

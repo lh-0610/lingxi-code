@@ -55,8 +55,8 @@
 - 每条用户气泡下挂三个幽灵按钮（`MessageView.add_user_actions`，编辑/回退/分叉），点击发 `user_edit_requested / user_rewind_requested / user_fork_requested` 信号，参数是该消息在 `chat_history` 里的**绝对下标**。重绘（`_replay_history` 用 `enumerate`）和实时发送（`_do_send` 记下追加前的 `len`）两路都挂。
 - 三个操作统一以「被点消息之前」为边界（`TimelineMixin`，src/ui/timeline.py）：**编辑** = 截断到该下标 + 把改后文本走 `_do_send` 重发（编辑框预填的是**用户原始输入**：`_user_message_text` 剥掉程序追加的 @ 引用提示与图片提示——否则重发会把提示当正文再追加一遍、越滚越长；原消息带图片时弹一行提醒「编辑重发只发文字、图片不保留」，图片块只存 base64 不存源路径、无法随文字重发，`_message_has_images` 按块结构判定）；**回退** = 截断并落盘；**分叉** = 把前缀复制成新会话（`fork_session`，继承模型/模式/权限/思考/分类，运行态从零、拿新 id），原会话不动。
 - 后端核心 `truncate_history(sess, cut_index)`：在**同一 `snapshot_lock` 临界区**内截断历史 + 作废 compaction（`covered_upto` 是绝对下标）+ 按存活 ToolMessage 过滤 `evicted_tool_results` + `_clear_progress` 重置运行态（RLock 可重入）。`rewind_session` 再落盘：截断后 >1 条正常存盘覆盖旧正文；回退到空（只剩 SystemMessage）走 `delete_session(old_id, keep_file_history=True)`（存盘守卫 `len<=1` 会跳过空历史，故走删除），但**保留 `current_session_id` 与文件撤销材料**：磁盘改动并没被回退，顶栏撤销靠会话 id + file_history 定位，清掉 id 或删掉材料就让"回退到空"后的改动再也撤不回。
-- **绝不撤销磁盘文件改动**：不碰 `file_history` 的记录/blob，顶栏「撤销」照常可用。没有"每轮进度快照"，所以回退/分叉把计划/台账/待验证义务/结果卡/任务身份重置为干净态，而非精确还原到某轮——诚实且无损坏。分叉的新会话 id 查不到旧撤销记录（不继承）。
-- 都改/复制历史，先过 `_worker_alive(sess) or resume_pending` 闸（与 retry 同源：worker 还活着就拒绝，不排队）；回退另弹确认框说明"不撤销文件"。下标失效（消息已不在）→ 提示 + 重绘自愈。
+- **回退可以连文件一起恢复**（编辑、分叉仍然只动对话）：确认卡上选「回退对话和文件」，就把回退点那条用户消息及之后 AI 改过、有恢复材料的文件按从新到旧逐条恢复，细节见 undo-and-verification.md「时间轴回退」。选「只回退对话」或没有可恢复的文件时行为同以前：不碰 `file_history` 的记录/blob，顶栏「撤销」照常可用。没有"每轮进度快照"，所以回退/分叉把计划/台账/待验证义务/结果卡/任务身份重置为干净态，而非精确还原到某轮——诚实且无损坏。分叉的新会话 id 查不到旧撤销记录（不继承）。
+- 都改/复制历史，先过 `_worker_alive(sess) or resume_pending` 闸（与 retry 同源：worker 还活着就拒绝，不排队）；回退另弹确认框（默认聚焦取消），列出要一起恢复的文件或不能恢复的原因。下标失效（消息已不在）→ 提示 + 重绘自愈。
 
 ## 会话重命名与跨会话搜索（src/memory.py + src/ui/sidebar.py）
 - **重命名 `rename_session(session_id, title)`**：与 `move_sessions_to_no_project` 同样的"三处一起改"，同一 `_LOCK` 临界区内改 ① 内存里已打开会话的 `current_session_title`（经 `live_sessions()` 取一致快照；只改磁盘的话下次 `save_session` 会用旧内存标题覆盖回去——正常流程必现）② index.json 的 title ③ `<id>.json` 正文 title。**不刷新 `updated`**：改名是元数据编辑、不是新活动，不该把会话顶到分组最前打乱历史顺序。用户标题只折叠空白 + 截断 100 字符（`_sanitize_user_title`，不像自动标题那样剥标点/书名号）；空标题抛 `ValueError`。UI 走会话行右键菜单「重命名」→ `dialogs.get_text` 主题输入框（生成中也可改名，标题不动历史/运行态）。
@@ -227,7 +227,8 @@
 | `chat_memory/<session_id>.json` | 会话消息历史（HumanMessage/AIMessage/ToolMessage 序列化；内部消息带 `lingxi_internal` / `lingxi_kind`，恢复说明另带 `lingxi_recovery` 交接记录）+ project / session_kind / rag_kb_dir / agent_mode + `progress`（计划 / 台账 / revision / `last_run`（含 `evidence.validation_runs` 结构化检查记录、`model` 稳定标识、`workspace` 现场锚点）/ `pending_verification`（含 `file_paths`：改动文件的实际位置）/ `last_committed_operation` / `recent_operations`） |
 | `chat_memory/<session_id>.inflight.unreadable-<哈希>.json` | 执行前记录里无法解析的条目的**完整原文**（交接前隔离留底；恢复说明里只有摘要和对它的引用）。随 `delete_session` 删除 |
 | `chat_memory/<session_id>.inflight.json` | 有副作用工具的**执行前**记录（sidecar）：session_id / run_id / operation_id / 工具名 / tool_call_id / 起始 revision / 路径 / `work_root`（工具实际的工作目录）。提交后删除；解析不了的条目原样保留、交接到恢复说明后才摘除；**不进侧栏索引**，也不能作为复活已删除会话的依据（`delete_session` 会一并删掉） |
-| `chat_memory/file_history/<id>.json` + `.bin` | 文件撤销的恢复材料（B11a）：归属记录（session/run/task/operation_id + 工具 + 工作区 + 目标路径 + 写前/写后指纹 + 阶段）与写前原始字节（**移动记录无 `.bin`，只记指纹**）。随 `delete_session` 删除（回退到空 `keep_file_history=True` 保留）；不进侧栏索引 |
+| `chat_memory/file_history/<id>.json` + `.bin` | 文件撤销的恢复材料（B11a）：归属记录（session/run/task/operation_id + 来源用户消息 id + 工具 + 工作区 + 目标路径 + 写前/写后指纹 + 阶段）与写前原始字节（**移动记录无 `.bin`，只记指纹**）。随 `delete_session` 删除（回退到空 `keep_file_history=True` 保留）；不进侧栏索引 |
+| `chat_memory/file_history/_pruned.jsonl` | 被数量上限淘汰的撤销记录留下的墓碑（会话 + 来源消息 id + 路径，最多 2000 行）：时间轴回退据此知道范围里有改动已无法恢复。随 `delete_session` 清掉本会话的 |
 | `chat_memory/tool_images/<32位十六进制>.<png/jpg/…>` | 工具看过的图（截图、读图）存给界面看的副本：文件名记在 ToolMessage 的 `lingxi_images` 里（随会话落盘，只认自己起的名字），重画历史照样画缩略图；交给识别模型那条路的图也存（不进模型上下文）。随 `delete_session` 删除；子代理里截的图不进它的文字记录 |
 | `chat_memory/projects.json` | 注册的项目列表 + 当前激活项目（`{current, projects: [{path, name}]}`） |
 | `chat_memory/role_config.json` | 当前激活的角色卡名 |
