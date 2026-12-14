@@ -93,6 +93,7 @@ def reset_verification(v: dict) -> None:
     v.pop("browser_last_load", None)
     v["diff_reviewed"] = False
     v["gate_prompted"] = False
+    v.pop("children_prompted", None)   # 没收回的子 Agent 那条提醒：每轮各提醒一次
     v["tests_roots"] = []
     v["diff_roots"] = []
     v["diff_sides"] = {}

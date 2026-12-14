@@ -70,6 +70,7 @@ INTERNAL_MESSAGE_KINDS = frozenset({
     "gate",            # 试图完成任务时的验证闸门提示
     "hook",            # 完成前检查的钩子没通过、交回给模型修
     "vision_bridge",   # 视觉模型识别转述说明
+    "parent",          # 主 Agent 发给子 Agent 的消息（message_agent）
 })
 
 # 来源种类枚举

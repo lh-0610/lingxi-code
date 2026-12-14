@@ -16,6 +16,7 @@ state.X / agent.X 读写代码无需改动，自动按"当前线程的当前会�
 注意：model 选择 / agent_mode(Plan·Act) 的会话级化在后续 Phase 接入，P1 它们仍是
 state.py 的全局字段（行为与重构前完全等价）。
 """
+import collections
 import threading
 import uuid
 
@@ -133,6 +134,7 @@ class Session:
         "last_run_save_failed",
         "background_owner_id", "replay_pending",
         "hooks_declined", "hooks_started", "hook_session_context", "hook_turn_context", "hook_stop",
+        "child_agents", "parent_inbox",
         "headless", "ephemeral",
     )
 
@@ -182,6 +184,10 @@ class Session:
         self.replay_pending = False
         # 这次会话里说过「这次不运行」的项目钩子：项目根 → 当时 hooks.json 的指纹（运行期，不落盘）
         self.hooks_declined = {}
+        # 后台子 Agent（subagent.py）：编号 → 运行记录。只在内存里，重启后不在（隔离区保留在磁盘上）
+        self.child_agents = {}
+        # 子 Agent 收主 Agent 消息的信箱：下一次调用模型前取出（agent._deliver_parent_messages）
+        self.parent_inbox = collections.deque()
         # 「会话开始时」钩子跑过没有（这次启动后）：跑过记来源 startup / resume，会话结束时清掉（运行期，不落盘）
         self.hooks_started = ""
         # 钩子补充给模型的内容：会话开始时的整个会话都带，提交消息时的只带这一轮（运行期，不落盘）

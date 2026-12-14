@@ -7,6 +7,14 @@
 - **固定合并身份**：创建时解析 `base_sha`，创建分支与最终净补丁使用同一 SHA；`project_path` 明确记录原始 checkout。元数据存入隔离区真实 Git admin 目录的 `lingxi-worktree.json`，不进入用户 diff。支持已有 linked worktree 作为项目，不从 common Git dir 猜目标。
 - **恢复与兼容**：缺失/损坏元数据或身份变化时保留隔离区，拒绝自动恢复/合并，仍允许用户显式丢弃。旧版隔离区不猜基点自动迁移。`worktree.changed_files()` 使用临时 index 获取已提交、未提交和未跟踪净变化；读取失败不能伪装成没有改动。
 - 子 Agent 是 `is_subagent=True` 的会话，`ui_ref=None`（不弹前台确认）；文件/命令严格限定在自己 worktree（`tools_common._subagent_path_rejection` / `_subagent_command_rejection` best-effort 沙箱）
+- **后台运行、发消息、续跑**（2026-12-14，对标 Codex 的 spawn_agent / send_message / wait_agent / stop_agent、Qwen Code 的 agent / send_message、Cline 团队工具）。原来 `spawn_agents` 只能一次性等全部跑完，主 Agent 这期间什么都做不了，没跑完的隔离区留着却没法接着做：
+  - **注册表**：`Session.child_agents`（编号 a1、a2… → `_ChildRun`），只在内存里，重启后不在（隔离区留在磁盘上，照旧可显式丢弃）。并发由进程级 `_SEMAPHORE` 封顶（`_MAX_CONCURRENT`=4），排不上的显示「排队等名额」。
+  - **时限从拿到名额起算**（`_TIMEOUT_SECONDS`），由每个父会话一个的监视线程负责：父停止 → 子跟着停；超时 → 请求停止并记超时。`wait=True` 总共等 `_TIMEOUT_SECONDS × 批数 + _STUCK_GRACE`，到点还没结束的（卡在工具里不理停止、或一直排队没开跑）按超时收回、不合并——等不来的不能一直等。
+  - **收回才合并**（`_collect`）：和原来同一套——明确 completed 且父子都没停才合并，合并的文件作废父会话的验证结论；其余保留隔离区并标出能否续跑。`agent_status` 是收回的地方，所以它会写项目，不进 Plan 只读名单。
+  - **消息**：子会话有个信箱 `Session.parent_inbox`（deque）。`agent._deliver_parent_messages` 在子 Agent 每一轮**调用模型前**取出，作为内部消息（kind `parent`）放进历史；子 Agent 给出最终回答、**正要结束时**信箱里又有消息，先把这段回答留进历史，再接着处理消息——不然消息就丢了。
+  - **续跑**：结束了、没合并、隔离区还在（`can_resume`：未验证 / 失败 / 停掉 / 超时 / 合并冲突）的，`message_agent` 把消息追加到它原来的历史，在同一个隔离区里重新开跑（后台），时限重算。合并过的、隔离区不在的拒绝，让另派。
+  - **主 Agent 结束前要收回**（`agent._child_agents_gate`，排在验证闸门前面：收回会合并、改项目文件）：还有在跑或跑完没收回的，第一次注入内部提醒（去 `agent_status` 收回或 `stop_agent`），再跑一轮；坚持结束就把在跑的停掉、都**不合并**、隔离区保留，这一轮记 unverified 并在回答最前面写明——没经主 Agent 过目的改动不在它结束之后悄悄合进项目。提醒标记 `children_prompted` 放在验证状态里，每轮随 `reset_verification` 清掉。
+  - **测试**：`scripts/test_subagent_team.py`（假子循环 + 真 git 隔离区；真 `agent_loop` 验证信箱在调模型前送达、正要结束时到的消息不丢）。10 组变异（运行中消息不进信箱、调模型前不取信箱、正要结束时不取、不提醒直接放弃、放弃时不停子 Agent、父停止不传给子、不查时限、卡住或排队的不按超时收、合并过的也让续跑）全部被抓住。
 - `worktree.py` 管隔离区生命周期；`Session.worktree` 路由该会话所有文件/命令落点（`_project_cwd` 优先返回 worktree）
 - **子 Agent 只能调声明了只读的 MCP 工具**（`streaming._mcp_call_refusal`，2026-12-03）：子 Agent 的确认是 HeadlessUI 自动放行的，改文件没问题——它在自己的 worktree 里；MCP 工具不在隔离里，调一下就作用于外部服务和真实数据，派出时那次同意管不到这一下（同浏览器：子 Agent 遇到有后果的动作直接拒绝）。只放行 server 在工具注解里声明 `readOnlyHint: true` 的（`mcp_client._declares_read_only`，包装时记进工具 metadata 的 `mcp_read_only`；没写、写 false、写成别的都算没声明——这是 server 的自述，宁可少放），其余拒绝并让它把这一步写进结果交回主会话；`describe_mcp_tools`（只读本地说明）照常
 

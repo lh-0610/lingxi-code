@@ -607,6 +607,9 @@ def _agent_loop_body(ui):
 
             logger.info(f"第 {round_i+1} 轮流式调用...")
 
+            # 子 Agent：主 Agent 发来的消息在调用模型前交给它
+            _deliver_parent_messages(ui)
+
             # ── 取样 ──
             streamed, fatal = _stream_round(ui)
             if fatal is not None:
@@ -638,9 +641,18 @@ def _agent_loop_body(ui):
                     continue
                 result = _empty_reply_result(ui, gathered, round_i)
                 break
+            # 子 Agent 正要结束时主 Agent 又发来消息：这段回答留进历史，接着处理消息
+            if _deliver_parent_messages(ui, gathered, clean_text):
+                continue
+            # 主 Agent：还有没收回的后台子 Agent 时先提醒一次（合并会改项目文件，要排在验证闸门前）
+            clean_text, rerun, children_result = _child_agents_gate(ui, clean_text)
+            if rerun:
+                continue
             result, clean_text, rerun = _completion_gate(ui, clean_text)
             if rerun:
                 continue
+            if children_result is not None and result.status == "completed":
+                result = children_result
             result, clean_text, rerun, finish_views = _finish_hooks_gate(ui, result, clean_text)
             if rerun:
                 continue
@@ -1051,6 +1063,64 @@ def _stop_hooks_gate(ui, result, clean_text):
     clean_text = (f"回答结束前的钩子{names}还要求接着做（已经交回 {handbacks} 次，不再交回）。\n\n"
                   + (clean_text or ""))
     return result, clean_text, False, views
+
+
+def _deliver_parent_messages(ui, gathered=None, clean_text=None) -> bool:
+    """子 Agent 的信箱里有主 Agent 发来的消息就取出来，作为一条内部消息放进历史。返回取到没有。
+
+    gathered 给了表示子 Agent 本来要结束：先把这段回答留进历史，消息接在后面再跑一轮。"""
+    sess = _session_mod.current_session()
+    inbox = getattr(sess, "parent_inbox", None)
+    if not getattr(sess, "is_subagent", False) or not inbox:
+        return False
+    messages = []
+    while inbox:
+        try:
+            messages.append(inbox.popleft())
+        except IndexError:
+            break
+    if not messages:
+        return False
+    if gathered is not None:
+        state.chat_history.append(_build_ai_message(gathered, clean_text or "", []))
+    from . import task_state as _ts
+    text = "[主 Agent 发来的消息]\n" + "\n\n".join(messages)
+    state.chat_history.append(_ts.tag_internal_message(HumanMessage(content=text), kind="parent"))
+    ui.show_message(f"\n📨 收到主 Agent 的消息（{len(messages)} 条）\n", "tool_result")
+    return True
+
+
+def _child_agents_gate(ui, clean_text):
+    """主 Agent 想结束这一轮、还有后台子 Agent 没收回。返回 (clean_text, rerun, 结果或 None)。
+
+    第一次：提醒去 agent_status 等结果收回，或 stop_agent 停掉，再跑一轮。
+    再结束：在跑的停掉、都不合并、隔离区保留，这一轮记为 unverified 并在回答最前面写明——
+    没经主 Agent 过目的改动不在它结束之后悄悄合进项目。"""
+    sess = _session_mod.current_session()
+    if getattr(sess, "is_subagent", False) or not getattr(sess, "child_agents", None) \
+            or state.stop_flag:
+        return clean_text, False, None
+    from . import subagent
+    pending = subagent.uncollected(sess)
+    if not pending:
+        return clean_text, False, None
+    verification = sess.verification
+    if not verification.get("children_prompted"):
+        verification["children_prompted"] = True
+        listed = "\n".join(
+            f"- {r.agent_id}：{'在跑' if not r.finished else '已结束、结果没收回'}（{r.task[:60]}）"
+            for r in pending)
+        from . import task_state as _ts
+        state.chat_history.append(_ts.tag_internal_message(HumanMessage(content=(
+            "[内部提醒]\n你还有子 Agent 没收回：\n" + listed
+            + "\n\n结束前用 agent_status(wait_seconds=...) 等它们跑完并收回结果"
+              "（完成的会合并回项目），或用 stop_agent 停掉不要的。"
+              "直接结束的话它们会被停掉，改动不合并。")), kind="gate"))
+        ui.show_message("\n⚠️ 还有子 Agent 没收回，正在提醒…\n", "tool_result")
+        return clean_text, True, None
+    lines = subagent.abandon_uncollected(sess)
+    reason = "有子 Agent 没收回，改动没有合并：\n" + "\n".join(f"- {line}" for line in lines)
+    return f"{reason}\n\n{clean_text or ''}", False, AgentResult("unverified", reason)
 
 
 def _completion_gate(ui, clean_text):

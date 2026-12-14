@@ -211,6 +211,7 @@ PLAN_MODE_READONLY_TOOLS = {
     "ask_user",  # 问用户选哪个方案正是 Plan 模式该做的
     "propose_plan",  # 把方案交给用户批：Plan 模式的收尾，批准了才切 Act
     "read_background_output", "list_background_commands",  # 读后台输出也算只读
+    "stop_agent",  # 停掉子 Agent 不改项目。agent_status 不在这里：它收回时会把改动合并进项目
     "code_map",  # 代码地图只读扫描
     "describe_mcp_tools",  # 只是查 MCP 工具的说明，不调用它们
     "git_diff", "git_log", "git_status",  # 只读 git：只看 diff/log/status，绝不碰 commit/add/push

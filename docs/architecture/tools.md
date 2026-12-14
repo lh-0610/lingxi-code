@@ -34,7 +34,10 @@
 | `find_definition` / `find_references` | 跳符号定义 / 找所有引用（LSP→jedi→search 降级链，比正则准；只读、Plan 放行）。LSP **多语言**：按扩展名选服务器（Python/TS/JS/Go/Rust/C-C++/Java），jedi 只兜 Python，非 Python 且无服务器时提示装服务器 / 用 search_files |
 | `find_tests` / `related_files` | 找某源文件的相关测试 / 列出导入·被导入·相关测试（只读、Plan 放行） |
 | `remember` / `forget` | 长期记忆存取（本地安全操作，**不弹确认**，Plan 模式放行） |
-| `spawn_agents` | 并行派生子 Agent 处理独立子任务（各自隔离 worktree、跑完合并；写工具，Plan/遥控拦） |
+| `spawn_agents` | 并行派生子 Agent 处理独立子任务（各自隔离 worktree、跑完合并；写工具，Plan/遥控拦）。`wait=False` 派出即返回编号（a1、a2…），后台运行 |
+| `agent_status` | 看后台子 Agent 的进度（跑了几轮、最近调的工具、离时限多久、信箱里几条没收到），`wait_seconds` 最多等 300 秒；跑完的在这里收回，完成的合并回项目——所以**不在** Plan 只读名单里 |
+| `message_agent` | 给子 Agent 发消息：在跑的下一次调用模型前收到；已结束、没合并、隔离区还在的带着原上下文在原隔离区续跑（后台） |
+| `stop_agent` | 停掉在跑的子 Agent，不合并、隔离区保留、之后可续跑；不改项目，进 Plan 只读名单 |
 | `update_plan` / `set_step_status` | 任务计划：创建或显式调整 / 增量改单步状态（Plan 放行；驱动计划面板） |
 | `get_project_instructions` | 读目标路径适用的项目规则（CLAUDE.md / AGENTS.md / .lingxirules；只读、Plan 放行） |
 | `notify_user` | 主动给用户推 Telegram 通知（分级；本地安全、Plan 放行） |
