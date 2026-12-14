@@ -3458,6 +3458,7 @@ from .tools_codemap import code_map, find_tests, related_files  # noqa: E402
 # codemap 私有 helper：test_related_files 直接 import，tools.py 不直接用 → noqa 防 ruff 删
 from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_for_py, _module_to_path, _score_test_candidate  # noqa: F401,E402
 from .tools_rag import search_knowledge  # noqa: E402
+from .tools_notebook import notebook_edit  # noqa: E402
 from .tools_explore import explore  # noqa: E402
 from .tools_code import run_code  # noqa: E402
 from .tools_fs import delete_path, move_path, copy_path, make_directory  # noqa: E402
@@ -3473,7 +3474,7 @@ from .tools_browser import (  # noqa: E402
 
 # 导出
 ALL_TOOLS = [
-    read_file, read_files, write_file, append_file, edit_file,
+    read_file, read_files, write_file, append_file, edit_file, notebook_edit,
     delete_path, move_path, copy_path, make_directory,
     list_directory, run_command,
     search_in_file, search_files,
@@ -3584,6 +3585,7 @@ TOOL_DISPLAY_NAMES = {
     "write_file": "✏️ 写入文件",
     "append_file": "📝 追加文件",
     "edit_file": "🪄 精确编辑",
+    "notebook_edit": "📓 编辑笔记本",
     "delete_path": "🗑 删除文件",
     "move_path": "📦 移动/重命名",
     "copy_path": "📄 复制文件",

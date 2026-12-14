@@ -94,6 +94,7 @@ TOOL_ALIASES = {
     "read": ("read_file", "read_files"), "grep": ("search_files", "search_in_file"),
     "glob": ("search_files", "list_directory"), "ls": ("list_directory",),
     "webfetch": ("fetch_url",), "websearch": ("web_search",), "task": ("spawn_agents",),
+    "notebookedit": ("notebook_edit",),
 }
 
 # 决定（PreToolUse）
@@ -121,7 +122,7 @@ _NOT_FOUND_RE = re.compile(r"不是内部或外部命令|is not recognized as an
 OK, BLOCK, ERROR, TIMEOUT, STOPPED = "ok", "block", "error", "timeout", "stopped"
 
 # 被认作「写文件」的工具：它们成功后跑改完文件后的钩子
-EDIT_TOOLS = frozenset({"write_file", "edit_file", "append_file", "apply_patch"})
+EDIT_TOOLS = frozenset({"write_file", "edit_file", "append_file", "apply_patch", "notebook_edit"})
 
 
 @dataclass

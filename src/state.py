@@ -128,6 +128,7 @@ _LEDGER_MAX_COMMANDS = 8  # 命令记录只留最近 N 条，防长任务无限�
 # 写盘类工具 → 台账里显示的动作词
 _LEDGER_FILE_OPS = {
     "edit_file": "已编辑",
+    "notebook_edit": "已编辑（笔记本）",
     "write_file": "已创建/覆盖",
     "append_file": "已追加",
     "delete_path": "已删除",
