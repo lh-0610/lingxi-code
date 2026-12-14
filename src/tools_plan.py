@@ -1,0 +1,336 @@
+"""计划与会话层面的工具：update_plan / set_step_status、remember / forget、notify_user、
+get_project_instructions。
+
+从 tools.py 按领域拆出（2026-12-14）；tools.py 现在只做注册表，并转出这里的名字。
+"""
+import re
+from langchain_core.tools import tool
+
+from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
+    _project_cwd, _resolve_path, _subagent_path_rejection,
+)
+
+
+# ══════════════════════════════════════
+# 长期记忆工具
+# ══════════════════════════════════════
+
+
+@tool(parse_docstring=True)
+def remember(fact: str) -> str:
+    """存一条关于用户的长期记忆（身份背景、偏好习惯、项目约定、对你做法的纠正）。
+
+    Args:
+        fact: 一句话写清一个事实，如「用户用 pytest 做测试」。
+    """
+    from .memory_store import add_memory
+    result = add_memory(fact)
+    if result:
+        return f"已记住: {result['text']}"
+    return "该记忆已存在，无需重复保存"
+
+
+@tool(parse_docstring=True)
+def forget(query: str) -> str:
+    """按关键词删除长期记忆，返回删了哪些。
+
+    Args:
+        query: 关键词，删除包含它的记忆。
+    """
+    from .memory_store import search_memories, delete_memory
+    matches = search_memories(query)
+    if not matches:
+        return f"未找到包含 '{query}' 的记忆"
+    
+    deleted = []
+    for mem in matches:
+        if delete_memory(mem["id"]):
+            deleted.append(mem["text"])
+    
+    if deleted:
+        return f"已删除 {len(deleted)} 条记忆:\n" + "\n".join(f"- {t}" for t in deleted)
+    return "删除失败，请稍后重试"
+
+
+@tool(parse_docstring=True)
+def get_project_instructions(path: str = ".", source: str = "",
+                             offset: int = 0, limit: int = 0,
+                             toc: bool = False) -> str:
+    """读取路径适用的项目规则文件（CLAUDE.md / AGENTS.md / .lingxirules）。改子目录里的文件前读一次。
+    不带 source 返回概览：规则不长就是全文；太长会标明「尚未完整读取」并列出省略的范围——看到省略标记就按给出的 source / offset / limit 补读那一段，别拿节选当全部。
+
+    Args:
+        path: 项目里的文件或目录，决定适用哪几层规则；不传读项目根。
+        source: 概览里列出的来源路径，如 "CLAUDE.md"，按原文分页读它。
+        offset: 原文起始字符（0 起）；toc=True 时是标题条数。
+        limit: 本页字数，默认 6000、上限 12000；toc=True 时是标题条数。
+        toc: 只取该来源的标题目录（概览里目录被截断时用）。
+    """
+    from . import roles as _roles
+    root = _project_cwd()
+    target = _resolve_path(path or ".")
+    reject = _subagent_path_rejection(target, "目录")
+    if reject:
+        return reject
+
+    if not source:
+        if toc:
+            return ("查看完整目录需要指定 source（来源相对路径）。请先不带参数调用本工具看概览里的"
+                    "来源清单，再用 source + toc=True 翻该来源的目录。")
+        if offset or limit:
+            # 不指定来源就分页，只能对"拼接后的概览"分页——那是被预算裁过的文本，
+            # 翻页拼出来是残缺内容而调用方无从察觉。明确拒绝，不猜。
+            return ("分页需要指定 source（来源相对路径）。请先不带参数调用本工具看概览里的"
+                    "来源清单，再按 source + offset + limit 补读原文。")
+        result = _roles.render_project_rules_overview(root, target, path_hint=path or ".")
+        if not result:
+            return (f"路径 `{path or '.'}` 没有适用的项目规则，"
+                    "或该路径不在当前项目根目录内。")
+        return result
+
+    if toc:
+        # 留出本函数包装（标题行 + 续读提示）的余量，保证整页仍远低于工具结果硬上限。
+        # 只限条数不限字符时，150 个长标题一页就是 39,713 字符，发送层砍掉中段后只剩
+        # 54 条可见，而续页偏移仍按 120 前进——中间 66 条标题静默消失。
+        page = _roles.read_rule_toc_page(root, target, source, offset=offset, limit=limit,
+                                        char_budget=_roles._TOC_PAGE_CHARS - 400)
+    else:
+        page = _roles.read_rule_source_page(root, target, source, offset=offset, limit=limit)
+    err = page.get("error")
+    if err == "no_rules":
+        return (f"路径 `{path or '.'}` 没有适用的项目规则，"
+                "或该路径不在当前项目根目录内。")
+    if err == "unknown_source":
+        return (f"来源 `{source}` 不在该路径适用的规则链里。可用来源："
+                + "、".join(page["available"]))
+    if err == "unreadable":
+        return f"来源 `{page['rel']}` 读取失败：{page['detail']}"
+    if err == "bad_offset":
+        unit = "个标题" if toc else "字符"
+        return f"offset 越界：`{page['rel']}` 共 {page['total']} {unit}。"
+
+    if toc:
+        # 与预算共用 _toc_page_line：两边各写一份格式化，早晚会算得不一样
+        lines = [_roles._toc_page_line(h) for h in page["headings"]]
+        out = (f"# {page['rel']} 目录 [第 {page['offset']}–{page['end']} 项 / 共 {page['total']} 项 · "
+               f"内容指纹 {page['sha']}]\n" + "\n".join(lines))
+        if page["next_offset"] is not None:
+            out += (f"\n\n... [还有 {page['total'] - page['end']} 项。续读："
+                    f"get_project_instructions(path={path or '.'!r}, source={page['rel']!r}, "
+                    f"toc=True, offset={page['next_offset']})]")
+        return out
+
+    head = (f"# {page['rel']} 原文 [{page['offset']}–{page['end']} / 共 {page['total']} 字符 · "
+            f"内容指纹 {page['sha']}]\n")
+    tail = ""
+    if page["next_offset"] is not None:
+        tail = (f"\n\n... [还有 {page['total'] - page['end']} 字符。续读："
+                f"get_project_instructions(path={path or '.'!r}, source={page['rel']!r}, "
+                f"offset={page['next_offset']}, limit={limit or 6000})"
+                "；若指纹与上页不同说明文件已改，请从头重读]")
+    return head + page["text"] + tail
+
+
+@tool(parse_docstring=True)
+def notify_user(title: str, message: str, level: str = "info") -> str:
+    """给用户手机推一条 Telegram 通知（长任务的关键节点、需要用户处理的事）。没配 Telegram 或被节流时会如实返回没发出——别当成已送达。
+
+    Args:
+        title: 标题。
+        message: 内容。
+        level: info / done / action_needed / error。
+    """
+    from .notify import notify
+    ok = notify(level, title, message, f"ai_notify_{level}")
+    if ok:
+        return f"已推送 Telegram 通知: {title}"
+    return "通知未发送（Telegram 未配置或被节流）"
+
+
+def _auto_advance_plan(plan: list) -> None:
+    """兜底高亮"当前这一步"：若没有任何步骤在 in_progress 且还有待办，把第一个待办自动
+    提升为 in_progress（原地改）。模型常只标 done、跳过 in_progress，导致计划面板永远看不到
+    "进行中"高亮、看着像静态清单。这里在单步更新后兜底，保证执行期间总有一步高亮，对齐设计图。
+    全部完成（无待办）时不提升——面板如实显示 N/N 完成。模型显式设了某步 in_progress 时也不动。"""
+    if any(it.get("status") == "in_progress" for it in plan):
+        return
+    for it in plan:
+        if it.get("status") == "pending":
+            it["status"] = "in_progress"
+            break
+
+
+@tool(parse_docstring=True)
+def update_plan(plan: str, explanation: str = "", new_task: bool = False) -> str:
+    """创建任务计划（3 步以上或要改多个文件的任务，动手前先列）。之后推进进度用 set_step_status 改单步，不要重发整份计划。
+    已有计划只能按原文、原顺序推进；改名、增删、重排、清空、开始新任务或回退进度要填 explanation，没有原因的结构变更会被拒绝。
+
+    Args:
+        plan: 多行文本，每行一个步骤，行首标记 [ ] 未开始、[~] 进行中、[x] 已完成。
+        explanation: 调整原因（需求变化、发现新依赖、用户取消某项……），不是向用户申请确认。
+        new_task: 用户提出了完全不相干的新目标时设为 True。
+    """
+    from . import state
+    from . import task_state as _ts
+    from . import session as _session_mod
+
+    sess = _session_mod.current_session()
+    # 历史压缩摘要曾被模型续接进 plan 参数；摘要不是计划的一部分，硬截断防污染。
+    clean_plan = re.split(
+        r"\s*\[(?:历史摘要|之前已有摘要|新增对话)\]\s*:?",
+        plan or "",
+        maxsplit=1,
+    )[0]
+    items = state.parse_plan(clean_plan)
+    if plan and not items:
+        return "计划未更新：没有检测到合法 checklist 行，请用 [ ] / [~] / [x] 标记。"
+    # 和 set_step_status 同一个规矩：没有进行中的步骤就把第一个待办标成进行中。模型常常列完
+    # 计划（全是 [ ]）就直接开干第 1 步、从不标进行中——面板上那一步一直显示待办，消息流里也
+    # 插不进它的步骤分段，点面板上的第 1 步滚不过去。Plan 模式只是列计划、还没开干，不标。
+    if items and getattr(state, "agent_mode", "act") != "plan":
+        _auto_advance_plan(items)
+
+    explanation = explanation.strip()
+
+    # 明确开始新任务（B05）。还没有任务时这只是首次建立，走下面的普通路径，不留撤销记录。
+    has_task = isinstance(sess.current_task, dict) and bool(sess.current_task.get("id"))
+    if new_task:
+        if not explanation:
+            return "开始新任务必须填写 explanation 说明切换原因与背景。"
+        if not items:
+            return "计划未更新：开始新任务至少需要一个计划步骤。"
+    if new_task and has_task:
+        new_task_obj, _ = _ts.switch_to_new_task(sess, items, explanation)
+        _ui = getattr(state, "ui_ref", None)
+        if _ui is not None and hasattr(_ui, "show_plan"):
+            try:
+                _ui.show_plan([dict(it) for it in items])
+            except Exception:
+                pass
+        done = sum(1 for it in items if it["status"] == "done")
+        return (
+            f"已开启新任务（ID: {new_task_obj['id']}，切换原因: {explanation}）：\n"
+            f"进度 {done}/{len(items)} 完成。\n"
+            + state.render_plan(items)
+        )
+
+    # 同一任务的计划推进或调整（B05）
+    current = state.current_plan
+    if current and not explanation:
+        if [it["text"] for it in items] != [it["text"] for it in current]:
+            return (
+                "计划未更新：已有步骤的文字、顺序和数量已固定。推进进度请用 "
+                "set_step_status；确需增删、改名、重排、清空或开始新任务时，"
+                "用 update_plan(plan=完整计划, explanation=具体调整原因)。\n"
+                "当前计划保持不变：\n" + state.render_plan(current)
+            )
+        if any(_plan_status_regresses(old["status"], new["status"])
+               for old, new in zip(current, items)):
+            return (
+                "计划未更新：不能无理由回退已有进度。确需返工时填写 explanation。\n"
+                "当前计划保持不变：\n" + state.render_plan(current)
+            )
+    if items == current:
+        return "计划未变化，无需重复更新。\n" + state.render_plan(current)
+
+    # 首次有效计划建立任务身份；已有任务则更新其版本与变动摘要。
+    # 任务与计划在同一个快照锁临界区里一起改：save_session 在这把锁内一次取走整份进度，
+    # 分两段改的话存盘可能拍到"新任务 + 旧计划"或"任务已建立、计划仍为空"。
+    # 结构调整 = 步骤文字/顺序/数量变了，或有进度回退。单纯推进进度不算：它不改原因、
+    # 不涨版本——否则推进一步就把上次调整的原因抹成空串，面板和模型都看不到那次为什么改。
+    structural = (
+        [it["text"] for it in items] != [it["text"] for it in (current or [])]
+        or any(_plan_status_regresses(old["status"], new["status"])
+               for old, new in zip(current or [], items))
+    )
+    with sess.snapshot_lock:
+        task = getattr(sess, "current_task", None)
+        if not isinstance(task, dict) or not task.get("id"):
+            if items:
+                _ts.create_or_attach_task(sess, plan=items, explanation=explanation)
+            else:
+                # 清空计划不是"首次有效计划"：没有步骤就不建立任务身份。
+                sess.current_plan = items
+        else:
+            if structural:
+                task["last_plan_change_reason"] = explanation
+                task["last_plan_change_summary"] = _ts.summarize_plan_change(current, items)
+                task["plan_version"] = task.get("plan_version", 1) + 1
+            _ts.sync_user_requests(sess)
+            sess.current_plan = items
+
+    _ui = getattr(state, "ui_ref", None)
+    if _ui is not None and hasattr(_ui, "show_plan"):
+        try:
+            _ui.show_plan([dict(it) for it in items])
+        except Exception:
+            pass
+    reason = f"调整原因：{explanation}\n" if explanation else ""
+    if not items:
+        return reason + "计划已清空。"
+    done = sum(1 for it in items if it["status"] == "done")
+    return reason + f"计划已更新（{done}/{len(items)} 完成）：\n" + state.render_plan(items)
+
+
+# 模型传的状态词 → 内部状态。容忍中英 / checkbox 字符各种写法。
+_STEP_STATUS_ALIASES = {
+    "done": "done", "完成": "done", "已完成": "done", "完": "done", "x": "done", "✓": "done", "√": "done",
+    # completed 是最常见的写法（OpenAI / Claude 的计划工具都用它），不认的话白多一轮（复测实测）
+    "completed": "done", "complete": "done", "finished": "done",
+    "in_progress": "in_progress", "进行中": "in_progress", "正在做": "in_progress", "doing": "in_progress",
+    "in-progress": "in_progress", "~": "in_progress", "-": "in_progress",
+    "pending": "pending", "待办": "pending", "未开始": "pending", "todo": "pending", "": "pending", " ": "pending",
+}
+
+
+def _normalize_step_status(status: str):
+    """状态词 → 'done'/'in_progress'/'pending'；不认识返回 None。"""
+    return _STEP_STATUS_ALIASES.get(str(status).strip().lower())
+
+
+def _plan_status_regresses(old: str, new: str) -> bool:
+    rank = {"pending": 0, "in_progress": 1, "done": 2}
+    return rank[new] < rank[old]
+
+
+@tool(parse_docstring=True)
+def set_step_status(step: int, status: str, explanation: str = "") -> str:
+    """改计划里某一步的状态。和这一步的第一个动作放在同一轮发。
+
+    Args:
+        step: 步号（1 起，计划面板上的第几行）。
+        status: 完成 / 进行中 / 待办（也认 done / in_progress / pending）。
+        explanation: 只在回退进度时填（比如测试发现问题要返工）。
+    """
+    from . import state
+    plan = [dict(it) for it in (getattr(state, "current_plan", None) or [])]
+    if not plan:
+        return "还没有计划。请先用 update_plan 列出完整步骤。"
+    try:
+        idx = int(step)
+    except (TypeError, ValueError):
+        return f"步号无效：{step}。请传 1 到 {len(plan)} 之间的整数。"
+    if idx < 1 or idx > len(plan):
+        return f"步号 {idx} 超出范围（当前计划共 {len(plan)} 步）。"
+    s = _normalize_step_status(status)
+    if s is None:
+        return f"状态无效：{status}。请用 完成 / 进行中 / 待办（或 done / in_progress / pending）。"
+    explanation = explanation.strip()
+    if _plan_status_regresses(plan[idx - 1]["status"], s) and not explanation:
+        return "进度未更新：回退进度需要 explanation 说明返工或调整原因。"
+    if plan[idx - 1]["status"] == s:
+        return f"第 {idx} 步已经是「{s}」，无需重复更新。"
+    plan[idx - 1] = {"text": plan[idx - 1].get("text", ""), "status": s}
+    _auto_advance_plan(plan)   # 标完 done 后，自动把下一个待办提为进行中（保证面板始终高亮当前步）
+    from . import session as _session_mod
+    with _session_mod.current_session().snapshot_lock:
+        state.current_plan = plan
+    _ui = getattr(state, "ui_ref", None)
+    if _ui is not None and hasattr(_ui, "show_plan"):
+        try:
+            _ui.show_plan([dict(it) for it in plan])
+        except Exception:
+            pass
+    done = sum(1 for it in plan if it["status"] == "done")
+    reason = f"调整原因：{explanation}\n" if explanation else ""
+    return reason + f"已把第 {idx} 步标为「{s}」（{done}/{len(plan)} 完成）：\n" + state.render_plan(plan)

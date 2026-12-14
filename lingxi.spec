@@ -6,7 +6,7 @@ import shutil as _shutil
 from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 
 # 随包发 ruff（完整 lint）：构建时定位系统 ruff，打进包根目录（运行时落在 _MEIPASS，
-# tools._bundled_ruff() 会优先找它）。找不到就跳过——产物退化到内置 py_compile 语法检查，
+# tools_check._bundled_ruff() 会优先找它）。找不到就跳过——产物退化到内置 py_compile 语法检查，
 # 不影响打包。要指定特定 ruff 用环境变量 RUFF_PATH。
 _ruff_path = os.environ.get("RUFF_PATH") or _shutil.which("ruff")
 if not _ruff_path:

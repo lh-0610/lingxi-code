@@ -29,7 +29,14 @@ src/                     # 主代码
   static_checks.py       # 非 Python 的静态检查：编辑后 tree-sitter 语法提示（不拦闸门）+ check_code 跑 tsc / go vet / cargo check / Maven / Gradle / dotnet
   test_runners.py        # 认项目的测试工具（pytest / npm·pnpm·yarn / Maven / Gradle / go / cargo / dotnet）+ 认出 run_command 里跑的测试命令（退出码算测试结果）
   verification.py        # 编码任务**完成闸门** + 自动修复循环（标记 dirty/check/test 状态；check_repair_allowed 封顶修复轮次）
-  tools.py               # 内置 @tool 聚合器（read/write/edit/run_command/search/test/patch/plan/find_* 等）+ build_all_tools/get_tool_map（含 MCP）
+  tools.py               # 工具注册表：ALL_TOOLS / TOOL_DISPLAY_NAMES + build_all_tools/get_tool_map（含 MCP）；各领域实现在下面的 tools_*.py，这里原样转出其名字
+  tools_read.py          # read_file / read_files（分页、按需读）/ list_directory / search_files / search_in_file
+  tools_edit.py          # write_file / append_file / edit_file / apply_patch + 写盘共用路（_confirm_file_write 确认卡 → _read_pre_raw 快照 → _locked_write 锁内写盘留撤销）
+  tools_exec.py          # run_command（前台 / 后台、环境变量清理、执行前后文件变化）+ 后台命令读输出 / 列表 / 停止
+  tools_check.py         # run_tests / check_code + 改完文件后的自动检查 _auto_check_suffix；结果记成验证证据
+  tools_nav.py           # find_definition / find_references（LSP → jedi → 退回 search_files）
+  tools_plan.py          # update_plan / set_step_status / remember / forget / notify_user / get_project_instructions
+  tools_agents.py        # spawn_agents / agent_status / message_agent / stop_agent（调度在 subagent.py）
   tools_common.py        # 工具共享底座（_project_cwd / _resolve_path / 子 Agent 沙箱 / 验证状态标记 / shell cwd）—— 不 import tools，避免循环
   background.py          # 后台命令唯一注册表（B10a）：冻结归属 / 结构化快照 / 有界停止 / 有界输出；工具与后续面板共用
   tools_git.py           # git 工具：git_diff/log/status/stage/unstage/commit（写操作弹确认、无 push）

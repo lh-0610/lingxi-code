@@ -243,3 +243,14 @@ def _parse_cd(command: str):
     else:
         target = arg if os.path.isabs(arg) else os.path.join(_shell_cwd(), arg)
     return os.path.normpath(target)
+
+
+def _no_ui_refusal(what: str) -> str:
+    """没有确认界面、又不是子 Agent 时：默认拒绝，返回给模型的说明；显式打开了
+    state.headless_auto_approve（测试这类明确的无界面环境）才放行，返回空串。
+
+    以前 ui_ref 为 None 就直接放行——哪条路径意外没挂上界面，就等于什么都不问。"""
+    if getattr(state, "headless_auto_approve", False):
+        return ""
+    return (f"已拒绝：现在没有确认界面，不能{what}。"
+            "无界面运行需要显式打开 state.headless_auto_approve。")

@@ -3485,7 +3485,7 @@ def replay_plan_change(plan, name, args, result):
         text = re.split(r"\s*\[(?:历史摘要|之前已有摘要|新增对话)\]\s*:?",
                         str(args.get("plan") or ""), maxsplit=1)[0]
         return state.parse_plan(text)
-    from ..tools import _auto_advance_plan, _normalize_step_status
+    from ..tools_plan import _auto_advance_plan, _normalize_step_status
     try:
         idx = int(args.get("step"))
     except (TypeError, ValueError):

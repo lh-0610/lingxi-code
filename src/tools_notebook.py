@@ -137,7 +137,8 @@ def notebook_edit(path: str, cell: int, source: str = "", mode: str = "replace",
         mode: replace（默认，替换这一格的内容）/ insert（插入新的一格）/ delete（删掉这一格）。
         cell_type: code / markdown / raw。insert 时默认 code；replace 时给了就顺便改类型。
     """
-    from .tools import _auto_check_suffix, _confirm_file_write, _locked_write, _read_pre_raw
+    from .tools_check import _auto_check_suffix
+    from .tools_edit import _confirm_file_write, _locked_write, _read_pre_raw
     mode = (mode or "replace").strip().lower()
     cell_type = (cell_type or "").strip().lower()
     if mode not in _MODES:

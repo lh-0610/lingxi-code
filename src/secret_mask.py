@@ -48,7 +48,7 @@ _loaded = False
 
 def _env_parts():
     try:
-        from .tools import _SECRET_ENV_PARTS
+        from .tools_exec import _SECRET_ENV_PARTS
         return _SECRET_ENV_PARTS
     except Exception:
         return _FALLBACK_ENV_PARTS

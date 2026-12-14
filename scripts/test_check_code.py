@@ -70,7 +70,7 @@ class TestCheckCode:
         # 这条进程内兜底正是打包(frozen)后唯一可靠的语法检查路径，必须覆盖。
         import importlib.util as _u
         monkeypatch.setattr(_u, "find_spec", lambda name, *a, **k: None)
-        monkeypatch.setattr("src.tools.shutil.which", lambda *a, **k: None)
+        monkeypatch.setattr("src.tools_check.shutil.which", lambda *a, **k: None)
         (project_dir / "syn.py").write_text("def g(:\n    pass\n", encoding="utf-8")
         r = check_code.func("syn.py")
         assert "py_compile" in r and "SyntaxError" in r

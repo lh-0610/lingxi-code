@@ -1785,7 +1785,7 @@ def _mcp_call_refusal(mcp_name: str, ui) -> str:
                 "MCP 工具不在 worktree 隔离里，调用会直接作用于外部服务和真实数据。"
                 "把要做的这一步写进结果，交回主会话由用户确认后再做。")
     if not hasattr(ui, "confirm_command") and getattr(state, "ui_ref", None) is None:
-        from .tools import _no_ui_refusal
+        from .tools_common import _no_ui_refusal
         return _no_ui_refusal("调用 MCP 工具")
     return ""
 

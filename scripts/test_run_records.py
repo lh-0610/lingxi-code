@@ -1345,7 +1345,7 @@ class TestExecuteToolWiring:
             seen["out"] = (_done.stdout or "")[-1500:] + (_done.stderr or "")[-500:]
             raise _Crash("结果保存前进程消失")
 
-        monkeypatch.setattr(tools, "_run_test_process", _run_then_crash)
+        monkeypatch.setattr("src.tools_check._run_test_process", _run_then_crash)
         with pytest.raises(_Crash):
             streaming._execute_tool({"name": "run_tests", "args": {"path": test_file.name},
                                      "id": "c-run-tests"}, _UI())

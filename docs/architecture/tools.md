@@ -14,7 +14,7 @@
 
 ## 工具列表
 
-内置工具在 `tools.py` 的 `ALL_TOOLS`；MCP 远程工具运行时注入（`mcp_{server}_{tool}`），默认按需加载：发给模型的 `build_all_tools()` 只有常驻服务的工具和两个转发工具 `describe_mcp_tools` / `call_mcp_tool`，能执行的 `get_tool_map()` 合并内置 + 转发 + 全部 MCP 工具（见 subsystems.md「MCP 客户端」）。
+内置工具在 `tools.py` 的 `ALL_TOOLS`（注册表；实现按领域分在 `tools_read` / `tools_edit` / `tools_exec` / `tools_check` / `tools_nav` / `tools_plan` / `tools_agents` 等，`tools.py` 原样转出这些名字，`tools.X` 照常能取。**测试替换（monkeypatch）要替换到定义它的模块**，如 `tools_check._run_test_process`——替换 `tools.X` 只改了转出的名字，实际调用方看不到）；MCP 远程工具运行时注入（`mcp_{server}_{tool}`），默认按需加载：发给模型的 `build_all_tools()` 只有常驻服务的工具和两个转发工具 `describe_mcp_tools` / `call_mcp_tool`，能执行的 `get_tool_map()` 合并内置 + 转发 + 全部 MCP 工具（见 subsystems.md「MCP 客户端」）。
 
 | 工具 | 功能 |
 |------|------|
@@ -54,7 +54,7 @@
 | `search_knowledge` | 知识库语义检索（`query` + `scope` 分域，默认 all 各域按配额取；只读、Plan 放行、不弹确认；`kb_dir` 未配置/索引未建/索引锚不一致都返回明确提示而非空结果） |
 | `fetch_url` / `web_search` | 网络只读：`fetch_url` 抓网址（http(s) only、二进制拒绝、无需 key；网站自己拒绝（401/403/429/451/5xx、超时、连接失败）且有 DeepSeek key 时改用 DeepSeek Fetch API 再读一次，被我们 SSRF 检查拦下的和 404 绝不转给第三方；解码依次信响应头 charset → 页面 meta charset → 能完整按 UTF-8 解开 → GB18030（响应头没写 charset 时 requests 给 ISO-8859-1，中文页曾经整页乱码）；HTML 只留正文——去掉导航 / 页眉页脚 / 侧栏 / 维基目录和引用角标，优先取 main / article，表格按行转成「列 | 列」；请求头中文优先，User-Agent 如实写灵犀，冒充 Chrome 实测无益反而被部分站拒）；`web_search` 用 DeepSeek / Tavily / 博查。DeepSeek 是它自家的 Search API（`/v1/tools/search`，和模型共用 `deepseek_api_key`，按成功请求计费、失败和空结果不收；时间范围用查询语法 `after:日期`，查询限 128 字；深度搜索时带 `need_content` 直接拿正文），实测中文结果最好、每次不到 1 秒、都带发布时间，英文会混进其它语言。（`web_search_provider`：auto = 中文先 DeepSeek → 博查 → Tavily，其余先 Tavily → DeepSeek → 博查，没配 key 的跳过；一个出错（超时 / 4xx / 额度用完 / 业务错误码）换下一个；deepseek / tavily / bocha = 只用它、不偷偷换。博查只接普通 Web Search，不接带大模型总结的 AI Search——总结由灵犀自己的模型做；time_range→freshness，news 没给范围按一周。深度搜索开关 `web_search_deep`：并发读前 3 个结果的原文（`_fetch_text`，与 fetch_url 同一套 SSRF/正文提取），按问题词（英文按词、中文按相邻两字）覆盖度挑 3 段，其余结果只留一句话；评测里每次结果更小更准，但模型照样多次追问，总 token 不一定更省，所以默认关。设置 → 高级 → 网络搜索 改这几项即时生效；可选 topic=news、time_range=day/week/month/year，depth=advanced 时段落挑得更准但每次多花一份额度，说明里要求先 basic；开 include_answer 把直接答案放最前；Tavily 的 content 是用 [...] 隔开的几段相关原文，按段保留、每段限 350 字、清掉引用标记——整条硬截会把后几段相关内容砍掉）。均进 Plan 只读、**不进遥控白名单**（网络外发默认不给远程） |
 
-> 写盘类（edit/write/append）与路径类（delete/move/copy）工具共用 `tools.py:_confirm_file_write(full, old, new, op="edit", preview="")`：算 unified diff（`preview` 非空就直接用它——移动没有内容 diff，要展示的是"从哪挪到哪"）→ `ui.confirm_edit(path, diff_text, op)` 弹卡片 → worker 阻塞等审批。`op` 决定卡片标题/图标/徽标（`confirm_bars._PATH_OP_CARDS`）和能不能"记住"；它随 `result["_op"]` 走，Qt Signal 签名和侧栏 `pending_confirm` 回放都不用改。**无界面时默认拒绝**（`_no_ui_refusal`，按 op 说清是"不能改文件"还是"不能删除文件"），只有显式打开 `state.headless_auto_approve`（测试这类明确的无界面环境）才放行——以前 `ui_ref is None` 就直接放行，等于哪条路径没挂上界面就什么都不问。
+> 写盘类（edit/write/append）与路径类（delete/move/copy）工具共用 `tools_edit.py:_confirm_file_write(full, old, new, op="edit", preview="")`：算 unified diff（`preview` 非空就直接用它——移动没有内容 diff，要展示的是"从哪挪到哪"）→ `ui.confirm_edit(path, diff_text, op)` 弹卡片 → worker 阻塞等审批。`op` 决定卡片标题/图标/徽标（`confirm_bars._PATH_OP_CARDS`）和能不能"记住"；它随 `result["_op"]` 走，Qt Signal 签名和侧栏 `pending_confirm` 回放都不用改。**无界面时默认拒绝**（`_no_ui_refusal`，按 op 说清是"不能改文件"还是"不能删除文件"），只有显式打开 `state.headless_auto_approve`（测试这类明确的无界面环境）才放行——以前 `ui_ref is None` 就直接放行，等于哪条路径没挂上界面就什么都不问。
 
 ### 选择卡（ask_user，2026-12-02，设计稿「消息区 · 灵犀问你」）
 
@@ -96,13 +96,13 @@
 - **刷新**：进程内首次用到时构建一次；设置热更新（`config_apply.apply`，设置保存或手改 config.json 都走）调 `secret_mask.refresh`，新填的 key 立刻生效。打码表是进程级缓存，测试里要 patch `_loaded` / `_secrets` 隔离。
 - **边界**：不改 config.json 的存储方式、不禁止读它（打码后照样能看配置，只是值被替换）；`verification.redact` 是另一套（证据摘要的正则打码），保持不动。回归见 `scripts/test_secret_mask.py`。
 
-### 计划稳定性（tools.py / roles.py / UI）
+### 计划稳定性（tools_plan.py / roles.py / UI）
 - 创建后默认固定步骤文字、顺序和数量；`set_step_status` 只更新状态。`update_plan` 兼容同一清单的进度更新，但不做模糊匹配或隐式合并。
 - 重列、改名、增删、清空、开始新任务或回退进度必须传 `explanation`；缺失原因时整次拒绝且保留原计划。原因由模型随工具调用说明，不增加用户确认。相同状态重复上报不刷新 UI。
 - `show_plan` 信号携带来源 Session 和独立快照；发送时过滤后台会话，主线程接收时再次核对当前会话及最新计划，避免切会话时排队的旧消息或后台子 Agent 覆盖前台面板。
 - 静态提示与尾部运行态统一要求用 `set_step_status` 推进，显式调整结构才调用带 `explanation` 的 `update_plan`。回归见 `test_update_plan.py` / `test_plan_panel.py` / `test_prompt_cache_stability.py`。
 
-### 自我校验闭环（src/tools.py，编码核心）
+### 自我校验闭环（src/tools_check.py，编码核心）
 - 让助手"改完自己发现错、自己修"（对标 Cline/Codex）。`edit_file`/`write_file`/`append_file` **成功后**调 `_auto_check_suffix(full_path)`：跑静态检查、把问题**追加到工具返回串**，模型在同一条 ToolMessage 里就看到「成功编辑 X」+「自动校验发现问题…」提示→ 下一轮自然去修
 - `_run_code_check()` 是核心：Python 优先 `ruff check --select F,E9`（**只选 pyflakes 正确性 + 语法错，避开风格噪声**，否则模型会去追无意义的格式问题）。检测顺序：**① 随包 ruff**（`_bundled_ruff()`：打包后在 `_MEIPASS`/exe 旁，由 lingxi.spec 构建时定位系统 ruff 打入，开箱即用）→ **② 开发期 `sys.executable -m ruff`**（`find_spec` 检测，不看 PATH、用应用自己的 Python）→ **③ PATH 上的 ruff 二进制** → **④ 兜底内置 `compile()` 进程内查语法**（`_py_syntax_check`）
 - **打包(frozen)安全**：`sys.executable` 在打包后 = `灵犀Code.exe`（不是 python.exe），所以 `sys.executable -m ruff/py_compile/pytest` 在产物里都跑不了。故 frozen 下不走 `sys.executable -m`：

@@ -12,8 +12,8 @@ from src import file_transaction, session, tools
 def no_side_effects(monkeypatch):
     # B11a 起补丁工具不再打 git stash 快照（file_history 取代，且 apply_patch 明确
     # 不承诺整体撤销），这里只需放行确认卡与检查。
-    monkeypatch.setattr(tools, "_confirm_file_write", lambda *args: (True, None))
-    monkeypatch.setattr(tools, "_run_code_check", lambda *args, **k: ("", None, []))
+    monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *args: (True, None))
+    monkeypatch.setattr("src.tools_check._run_code_check", lambda *args, **k: ("", None, []))
 
 
 def fail_destination(monkeypatch, destination):
@@ -58,7 +58,7 @@ def test_changed_during_confirmation_is_not_overwritten(project_dir, monkeypatch
         target.write_text("user edit\n", encoding="utf-8")
         return True, None
 
-    monkeypatch.setattr(tools, "_confirm_file_write", confirm)
+    monkeypatch.setattr("src.tools_edit._confirm_file_write", confirm)
     result = tools.apply_patch.func(
         "*** Begin Patch\n*** Update File: a.txt\n@@\n-before\n+after\n*** End Patch\n")
     assert "文件已变化" in result

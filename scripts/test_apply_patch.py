@@ -11,7 +11,7 @@ from src.tools import apply_patch, _parse_patch
 @pytest.fixture(autouse=True)
 def no_auto_check(monkeypatch):
     # apply_patch 落盘后对每个文件调 _run_code_check；测试里关掉它，免得真跑 ruff 干扰断言
-    monkeypatch.setattr("src.tools._run_code_check", lambda *a, **k: ("", None, []))
+    monkeypatch.setattr("src.tools_check._run_code_check", lambda *a, **k: ("", None, []))
 
 
 @pytest.fixture
@@ -150,7 +150,7 @@ class TestApplyPatch:
     """apply_patch 的正常应用逻辑。"""
 
     def test_update_single_hunk(self, project_dir, monkeypatch):
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         file = project_dir / "src" / "utils.py"
         file.parent.mkdir(parents=True)
@@ -170,7 +170,7 @@ class TestApplyPatch:
 
     def test_update_multi_hunk(self, project_dir, monkeypatch):
         """多 hunk 更新同一文件。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         file = project_dir / "app.py"
         file.write_text("import os\nimport sys\n\nDEBUG = False\nLOG = False\n", encoding="utf-8")
@@ -194,7 +194,7 @@ class TestApplyPatch:
         assert "DEBUG = True" in content
 
     def test_update_multi_file(self, project_dir, monkeypatch):
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         a = project_dir / "a.py"
         b = project_dir / "b.py"
@@ -218,7 +218,7 @@ class TestApplyPatch:
         assert b.read_text(encoding="utf-8") == "y = 20\n"
 
     def test_add_file(self, project_dir, monkeypatch):
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         result = apply_patch.func(
             "*** Begin Patch\n"
@@ -233,7 +233,7 @@ class TestApplyPatch:
         assert content == "# New module\nclass Foo:\n    pass\n"
 
     def test_delete_file(self, project_dir, monkeypatch):
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         file = project_dir / "old.py"
         file.write_text("old content\n", encoding="utf-8")
@@ -248,7 +248,7 @@ class TestApplyPatch:
 
     def test_update_add_delete_combo(self, project_dir, monkeypatch):
         """同时修改、新增、删除文件。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         old = project_dir / "old.txt"
         old.write_text("old\n", encoding="utf-8")
@@ -275,7 +275,7 @@ class TestApplyPatch:
 
     def test_noop_patch(self, project_dir, monkeypatch):
         """只有 Begin/End → 成功但 0 个变化。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
         result = apply_patch.func(
             "*** Begin Patch\n"
             "*** End Patch\n"
@@ -291,7 +291,7 @@ class TestAtomicity:
 
     def test_hunk_match_failure_aborts_all(self, project_dir, monkeypatch):
         """hunk 匹配失败 → 0 文件被修改。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         a = project_dir / "a.py"
         b = project_dir / "b.py"
@@ -316,7 +316,7 @@ class TestAtomicity:
 
     def test_add_existing_file_aborts_all(self, project_dir, monkeypatch):
         """新增已存在文件 → 整个 patch 中止。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         existing = project_dir / "existing.py"
         existing.write_text("old\n", encoding="utf-8")
@@ -339,7 +339,7 @@ class TestAtomicity:
 
     def test_delete_nonexistent_aborts_all(self, project_dir, monkeypatch):
         """删除不存在的文件 → 整个 patch 中止。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         real = project_dir / "real.py"
         real.write_text("alive\n", encoding="utf-8")
@@ -364,7 +364,7 @@ class TestSecurity:
     """路径逃逸防护。"""
 
     def test_rejects_path_traversal_update(self, project_dir, monkeypatch):
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         result = apply_patch.func(
             "*** Begin Patch\n"
@@ -378,7 +378,7 @@ class TestSecurity:
         assert "超出" in result
 
     def test_rejects_path_traversal_add(self, project_dir, monkeypatch):
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         result = apply_patch.func(
             "*** Begin Patch\n"
@@ -389,7 +389,7 @@ class TestSecurity:
         assert "Patch 校验失败" in result
 
     def test_rejects_path_traversal_delete(self, project_dir, monkeypatch):
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         result = apply_patch.func(
             "*** Begin Patch\n"
@@ -411,7 +411,7 @@ class TestEdgeCases:
 
     def test_context_only_hunk(self, project_dir, monkeypatch):
         """只有上下文行、没有增删的 hunk → 无变化。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         f = project_dir / "a.py"
         f.write_text("x = 1\n", encoding="utf-8")
@@ -428,7 +428,7 @@ class TestEdgeCases:
 
     def test_subdirectory_file(self, project_dir, monkeypatch):
         """操作子目录中的文件（自动创建目录）。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (True, None))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (True, None))
 
         result = apply_patch.func(
             "*** Begin Patch\n"
@@ -441,7 +441,7 @@ class TestEdgeCases:
 
     def test_user_reject_patch(self, project_dir, monkeypatch):
         """用户拒绝 → 不写入文件。"""
-        monkeypatch.setattr("src.tools._confirm_file_write", lambda *a: (False, "用户拒绝了此次文件写入操作。"))
+        monkeypatch.setattr("src.tools_edit._confirm_file_write", lambda *a: (False, "用户拒绝了此次文件写入操作。"))
 
         f = project_dir / "a.py"
         f.write_text("original\n", encoding="utf-8")

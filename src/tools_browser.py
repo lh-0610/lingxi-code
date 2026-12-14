@@ -418,7 +418,7 @@ def _gate(action, url, *, consequential=False, card="", extra_url=None, origin=N
         return ""
     ui = getattr(state, "ui_ref", None)
     if ui is None:
-        from .tools import _no_ui_refusal
+        from .tools_common import _no_ui_refusal
         return _no_ui_refusal("操作浏览器")
     from .browser import page as _page
     try:

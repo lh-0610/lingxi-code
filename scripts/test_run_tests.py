@@ -83,6 +83,6 @@ class TestResolvePython:
     def test_frozen_skips_exe_uses_system(self, project_dir, monkeypatch):
         # 打包后 sys.executable=exe 不能 -m pytest：无项目 venv → 退到系统 python
         monkeypatch.setattr(sys, "frozen", True, raising=False)
-        monkeypatch.setattr("src.tools.shutil.which",
+        monkeypatch.setattr("src.tools_check.shutil.which",
                             lambda n, *a, **k: r"C:\sys\python.exe" if n in ("python", "python3") else None)
         assert _resolve_python() == r"C:\sys\python.exe"

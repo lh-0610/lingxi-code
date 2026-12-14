@@ -78,7 +78,7 @@ def test_the_card_gets_the_script_and_a_refusal_stops_it(project_dir, monkeypatc
 
 def test_the_subagent_sandbox_check_reads_the_script(project_dir, headless, monkeypatch):
     seen = []
-    monkeypatch.setattr(tools, "_subagent_command_rejection",
+    monkeypatch.setattr("src.tools_exec._subagent_command_rejection",   # run_command 在 tools_exec
                         lambda text, cwd=None: seen.append(text) or "拒绝：引用了 worktree 外路径")
     out = tools.run_command.func("python -", stdin="open('C:/elsewhere/x.txt').read()\n")
     assert out.startswith("拒绝") and "C:/elsewhere/x.txt" in seen[0]

@@ -362,9 +362,17 @@ class TestWorkRootFollowsTheToolsOwnRule:
 
         新加一个在 shell 目录执行的工具却忘了登记，执行前记录就会按项目根记错位置。
         """
+        import importlib
+        import pkgutil
+
+        import src
         from src import tools, tools_common
-        callers = sorted(name for name, fn in inspect.getmembers(tools, inspect.isfunction)
-                         if fn.__module__ == tools.__name__
+        # 工具实现按领域拆在各个 tools_*.py（tools.py 只做注册表）：每个模块里在本模块定义的函数都查一遍。
+        # tools_common 是共用底座（_shell_cwd 本身、_parse_cd、tool_work_root），不是工具实现，不算
+        modules = [importlib.import_module(f"src.{m.name}") for m in pkgutil.iter_modules(src.__path__)
+                   if m.name == "tools" or (m.name.startswith("tools_") and m.name != "tools_common")]
+        callers = sorted(name for mod in modules for name, fn in inspect.getmembers(mod, inspect.isfunction)
+                         if fn.__module__ == mod.__name__
                          and "_shell_cwd()" in inspect.getsource(fn))
         # 实现函数 → 对外的工具名
         implemented_by = {"_run_command": "run_command", "_run_code_check": "check_code"}

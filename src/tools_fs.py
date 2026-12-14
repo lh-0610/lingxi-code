@@ -69,7 +69,7 @@ def _content_preview(base: str, data: bytes, *, removed: bool) -> str:
 
 def _confirm(full: str, preview: str, op: str):
     """路径操作的确认（复用写文件那条通路：子 Agent 放行、无 UI 默认拒绝）。"""
-    from .tools import _confirm_file_write
+    from .tools_edit import _confirm_file_write
     return _confirm_file_write(full, "", "", op=op, preview=preview)
 
 
@@ -268,7 +268,7 @@ def make_directory(path: str) -> str:
             return f"目录已存在，无需新建: {full}"
         # 无界面默认拒绝（与写盘类同一道闸）；子 Agent 已限定在自己 worktree 沙箱内，放行。
         if _current_subagent_worktree() is None and getattr(state, "ui_ref", None) is None:
-            from .tools import _no_ui_refusal
+            from .tools_common import _no_ui_refusal
             refusal = _no_ui_refusal("新建目录")
             if refusal:
                 return refusal

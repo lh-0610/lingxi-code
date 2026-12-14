@@ -59,7 +59,7 @@ class TestReadFile:
 
     def test_paths_stops_reading_at_char_budget(self, project_dir, monkeypatch):
         from src import tools
-        monkeypatch.setattr(tools, "_READ_MANY_MAX_CHARS", 50)
+        monkeypatch.setattr("src.tools_read._READ_MANY_MAX_CHARS", 50)
         (project_dir / "big.txt").write_text("line\n" * 40, encoding="utf-8")
         (project_dir / "next.txt").write_text("tail\n", encoding="utf-8")
 
@@ -70,7 +70,7 @@ class TestReadFile:
     def test_one_read_is_capped_by_size_and_says_where_to_continue(self, project_dir, monkeypatch):
         """读进来的内容之后每轮都要重发：一次读太多就按行截，告诉模型从哪行接着读。"""
         from src import tools
-        monkeypatch.setattr(tools, "READ_FILE_MAX_CHARS", 100)
+        monkeypatch.setattr("src.tools_read.READ_FILE_MAX_CHARS", 100)
         monkeypatch.setattr(tools._read_one, "__defaults__", (100,))
         (project_dir / "big.py").write_text("".join(f"value_{i} = {i}\n" for i in range(50)), encoding="utf-8")
 
@@ -84,7 +84,7 @@ class TestReadFile:
     def test_read_files_caps_the_first_file_too(self, project_dir, monkeypatch):
         """以前只在读下一个文件之前查总字数，第一个文件再大也整个读进来。"""
         from src import tools
-        monkeypatch.setattr(tools, "_READ_MANY_MAX_CHARS", 120)
+        monkeypatch.setattr("src.tools_read._READ_MANY_MAX_CHARS", 120)
         (project_dir / "big.py").write_text("".join(f"value_{i} = {i}\n" for i in range(50)), encoding="utf-8")
         (project_dir / "small.py").write_text("x = 1\n", encoding="utf-8")
 
@@ -112,7 +112,7 @@ class TestReadFile:
             seen.update(kwargs.get("env") or {})
             return subprocess.CompletedProcess(cmd, 0, stdout="1 passed in 0.01s", stderr="")
 
-        monkeypatch.setattr(tools, "_run_test_process", fake_run)
+        monkeypatch.setattr("src.tools_check._run_test_process", fake_run)
         monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
         tools.run_tests.func()
         assert seen.get("QT_QPA_PLATFORM") == "offscreen"
@@ -133,7 +133,7 @@ class TestReadFile:
             seen.append(cmd)
             return subprocess.CompletedProcess(cmd, 0, stdout="2 passed in 0.01s", stderr="")
 
-        monkeypatch.setattr(tools, "_run_test_process", fake_run)
+        monkeypatch.setattr("src.tools_check._run_test_process", fake_run)
         tools.run_tests.func("a_test.py b_test.py")
         assert [p for p in seen[-1] if p.endswith("_test.py")] == [
             str(project_dir / "a_test.py"), str(project_dir / "b_test.py")]
@@ -144,7 +144,7 @@ class TestReadFile:
         """退出码 4（参数或路径不对）一个测试都没跑：记"未执行"，不能记成测试失败。"""
         import subprocess
         from src import session, tools
-        monkeypatch.setattr(tools, "_run_test_process", lambda cmd, **k: subprocess.CompletedProcess(
+        monkeypatch.setattr("src.tools_check._run_test_process", lambda cmd, **k: subprocess.CompletedProcess(
             cmd, 4, stdout="ERROR: file or directory not found: nope.py", stderr=""))
         out = tools.run_tests.func("nope.py")
         assert "用法错误" in out
@@ -245,7 +245,7 @@ class TestReadFile:
         def _stopped(cmd, **k):
             raise tools._TestsStopped()
 
-        monkeypatch.setattr(tools, "_run_test_process", _stopped)
+        monkeypatch.setattr("src.tools_check._run_test_process", _stopped)
         out = tools.run_tests.func()
         assert "用户停止了测试" in out
         v = session.get_verification()

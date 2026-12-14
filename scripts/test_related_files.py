@@ -282,10 +282,12 @@ class TestRelatedFiles:
         assert "src/tools.py" in _norm(result) or "src\\tools.py" in result
 
     def test_imports_section_present(self):
-        """src/tools.py 导入了项目内文件（如 src/state.py, src/paths.py）。"""
+        """src/tools_edit.py 导入了项目内文件（如 src/state.py, src/paths.py）。
+
+        tools.py 拆成注册表后不再直接导入 state，换一个实际用 state 的文件。"""
         from src.tools import related_files
 
-        result = related_files.func("src/tools.py")
+        result = related_files.func("src/tools_edit.py")
         assert "它导入的项目内文件" in result
         # 至少应有 state 和 paths 相关文件
         assert "state" in result
