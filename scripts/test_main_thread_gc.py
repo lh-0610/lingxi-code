@@ -123,9 +123,12 @@ def test_check_collects_young_only_over_threshold_and_fully_on_schedule(gc_state
     guard.check()
     assert calls == [0], "新生代：collect(0)，不用 collect(1)（3.14 里它不回收新生代）"
     start = guard._last_full
-    monkeypatch.setattr(main_thread_gc.time, "monotonic", lambda: start + main_thread_gc.FULL_EVERY_S)
+    # 多走一点：(start + 120) - start 在浮点里不一定等于 120（start 大时会是 119.99999999999999），
+    # 正好卡在 120 上的话 CI 机器开机久、monotonic 读数大就判成"还没到"（CI 上实测挂过）
+    later = start + main_thread_gc.FULL_EVERY_S + 0.5
+    monkeypatch.setattr(main_thread_gc.time, "monotonic", lambda: later)
     guard.check()
-    assert calls == [0, 2] and guard._last_full == start + main_thread_gc.FULL_EVERY_S
+    assert calls == [0, 2] and guard._last_full == later
     guard.check()
     assert calls == [0, 2, 0], "完整回收之后重新计时"
 
