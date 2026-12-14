@@ -1074,8 +1074,20 @@ def _full_page_shot(question, direct):
         return _err(shot, "截图")
     segs = shot.get("segments") or []
     images = [("image/png", s["png"]) for s in segs]
-    head = (f"[整页截图 · {shot.get('width')}×{shot.get('height')}"
-            + (f"，从上到下切成 {len(segs)} 段" if len(segs) > 1 else "") + "]")
+    cols = int(shot.get("columns") or 1)
+    if len(segs) > 1 and cols > 1:
+        cut = f"，切成 {len(segs)} 段：{len(segs) // cols} 行 × {cols} 列，按行从上到下、每行从左到右排"
+    elif len(segs) > 1:
+        cut = f"，从上到下切成 {len(segs)} 段"
+    else:
+        cut = ""
+    head = f"[整页截图 · {shot.get('width')}×{shot.get('height')}{cut}]"
+    if shot.get("unfolded"):
+        head += (f"\n（页面里有 {shot['unfolded']} 个横向滚动框，截图时临时展开了，"
+                 "框里右边原本要横向滚动才看得到的内容也在图上）")
+    if shot.get("cappedWidth"):
+        head += (f"\n（内容有 {shot.get('fullWidth')} 像素宽，只截了左边 {shot.get('width')} 像素；"
+                 "右边的部分给那个元素的 ref 单独截）")
     if shot.get("capped"):
         head += (f"\n（页面有 {shot.get('fullHeight')} 像素高，只截了前 {shot.get('height')} 像素；"
                  "后面的部分 browser_scroll 过去再截）")
@@ -1084,7 +1096,7 @@ def _full_page_shot(question, direct):
     from .browser import page as _page
     from .models import describe_images_with_vision
     prompt = (f"这是一个网页的整页截图（{shot.get('url', '')}），"
-              + (f"按从上到下切成了 {len(segs)} 段。" if len(segs) > 1 else "")
+              + (f"切成了 {len(segs)} 段（{cut.lstrip('，')}）。" if len(segs) > 1 else "")
               + "请直接回答下面这个问题，只回答问题本身：\n" + question
               + "\n只说图上能看到的；看不清、图上没有的就直说，不要猜。")
     try:

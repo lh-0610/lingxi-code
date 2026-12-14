@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>宽表</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; background: #fff; }
+  h1 { font-size: 18px; margin: 8px; }
+  /* 1. 跟着视口变宽的横向滚动框（响应式表格的常见写法） */
+  .fluid { width: 100%; overflow-x: auto; }
+  /* 2. 定宽的横向滚动框：视口拉宽它也不变宽 */
+  .fixed { width: 420px; overflow-x: auto; margin: 8px; }
+  table { border-collapse: collapse; }
+  td { border: 1px solid #999; min-width: 140px; height: 40px; padding: 0 6px; }
+  .fluid td.last { background: #ff00ff; }      /* 品红：流式框的最后一列 */
+  .fixed td.last { background: #00ffff; }      /* 青色：定宽框的最后一列 */
+  /* 3. 轮播：overflow hidden 是有意藏起来的，截图不能把它展开 */
+  .carousel { width: 300px; height: 60px; overflow: hidden; margin: 8px; }
+  .track { display: flex; width: 900px; }
+  .slide { width: 300px; height: 60px; flex: none; background: #ddd; }
+  .slide.hidden { background: #ffff00; }       /* 黄色：被有意藏起来的那张 */
+  /* 4. 横竖都在滚的框：展开会改变竖向排版，不动它 */
+  .both { width: 300px; height: 60px; overflow: auto; margin: 8px; }
+  .both td.last { background: #00ff00; }       /* 绿色：横竖都滚的框里的最后一列 */
+  /* 5. 卡片（overflow:hidden）里套着横向滚动框：框展开后卡片会把它裁掉，卡片也得放开 */
+  .card { width: 500px; overflow: hidden; border: 1px solid #ccc; margin: 8px; }
+  .card .inner { overflow-x: auto; }
+  .card td.last { background: #ff8000; }       /* 橙色：卡片里滚动框的最后一列 */
+</style>
+</head>
+<body>
+<h1>贷借对照表</h1>
+<div class="fluid">
+  <table><tr>
+    <td>科目</td><td>1月</td><td>2月</td><td>3月</td><td>4月</td><td>5月</td>
+    <td>6月</td><td>7月</td><td>8月</td><td>9月</td><td>10月</td><td class="last">合计</td>
+  </tr></table>
+</div>
+<div class="fixed">
+  <table><tr>
+    <td>项目</td><td>甲</td><td>乙</td><td>丙</td><td>丁</td><td class="last">末列</td>
+  </tr></table>
+</div>
+<div class="carousel"><div class="track">
+  <div class="slide"></div><div class="slide hidden"></div><div class="slide hidden"></div>
+</div></div>
+<div class="card"><div class="inner">
+  <table><tr>
+    <td>卡</td><td>一</td><td>二</td><td>三</td><td>四</td><td class="last">尾</td>
+  </tr></table>
+</div></div>
+<div class="both">
+  <table>
+    <tr><td>a</td><td>b</td><td>c</td><td class="last">绿</td></tr>
+    <tr><td>a</td><td>b</td><td>c</td><td class="last">绿</td></tr>
+    <tr><td>a</td><td>b</td><td>c</td><td class="last">绿</td></tr>
+  </table>
+</div>
+</body>
+</html>

@@ -4152,3 +4152,61 @@ def test_steps_wait_for_a_button_that_is_not_there_yet(browser, servers, trusted
     out = _steps(browser, tb, [{"action": "click", "name": "慢领取"}, {"action": "click", "name": "慢慢出来"}])
     assert out.startswith("做完了 2 步："), out
     assert _call(browser, "js", code="document.getElementById('slowed').textContent")["value"] == "点到了"
+
+
+def _has_color(imgs, rgb, tol=40, step=3, at_least=20):
+    """这几张图里有没有一块接近 rgb 的颜色（按步长抽查，至少 at_least 个点）。
+    只要一个点不行：文字抗锯齿的边缘会混出各种颜色，零星几个点就能骗过去（变异实测踩到过）。"""
+    r0, g0, b0 = rgb
+    hits = 0
+    for img in imgs:
+        for y in range(0, img.height(), step):
+            for x in range(0, img.width(), step):
+                c = img.pixelColor(x, y)
+                if abs(c.red() - r0) < tol and abs(c.green() - g0) < tol and abs(c.blue() - b0) < tol:
+                    hits += 1
+                    if hits >= at_least:
+                        return True
+    return False
+
+
+def test_full_page_screenshot_unfolds_horizontal_scroll_boxes(browser, servers, trusted_tools,
+                                                               monkeypatch):
+    """宽表放在横向滚动框里（第九次复测：贷借对照表右半截截不到，模型转头去下载网页源码）：
+    整页截图要把横向滚动框展开——跟着视口变宽的框拉宽视口，定宽的框临时取消横向裁剪；
+    overflow:hidden 是页面有意藏起来的（轮播），不展开。截完页面原样还回去。"""
+    import base64
+
+    from PySide6.QtGui import QImage
+
+    from src import tool_images
+    tb = trusted_tools
+    _open_visual(browser, servers, tb, path="/wide_table.html")
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+    before = _call(browser, "js", code=(
+        "[innerWidth, getComputedStyle(document.querySelector('.fixed')).overflowX,"
+        " document.querySelector('.fixed').getAttribute('style')].join('|')"))["value"]
+    out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
+    assert isinstance(out, tool_images.WithImages), out
+    imgs = [QImage.fromData(base64.b64decode(b)) for _m, b in out.images]
+    assert _has_color(imgs, (255, 0, 255)), "流式滚动框里宽表的最后一列（品红）没截到"
+    assert _has_color(imgs, (0, 255, 255)), "定宽滚动框里宽表的最后一列（青色）没截到"
+    assert not _has_color(imgs, (255, 255, 0)), "轮播里有意藏起来的那张（黄色）不该被展开"
+    assert not _has_color(imgs, (0, 255, 0)), "横竖都在滚的框不展开（展开会改变竖向排版）"
+    assert _has_color(imgs, (255, 128, 0)), "卡片（overflow:hidden）里滚动框的最后一列（橙色）没截到"
+    assert "3 个横向滚动框" in out and "临时展开" in out, out   # 卡片本身不是滚动框，不算
+    after = _call(browser, "js", code=(
+        "[innerWidth, getComputedStyle(document.querySelector('.fixed')).overflowX,"
+        " document.querySelector('.fixed').getAttribute('style')].join('|')"))["value"]
+    assert after == before, f"截完页面要原样还回去：{before} → {after}"
+
+    # 展开后图很宽：再按列切（一整张宽图会被服务端缩到看不清），说明是几行几列、怎么排
+    from src.browser import bridge as bridge_mod
+    monkeypatch.setattr(bridge_mod.BrowserBridge, "_FULL_PAGE_SEGMENT_W_CSS", 600)
+    out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
+    widths = [QImage.fromData(base64.b64decode(b)).width() for _m, b in out.images]
+    assert max(widths) <= 600 and len(widths) >= 3 and "列" in out and "每行从左到右" in out, (widths, out)
+    # 比上限还宽：只截左边一截，并说清楚
+    monkeypatch.setattr(bridge_mod.BrowserBridge, "_FULL_PAGE_MAX_WIDTH_CSS", 1000)
+    out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
+    assert "只截了左边" in out, out

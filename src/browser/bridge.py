@@ -840,15 +840,65 @@ class BrowserBridge(QObject):
     # 整页截图：页面再高也只截这么多（CSS 像素）。Chromium 一张画布最多约 16384 物理像素，
     # 高 DPI 下要留余量；再长的页面多半是无限滚动，截不完也没必要
     _FULL_PAGE_MAX_CSS = 8000
+    # 横向展开后最宽截这么多（CSS 像素）
+    _FULL_PAGE_MAX_WIDTH_CSS = 4000
     # 交给模型的每段最高这么多（CSS 像素）。实测（2026-12-01，DeepSeek）：983×4246 的整页一张图
     # 两次只读对 15 / 20、14 / 20 个数字（被服务端缩小，还读串了行）；切成 ≤1500 高的三段两次都 20 / 20
     _FULL_PAGE_SEGMENT_CSS = 1500
+    # 每段最宽这么多：展开横向滚动框后图可能很宽，一整张宽图同样会被服务端缩到看不清
+    _FULL_PAGE_SEGMENT_W_CSS = 1600
     # 视口拉高后等页面按新高度排版、画出来
     _FULL_PAGE_SETTLE_MS = 600
 
+    # 截整页前把横向滚动框展开（第九次复测：贷借对照表在窄面板里的横向滚动框中，右半截截不到，
+    # 模型转头去下载网页源码）。只动「能横向滚动（overflow-x 是 auto / scroll）、内容比框宽、
+    # 竖向没在滚」的框：横向溢出改成看得见；外层把展开的内容又裁掉的（card 之类 overflow 不是
+    # visible、右边界比内容窄），一起放开。页面自己用 overflow:hidden 藏起来的（轮播）不是滚动框，
+    # 不碰。竖向也在滚的框不展开——展开会改变竖向排版。原来的 style 属性整段存在隔离世界的
+    # 全局里，截完原样写回（没有 style 属性的就删掉，不留个空 style=""）。
+    _UNFOLD_JS = r"""(() => {
+  const saved = [], done = new Set();
+  let boxes = 0;
+  const keep = (el) => { if (done.has(el)) return; done.add(el);
+    saved.push([el, el.getAttribute('style')]);
+    el.style.setProperty('overflow-x', 'visible', 'important');
+    el.style.setProperty('overflow-y', 'visible', 'important'); };
+  const top = (el) => el === document.documentElement || el === document.body;
+  for (const el of document.querySelectorAll('*')) {
+    if (top(el) || done.has(el)) continue;
+    const cs = getComputedStyle(el);
+    if (!/^(auto|scroll)$/.test(cs.overflowX)) continue;
+    if (el.scrollWidth <= el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) continue;
+    const right = el.getBoundingClientRect().left + el.scrollWidth;
+    keep(el);
+    boxes += 1;
+    for (let p = el.parentElement; p && !top(p); p = p.parentElement) {
+      if (getComputedStyle(p).overflowX === 'visible' || done.has(p)) continue;
+      if (p.getBoundingClientRect().right >= right - 1) continue;
+      if (p.scrollHeight > p.clientHeight + 1) break;
+      keep(p);
+    }
+  }
+  window.__lxUnfold = saved;
+  const d = document.documentElement, b = document.body;
+  return JSON.stringify([boxes, Math.max(d.scrollWidth, b ? b.scrollWidth : 0),
+    Math.max(d.scrollHeight, b ? b.scrollHeight : 0), scrollX, scrollY, innerWidth]);
+})()"""
+    _REFOLD_JS = r"""(() => {
+  const saved = window.__lxUnfold || [];
+  for (const [el, style] of saved) {
+    if (style === null) el.removeAttribute('style'); else el.setAttribute('style', style);
+  }
+  window.__lxUnfold = null;
+  return saved.length;
+})()"""
+    _PAGE_HEIGHT_JS = ("Math.max(document.documentElement.scrollHeight,"
+                       " document.body ? document.body.scrollHeight : 0)")
+
     def _grab_full(self, req, args):
-        """截整页：不滚动，在不上屏的窗口里把视口临时拉到整页高度截一张，再按 _FULL_PAGE_SEGMENT_CSS
-        切成几段（每段 PNG base64）。截完恢复原大小、原滚动位置；面板开着时网页控件会被挪出去
+        """截整页：不滚动，先把横向滚动框展开（_UNFOLD_JS），在不上屏的窗口里把视口临时拉到内容的
+        宽和高截一张，再按 _FULL_PAGE_SEGMENT_CSS × _FULL_PAGE_SEGMENT_W_CSS 切成几段（每段 PNG
+        base64）。截完把展开的框原样收回、恢复原大小和滚动位置；面板开着时网页控件会被挪出去
         不到一秒。页面一屏放得下就截一屏。"""
         import json as _json
         from src.browser import page as page_mod
@@ -857,63 +907,106 @@ class BrowserBridge(QObject):
         if view is None or not shiboken6.isValid(view) or view.width() < 50 or view.height() < 50:
             self._reply(req, {"ok": False, "error": "浏览器面板没显示，截不到页面"})
             return
-        js = ("JSON.stringify([Math.max(document.documentElement.scrollHeight,"
-              " document.body ? document.body.scrollHeight : 0), scrollX, scrollY])")
+        world = page_mod.script_world()
+
+        def refold(then=None):
+            if shiboken6.isValid(page):
+                page.runJavaScript(self._REFOLD_JS, world, lambda _r: then and then())
+            elif then:
+                then()
 
         def measured(raw):
             if req.get("cancelled") or not shiboken6.isValid(view):
+                refold()
                 return
             try:
-                full_css, sx, sy = _json.loads(raw)
+                unfolded, full_w, full_h, sx, sy, inner_w = _json.loads(raw)
             except Exception:
-                self._reply(req, {"ok": False, "error": "量不出页面高度"})
+                refold()
+                self._reply(req, {"ok": False, "error": "量不出页面大小"})
                 return
             zoom = page.zoomFactor() or 1.0
-            capped = full_css > self._FULL_PAGE_MAX_CSS
-            want_h = int(min(full_css, self._FULL_PAGE_MAX_CSS) * zoom)
             holder = getattr(self, "_offscreen_holder", None)
             borrowed = holder is not None and shiboken6.isValid(holder) and view.parentWidget() is holder
             restore = None if borrowed else self._borrow_offscreen(view)
             holder = self._offscreen_holder
             old = holder.size()
-            holder.resize(old.width(), max(want_h, old.height()))
+            capped_w = full_w > self._FULL_PAGE_MAX_WIDTH_CSS
+            # 宽度只往大里拉（内容比视口宽才拉），按网页像素算、乘上缩放
+            want_w = old.width()
+            if full_w > inner_w + 1:
+                want_w = max(old.width(), int(old.width() + (min(full_w, self._FULL_PAGE_MAX_WIDTH_CSS)
+                                                             - inner_w) * zoom))
+            holder.resize(want_w, max(int(min(full_h, self._FULL_PAGE_MAX_CSS) * zoom), old.height()))
+            info = {"unfolded": int(unfolded), "capped_w": capped_w, "full_w": int(full_w)}
+
+            def remeasure():
+                # 拉宽之后流式排版会变高或变矮：按新宽度再量一次高度
+                if req.get("cancelled") or not shiboken6.isValid(view):
+                    finish(None)
+                    return
+                page.runJavaScript(self._PAGE_HEIGHT_JS, world, resized)
+
+            def resized(h):
+                try:
+                    h = float(h)
+                except (TypeError, ValueError):
+                    h = full_h
+                info["full_h"] = h
+                want_h = max(int(min(h, self._FULL_PAGE_MAX_CSS) * zoom), old.height())
+                if abs(want_h - holder.height()) > 2:
+                    holder.resize(holder.width(), want_h)
+                    QTimer.singleShot(self._FULL_PAGE_SETTLE_MS, self, shoot)
+                else:
+                    shoot()
 
             def shoot():
                 if req.get("cancelled") or not shiboken6.isValid(view):
+                    finish(None)
                     return
-                pix = view.grab()
-                holder.resize(old)
-                if restore is not None:
-                    restore()
-                # 视口拉到整页高时滚动位置被压成 0；缩回去是异步生效的，缩回去之前滚过去照样被压回 0。
-                # 滚到位了才回包：下一个动作（点击、快照）要看到的是原来那一屏
-                tries = [0]
+                finish(view.grab())
 
-                def scroll_back():
-                    if req.get("cancelled") or not shiboken6.isValid(view):
+            def finish(pix):
+                # 先把展开的框收回，再缩回视口、放回原处、滚回原来的位置
+                def after_refold():
+                    if shiboken6.isValid(holder):
+                        holder.resize(old)
+                    if restore is not None:
+                        restore()
+                    if pix is None:
                         return
-                    page.runJavaScript(f"scrollTo({float(sx)}, {float(sy)}); JSON.stringify([scrollX, scrollY])",
-                                       page_mod.script_world(), check)
+                    tries = [0]
 
-                def check(raw):
-                    tries[0] += 1
-                    try:
-                        px, py = _json.loads(raw)
-                        off = abs(px - sx) > 1 or abs(py - sy) > 1
-                    except Exception:
-                        off = True
-                    if off and tries[0] < 20:
-                        QTimer.singleShot(50, self, scroll_back)
-                        return
-                    self._reply_segments(req, pix, full_css, capped)
+                    # 视口拉到整页高时滚动位置被压成 0；缩回去是异步生效的，缩回去之前滚过去照样被
+                    # 压回 0。滚到位了才回包：下一个动作（点击、快照）要看到的是原来那一屏
+                    def scroll_back():
+                        if req.get("cancelled") or not shiboken6.isValid(view):
+                            return
+                        page.runJavaScript(f"scrollTo({float(sx)}, {float(sy)}); JSON.stringify([scrollX, scrollY])",
+                                           world, check)
 
-                QTimer.singleShot(0, self, scroll_back)
+                    def check(raw):
+                        tries[0] += 1
+                        try:
+                            px, py = _json.loads(raw)
+                            off = abs(px - sx) > 1 or abs(py - sy) > 1
+                        except Exception:
+                            off = True
+                        if off and tries[0] < 20:
+                            QTimer.singleShot(50, self, scroll_back)
+                            return
+                        self._reply_segments(req, pix, info.get("full_h", full_h),
+                                             info.get("full_h", full_h) > self._FULL_PAGE_MAX_CSS, info)
 
-            QTimer.singleShot(self._FULL_PAGE_SETTLE_MS, self, shoot)
+                    QTimer.singleShot(0, self, scroll_back)
 
-        page.runJavaScript(js, page_mod.script_world(), measured)
+                refold(after_refold)
 
-    def _reply_segments(self, req, pix, full_css, capped):
+            QTimer.singleShot(self._FULL_PAGE_SETTLE_MS, self, remeasure)
+
+        page.runJavaScript(self._UNFOLD_JS, world, measured)
+
+    def _reply_segments(self, req, pix, full_css, capped, info=None):
         import base64
 
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
@@ -929,21 +1022,26 @@ class BrowserBridge(QObject):
         css_w = int(pix.deviceIndependentSize().width())
         if img.width() > css_w > 0:
             img = img.scaledToWidth(css_w, Qt.TransformationMode.SmoothTransformation)
-        seg_h = self._FULL_PAGE_SEGMENT_CSS
+        seg_h, seg_w = self._FULL_PAGE_SEGMENT_CSS, self._FULL_PAGE_SEGMENT_W_CSS
         segments = []
         for y in range(0, img.height(), seg_h):
-            part = img.copy(0, y, img.width(), min(seg_h, img.height() - y))
-            data = QByteArray()
-            buf = QBuffer(data)
-            buf.open(QIODevice.OpenModeFlag.WriteOnly)
-            part.save(buf, "PNG")
-            buf.close()
-            segments.append({"png": base64.b64encode(bytes(data)).decode("ascii"),
-                             "width": part.width(), "height": part.height()})
+            for x in range(0, img.width(), seg_w):
+                part = img.copy(x, y, min(seg_w, img.width() - x), min(seg_h, img.height() - y))
+                data = QByteArray()
+                buf = QBuffer(data)
+                buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                part.save(buf, "PNG")
+                buf.close()
+                segments.append({"png": base64.b64encode(bytes(data)).decode("ascii"),
+                                 "width": part.width(), "height": part.height(), "x": x, "y": y})
         b = self._browser
         url = b.page.url().toString() if b is not None and b.page is not None else ""
+        info = info or {}
         self._reply(req, {"ok": True, "segments": segments, "width": img.width(), "height": img.height(),
-                          "fullHeight": int(full_css), "capped": capped, "url": url})
+                          "fullHeight": int(full_css), "capped": capped, "url": url,
+                          "columns": -(-img.width() // seg_w) if img.width() else 1,
+                          "unfolded": info.get("unfolded", 0), "cappedWidth": info.get("capped_w", False),
+                          "fullWidth": info.get("full_w", img.width())})
 
     def _borrow_offscreen(self, view):
         """把网页控件临时挪进不上屏的窗口（WA_DontShowOnScreen：Qt 当它显示着、照常画，屏幕上
