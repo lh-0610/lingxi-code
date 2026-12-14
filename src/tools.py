@@ -88,19 +88,13 @@ def _read_one(path, offset, limit, max_chars=READ_FILE_MAX_CHARS):
         if reject:
             return reject
         ext = os.path.splitext(full)[1].lower()
-        # 结构化非文本：notebook / PDF 先转成可读文本，再走同一套按行分页
-        if ext == ".ipynb":
-            return _read_ipynb(full, offset, limit, max_chars)
-        if ext == ".pdf":
-            return _read_pdf(full, offset, limit, max_chars)
+        # 结构化非文本（notebook / PDF / Office）：doc_formats 转成可读文本行，再走同一套按行分页
         from . import doc_formats as _docs
-        if ext in _docs.READERS:
-            lines, err = _docs.READERS[ext](full)
-            if err:
-                return f"读取失败: {err}"
+        lines, note = _docs.read_document(full, ext)
+        if note:
+            return note
+        if lines is not None:
             return _paginate_lines(lines, offset, limit, max_chars)
-        if ext in _docs.OLD_FORMATS:
-            return _docs.old_format_note(ext)
         if ext in _IMAGE_EXTS:
             return (f"这是图片文件（{ext}），read_file 只读文本。"
                     f'用 read_image(path="{path}") 让视觉模型识别成文字。')
@@ -224,89 +218,6 @@ def _binary_note(ext):
     return (f"这是{kind}（{ext or '无扩展名'}），read_file 只读文本，不硬解二进制（避免乱码）。"
             "图片用 read_image；PDF / notebook / Excel（.xlsx）/ Word（.docx）/ PPT（.pptx）用 read_file 会自动提取内容；"
             "其它二进制（压缩包 / 可执行文件 / 音视频等）请用对应工具或 run_command 处理。")
-
-
-def _read_ipynb(full, offset, limit, max_chars):
-    """Jupyter notebook：JSON 解析后把每个 cell 的源码与输出渲染成可读文本，再按行分页。"""
-    import json
-    try:
-        with open(full, "r", encoding="utf-8") as f:
-            nb = json.load(f)
-    except Exception as e:
-        return f"读 notebook 失败: {e}"
-    cells = nb.get("cells") if isinstance(nb, dict) else None
-    if not isinstance(cells, list):
-        return "读 notebook 失败: 不是有效的 .ipynb（缺少 cells 数组）"
-    lines = []
-    for i, cell in enumerate(cells, 1):
-        if not isinstance(cell, dict):
-            continue
-        ctype = cell.get("cell_type", "code")
-        lines.append(f"### Cell {i} [{ctype}]")
-        src = cell.get("source", "")
-        src_text = "".join(src) if isinstance(src, list) else str(src)
-        lines.extend(src_text.splitlines() or ["（空）"])
-        for out in cell.get("outputs", []) or []:
-            if not isinstance(out, dict):
-                continue
-            text = _ipynb_output_text(out)
-            if text:
-                lines.append(f"#### 输出 [{out.get('output_type', '')}]")
-                lines.extend(text.splitlines())
-        lines.append("")
-    if not lines:
-        return "（notebook 没有 cell）"
-    return _paginate_lines(lines, offset, limit, max_chars)
-
-
-def _ipynb_output_text(out):
-    """提取一个 cell 输出的文本：stream / execute_result / display_data / error 都覆盖。"""
-    ot = out.get("output_type", "")
-    if ot == "stream":
-        text = out.get("text", "")
-        return "".join(text) if isinstance(text, list) else str(text)
-    if ot == "error":
-        ename = out.get("ename", "")
-        evalue = out.get("evalue", "")
-        tb = out.get("traceback", []) or []
-        return f"{ename}: {evalue}\n" + "\n".join(str(t) for t in tb)
-    data = out.get("data", {}) or {}
-    text = data.get("text/plain", "")
-    if isinstance(text, list):
-        text = "".join(text)
-    return str(text) if text else ""
-
-
-def _read_pdf(full, offset, limit, max_chars):
-    """PDF：用 pypdf 逐页提取文字（可选依赖，没装就明确提示），再按行分页。"""
-    try:
-        from pypdf import PdfReader
-    except ImportError:
-        return ("读 PDF 需要 pypdf 库（pip install pypdf），当前环境没装。装好后 read_file "
-                "会自动逐页提取文字；扫描件 / 图片型 PDF 提取不到文字，需逐页截图用 read_image。")
-    try:
-        reader = PdfReader(full)
-        if reader.is_encrypted:
-            try:
-                reader.decrypt("")
-            except Exception:
-                return f"读 PDF 失败: 文件已加密，无法提取文字 {full}"
-        pages = reader.pages
-        if not pages:
-            return "（PDF 没有页面）"
-        lines = []
-        for i, page in enumerate(pages, 1):
-            lines.append(f"### 第 {i} 页")
-            try:
-                text = (page.extract_text() or "").strip()
-            except Exception as e:
-                text = ""
-                lines.append(f"（本页提取失败: {e}）")
-            lines.extend(text.splitlines() if text else ["（本页未提取到文字，可能是扫描件 / 图片型）"])
-            lines.append("")
-    except Exception as e:
-        return f"读 PDF 失败: {e}"
-    return _paginate_lines(lines, offset, limit, max_chars)
 
 
 def _no_ui_refusal(what: str) -> str:

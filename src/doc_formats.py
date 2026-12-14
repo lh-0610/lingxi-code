@@ -1,4 +1,10 @@
-"""Office 文档（Excel / Word / PPT）转成可读文本行，给 read_file 用（再走同一套按行分页）。
+"""非纯文本的文档（Notebook / PDF / Excel / Word / PPT）转成可读文本行，给 read_file 用（再走同一套按行分页）。
+
+read_file 只调 `read_document(path, ext)`：返回 (行列表, 提示)。提示非空就直接交给模型（出错、
+空文档、老格式该怎么转）；行列表不是 None 就分页显示；两个都是空（None, ""）说明这个扩展名不归这里管。
+
+- Notebook（.ipynb）：每个 cell 的源码和输出，「### Cell N [类型]」和 notebook_edit 的编号一致。
+- PDF：pypdf（可选依赖，没装就明确提示）逐页提取文字；扫描件提取不到文字时说明。
 
 - Excel（.xlsx / .xlsm）：openpyxl（可选依赖，没装就明确提示）。每个工作表一张带行号和列字母的表，
   模型能说「B12 那格」；公式格给「计算结果（=公式）」，日期给日期不给序号；合并单元格单独列出。
@@ -85,6 +91,93 @@ def _rels(zf, part: str) -> dict:
         full = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(folder, target))
         out[rel.get("Id")] = (full, rel.get("Type", ""))
     return out
+
+
+# ══════════════════════════════════════
+# Notebook / PDF
+# ══════════════════════════════════════
+
+def read_ipynb(full):
+    """Jupyter notebook：JSON 解析后把每个 cell 的源码与输出渲染成可读文本行。"""
+    import json
+    try:
+        with open(full, "r", encoding="utf-8") as f:
+            nb = json.load(f)
+    except Exception as e:
+        return None, f"读 notebook 失败: {e}"
+    cells = nb.get("cells") if isinstance(nb, dict) else None
+    if not isinstance(cells, list):
+        return None, "读 notebook 失败: 不是有效的 .ipynb（缺少 cells 数组）"
+    lines = []
+    for i, cell in enumerate(cells, 1):
+        if not isinstance(cell, dict):
+            continue
+        ctype = cell.get("cell_type", "code")
+        lines.append(f"### Cell {i} [{ctype}]")
+        src = cell.get("source", "")
+        src_text = "".join(src) if isinstance(src, list) else str(src)
+        lines.extend(src_text.splitlines() or ["（空）"])
+        for out in cell.get("outputs", []) or []:
+            if not isinstance(out, dict):
+                continue
+            text = _ipynb_output_text(out)
+            if text:
+                lines.append(f"#### 输出 [{out.get('output_type', '')}]")
+                lines.extend(text.splitlines())
+        lines.append("")
+    if not lines:
+        return None, "（notebook 没有 cell）"
+    return lines, ""
+
+
+def _ipynb_output_text(out):
+    """提取一个 cell 输出的文本：stream / execute_result / display_data / error 都覆盖。"""
+    ot = out.get("output_type", "")
+    if ot == "stream":
+        text = out.get("text", "")
+        return "".join(text) if isinstance(text, list) else str(text)
+    if ot == "error":
+        ename = out.get("ename", "")
+        evalue = out.get("evalue", "")
+        tb = out.get("traceback", []) or []
+        return f"{ename}: {evalue}\n" + "\n".join(str(t) for t in tb)
+    data = out.get("data", {}) or {}
+    text = data.get("text/plain", "")
+    if isinstance(text, list):
+        text = "".join(text)
+    return str(text) if text else ""
+
+
+def read_pdf(full):
+    """PDF：用 pypdf 逐页提取文字行（可选依赖，没装就明确提示）。"""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return None, ("读 PDF 需要 pypdf 库（pip install pypdf），当前环境没装。装好后 read_file "
+                      "会自动逐页提取文字；扫描件 / 图片型 PDF 提取不到文字，需逐页截图用 read_image。")
+    try:
+        reader = PdfReader(full)
+        if reader.is_encrypted:
+            try:
+                reader.decrypt("")
+            except Exception:
+                return None, f"读 PDF 失败: 文件已加密，无法提取文字 {full}"
+        pages = reader.pages
+        if not pages:
+            return None, "（PDF 没有页面）"
+        lines = []
+        for i, page in enumerate(pages, 1):
+            lines.append(f"### 第 {i} 页")
+            try:
+                text = (page.extract_text() or "").strip()
+            except Exception as e:
+                text = ""
+                lines.append(f"（本页提取失败: {e}）")
+            lines.extend(text.splitlines() if text else ["（本页未提取到文字，可能是扫描件 / 图片型）"])
+            lines.append("")
+    except Exception as e:
+        return None, f"读 PDF 失败: {e}"
+    return lines, ""
 
 
 # ══════════════════════════════════════
@@ -372,4 +465,20 @@ def read_pptx(path: str):
     return lines or ["（演示文稿里没有幻灯片）"], ""
 
 
-READERS = {".xlsx": read_xlsx, ".xlsm": read_xlsx, ".docx": read_docx, ".pptx": read_pptx}
+# Office 文档：读函数返回 (行, 原因)，read_document 给原因加上「读取失败」
+OFFICE_READERS = {".xlsx": read_xlsx, ".xlsm": read_xlsx, ".docx": read_docx, ".pptx": read_pptx}
+# Notebook / PDF：读函数返回 (行, 完整提示)，提示原样交出去
+_OTHER_READERS = {".ipynb": read_ipynb, ".pdf": read_pdf}
+
+
+def read_document(path: str, ext: str):
+    """read_file 的唯一入口：(行列表, 提示)。不归这里管的扩展名返回 (None, "")。"""
+    ext = (ext or "").lower()
+    if ext in _OTHER_READERS:
+        return _OTHER_READERS[ext](path)
+    if ext in OFFICE_READERS:
+        lines, err = OFFICE_READERS[ext](path)
+        return (None, f"读取失败: {err}") if err else (lines, "")
+    if ext in OLD_FORMATS:
+        return None, old_format_note(ext)
+    return None, ""
