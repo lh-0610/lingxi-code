@@ -1,15 +1,13 @@
+"""工具注册表：ALL_TOOLS（发给模型的内置工具和顺序）、TOOL_DISPLAY_NAMES（界面中文名）、
+MCP 工具的组装（build_all_tools / get_tool_map）。
+
+工具实现按领域放在各个 tools_*.py，这里不写实现。新增工具：在对应模块里写 @tool，
+再在这里导入、加进 ALL_TOOLS 和 TOOL_DISPLAY_NAMES。
+"""
 from langchain_core.tools import tool
 
-
-
 # ══════════════════════════════════════
-# 网络工具（只读调研用）
-# ══════════════════════════════════════
-
-
-
-# ══════════════════════════════════════
-# 各领域的工具实现（2026-12-14 起按领域拆开，tools.py 只做注册表）。
+# 各领域的工具实现（2026-12-14 起按领域拆开）。
 # 这里把拆出去的名字原样转出来：现有的 `tools.X`、`from src.tools import X` 照常可用。
 # **替换（monkeypatch）要替换到定义它的那个模块**（如 tools_check._run_test_process）——
 # 改的是这里的转出名字，实际调用方看不到。
@@ -54,24 +52,23 @@ from .tools_common import (  # noqa: F401  共用底座：外部 / 测试一直�
     _mark_current_dirty, _mark_current_check, _shell_cwd, _parse_cd, _norm_vpath, _no_ui_refusal,
 )
 
-# 从兄弟模块导入的工具（拆包：自包含域已外移，这里 import 回来装入 ALL_TOOLS + 供外部 re-export）。
-# 刻意放在工具定义之后、ALL_TOOLS 之前（逻辑分组），故 E402 在这几行用 noqa 注明是有意为之。
-from .tools_web import fetch_url, web_search  # noqa: E402
-from .tools_git import (  # noqa: E402
+# 其余领域模块的工具（拆分前就已独立的模块）
+from .tools_web import fetch_url, web_search
+from .tools_git import (
     git_diff, git_log, git_status, git_stage, git_unstage, git_commit,
     build_git_write_confirmation,  # noqa: F401  re-export 给 streaming（tools.py 不直接用）
 )
-from .tools_codemap import code_map, find_tests, related_files  # noqa: E402
+from .tools_codemap import code_map, find_tests, related_files
 # codemap 私有 helper：test_related_files 直接 import，tools.py 不直接用 → noqa 防 ruff 删
-from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_for_py, _module_to_path, _score_test_candidate  # noqa: F401,E402
-from .tools_rag import search_knowledge  # noqa: E402
-from .tools_notebook import notebook_edit  # noqa: E402
-from .tools_explore import explore  # noqa: E402
-from .tools_code import run_code  # noqa: E402
-from .tools_fs import delete_path, move_path, copy_path, make_directory  # noqa: E402
-from .tools_image import read_image  # noqa: E402  _IMAGE_EXTS 供 read_file 指向 read_image
-from .tools_ask import ask_user, propose_plan  # noqa: E402
-from .tools_browser import (  # noqa: E402
+from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_for_py, _module_to_path, _score_test_candidate  # noqa: F401
+from .tools_rag import search_knowledge
+from .tools_notebook import notebook_edit
+from .tools_explore import explore
+from .tools_code import run_code
+from .tools_fs import delete_path, move_path, copy_path, make_directory
+from .tools_image import read_image
+from .tools_ask import ask_user, propose_plan
+from .tools_browser import (
     browser_open, browser_snapshot, browser_find, browser_read_text,
     browser_click, browser_type, browser_console, browser_close, browser_screenshot,
     browser_tabs, browser_press_key, browser_drag,
