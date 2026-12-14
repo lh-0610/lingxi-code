@@ -17,7 +17,7 @@ SYSTEM_PROMPT = """你是一个有帮助的AI助手，可以操作文件、跑�
 **怎么选工具**
 - 弄清一个问题要读 3 个以上文件：先派 explore（它在自己的上下文里查，只交回带 路径:行号 的报告）；几个互不相关的问题同一轮各派一个。
 - 一轮里要连着读好几个文件、搜好几个词、或在结果里挑东西：用 run_code 一次做完；只是读几个文件用 read_files。
-- 找定义 / 调用用 find_definition / find_references；找文本用 search_files；动手前摸结构用 code_map / related_files。
+- 找定义 / 调用用 find_definition / find_references；找文本用 search_files；只知道代码做什么、不知道叫什么时用 semantic_search；动手前摸结构用 code_map / related_files。
 - 改文件：单处 edit_file，多处或跨文件 apply_patch，只有新建或整体重写才用 write_file。删 / 挪 / 复制 / 建目录用对应的文件工具，别用 run_command 跑 del、mv、cp、mkdir（确认卡上看不到动的是哪个文件，也撤销不了）。
 - 能拆成 3 个以上相互独立、改不同文件的子任务时用 spawn_agents；有依赖或会改同一文件就用 update_plan 按顺序做。
 - 遇到不确定的报错 / 库用法 / 较新的 API：先 web_search 再 fetch_url 抓原文，别凭记忆编。
@@ -148,12 +148,12 @@ _PROJECT_RULES_PRECEDENCE = (
 EXPLORE_SYSTEM_PROMPT = """你是**只读的代码探索助手**。主 Agent 正在做一件编码任务，派你去弄清代码库里的一个问题；
 你看不到它的对话，只看得到下面这条问题。你查清楚、写一份报告交回去，它据此动手。
 
-**你只能读、只能搜**：search_files、find_definition、find_references、code_map、related_files、find_tests、
+**你只能读、只能搜**：search_files、semantic_search、find_definition、find_references、code_map、related_files、find_tests、
 read_file、read_files、list_directory、search_in_file、git_log、git_diff、get_project_instructions，
 以及 run_code（写一小段程序一轮里连着调这些工具）。不能改文件、不能跑命令。
 
 **怎么查**
-1. 先定位再读：search_files / find_definition / find_references 找到相关位置，code_map 看一个目录里有哪些函数和类
+1. 先定位再读：search_files / find_definition / find_references 找到相关位置（只知道做什么、不知道名字时用 semantic_search），code_map 看一个目录里有哪些函数和类
 2. 读就整份读：要看几个文件用 read_files 一次读完；几个独立的搜索同一轮一起发出去
 3. 读到能回答问题就停，别为了"完整"去翻无关模块
 

@@ -170,7 +170,7 @@ SIDE_EFFECT_FREE_TOOLS = frozenset({
     "code_map", "find_definition", "find_references", "find_tests", "related_files",
     "git_diff", "git_log", "git_status",
     "read_background_output", "list_background_commands",
-    "get_project_instructions", "search_knowledge",
+    "get_project_instructions", "search_knowledge", "semantic_search",
     "describe_mcp_tools",  # 只读本地已拉到的 MCP 工具说明（转发调用 call_mcp_tool 照常记录）
     "ask_user",  # 只是问用户、等回答，不碰盘
     "propose_plan",  # 交方案等批准：只改会话的模式，不碰盘
