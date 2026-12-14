@@ -1,9 +1,14 @@
 name: CI
 
+# 只手动触发（2026-12-14 起）：全量串行要 30 多分钟，每次推送都自动跑、连推几次就排成一串。
+# 要跑时到 GitHub 的 Actions 页点 Run workflow，或者 `gh workflow run ci.yml`。
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+
+# 同一分支又手动触发了一次：正在跑的旧那次取消，只测最新的
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint-test:
@@ -14,6 +19,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+          # 依赖没变时直接用缓存的下载（装依赖原来要 2 分钟）
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            requirements.lock
 
       # ── ruff 仓库级 lint：轻量、稳定，主门禁（规则集见 pyproject.toml）──
       # 所有 pip install 都带 -c requirements.lock：版本钉死，CI 结果不随上游发版漂移。
@@ -28,5 +38,8 @@ jobs:
       # 2026-10-28 起 CI 一直红、而开发机全绿。缺依赖时的降级路径由各自测试打桩覆盖，不靠少装。
       - name: Install deps
         run: pip install -r requirements-dev.txt -c requirements.lock
+      # 并行跑（pytest-xdist，在 requirements-dev 里）：串行要 32 分钟。按文件分给各进程，
+      # 同一文件里的用例还在一个进程里，有共享夹具的不会被拆开。--capture=sys 不能省：默认按文件
+      # 描述符捕获输出，conftest 导入 PySide6 之后工作进程起不来（connection already closed）
       - name: Pytest
-        run: python -m pytest scripts/ -q
+        run: python -m pytest scripts/ -q -n auto --dist loadfile --capture=sys
