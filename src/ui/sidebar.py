@@ -824,6 +824,13 @@ class SidebarMixin:
                 if not self._stop_session_generation(_sess, wait=True):
                     self._show_toast("会话仍在结束中，删除未执行，请稍后再试", 3000)
                     return
+        # 会话结束时的钩子（SessionEnd）：后台跑，不挡删除
+        if _sess is not None:
+            try:
+                from .. import hooks as _hooks
+                _hooks.session_end(_sess, "delete")
+            except Exception:
+                pass
         # 删除会话前回收其 worktree
         try:
             from ..worktree import finish

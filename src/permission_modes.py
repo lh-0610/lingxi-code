@@ -32,6 +32,8 @@ KIND_SPAWN = "spawn_agents"         # 派子 Agent：子 Agent 改文件、跑�
 KIND_BROWSER = "browser"            # 浏览器动作：问不问由 tools_browser 按 security.decide_action
                                     # （模式×动作×来源）先判；判到要问就必弹卡（bypass 除外），
                                     # 不在 auto 模式静默放行。"记住"只进会话来源白名单（第 5 步接）
+KIND_HOOK_ASK = "hook_ask"          # 「调用工具前」的钩子说 ask：任何模式都弹卡（连「跳过权限确认」也问）、
+                                    # 不给"记住"——钩子要求问，就不能被模式或白名单悄悄放过
 ALWAYS_ASK_KINDS = (KIND_GIT_WRITE, KIND_SPAWN)
 
 # 派子 Agent 确认卡上的标题

@@ -1323,7 +1323,7 @@ class ToolCallCard(QFrame):
         row = HookRow(view, nested=True)
         self.layout().addWidget(row)
         self._hook_rows.append(row)
-        if view.get("failed") and view.get("event") == "before_command":
+        if view.get("failed") and view.get("event") in _HOOK_BLOCKS_TOOL:
             self.tone, self.status_text = "bad", "被钩子拦下"
             self._sync()
             self.state_changed.emit()
@@ -1614,7 +1614,15 @@ class ToolCallCard(QFrame):
 _HOOK_HEADS = {
     "after_edit": "钩子", "before_command": "钩子", "before_finish": "完成前检查",
     "before_send": "发消息前的钩子", "after_turn": "一轮结束后的钩子",
+    "PreToolUse": "调用工具前的钩子", "PostToolUse": "调用工具后的钩子",
+    "UserPromptSubmit": "提交消息时的钩子", "SessionStart": "会话开始时的钩子",
+    "SessionEnd": "会话结束时的钩子", "PreCompact": "压缩上下文前的钩子",
+    "SubagentStart": "子 Agent 开始时的钩子", "SubagentStop": "子 Agent 结束前的钩子",
+    "Stop": "回答结束前的钩子",
 }
+# 挂在工具行下面的钩子（调用前后跑的）；其中拦下了这次调用的，工具行也标「被钩子拦下」
+_HOOK_ON_TOOL = ("after_edit", "before_command", "PreToolUse", "PostToolUse")
+_HOOK_BLOCKS_TOOL = ("before_command", "PreToolUse")
 
 
 def hook_row_view(text: str):
@@ -1669,7 +1677,7 @@ class HookRow(QFrame):
         h.addWidget(icon, 0, Qt.AlignVCenter)
         event = view.get("event", "")
         head = _HOOK_HEADS.get(event, "钩子")
-        if failed and event == "before_command":
+        if failed and event in _HOOK_BLOCKS_TOOL:
             head = "钩子拦下"
         self.kind_label = QLabel(head)
         self.kind_label.setProperty("mv", "hookKind")
@@ -2584,7 +2592,7 @@ class AssistantTurn(QWidget):
     def hook_row(self, view: dict):
         """钩子跑了一次：改完文件后 / 执行命令前的挂在当前工具行下面，其余（完成前检查……）单独一行。"""
         self.clear_waiting()
-        if view.get("event") in ("after_edit", "before_command") and self._cur_tool is not None:
+        if view.get("event") in _HOOK_ON_TOOL and self._cur_tool is not None:
             return self._cur_tool.add_hook_row(view)
         self.end_body()
         return self._add(HookRow(view), top_gap=8, node="dot", process=True,

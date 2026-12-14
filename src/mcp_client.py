@@ -740,6 +740,16 @@ def forwarded_tool_name(name: str, args) -> Optional[str]:
     return None
 
 
+def claude_style_name(wrapped_name: str) -> str:
+    """包装名对应的 Claude Code 写法 mcp__服务__工具原名（钩子的 matcher 用）；找不到返回空串。"""
+    for t in MCP_TOOLS:
+        if t.name == wrapped_name:
+            meta = _meta(t)
+            if meta.get("mcp_server") and meta.get("mcp_tool"):
+                return f"mcp__{meta['mcp_server']}__{meta['mcp_tool']}"
+    return ""
+
+
 def declared_read_only(wrapped_name: str) -> bool:
     """包装名对应的 MCP 工具是否由 server 声明为只读；找不到工具算没声明。"""
     for t in MCP_TOOLS:

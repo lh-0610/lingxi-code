@@ -568,6 +568,9 @@ class ConfirmBarsMixin:
         elif kind == _pm.KIND_BROWSER:
             self._cmd_confirm_title.setText("确认浏览器操作")
             self._cmd_confirm_desc.setText("灵犀想在浏览器里执行下面的操作，确认后执行。")
+        elif kind == _pm.KIND_HOOK_ASK:
+            self._cmd_confirm_title.setText("钩子要求先问你")
+            self._cmd_confirm_desc.setText("你设置的「调用工具前」钩子要求这一步先问你。同意后，这个工具自己的确认照常进行。")
         else:
             self._cmd_confirm_title.setText("确认执行命令")
             self._cmd_confirm_desc.setText("灵犀想运行下面的命令，确认后执行。")
@@ -576,6 +579,10 @@ class ConfirmBarsMixin:
         if self._command_confirm_destructive:
             self._cmd_confirm_title.setText(self._cmd_confirm_title.text() + " · 危险")
             self._cmd_confirm_badge.setText("危险操作")
+            self._cmd_remember_btn.setVisible(False)
+        elif kind == _pm.KIND_HOOK_ASK:
+            # 钩子要求问：每次都问，不给"记住"
+            self._cmd_confirm_badge.setText("钩子要求确认")
             self._cmd_remember_btn.setVisible(False)
         elif self._command_confirm_script_write:
             # 脚本改文件：同样不给"记住"——记住一条 python 等于以后所有脚本改文件都不问
@@ -1070,14 +1077,17 @@ class ConfirmBarsMixin:
             script_write_reason = _pm.script_write_reason(command, stdin, _shell_cwd())
             script_write = bool(script_write_reason)
         risky = is_destructive or script_write
+        # 钩子要求问（PreToolUse 返回 ask）：不看权限模式、不看"记住"过的规则，必弹卡
+        hook_ask = kind == _pm.KIND_HOOK_ASK
         # 权限模式（输入框底栏的"模式"菜单）：自动放行普通命令，跳过权限确认全部放行。
         # browser 和 MCP 一样判到要问就必弹卡：问不问已由 tools_browser 按模式×动作×来源
         # 先判过（security.decide_action），这里再按模式放行会把"localhost 首次点击要问"绕掉
-        if _pm.allows_command(_pm.current(_sess),
-                              risky=risky or kind in (_pm.KIND_MCP, _pm.KIND_BROWSER)):
+        if not hook_ask and _pm.allows_command(_pm.current(_sess),
+                                               risky=risky or kind in (_pm.KIND_MCP, _pm.KIND_BROWSER)):
             return True, ""
         # browser 的"允许并记住"是会话级来源白名单（第 5 步接），不走命令前缀那套、更不落盘
-        remember_key = "" if risky or kind == _pm.KIND_BROWSER else self._remember_key(command, kind, tool)
+        remember_key = ("" if risky or hook_ask or kind == _pm.KIND_BROWSER
+                        else self._remember_key(command, kind, tool))
         if remember_key and remember_key in _sess.command_prefix_allowlist:
             return True, ""
         # 持久规则：重启 / 新会话后照样生效（设置 → 权限 可撤销）。risky 时 remember_key 为空，

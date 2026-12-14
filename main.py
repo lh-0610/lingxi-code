@@ -120,6 +120,12 @@ if __name__ == "__main__":
             stop_all_background(shutdown=True)
         except Exception:
             pass
+        # 会话结束时的钩子（SessionEnd）：当场跑完，每个钩子封顶几秒，别让退出卡住
+        try:
+            from src.hooks import session_end_all
+            session_end_all("exit")
+        except Exception:
+            pass
         # 关闭 LSP 客户端（释放 pyright/pylsp 子进程）
         try:
             from src.lsp_client import shutdown as _lsp_shutdown
