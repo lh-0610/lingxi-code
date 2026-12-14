@@ -107,6 +107,18 @@ RAG_MAX_TOTAL_CHUNKS = 100_000  # 单次重建的切片总数上限：超出直�
 RAG_MAX_SOURCE_FILE_BYTES = 50 * 1024 * 1024   # 单个 Markdown 最大 50 MiB，防 f.read() 先把进程打爆
 RAG_MAX_TOTAL_SOURCE_BYTES = 200 * 1024 * 1024  # 单次扫描源文件总量上限
 
+# 代码语义索引（semantic_search，rag/code_index.py）
+CODE_INDEX_MAX_FILES = 3000              # 一个项目最多索引这么多个源码文件（按路径排序取前面的），超出如实说明
+CODE_INDEX_MAX_FILE_BYTES = 256 * 1024   # 单文件上限：更大的多半是生成 / 压缩过的代码，嵌入它们只花钱不提召回
+CODE_INDEX_MAX_LINE_CHARS = 2000         # 有一行比这长 = 压缩过的 JS / 生成的数据，跳过
+CODE_INDEX_SYNC_FILES = 20               # 检索时发现改动的文件不超过这么多就当场重嵌再查；更多交给后台
+CODE_INDEX_FIRST_WAIT_S = 3.0            # 首次建索引时工具最多等这么久，小项目当场建好就直接出结果
+CODE_INDEX_RETRY_AFTER_S = 60.0          # 建索引失败后多久内不自动重试（报上次的错），免得每次检索都打一遍坏掉的接口
+CODE_CHUNK_MAX_CHARS = 2000              # 一块最多这么多字，更长的函数按行窗口再拆
+CODE_CHUNK_WHOLE_FILE_CHARS = 1500       # 整个文件不超过这么多字就整份一块
+CODE_CHUNK_OVERLAP_LINES = 3             # 大函数按行窗口拆时，相邻两块重叠的行数
+CODE_SEARCH_SNIPPET_LINES = 20           # 检索结果里每处最多给这么多行代码，更长的让模型用 read_file 看
+
 # ── B09b 运行中输入队列 ──
 # 超限拒绝并保留输入，绝不静默截断：队列是用户消息的暂存区，容量是硬边界。
 QUEUE_MAX_ITEMS = 20                 # 每会话排队条数上限

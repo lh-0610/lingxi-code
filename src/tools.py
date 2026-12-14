@@ -3367,7 +3367,7 @@ from .tools_git import (  # noqa: E402
 from .tools_codemap import code_map, find_tests, related_files  # noqa: E402
 # codemap 私有 helper：test_related_files 直接 import，tools.py 不直接用 → noqa 防 ruff 删
 from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_for_py, _module_to_path, _score_test_candidate  # noqa: F401,E402
-from .tools_rag import search_knowledge  # noqa: E402
+from .tools_rag import search_knowledge, semantic_search  # noqa: E402
 from .tools_explore import explore  # noqa: E402
 from .tools_code import run_code  # noqa: E402
 from .tools_fs import delete_path, move_path, copy_path, make_directory  # noqa: E402
@@ -3386,7 +3386,7 @@ ALL_TOOLS = [
     read_file, read_files, write_file, append_file, edit_file,
     delete_path, move_path, copy_path, make_directory,
     list_directory, run_command,
-    search_in_file, search_files,
+    search_in_file, search_files, semantic_search,
     find_definition, find_references,
     find_tests, related_files,
     explore, run_code,
@@ -3502,6 +3502,7 @@ TOOL_DISPLAY_NAMES = {
     "run_command": "⚡ 执行命令",
     "search_in_file": "🔍 单文件搜索",
     "search_files": "🌐 跨文件搜索",
+    "semantic_search": "🧭 语义搜代码",
     "find_definition": "🔎 跳转定义",
     "find_references": "🔗 查找引用",
     "find_tests": "🧪 查找测试",

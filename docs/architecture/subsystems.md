@@ -144,6 +144,20 @@
 - 旧版 numpy 散文件索引（`rag_index/<name>/*.npy`）不兼容，检测到只提示重建
 - **侧栏读索引状态在后台线程**（`rag_sidebar._refresh_kb_status` → `_read_kb_status_async` → `bridge.kb_status_read`）：第一次 `index_status` 要加载向量库、打开索引，实测 1.77s（第二次 0.03s），早先放主线程，第一次从编码切到知识库整个界面卡住。结果带请求序号，只认最新一次（期间换目录 / 开始重建的旧结果丢弃）；同一目录同一套配置读过的直接先显示（不闪「读取中」），重建后缓存作废；启动 2.5s 后空闲预热一次（`_prewarm_kb_status`）。实测首次切换主线程 0.02s
 
+## 代码语义检索（src/rag/code_chunk.py + code_index.py + tools_rag.semantic_search，2026-12-12）
+对标 Kilo 的 `semantic_search`、Roo 的 `codebase_search`：按「代码做什么」找函数 / 类，补 `search_files`（字面）和 `find_definition`（已知名字）够不着的那类问题（「哪里处理登录超时」「token 在哪写进磁盘」）。复用知识库的嵌入（`rag.embed`）和向量库（`rag.store.VectorStore`），嵌入配置也沿用知识库的 `rag.embed_model / embed_base_url / embed_api_key`。
+
+- **切块按符号走**（`code_chunk.chunk_code`）：符号来自 `codeintel.file_symbols`（tree-sitter，没有语法库退正则；正则符号没有结束行，按下一个同层符号推出来）。整个文件 ≤ 1500 字就整份一块；否则类 / 接口 / 命名空间把方法各切一块、剩下的（类头、文档字符串、类属性）成一块，函数 / 方法整个一块（嵌套函数跟着外层走），超过 2000 字才拆子符号或按行窗口切（相邻窗口重叠 3 行）。不属于任何符号的模块级代码按连续段成块，几乎没内容的段丢掉；符号上方紧挨着的装饰器和注释并进去。阈值在 `limits.CODE_CHUNK_*`
+- **嵌入文本 = 路径 + 种类 + 符号完整名（类名.方法名）+ 代码**，不含行号：上面插几行不会让整个文件的块都变成新内容
+- **收哪些文件**：`code_graph.project_files`（和 `search_files`、`code_map` 同一套：git 仓库按 `ls-files -co --exclude-standard` 遵守 .gitignore 含未跟踪新文件；非 git 目录遍历、跳过依赖 / 构建目录）+ `codeintel.SOURCE_EXTENSIONS`；再跳过 > 256KB、含 NUL（二进制）、有超过 2000 字的行（压缩 / 生成）、`.min.js` / `_pb2.py` 之类后缀。一个项目最多 3000 个文件（按路径取前面的，超出的在结果里说明）
+- **存储**：每个项目一个索引，项目键 = 真实路径的 sha1 前 16 位。向量在 `paths.code_index_dir()/chroma`（collection `kb_code_<键>_v1`，`VectorStore(name, root=...)`），清单在 `code_index_dir()/<键>.json`：每个文件的 mtime_ns / 大小 / 内容 sha1 / 块数 + 锚点（嵌入模型、规范化端点、`CHUNKER_VERSION`）。锚点不一致 → 整个索引作废重建；清单说有块而向量库空了（数据目录被清过）→ 同样重建
+- **增量**（`compute_delta` + `update`）：先比 mtime + 大小，变了才读内容算哈希，哈希也变了才重新切块；只是 mtime 变了的只改清单。改过的文件里没变的块按嵌入文本哈希（metadata 的 `ehash`）复用旧向量（`VectorStore.source_vectors`），只嵌真正变了的块；删掉的文件 `delete_sources` 移出。`VectorStore` 为此加了按来源的增量写（`delete_sources` / `add_items` / `source_vectors` / `sources` / `drop`）——知识库仍走整库事务重建，代码索引每次只动几个文件
+- **崩溃安全**：每批（20 个文件）先把它们从清单摘掉并落盘 → 删旧块 → 嵌入 → 加新块 → 记回清单。中途崩了（或嵌入接口报错），这些文件下次被当成新文件重做（加块前总先删一遍同来源的块），已完成的批次留着；一次完整更新结束时把索引里不在清单上的来源清掉。测试 `test_embed_failure_midway_recovers_without_duplicates` 对照从头建的块数
+- **什么时候建**（`ensure_ready`）：第一次调 `semantic_search` 时在后台线程开建（不在打开项目时自动建——那会在用户没用这个工具时就花嵌入的钱），工具最多等 3 秒，小项目当场建好直接出结果；没建好就如实返回「正在首次建立：已处理 x/y 个文件」，并说明**这次没有检索、不是没找到**，建议改用 `search_files`。建失败报错因，60 秒内不自动重试（不每次都打一遍坏掉的接口）。已建好时每次检索比一遍磁盘：改动 ≤ 20 个文件当场更新再查，更多的（切分支、批量重构）交给后台，这次先查旧索引并给这些文件的结果标「行号可能不准」。后台线程带上发起检索那个线程的数据根（`paths.set_data_dir` 是线程本地的），更新按项目加锁
+- **嵌入并发**：首次给灵犀自己（324 个文件、约 9500 块、530 万字）建索引是近千次请求，`EmbedConfig.embed` 每 50 条一组、4 组并发
+- **工具不可用的几种情况都明说**：嵌入没配（key / 模型 / 端点为空）、没打开项目（无项目全局工作区）、`spawn_agents` 子 Agent 的 worktree 副本（每个副本各建一遍太贵）、项目里没有可索引的源码。`explore` 子代理能用（它就在项目根里读，和主会话共用索引）
+- **召回评测**：`scripts/evals/semantic_search/`——`fixture/` 是一个小的待办同步客户端（Python + JS，12 个文件），`cases.json` 10 条中文自然语言查询 + 期望的文件和符号，`recall.py` 量 recall@k。单元测试（`test_semantic_search.py`）用假嵌入（英文词 + 中文二字组的词袋哈希）跑，recall@5 = 0.9，只说明管线通、字面能对上的都能找到；真实语义召回用 `python scripts/evals/semantic_search/recall.py` 跑真嵌入（花钱，手动）
+
 ## 长期记忆（src/memory_store.py，跨会话）
 - 让角色"天生记得"用户：`remember(fact)` / `forget(query)` 两个工具存取，`get_system_prompt()` 末尾自动注入记忆（不靠 AI 主动查，开口就记得）。**注入有预算**：`render_memories_for_prompt(max_chars=MEMORY_MAX_CHARS)` 默认 4000 字符，超出保留最近的——不是"无限全量注入"
 - 存 `chat_memory/long_term_memory.json`（`{memories: [{id, text, created, scope}]}`，scope 默认 global）。独立 `RLock`，跟 `memory.py`（会话历史）分开
@@ -234,6 +248,7 @@
 | `chat_memory/index.json` | 会话列表（id + title + 时间 + project tag） |
 | `chat_memory/long_term_memory.json` | 跨会话长期记忆（remember/forget 存取，自动注入 system prompt） |
 | `chat_memory/rag_index/chroma/` | RAG 向量库（Chroma PersistentClient 数据目录；collection 名 `kb_<store>_v1`） |
+| `chat_memory/code_index/chroma/` + `<项目键>.json` | 代码语义索引（semantic_search）：各项目的向量（collection `kb_code_<项目键>_v1`）+ 每个项目的文件清单（mtime / 大小 / 内容哈希 / 块数 + 嵌入模型锚点） |
 | `chat_memory/<session_id>.json` | 会话消息历史（HumanMessage/AIMessage/ToolMessage 序列化；内部消息带 `lingxi_internal` / `lingxi_kind`，恢复说明另带 `lingxi_recovery` 交接记录）+ project / session_kind / rag_kb_dir / agent_mode + `progress`（计划 / 台账 / revision / `last_run`（含 `evidence.validation_runs` 结构化检查记录、`model` 稳定标识、`workspace` 现场锚点）/ `pending_verification`（含 `file_paths`：改动文件的实际位置）/ `last_committed_operation` / `recent_operations`） |
 | `chat_memory/<session_id>.inflight.unreadable-<哈希>.json` | 执行前记录里无法解析的条目的**完整原文**（交接前隔离留底；恢复说明里只有摘要和对它的引用）。随 `delete_session` 删除 |
 | `chat_memory/<session_id>.inflight.json` | 有副作用工具的**执行前**记录（sidecar）：session_id / run_id / operation_id / 工具名 / tool_call_id / 起始 revision / 路径 / `work_root`（工具实际的工作目录）。提交后删除；解析不了的条目原样保留、交接到恢复说明后才摘除；**不进侧栏索引**，也不能作为复活已删除会话的依据（`delete_session` 会一并删掉） |
@@ -251,7 +266,7 @@
 | `logs/crash_<时间>_<pid>.log` | 崩溃时所有线程的 Python 堆栈（`src/crash_log.py`，main.py 启动时开 faulthandler）。正常退出且为空就删；有内容但正常退出的，末尾注明「不是崩溃」（Windows 上被接住的访问违例也会记） |
 
 这些位置全部由 `src/paths.py` 的函数在**调用时**按当前数据根算出（`memory_dir()` / `memory_index()` /
-`theme_config_path()` / `rag_index_dir()` / `permission_rules_file()` …），不要在别的模块导入期拼成常量
+`theme_config_path()` / `rag_index_dir()` / `code_index_dir()` / `permission_rules_file()` …），不要在别的模块导入期拼成常量
 ——常量会把导入那一刻的数据根固化，`set_data_dir` 的线程本地上下文和测试隔离都改不动它。
 测试里整个数据根默认被 `LINGXI_DATA_DIR` 搬到临时目录（`scripts/conftest.py`，守它的是
 `scripts/test_test_isolation.py`）。

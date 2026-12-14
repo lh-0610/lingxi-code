@@ -126,6 +126,12 @@ def rag_index_dir():
     return os.path.join(memory_dir(), "rag_index")
 
 
+def code_index_dir():
+    """代码语义索引目录（按当前上下文）：chroma/ 是所有项目共用的向量库，<项目键>.json 记每个文件
+    索引时的 mtime / 大小 / 内容哈希（semantic_search 的增量更新靠它）。"""
+    return os.path.join(memory_dir(), "code_index")
+
+
 os.makedirs(APP_DIR, exist_ok=True)
 os.makedirs(LOG_DIR, exist_ok=True)
 

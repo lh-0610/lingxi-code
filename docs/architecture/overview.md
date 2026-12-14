@@ -50,7 +50,7 @@ src/                     # 主代码
   recovery.py            # 恢复检查与继续入口（B04）：主线程预检 / worker 里现场核对 / 补齐悬空调用 / 把结果未知的操作并入待验证义务 / 恢复说明
   workspace_anchor.py    # 现场锚点（B04）：涉及文件指纹 + HEAD/分支/根提交；恢复时比对，判断"还是不是那个现场、那个仓库"
   task_state.py          # 任务身份、来源追溯与边界控制（B05）：任务 ID / 白名单 / 固定限制校验 / 计划变动比对 / 新任务切换与撤销
-  tools_rag.py           # search_knowledge（知识库语义检索，只读、Plan 放行、带 scope 分域参数）
+  tools_rag.py           # search_knowledge（知识库语义检索，只读、Plan 放行、带 scope 分域参数）+ semantic_search（项目代码语义检索）
   rag/                   # RAG 知识库引擎（详见 subsystems.md「RAG 知识库检索」节）
     chunk.py             # 切块：iter_markdown_chunks（按标题分层）/ iter_plain_chunks（PDF 页，不解析 Markdown）
     index.py             # 摄取 .md/.pdf → 切块 → embed → 建索引；顶层子目录名 → category 分域
@@ -58,6 +58,8 @@ src/                     # 主代码
     store.py             # Chroma 向量库：hash 当 doc ID（增量复用 + 天然去重）+ staging 改名式事务提交
     retriever.py         # 检索：索引锚校验（fail-closed）+ 相似度阈值 + 分域配额轮转合并
     rerank.py            # 可选 cross-encoder 重排（gte-rerank-v2），失败回退向量顺序
+    code_chunk.py        # 源码按符号切块（函数 / 类 / 方法各一块，大块按行窗口拆，小文件整份一块）
+    code_index.py        # 项目代码语义索引：按文件增量（mtime + 内容哈希）、后台首建、崩溃安全（详见 subsystems.md「代码语义检索」）
   codeintel.py           # 代码智能（tree-sitter 符号提取 / 导入追踪；各语言通用，没语法库的退回正则）
   code_graph.py          # 文件之间的引用图（A 用到 B 定义的名字）+ PageRank，供代码地图 / related_files
   lsp_client.py          # find_definition/find_references 的后端：LSP → jedi → 降级链

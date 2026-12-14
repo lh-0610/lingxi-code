@@ -9,4 +9,8 @@
 
 对外主要入口：index.reindex(...) 建索引；retriever.retrieve(...) 检索；
 tools_rag.search_knowledge 是给 agent 的工具。
+
+另有项目代码的语义索引（复用 embed / store）：
+  code_chunk.py —— 源码按符号切块（函数 / 类 / 方法各一块）
+  code_index.py —— 每个项目一个索引，按文件增量更新，首建在后台；tools_rag.semantic_search 是工具
 """
