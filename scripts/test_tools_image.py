@@ -160,7 +160,6 @@ def test_read_image_subagent_cannot_leave_worktree(ws, monkeypatch):
 # ══════════════════════════════════════════════════════════════
 
 @pytest.mark.parametrize("name,head,kind", [
-    ("book.xlsx", b"PK\x03\x04\x00\x00", "Excel"),
     ("pack.zip", b"PK\x03\x04\x00\x00", "压缩包"),
     ("app.exe", b"MZ\x00\x00", "可执行文件"),
     ("blob.dat", b"\x00\x01\x02\x00", "二进制文件"),
@@ -170,6 +169,14 @@ def test_read_file_binary_gives_clear_note(ws, name, head, kind):
     out = tools.read_file.func(name)
     assert kind in out and "read_file 只读文本" in out
     assert "\ufffd" not in out, "不该出现替换字符乱码"
+
+
+def test_read_file_broken_excel_gives_a_clear_error_not_garbage(ws):
+    """.xlsx 现在会被解析（doc_formats）：坏的、加密的给明确错误，不吐乱码（正常文件的读法见 test_doc_formats）。"""
+    (ws / "book.xlsx").write_bytes(b"PK\x03\x04\x00\x00rest-of-binary")
+    out = tools.read_file.func("book.xlsx")
+    assert out.startswith("读取失败") and ("加密" in out or "损坏" in out), out
+    assert "\ufffd" not in out
 
 
 def test_read_file_image_points_to_read_image(ws):

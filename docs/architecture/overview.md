@@ -51,6 +51,7 @@ src/                     # 主代码
   workspace_anchor.py    # 现场锚点（B04）：涉及文件指纹 + HEAD/分支/根提交；恢复时比对，判断"还是不是那个现场、那个仓库"
   task_state.py          # 任务身份、来源追溯与边界控制（B05）：任务 ID / 白名单 / 固定限制校验 / 计划变动比对 / 新任务切换与撤销
   tools_rag.py           # search_knowledge（知识库语义检索，只读、Plan 放行、带 scope 分域参数）
+  doc_formats.py         # read_file 读 Office 文档：Excel（openpyxl，带行号列字母、公式给结果和公式）、Word / PPT（标准库解析 zip 里的 XML）
   tools_notebook.py      # notebook_edit：按单元格改 .ipynb（替换 / 插入 / 删除 / 换类型），写盘走 write_file 同一条路
   rag/                   # RAG 知识库引擎（详见 subsystems.md「RAG 知识库检索」节）
     chunk.py             # 切块：iter_markdown_chunks（按标题分层）/ iter_plain_chunks（PDF 页，不解析 Markdown）

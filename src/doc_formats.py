@@ -1,0 +1,375 @@
+"""Office 文档（Excel / Word / PPT）转成可读文本行，给 read_file 用（再走同一套按行分页）。
+
+- Excel（.xlsx / .xlsm）：openpyxl（可选依赖，没装就明确提示）。每个工作表一张带行号和列字母的表，
+  模型能说「B12 那格」；公式格给「计算结果（=公式）」，日期给日期不给序号；合并单元格单独列出。
+- Word（.docx）、PPT（.pptx）：本质是装着 XML 的 zip，用标准库 zipfile + ElementTree 解析，不加依赖。
+  Word 按原文顺序给段落和表格（标题标 #、列表标 -、图片留 [图片]，修订里删掉的字不读）；
+  PPT 按幻灯片顺序，每页标题、文本框、表格、演讲者备注。
+- 老格式（.xls / .doc / .ppt）是另一种二进制格式，不解析，说清楚怎么转。
+- 防护：解压后的单个 XML 超过上限不读（压缩炸弹）；加密 / 损坏的文件给明确错误。
+
+每个读取函数返回 (行列表, 错误)：成功时错误为空串。
+"""
+import datetime as _dt
+import os
+import posixpath
+import warnings
+import zipfile
+from xml.etree import ElementTree as ET
+
+# 单个 XML 部件解压后最多这么大（字节）。正常文档远小于它；超了多半是压缩炸弹
+MAX_PART_BYTES = 64 * 1024 * 1024
+# Excel 每个工作表最多列这么多行，所有工作表合计最多这么多行（再多交给 pandas / openpyxl 脚本）
+MAX_SHEET_ROWS = 5000
+MAX_TOTAL_ROWS = 20000
+# 文件超过这么大用 openpyxl 的只读模式（快、省内存，但拿不到合并单元格，也不再单独读公式）
+XLSX_READ_ONLY_BYTES = 8 * 1024 * 1024
+
+OLD_FORMATS = {".xls": ".xlsx", ".doc": ".docx", ".ppt": ".pptx"}
+
+
+def old_format_note(ext: str) -> str:
+    new = OLD_FORMATS.get(ext, "")
+    return (f"这是老格式的 Office 文件（{ext}），read_file 读不了。请在 Office / WPS 里另存为 {new} 再读；"
+            f"或者用 run_command 转换（装了 LibreOffice 的话：soffice --headless --convert-to {new.lstrip('.')} 文件名）。")
+
+
+# ══════════════════════════════════════
+# 公共
+# ══════════════════════════════════════
+
+def _cell_text(value) -> str:
+    """单元格内容写成一格表格里的文字：竖线转义、换行换成 ↵。"""
+    return str(value).replace("|", "\\|").replace("\r\n", "\n").replace("\n", " ↵ ").strip()
+
+
+def _table_line(cells) -> str:
+    return "| " + " | ".join(cells) + " |"
+
+
+def _open_zip(path: str):
+    try:
+        return zipfile.ZipFile(path), ""
+    except zipfile.BadZipFile:
+        return None, "不是有效的 Office 文档（可能已加密、损坏，或其实是老格式改了扩展名）"
+    except OSError as e:
+        return None, f"打不开文件：{e}"
+
+
+def _read_part(zf, name: str):
+    """读 zip 里的一个 XML 部件并解析；没有这个部件返回 None。超过大小上限抛 ValueError。"""
+    try:
+        info = zf.getinfo(name)
+    except KeyError:
+        return None
+    if info.file_size > MAX_PART_BYTES:
+        raise ValueError(f"{name} 解压后有 {info.file_size // (1024 * 1024)} MB，超过上限，不读（可能是压缩炸弹）")
+    with zf.open(info) as f:
+        data = f.read(MAX_PART_BYTES + 1)
+    if len(data) > MAX_PART_BYTES:
+        raise ValueError(f"{name} 解压后超过上限，不读")
+    return ET.fromstring(data)
+
+
+def _rels(zf, part: str) -> dict:
+    """一个部件的关系表：rId → 目标部件在 zip 里的完整路径。"""
+    folder, base = posixpath.split(part)
+    root = _read_part(zf, posixpath.join(folder, "_rels", base + ".rels"))
+    out = {}
+    if root is None:
+        return out
+    for rel in root:
+        target = rel.get("Target", "")
+        if rel.get("TargetMode") == "External" or not target:
+            continue
+        full = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(folder, target))
+        out[rel.get("Id")] = (full, rel.get("Type", ""))
+    return out
+
+
+# ══════════════════════════════════════
+# Excel
+# ══════════════════════════════════════
+
+def _xlsx_value(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, _dt.datetime):
+        if value.time() == _dt.time(0, 0):
+            return value.date().isoformat()
+        return value.isoformat(sep=" ", timespec="seconds")
+    if isinstance(value, (_dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, float):
+        if value.is_integer() and abs(value) < 1e15:
+            return str(int(value))
+        return f"{value:.15g}"              # 0.1 + 0.2 不写成 0.30000000000000004
+    return str(value)
+
+
+def read_xlsx(path: str):
+    try:
+        import openpyxl
+        from openpyxl.utils import get_column_letter
+    except ImportError:
+        return None, ("读 Excel 需要 openpyxl 库（pip install openpyxl），当前环境没装。"
+                      "装好后 read_file 会把每个工作表列成带行号和列字母的表。")
+    read_only = os.path.getsize(path) > XLSX_READ_ONLY_BYTES
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")          # openpyxl 对数据验证、条件格式等的告警，读内容用不着
+            values = openpyxl.load_workbook(path, data_only=True, read_only=read_only)
+            formulas = None if read_only else openpyxl.load_workbook(path, data_only=False)
+    except Exception as e:
+        return None, f"读 Excel 失败：{e}（文件可能已加密或损坏）"
+    lines, total = [], 0
+    try:
+        for n, ws in enumerate(values.worksheets, 1):
+            fws = formulas[ws.title] if formulas is not None else None
+            hidden = "，隐藏" if getattr(ws, "sheet_state", "visible") != "visible" else ""
+            rows, width, more = [], 0, 0
+            budget = min(MAX_SHEET_ROWS, MAX_TOTAL_ROWS - total)
+            for r_idx, row in enumerate(ws.iter_rows(), 1):
+                cells = []
+                for c_idx, cell in enumerate(row, 1):
+                    text = _xlsx_value(getattr(cell, "value", None))
+                    if fws is not None:
+                        f = fws.cell(row=r_idx, column=c_idx).value
+                        if isinstance(f, str) and f.startswith("="):
+                            text = f"{text}（{f}）" if text else f
+                    cells.append(_cell_text(text))
+                while cells and not cells[-1]:
+                    cells.pop()
+                if not cells:
+                    continue                                 # 整行空着不列，行号照实保留
+                if len(rows) >= budget:
+                    more += 1
+                    continue
+                rows.append((r_idx, cells))
+                width = max(width, len(cells))
+            total += len(rows)
+            lines.append(f"### 工作表 {n}「{ws.title}」（{len(rows) + more} 行有内容 × {width} 列{hidden}）")
+            merged = [] if read_only else [str(r) for r in ws.merged_cells.ranges]
+            if merged:
+                lines.append("合并单元格：" + "、".join(merged[:30]) + (f" 等 {len(merged)} 处" if len(merged) > 30 else ""))
+            if not rows:
+                lines.append("（空工作表）")
+            else:
+                lines.append(_table_line(["行"] + [get_column_letter(i) for i in range(1, width + 1)]))
+                for r_idx, cells in rows:
+                    lines.append(_table_line([str(r_idx)] + cells + [""] * (width - len(cells))))
+            if more:
+                lines.append(f"（这个工作表还有 {more} 行有内容没列出来；完整处理请用 run_code / run_command 写个"
+                             " pandas 或 openpyxl 脚本）")
+            lines.append("")
+    finally:
+        values.close()
+        if formulas is not None:
+            formulas.close()
+    if read_only:
+        lines.insert(0, "（文件较大，按只读方式读取：只给计算结果，不单独列公式和合并单元格）")
+    return lines, ""
+
+
+# ══════════════════════════════════════
+# Word
+# ══════════════════════════════════════
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _w_heading_level(p, styles) -> int:
+    ppr = p.find(f"{_W}pPr")
+    if ppr is None:
+        return 0
+    outline = ppr.find(f"{_W}outlineLvl")
+    style = ppr.find(f"{_W}pStyle")
+    name = (styles.get(style.get(f"{_W}val"), "") if style is not None else "").lower()
+    if name == "title":
+        return 1
+    for prefix in ("heading ", "标题 "):
+        if name.startswith(prefix) and name[len(prefix):].isdigit():
+            return min(int(name[len(prefix):]), 6)
+    if outline is not None and (outline.get(f"{_W}val") or "").isdigit():
+        level = int(outline.get(f"{_W}val")) + 1
+        return level if level <= 6 else 0
+    return 0
+
+
+def _w_text(node) -> str:
+    """一个段落（或单元格）里的文字：按出现顺序拼 run，跳过修订里删掉的字。"""
+    out = []
+    for el in node.iter():
+        tag = el.tag
+        if tag == f"{_W}t":
+            out.append(el.text or "")
+        elif tag == f"{_W}tab":
+            out.append("\t")
+        elif tag in (f"{_W}br", f"{_W}cr"):
+            out.append("\n")
+        elif tag in (f"{_W}drawing", f"{_W}pict"):
+            out.append("[图片]")
+    return "".join(out)
+
+
+def _w_block(el, styles, lines) -> None:
+    tag = el.tag
+    if tag == f"{_W}p":
+        text = _w_text(el).strip()
+        if not text:
+            return
+        level = _w_heading_level(el, styles)
+        ppr = el.find(f"{_W}pPr")
+        if level:
+            lines.append("#" * level + " " + text.replace("\n", " "))
+        elif ppr is not None and ppr.find(f"{_W}numPr") is not None:
+            lines.extend(("- " + text).splitlines())
+        else:
+            lines.extend(text.splitlines())
+    elif tag == f"{_W}tbl":
+        rows = []
+        for tr in el.findall(f"{_W}tr"):
+            cells = [_cell_text(" ".join(_w_text(p).strip() for p in tc.iter(f"{_W}p") if _w_text(p).strip()))
+                     for tc in tr.findall(f"{_W}tc")]
+            if any(cells):
+                rows.append(cells)
+        if rows:
+            width = max(len(r) for r in rows)
+            lines.append("")
+            for r in rows:
+                lines.append(_table_line(r + [""] * (width - len(r))))
+            lines.append("")
+    elif tag == f"{_W}sdt":                     # 内容控件：里面照常是段落 / 表格
+        content = el.find(f"{_W}sdtContent")
+        if content is not None:
+            for child in content:
+                _w_block(child, styles, lines)
+
+
+def read_docx(path: str):
+    zf, err = _open_zip(path)
+    if zf is None:
+        return None, err
+    try:
+        with zf:
+            doc = _read_part(zf, "word/document.xml")
+            if doc is None:
+                return None, "不是有效的 Word 文档（缺少 word/document.xml）"
+            styles = {}
+            st = _read_part(zf, "word/styles.xml")
+            if st is not None:
+                for s in st.iter(f"{_W}style"):
+                    name = s.find(f"{_W}name")
+                    if name is not None:
+                        styles[s.get(f"{_W}styleId")] = name.get(f"{_W}val", "")
+            body = doc.find(f"{_W}body")
+            lines = []
+            for el in (body if body is not None else []):
+                _w_block(el, styles, lines)
+    except (ValueError, ET.ParseError) as e:
+        return None, f"读 Word 失败：{e}"
+    return lines or ["（文档里没有文字）"], ""
+
+
+# ══════════════════════════════════════
+# PPT
+# ══════════════════════════════════════
+
+_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+
+def _a_paragraphs(tx_body) -> list[str]:
+    out = []
+    for p in tx_body.iter(f"{_A}p"):
+        parts = []
+        for el in p:
+            if el.tag == f"{_A}r" or el.tag == f"{_A}fld":
+                t = el.find(f"{_A}t")
+                parts.append(t.text or "" if t is not None else "")
+            elif el.tag == f"{_A}br":
+                parts.append("\n")
+        text = "".join(parts).strip()
+        if text:
+            out.extend(text.splitlines())
+    return out
+
+
+def _p_shapes(tree, lines, notes=False) -> None:
+    """按幻灯片里的顺序读形状：文本框、表格、组合（递归）、图片。"""
+    for sh in tree:
+        tag = sh.tag
+        if tag == f"{_P}sp":
+            ph = sh.find(f"{_P}nvSpPr/{_P}nvPr/{_P}ph")
+            kind = ph.get("type", "") if ph is not None else ""
+            if notes and kind not in ("body", ""):
+                continue                        # 备注页里的幻灯片缩略图、页码不要
+            body = sh.find(f"{_P}txBody")
+            if body is None:
+                continue
+            paras = _a_paragraphs(body)
+            if not paras:
+                continue
+            if kind in ("title", "ctrTitle") and not notes:
+                lines.append("## " + " ".join(paras))
+            else:
+                lines.extend(paras)
+        elif tag == f"{_P}graphicFrame":
+            tbl = sh.find(f".//{_A}tbl")
+            if tbl is None:
+                continue
+            rows = []
+            for tr in tbl.findall(f"{_A}tr"):
+                cells = [_cell_text(" ".join(_a_paragraphs(tc))) for tc in tr.findall(f"{_A}tc")]
+                if any(cells):
+                    rows.append(cells)
+            if rows:
+                width = max(len(r) for r in rows)
+                lines.extend(_table_line(r + [""] * (width - len(r))) for r in rows)
+        elif tag == f"{_P}grpSp":
+            _p_shapes(sh, lines, notes)
+        elif tag == f"{_P}pic" and not notes:
+            lines.append("[图片]")
+
+
+def read_pptx(path: str):
+    zf, err = _open_zip(path)
+    if zf is None:
+        return None, err
+    try:
+        with zf:
+            pres = _read_part(zf, "ppt/presentation.xml")
+            if pres is None:
+                return None, "不是有效的 PPT 文档（缺少 ppt/presentation.xml）"
+            rels = _rels(zf, "ppt/presentation.xml")
+            lst = pres.find(f"{_P}sldIdLst")
+            slides = [rels.get(s.get(f"{_R}id"), ("", ""))[0] for s in (lst if lst is not None else [])]
+            lines = []
+            for n, part in enumerate(slides, 1):
+                lines.append(f"### 第 {n} 页")
+                slide = _read_part(zf, part) if part else None
+                tree = slide.find(f"{_P}cSld/{_P}spTree") if slide is not None else None
+                before = len(lines)
+                if tree is not None:
+                    _p_shapes(tree, lines)
+                if len(lines) == before:
+                    lines.append("（这一页没有文字）")
+                for target, kind in _rels(zf, part).values() if part else []:
+                    if kind.endswith("/notesSlide"):
+                        note = _read_part(zf, target)
+                        ntree = note.find(f"{_P}cSld/{_P}spTree") if note is not None else None
+                        texts = []
+                        if ntree is not None:
+                            _p_shapes(ntree, texts, notes=True)
+                        if texts:
+                            lines.append("备注：" + " ".join(texts))
+                lines.append("")
+    except (ValueError, ET.ParseError) as e:
+        return None, f"读 PPT 失败：{e}"
+    return lines or ["（演示文稿里没有幻灯片）"], ""
+
+
+READERS = {".xlsx": read_xlsx, ".xlsm": read_xlsx, ".docx": read_docx, ".pptx": read_pptx}

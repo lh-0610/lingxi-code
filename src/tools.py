@@ -40,7 +40,7 @@ _READ_MANY_MAX_CHARS = 60_000   # 一次批量读的总字数上限（约 1.8 �
 
 @tool(parse_docstring=True)
 def read_file(path: str, offset: int = 1, limit: int = READ_FILE_DEFAULT_LIMIT) -> str:
-    """读一个文件，按行返回（带行号，方便 edit_file 定位）。PDF 自动逐页提取文字，.ipynb 渲染 cell 源码和输出；图片用 read_image。
+    """读一个文件，按行返回（带行号，方便 edit_file 定位）。PDF 自动逐页提取文字，.ipynb 渲染 cell 源码和输出，Excel 每个工作表列成带行号和列字母的表（公式格给结果和公式），Word / PPT 读出正文、表格和备注；图片用 read_image。
     大文件先用 search_files / code_map 找到行号再读那一段；看好几个文件用 read_files 一次读完。
 
     Args:
@@ -93,6 +93,14 @@ def _read_one(path, offset, limit, max_chars=READ_FILE_MAX_CHARS):
             return _read_ipynb(full, offset, limit, max_chars)
         if ext == ".pdf":
             return _read_pdf(full, offset, limit, max_chars)
+        from . import doc_formats as _docs
+        if ext in _docs.READERS:
+            lines, err = _docs.READERS[ext](full)
+            if err:
+                return f"读取失败: {err}"
+            return _paginate_lines(lines, offset, limit, max_chars)
+        if ext in _docs.OLD_FORMATS:
+            return _docs.old_format_note(ext)
         if ext in _IMAGE_EXTS:
             return (f"这是图片文件（{ext}），read_file 只读文本。"
                     f'用 read_image(path="{path}") 让视觉模型识别成文字。')
@@ -214,8 +222,8 @@ _BINARY_KINDS = {
 def _binary_note(ext):
     kind = _BINARY_KINDS.get(ext, "二进制文件")
     return (f"这是{kind}（{ext or '无扩展名'}），read_file 只读文本，不硬解二进制（避免乱码）。"
-            "图片用 read_image；PDF / notebook 用 read_file 会自动提取文字；"
-            "其它二进制（Office / 压缩包 / 可执行文件 / 音视频等）请用对应工具或 run_command 处理。")
+            "图片用 read_image；PDF / notebook / Excel（.xlsx）/ Word（.docx）/ PPT（.pptx）用 read_file 会自动提取内容；"
+            "其它二进制（压缩包 / 可执行文件 / 音视频等）请用对应工具或 run_command 处理。")
 
 
 def _read_ipynb(full, offset, limit, max_chars):
