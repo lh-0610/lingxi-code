@@ -265,9 +265,9 @@ def timers(monkeypatch):
     生产代码的 singleShot 现在带 receiver 上下文（窗口销毁时自动取消回调），
     桩按 (ms, receiver, fn) 三参接收——receiver 在这里无需记录，只收集回调。
     """
-    from src.ui import chat_window
+    from src.ui import worker_bridge      # 撤销任务切换在 WorkerBridgeMixin
     pending = []
-    monkeypatch.setattr(chat_window, "QTimer",
+    monkeypatch.setattr(worker_bridge, "QTimer",
                         SimpleNamespace(singleShot=lambda ms, receiver, fn: pending.append(fn)))
     return pending
 

@@ -89,7 +89,16 @@ src/                     # 主代码
 
   ui/                    # UI 包（chat_window.py 用 mixin 拆分）
     __init__.py          # 导出 ChatUI / SettingsDialog
-    chat_window.py       # ChatUI 主窗口（__init__/build_ui/eventFilter/渲染原语 _append_html/show_message/_t），组装下列 mixin
+    chat_window.py       # ChatUI 主窗口：__init__ / _build_ui、对话区与「回到底部」、窗口事件（按键 / 缩放 / 关闭 / 标题栏 / 托盘退出）、轻提示、调试面板、重试；组装下列 mixin（方法互不重名，顺序不影响生效）
+    window_theme.py      # WindowThemeMixin：取主题色 _t、切主题、全局 QSS、提示框配色、设置弹窗入口、SVG 图标（缓存挂在具体窗口类上）
+    history_replay.py    # HistoryReplayMixin：切会话 / 重画时把历史按实时那一套画回消息流（_replay_history）、清渲染状态
+    empty_state.py       # EmptyStateMixin：没有消息时的欢迎页与建议卡片
+    side_panels.py       # SidePanelsMixin：右侧任务面板 / 文件面板的停靠与浮层、宽度分配、浏览器放大；点链接在哪个面板打开
+    input_area.py        # InputAreaMixin：输入框与输入栏、底栏（项目指示 / Token 位置）、发送键状态、「+」菜单
+    image_input.py       # ImageInputMixin：待发送图片与预览、点图看大图、拖放文件或图片
+    mention.py           # MentionMixin：@文件名 补全
+    model_menu.py        # ModelMenuMixin：底栏模型按钮（模型 + 思考强度）与权限模式菜单
+    worker_bridge.py     # WorkerBridgeMixin：后台线程推界面的入口（show_message / show_plan / show_retry / 等待提示 / Token 用量）、任务面板渲染、撤销任务切换
     send.py              # SendMixin：发送入口（按钮/回车/遥控）、起 worker 跑 agent_loop、视觉桥接、结束回调、强制停止
     run_admission.py     # RunAdmissionMixin + _PendingRunRequest：待启动请求的准入（B09a 统一退出屏障）
     queue_dispatch.py    # QueueDispatchMixin：运行中输入队列的入队、派发与收尾（B09b）

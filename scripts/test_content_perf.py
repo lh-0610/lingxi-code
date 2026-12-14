@@ -466,7 +466,7 @@ def test_switching_back_mid_tool_draws_each_call_once(ui, qt_app):
 def test_theme_toggle_while_generating_keeps_the_live_part(ui, qt_app, monkeypatch):
     """C4：生成中切主题，以前只重画历史：正在写的回复和运行中的工具卡整片消失。"""
     from langchain_core.messages import HumanMessage, SystemMessage
-    monkeypatch.setattr("src.ui.chat_window.save_theme_choice", lambda *_: None)
+    monkeypatch.setattr("src.ui.window_theme.save_theme_choice", lambda *_: None)
     sess = _gen_session(ui, [SystemMessage(content="s"), HumanMessage(content="写")])
     sess.is_generating = True
     sess.render_log[:] = [("msg", "deepseek\n", "ai_label"), ("msg", "我先写第一部分。", "ai_msg")]
