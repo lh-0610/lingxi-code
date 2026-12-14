@@ -3,7 +3,7 @@
 Python 的循环垃圾回收在哪个线程碰巧触发就在哪个线程跑。被回收的循环里攥着 Qt 界面对象时，
 它会在后台线程里被销毁，而主线程正在用它画界面——访问违例，整个进程直接退出。2026-11-30
 第五次簿记复测实测：崩溃日志里后台的流式线程正「Garbage-collecting」，主线程在
-message_view._draw_node 里画时间线；11-26 锁屏后那次闪退崩在 pyside6.abi3.dll，异常同为
+mv_base._draw_node 里画时间线；11-26 锁屏后那次闪退崩在 pyside6.abi3.dll，异常同为
 0xc0000005。这是 PySide / PyQt 的老问题，pyqtgraph 的 GarbageCollector 也是这么处理的。
 
 自动回收一关，后台线程再分配多少都不会触发回收；循环垃圾只在这里（主线程）回收，两档：

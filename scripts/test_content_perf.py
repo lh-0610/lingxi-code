@@ -197,7 +197,7 @@ def test_svg_icons_are_rendered_once_per_file_and_color(ui, monkeypatch):
 
 def test_tool_icons_are_rendered_once_and_handed_out_as_copies(qt_app, monkeypatch):
     from PySide6.QtGui import QColor, QPainter
-    from src.ui import message_view as m
+    from src.ui import mv_base as m          # 图标缓存定义在 mv_base
     renders = []
     real = m._render_icon
     monkeypatch.setattr(m, "_render_icon", lambda *a: (renders.append(a), real(*a))[1])

@@ -97,7 +97,10 @@ src/                     # 主代码
     browser_dialogs.py   # 侧栏浏览器里网页弹的框、下载、Basic 登录：问用户的主题卡片（browser/page.py 同步调）
     config_watch.py      # ConfigWatchMixin：监视 config.json、设置保存后刷新界面并提示（热更新的界面一半）
     timeline.py          # TimelineMixin：用户气泡的编辑/回退/分叉（后端在 memory.truncate_history/rewind_session/fork_session；回退可选连文件一起恢复：file_history.plan_rewind/rewind_files）
-    message_view.py      # 消息流时间线：每轮一条线串起用户消息、思考、工具调用（一行一条，连续的收成可折叠的组）、计划步骤分段和结果卡；新一轮开始时上一轮的过程收成一行；样式一张表 mv_qss
+    message_view.py      # 消息流时间线 MessageView：每轮一条线串起用户消息、思考、工具调用（一行一条，连续的收成可折叠的组）、计划步骤分段和结果卡；新一轮开始时上一轮的过程收成一行；搜索、定位步骤。下面三个部件模块的名字在这里原样转出
+    mv_base.py           # 消息流底层：配色 _P、栏宽常量、样式表 mv_qss、图标渲染与缓存、正文 BodyText 等基础控件、展开 / 收起的布局同步（_ViewRoot 标记，免得反过来导入 message_view）
+    mv_tool_cards.py     # 工具行 / 工具卡 ToolCallCard、钩子行 HookRow、工具折叠组 _ToolGroup
+    mv_turns.py          # 一轮对话：圆角卡 _Round、UserTurn、AssistantTurn、思考块 ThinkingChip、步骤头、等待提示、恢复说明
     fonts.py             # 字体族与字号（界面 / 等宽），全界面唯一来源
     result_card.py       # 运行结果卡控件（只画 result_view 算好的结论；判断在那边、画在这边）
     queue_panel.py       # 输入队列面板（B09b）：排队 N 条 / 暂停横幅 / 编号列表 / 已发送折叠，只画不判

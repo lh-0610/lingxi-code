@@ -12,7 +12,8 @@
 - **思考要原文回传**（`responses_reasoning.py`）：DeepSeek 的 Responses 端点把思考原文按 `response.reasoning_text.delta` 流出来，langchain-openai 不认这个事件，流式拼出来的思考块原本是空的。灵犀每轮尾部都有一条运行态提醒（user 消息），DeepSeek 这时只用我们回传的思考、不接它自己存的那份——空块等于模型看不到上一轮想过什么，每轮从头再想（2026-11-30 实测：同一个 4 步任务，空块时后面每轮思考 238–1295 token，带原文 0–13 token；第三次簿记复测 86 轮思考 61 万 token 大半耗在这）。`install()` 给 langchain 的流事件转换函数包一层，只补它丢掉的这一种事件（它自己处理了的、增量不属于正在流的那一项的都不碰），拼成和非流式一样的 `{"type": "reasoning_text", "text": ...}`；两个 Responses 分支建模型时装，私有函数找不到就记日志退回原行为。回传的原文服务端照算输入，`_estimate_tokens` 按字数算 reasoning 块（空块仍按 200）。判断思考有没有接上要直接测模型记不记得（让它在思考里想个数、下一轮交出来），**别看 token 用量**：没有尾部 user 消息时服务端会按工具调用 id 自己接回去，这时带不带原文用量一样
 - **Markdown 渲染**：流式过程显示纯文本，完成后用 `markdown` 库一次性转 HTML 替换（QTextBrowser 不支持 `<style>` 标签，所有样式必须 inline）。复制/重新生成按钮用 `<table cellpadding=0 height=18>` spacer 撑开（QTextBrowser 对 `<div margin>` 支持差）
 
-## 消息流（src/ui/message_view.py）
+## 消息流（src/ui/message_view.py 与 mv_base / mv_tool_cards / mv_turns）
+- **分层**：`mv_base`（配色、图标、基础控件、布局同步）← `mv_tool_cards`（工具行、钩子行、工具组）← `mv_turns`（用户 / 助手回合、思考块、步骤头）← `message_view`（`MessageView` 本身）。只许上层导入下层；底层要认出 `MessageView` 时认它继承的标记类 `mv_base._ViewRoot`。`message_view` 原样转出三个部件模块的名字，测试替换（monkeypatch）要替换到定义它的模块
 - **工具调用一行一条，连续的收成一组**（设计稿「消息区：工具调用改成一行一条」）：`ToolCallCard`（类名沿用，对外接口不变）现在是一行——图标 · 动作（「运行」「读取」「编辑」，`_tool_verb` 按显示名）· 对象 · 右边的状态。连续的调用进 `_ToolGroup`：一两条直接平铺，第三条起出组头（「列了 1 个目录，读取了 3 个文件 · 1 条失败 · 41 秒」，读多个文件按文件数算），点组头折叠；实时运行时组展开，这一组结束（来了正文 / 思考 / 改文件……任何别的块，见 `AssistantTurn._add` → `_close_group`）就收起，**有失败的组不自动收**；重画历史时组直接收着。改文件的工具（`_EDIT_TOOLS`）单独一行、不进组，右边是增删行数（`streaming.describe_edit_stats` 按参数算，经 `tool_stat` 消息送来：`edit_file` 新旧两段做真实的行级差异；`replace_all` 不报；`write_file` 只说「N 行」，不知道原文件多少行就不说成 +N），点文件名在文件面板看差异。线上一组一个节点，有失败的组节点变红（`node_tone`）
 - **失败判断宁可不标也不错标**（`_tool_outcome`）：只认非零退出码（「退出码: N」/「✓ 退出码 N」）、❌ / ⛔ 开头、「失败：」「读取失败:」这类开头、用户中断（橙色「已停止」）。输出里出现 error / FAILED / 失败字样不算——测试名、文件内容里常有，误标成失败会让人以为出了问题。做完了的行不加标记
 - **内容区卡顿（2026-11-23 实测，真实渲染、用户最长的会话）**：

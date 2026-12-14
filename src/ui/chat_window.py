@@ -1635,7 +1635,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         左边让出线槽，跟消息正文的左边齐。"""
         if not hasattr(self, "input_container") or not hasattr(self, "chat_area"):
             return
-        from .message_view import COLUMN_MAX, GUTTER
+        from .mv_base import COLUMN_MAX, GUTTER
         vp = self.chat_area.viewport()
         viewport_width = vp.width()
         side = max(24, (viewport_width - COLUMN_MAX) // 2)        # 与 MessageView.resizeEvent 同一算法
@@ -2525,7 +2525,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             if item.widget():
                 item.widget().deleteLater()
 
-        from .message_view import _icon, _svg
+        from .mv_base import _icon, _svg
         close_svg = _svg('<path d="M4 4l8 8M12 4l-8 8"/>')
         for i, (path, _b64) in enumerate(self._pending_images):
             chip = QFrame()

@@ -309,7 +309,7 @@ class QuoteCard(QFrame):
         return self._text
 
     def apply_theme(self, theme):
-        from .message_view import _icon, _svg
+        from .mv_base import _icon, _svg
         self.setStyleSheet(
             f"QFrame#quoteCard {{ background:{theme('mv_quote_card_bg')}; border:none; border-radius:8px; }}"
             "QPushButton#quoteCardClose { background:transparent; border:none; border-radius:4px; }"
@@ -360,7 +360,7 @@ class SelectionBar(QFrame):
         self.hide()
 
     def apply_theme(self, theme):
-        from .message_view import _icon
+        from .mv_base import _icon
         self.setStyleSheet(
             f"QFrame#selectionBar {{ background:{theme('menu_bg')}; border:1px solid {theme('menu_border')};"
             " border-radius:9px; }"

@@ -9,7 +9,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
-from .message_view import _icon, _svg
+from .mv_base import _icon, _svg
 
 _SVG_UP = _svg('<path d="M4 10l4-4 4 4"/>')
 _SVG_DOWN = _svg('<path d="M4 6l4 4 4-4"/>')

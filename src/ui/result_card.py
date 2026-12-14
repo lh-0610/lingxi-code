@@ -4,7 +4,7 @@
 分开的理由很实际：卡片上"能不能说检查通过了"是要被逐条测试钉死的判断，
 混在布局代码里就只能靠截图去验。
 
-配色沿用 `message_view._P` 的设计 token，跟消息流保持同一套观感。
+配色沿用 `mv_base._P` 的设计 token，跟消息流保持同一套观感。
 
 长相（设计稿「消息区：结果卡精简成一行」）：一行——状态圆标 · 短标题 · 一串摘要（涉及几个
 文件 · 检查名 / 几项没过）· 「查看改动」· 展开箭头。点开才是详情：每项检查只列最新结论，
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .message_view import _MONO, _P, _SANS, _ElidedLabel, _icon
+from .mv_base import _MONO, _P, _SANS, _ElidedLabel, _icon
 
 
 # 状态色调 → (卡片底色, 边框, 标题 / 圆标颜色)。存的是 _P 的键名，画卡时按当前主题取色。
@@ -260,7 +260,7 @@ class ResultCard(QFrame):
         return self.body.isVisibleTo(self)
 
     def set_open(self, open_):
-        from .message_view import SVG_CHEVRON_DOWN, SVG_CHEVRON_UP
+        from .mv_base import SVG_CHEVRON_DOWN, SVG_CHEVRON_UP
         self.body.setVisible(open_)
         self._sep.setVisible(open_)
         self._chev.setIcon(QIcon(_icon(SVG_CHEVRON_UP if open_ else SVG_CHEVRON_DOWN, _P["muted"], 12)))
@@ -271,7 +271,7 @@ class ResultCard(QFrame):
             self._head_diff.setVisible(not open_)
 
     def toggle(self):
-        from .message_view import _hold_scroll
+        from .mv_base import _hold_scroll
         _hold_scroll(self)
         self.set_open(not self.is_open())
 
@@ -309,7 +309,7 @@ class ResultCard(QFrame):
 
     def _file_links(self, paths):
         """一行一个文件，点了在右侧文件面板看这个文件的差异。"""
-        from .message_view import _esc
+        from .mv_base import _esc
         # href 只放序号：完整路径写进 href 的话标签原文一行几百字（长路径），也没必要
         # 链接样式写一次，每个文件单独一行原文（多个文件时原文也不会连成一长行）
         lines = (f"<style>a {{ color:{_P['indigo']}; text-decoration:none; }}</style>\n"
