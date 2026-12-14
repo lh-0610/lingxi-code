@@ -393,9 +393,9 @@ def test_read_image_not_given_to_remote_or_explore():
     from src import streaming
     from src.tools_explore import EXPLORE_TOOL_NAMES
     assert "read_image" not in EXPLORE_TOOL_NAMES, "explore 子代理不给网络工具"
-    # 遥控只读白名单在 _execute_tool 内联，这里核对它确实不含 read_image
+    # 遥控只读白名单在 _execute_tool_inner 内联（_execute_tool 先跑调用工具前的钩子再交给它），核对它确实不含 read_image
     import inspect
-    src_text = inspect.getsource(streaming._execute_tool)
+    src_text = inspect.getsource(streaming._execute_tool_inner)
     assert '"read_image"' not in src_text.split("_RO_ALLOWED = {")[1].split("}")[0]
 
 

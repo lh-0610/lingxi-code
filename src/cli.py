@@ -190,7 +190,13 @@ class _Printer:
                     brief = ", ".join(f"{k}={str(v)[:40]!r}" for k, v in (call.get("args") or {}).items())
                     self._line(self.err, f"· {call.get('name')}({brief[:120]})")
             elif kind == "permission_denied":
-                self._line(self.err, f"⛔ 已拒绝（需要确认）：{ev.get('what')}")
+                self._line(self.err, f"⛔ 已拒绝（需要确认）：{ev.get('what')}"
+                           + ("（参数已被钩子改写）" if ev.get("rewrite") else ""))
+            elif kind == "hook_stop":
+                self._line(self.err, f"⏹ {ev.get('text')}")
+            elif kind == "hook" and (ev.get("failed") or ev.get("note")):
+                note = f" → {ev['note']}" if ev.get("note") else ""
+                self._line(self.err, f"⚓ 钩子「{ev.get('name')}」（{ev.get('event')}）{ev.get('status')}{note}")
             elif kind == "retry":
                 self._line(self.err, f"↻ {str(ev.get('text') or '').strip()[:200]}")
 
@@ -199,6 +205,8 @@ class _Printer:
             reply = obj["reply"] or f"（没有回复：{obj['reason'] or obj['status']}）"
             self._line(self.out, reply)
             tail = [f"终态 {obj['status']}"]
+            if obj["reply"] and obj["status"] != "completed" and obj.get("reason"):
+                tail.append(str(obj["reason"])[:200])      # 有回复也要说清为什么不是 completed（钩子要求结束……）
             usage = _usage_line(obj.get("usage"))
             if usage:
                 tail.append(usage)

@@ -269,6 +269,7 @@ def agent_loop(ui, *, resume=None) -> AgentResult:
     sess = _session_mod.current_session()
     # 会话开始时 / 提交消息时的钩子：排在一切之前。提交消息时的钩子拦下了，这条消息从历史里撤掉、
     # 不开这一轮（没有调用模型、没有写运行记录）
+    sess.hook_stop = None               # 钩子 {"continue": false}：这一轮里谁要求结束（_hook_stop_result）
     if resume is None and not getattr(sess, "is_subagent", False):
         blocked = _session_and_prompt_hooks(ui, sess)
         if blocked is not None:
@@ -296,6 +297,8 @@ def agent_loop(ui, *, resume=None) -> AgentResult:
     clean_text = ""
     try:
         result, clean_text = _agent_loop_body(ui)
+        if getattr(sess, "hook_stop", None):
+            result = _hook_stop_result(ui, sess)
         return result
     finally:
         # finally 而不是 except：KeyboardInterrupt / SystemExit 同样要留下结束记录。
@@ -345,6 +348,9 @@ def _session_and_prompt_hooks(ui, sess):
             sess.hook_session_context = hooks.session_start(source)
         except Exception as e:
             logger.warning(f"会话开始时的钩子没跑完（已忽略）: {e}")
+        if getattr(sess, "hook_stop", None):
+            # 会话开始时的钩子 continue:false：这一轮不调模型（你的消息留在历史里，没被拒）
+            return _hook_stop_result(ui, sess)
     last = sess.chat_history[-1] if sess.chat_history else None
     if last is None or not task_state.is_verified_user_input(last):
         return None
@@ -370,6 +376,28 @@ def _session_and_prompt_hooks(ui, sess):
         logger.warning(f"撤掉被拦下的消息后存盘失败: {e}")
     logger.info(f"提交消息时的钩子拦下了用户消息: {reason[:80]}")
     return AgentResult("cancelled", reason)
+
+
+def _hook_stop_result(ui, sess) -> AgentResult:
+    """钩子要求结束这一轮（{"continue": false}，Claude Code 的语义）：终态 cancelled，reason 写明是哪个
+    钩子、哪个时机、stopReason。界面上画一行，-p 发一条 hook_stop 事件；停止本身已经走了和你点「停止」
+    一样的流程（hooks.request_stop 设停止标志）。"""
+    from . import hooks
+    info = dict(getattr(sess, "hook_stop", None) or {})
+    text = hooks.stop_text(info)
+    try:
+        ui.show_message(f"\n⏹ {text}\n", "tool_result")
+    except Exception:
+        pass
+    emit = getattr(ui, "emit", None)
+    if callable(emit):
+        try:
+            emit({"type": "hook_stop", "hook": info.get("hook", ""), "event": info.get("event", ""),
+                  "reason": info.get("reason", ""), "text": text})
+        except Exception:
+            pass
+    logger.info(text)
+    return AgentResult("cancelled", text)
 
 
 def _withdraw_user_message(sess, msg) -> None:

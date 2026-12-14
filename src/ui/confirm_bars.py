@@ -551,6 +551,9 @@ class ConfirmBarsMixin:
                     'margin: 2px 0 0 0; font-size: 12px; line-height: 1.45;">'
                     + _html.escape(stdin) + '</pre>'
                 )
+        rewrite = holder.get("rewrite") or ""
+        if rewrite:
+            body_html = self._rewrite_notice_html(rewrite) + body_html
         self.command_confirm_text.setHtml(body_html)
 
         # 标题 / 描述 / 徽章按操作类型设
@@ -896,6 +899,14 @@ class ConfirmBarsMixin:
         if not icon.isNull():
             self._edit_confirm_icon.setPixmap(icon.pixmap(QSize(16, 16)))
 
+    def _rewrite_notice_html(self, note: str) -> str:
+        """确认卡顶上那段：参数已被钩子改写，列改动前后（琥珀色，纯文本转义）。"""
+        import html as _html
+        head, _, rest = note.partition("\n")
+        return (f'<div style="color:{self._t("mv_orange")}; font-weight:600;">⚠ {_html.escape(head)}</div>'
+                f'<pre style="font-family: {MONO_CSS}; white-space: pre-wrap; word-wrap: break-word; '
+                f'margin: 2px 0 8px 0; font-size: 12px;">{_html.escape(rest)}</pre>')
+
     def _on_edit_confirm_request(self, path, diff_text, result_holder, done_event):
         """UI 主线程槽：把 diff 灌进 edit 卡片 + 显示。"""
         if not hasattr(self, "edit_confirm_bar"):
@@ -945,7 +956,9 @@ class ConfirmBarsMixin:
             + " " + _html_mod.escape(path)
         )
         # diff 渲染：加号绿色 / 减号红色 / 头部信息灰色
-        self.edit_confirm_diff.setHtml(self._format_diff_html(diff_text))
+        rewrite = result_holder.get("rewrite") or ""
+        self.edit_confirm_diff.setHtml((self._rewrite_notice_html(rewrite) if rewrite else "")
+                                       + self._format_diff_html(diff_text))
         self.edit_confirm_bar.setVisible(True)
         self.edit_confirm_bar.setFocus()
         # 清空反馈输入框
@@ -1072,10 +1085,13 @@ class ConfirmBarsMixin:
 
         # 携带发起会话（主线程槽据此判断是否后台、把"记住"加对会话），以及卡片要的判定结果——
         # 卡片不再自己从文案里重新猜一遍"危险不危险"
+        from .. import hooks as _hooks
         result = {"_session": _sess, "kind": kind, "destructive": is_destructive,
                   "script_write": script_write, "script_write_reason": script_write_reason,
                   "remember_key": remember_key, "stdin": stdin,
-                  "browser_origin": browser_origin, "browser_action": browser_action}
+                  "browser_origin": browser_origin, "browser_action": browser_action,
+                  # 这次调用的参数被调用工具前的钩子改写过：卡片上标出来、列改动前后（worker 线程上取）
+                  "rewrite": _hooks.rewrite_note()}
         done = threading.Event()
 
         # --- 手机 Telegram 遥控确认（与 PC 卡片竞争，先点先到） ---
@@ -1152,7 +1168,9 @@ class ConfirmBarsMixin:
         if _pm.check_edit(_sess, path, op):
             return True, ""
 
-        result = {"_session": _sess, "_op": op}   # 携带发起会话与操作类型（同 confirm_command）
+        from .. import hooks as _hooks
+        # 携带发起会话与操作类型（同 confirm_command）；参数被钩子改写过的话卡片上标出来
+        result = {"_session": _sess, "_op": op, "rewrite": _hooks.rewrite_note()}
         done = threading.Event()
 
         # --- 手机 Telegram 遥控确认 ---

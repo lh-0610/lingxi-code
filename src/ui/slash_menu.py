@@ -507,6 +507,13 @@ class SlashCommandsMixin:
     def _on_compact_done(self, sess, result):
         self._compacting.discard(sess)
         from .. import session as _session
+        stopped = getattr(sess, "hook_stop", None)
+        if stopped and not getattr(sess, "is_generating", False):
+            # 压缩上下文前的钩子 {"continue": false}：这次 /compact 取消了
+            sess.hook_stop = None
+            from .. import hooks as _hooks
+            self._show_toast(f"压缩取消了：{_hooks.stop_text(stopped)}", 4000)
+            return
         if isinstance(result, Exception) or not result or not result[0]:
             self._show_toast("压缩没成功（模型没返回摘要），对话没动", 3500)
             return

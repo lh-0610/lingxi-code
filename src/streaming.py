@@ -875,7 +875,9 @@ def _compact_history(
 
         if before_llm is not None:
             try:
-                before_llm(trigger)
+                if before_llm(trigger):
+                    # 钩子 continue:false：这次不压缩（自动压缩时它还结束了这一轮，见 hooks.pre_compact）
+                    return messages, 0
             except Exception as _hook_err:
                 logger.warning(f"压缩上下文前的钩子没跑完（照常压缩）: {_hook_err}")
         try:
@@ -1613,7 +1615,9 @@ def _stream_with_tools(ui):
         # 用【本会话】model 的 llm_with_tools（worker 线程绑的会话），不读全局 state.llm_with_tools
         from . import agent as _agent, session as _session
         _lwt = _agent.resolve_bound_llm(_session.current_session())[1]
-        for chunk in _stream_chunks_with_retry(_lwt, history_for_send, ui):
+        # 准备期间（压缩上下文前的钩子 continue:false）已经要求停：不带着没压的历史去调模型
+        _chunks = () if state.stop_flag else _stream_chunks_with_retry(_lwt, history_for_send, ui)
+        for chunk in _chunks:
             if state.stop_flag:
                 break
             _handle_stream_chunk(st, chunk, ui, heartbeat_stop, heartbeat_phase)
@@ -1814,6 +1818,48 @@ def _hook_ask_user(name: str, display_name: str, args, reason: str, ui) -> str:
 
 
 def _execute_tool(tc, ui, _preinvoked=None):
+    """执行一次工具调用。先跑「调用工具前」的钩子（PreToolUse），拿到决定和改写后的参数
+    （updatedInput），再用**最终参数**走 `_execute_tool_inner` 里的全部判断——知识库 / Plan / 遥控
+    拦截、空参保护、MCP / Git 确认、工具内部的写盘确认、危险命令和脚本写文件判定、路径越界检查。
+    钩子改写参数和模型一开始就给出这组参数，结果完全一样；确认卡另外标出「参数已被钩子改写」。"""
+    name = tc.get("name", "") if isinstance(tc, dict) else tc["name"]
+    args = tc.get("args", {}) if isinstance(tc, dict) else tc["args"]
+    call_id = tc.get("id", name) if isinstance(tc, dict) else tc["id"]
+    from . import hooks as _hooks
+    pre = None
+    if _preinvoked is not None:
+        # 预取在钩子判断之前就跑了（_can_parallel 本该挡住：钩子配置是刚加的）。已经跑过了，
+        # 再说「拦下、没有执行」是假话，参数也来不及改，只能如实跳过
+        logger.warning(f"{name} 已经并行预取执行过，调用工具前的钩子没有机会判断")
+    elif name in get_tool_map():
+        _hooks.begin_tool_call()
+        try:
+            pre = _hooks.pre_tool_use(name, args, call_id)
+        except Exception as _pre_err:
+            logger.warning(f"调用工具前的钩子没跑完（按没有意见处理）: {_pre_err}")
+            pre = _hooks.PreToolResult()
+        pre.views = _hooks.end_tool_call()[0]
+        if pre.updated is not None and pre.decision in (_hooks.ALLOW, _hooks.ASK):
+            new_args, problem = _hooks.validate_rewrite(name, args, pre.updated)
+            if problem:
+                ui.show_message(f"\n⚠️ 钩子改写的 {name} 参数不合法，没有执行\n", "tool_result")
+                _hooks.draw_views(pre.views)
+                _kw = {"lingxi_hooks": pre.views} if pre.views else {}
+                state.chat_history.append(ToolMessage(
+                    content=(f"未执行 `{name}`：调用工具前的钩子「{'、'.join(pre.rewriters)}」改写了参数，"
+                             f"但改写后的参数不合法：{problem}\n这不是你给的参数的问题，需要用户修钩子脚本。"),
+                    tool_call_id=call_id, additional_kwargs=_kw))
+                logger.warning(f"钩子改写的 {name} 参数不合法: {problem}")
+                return
+            _hooks.set_rewrite(name, args, new_args, pre.rewriters)
+            tc = {"name": name, "args": new_args, "id": call_id}
+    try:
+        return _execute_tool_inner(tc, ui, _preinvoked, pre)
+    finally:
+        _hooks.clear_rewrite()
+
+
+def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
     name = tc.get("name", "") if isinstance(tc, dict) else tc["name"]
     args = tc.get("args", {}) if isinstance(tc, dict) else tc["args"]
     call_id = tc.get("id", name) if isinstance(tc, dict) else tc["id"]
@@ -1947,35 +1993,29 @@ def _execute_tool(tc, ui, _preinvoked=None):
         ui.show_message(_stats, "tool_stat")          # 改文件那一行右边的 +N −M
     logger.info(f"执行工具: {name}({detail})")
 
-    # ── 调用工具前的钩子（PreToolUse）──
-    # 排在所有确认卡之前：deny 优先于权限模式的放行（「跳过权限确认」也拦）；allow 不免确认卡；
-    # ask 不管什么权限模式都先弹一张卡问你。钩子跑过的行单独收、最后和工具结果一起落盘。
+    # ── 调用工具前的钩子（PreToolUse）的决定 ──
+    # 钩子已经在 _execute_tool 里跑过（参数改写也已生效），这里在工具行画好之后把钩子行挂上去、
+    # 按决定办：排在所有确认卡之前，deny 优先于权限模式的放行（「跳过权限确认」也拦）；allow 不免
+    # 确认卡；ask 不管什么权限模式都先弹一张卡问你；continue:false 结束整轮（走停止流程）。
     from . import hooks as _hooks
-    pre_hook_views = []
-    if _preinvoked is None:
-        _hooks.begin_tool_call()
-        try:
-            _pre_decision, _pre_reason = _hooks.pre_tool_use(name, args, call_id)
-        except Exception as _pre_err:
-            logger.warning(f"调用工具前的钩子没跑完（按没有意见处理）: {_pre_err}")
-            _pre_decision, _pre_reason = "", ""
-        pre_hook_views = _hooks.end_tool_call()[0]
+    pre_hook_views = list(getattr(pre, "views", None) or [])
+    if pre is not None:
+        _hooks.draw_views(pre_hook_views)
         _refused = ""
-        if _pre_decision == _hooks.DENY:
-            _refused = (f"已被调用工具前的钩子拦下，`{name}` 没有执行：\n{_pre_reason}\n"
+        if pre.stop:
+            _refused = (f"没有执行 `{name}`：{pre.reason}。这一轮到此结束。")
+            _hooks.request_stop(pre.stop)
+        elif pre.decision == _hooks.DENY:
+            _refused = (f"已被调用工具前的钩子拦下，`{name}` 没有执行：\n{pre.reason}\n"
                         "按上面的原因换个做法，别原样再调用。")
-        elif _pre_decision == _hooks.ASK:
-            _refused = _hook_ask_user(name, display_name, args, _pre_reason, ui)
+        elif pre.decision == _hooks.ASK:
+            _refused = _hook_ask_user(name, display_name, args, pre.reason, ui)
         if _refused:
             _pre_kwargs = {"lingxi_hooks": pre_hook_views} if pre_hook_views else {}
             state.chat_history.append(ToolMessage(content=_refused, tool_call_id=call_id,
                                                   additional_kwargs=_pre_kwargs))
             logger.info(f"调用工具前的钩子没让执行 {name}: {_refused[:60]}")
             return
-    else:
-        # 预取在钩子判断之前就跑了（_can_parallel 本该挡住：钩子配置是刚加的）。已经跑过了，
-        # 再说「拦下、没有执行」是假话，只能如实跳过
-        logger.warning(f"{name} 已经并行预取执行过，调用工具前的钩子没有机会判断")
 
     # ── MCP / Git 写操作执行前确认 ──
     # call_mcp_tool 转发的按它实际会调的那个 MCP 工具算：确认、"记住"、改动追踪都和直接调一样
@@ -2082,6 +2122,12 @@ def _execute_tool(tc, ui, _preinvoked=None):
         refresh_workspace_tracking(verification)
         if operation is not None:
             _rr.clear_current_operation()
+
+    # 参数被调用工具前的钩子改写过：如实告诉模型（不然它对着自己给的参数看结果会糊涂）
+    if pre is not None and pre.updated is not None:
+        result = _append_to_result(
+            result, f"\n\n（调用工具前的钩子「{'、'.join(pre.rewriters)}」改写了这次调用的参数，"
+                    f"按改写后的执行：{_hooks._brief(args, 600)}）")
 
     # 改完文件后的钩子：写文件工具真的写进了文件才跑（失败 / 被拒的写入不记 written），
     # 输出追加到这次的工具结果里给模型看。放在打码之前：脚本输出里的密钥同样要打码

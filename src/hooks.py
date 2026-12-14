@@ -767,6 +767,22 @@ def _permission_mode(sess) -> str:
         return ""
 
 
+def transcript_path(sess) -> str:
+    """这个会话的记录文件（chat_memory/<会话 id>.json）的绝对路径，Claude Code 的 transcript_path。
+
+    只在文件真的在磁盘上时给，否则给空串，不为了它先存一次：子 Agent 的会话不落盘；命令行
+    无界面运行（-p）默认不存会话（Session.ephemeral，--save 才存）；界面上新会话发第一条消息时
+    已经先存过（ui/send.py），所以钩子跑的时候一般都有。注意它是灵犀自己的会话 JSON（一个对象，
+    消息在 history 里），不是 Claude Code 那种一行一条的 JSONL；内容在每轮收尾 / 工具边界才写盘。"""
+    if sess is None or getattr(sess, "is_subagent", False) or getattr(sess, "ephemeral", False):
+        return ""
+    sid = getattr(sess, "current_session_id", None)
+    if not sid or not isinstance(sid, str):
+        return ""
+    path = os.path.abspath(os.path.join(paths.memory_dir(), f"{sid}.json"))
+    return path if os.path.isfile(path) else ""
+
+
 def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: dict | None = None,
              should_stop=None, timeout: int | None = None) -> HookRun:
     """跑一个钩子，等它结束（或超时 / 用户停止）。不抛异常。timeout 给了就用它（不超过钩子自己的）。
@@ -781,6 +797,7 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
                   on_error=hook.on_error)
     session_id = getattr(sess, "current_session_id", None) or ""
     payload = {"hook_event_name": hook.event, "event": hook.event, "session_id": session_id,
+               "transcript_path": transcript_path(sess),
                "cwd": cwd, "project_dir": cwd, "permission_mode": _permission_mode(sess)}
     if hook.event in LEGACY_EVENTS:
         payload.update({"file": file, "command": command})
@@ -893,12 +910,24 @@ def _show(ui, run: HookRun) -> None:
     collected = getattr(_tls, "runs", None)
     if collected is not None:
         collected.append(view)
-    if ui is None:
-        return
+    if ui is None or getattr(_tls, "defer_draw", False):
+        return                                   # 先收着：调用工具前的钩子要等工具行画出来再画（draw_views）
     try:
         ui.show_message(json.dumps(view, ensure_ascii=False), "hook_row")
     except Exception as e:
         logger.debug(f"钩子那一行没画上: {e}")
+
+
+def draw_views(views: list) -> None:
+    """把先收着没画的钩子行画出来（调用工具前的钩子：工具行画好之后挂在它下面）。"""
+    ui = _ui()
+    if ui is None:
+        return
+    for view in views or []:
+        try:
+            ui.show_message(json.dumps(view, ensure_ascii=False), "hook_row")
+        except Exception as e:
+            logger.debug(f"钩子那一行没画上: {e}")
 
 
 def _waiting(ui, text: str) -> None:
@@ -1124,11 +1153,10 @@ def _why(run: HookRun) -> str:
 
 
 def _block_by_json(run: HookRun) -> bool:
-    """退出码 0 但标准输出 JSON 里写了 {"decision": "block"} 或 {"continue": false}：按拦下算。"""
+    """退出码 0 但标准输出 JSON 里写了 {"decision": "block"}：按拦下 / 要求接着做算。"""
     if run.outcome != OK:
         return False
-    data = run.json()
-    if data.get("decision") == "block" or data.get("continue") is False:
+    if run.json().get("decision") == "block":
         run.outcome = BLOCK
         return True
     return False
@@ -1156,13 +1184,127 @@ def _tool_payload(name: str, args, call_id: str, names: tuple, cwd: str) -> dict
     return payload
 
 
+# ── continue: false：整个 Agent 立刻结束这一轮（Claude Code 的语义）──────────
+
+def _stop_asked(run: HookRun) -> dict | None:
+    """退出码 0、标准输出 JSON 里 {"continue": false}：返回 {hook, event, reason}（reason 是 stopReason）。
+    Claude Code 里它优先于 decision / permissionDecision。"""
+    if run.outcome != OK:
+        return None
+    data = run.json()
+    if data.get("continue") is not False:
+        return None
+    why = data.get("stopReason")
+    run.outcome = BLOCK
+    run.note = "要求结束这一轮"
+    return {"hook": run.name, "event": run.event, "reason": why.strip() if isinstance(why, str) else ""}
+
+
+def stop_text(info: dict) -> str:
+    """continue:false 的终态说明（写进 AgentResult.reason，界面和 -p 都照这句显示）。"""
+    why = (info or {}).get("reason") or "（钩子没写原因）"
+    return f"钩子「{info.get('hook', '')}」（{info.get('event', '')}）要求结束这一轮：{_mask(why)}"
+
+
+def request_stop(info: dict, *, halt: bool = True) -> None:
+    """记在会话上（agent.agent_loop 收尾时改成 cancelled 终态、带上 stopReason）；halt=True 再设停止标志，
+    走和你点「停止」一样的流程（停在下一个检查点：剩下的工具不调、不再调模型）。
+    子 Agent 的时机不设停止标志（那会被派发方当成「父任务停止」），由 subagent._run_child 自己收。"""
+    from . import session as _session, state
+    sess = _session.current_session()
+    if getattr(sess, "hook_stop", None) is None:
+        try:
+            sess.hook_stop = dict(info)
+        except AttributeError:
+            pass
+    if halt:
+        state.stop_flag = True
+
+
+# ── updatedInput：调用工具前的钩子改写参数 ──────────────────────────
+
+def validate_rewrite(name: str, original, updated) -> tuple:
+    """钩子给的 updatedInput 按工具的参数结构校验。返回 (要用的参数, 问题)；问题非空 = 不执行。
+
+    和 Claude Code 一样整体替换（不是合并）。Claude Code 写文件的参数叫 file_path：脚本改了它
+    （和我们给的不一样）就当改了 path；没改就丢掉，用 path。参数里有工具没有的字段也算不合法——
+    否则改写会被悄悄忽略。"""
+    if not isinstance(updated, dict):
+        return None, "钩子给的 updatedInput 不是一个对象"
+    new = dict(updated)
+    try:
+        from .tools import get_tool_map
+        tool = get_tool_map().get(name)
+    except Exception:
+        tool = None
+    schema = getattr(tool, "args_schema", None)
+    fields = getattr(schema, "model_fields", None) if isinstance(schema, type) else None
+    if isinstance(fields, dict) and "file_path" in new and "file_path" not in fields:
+        fp = new.pop("file_path")
+        old = original.get("path") if isinstance(original, dict) else None
+        alias = _abs_path(old, "") if isinstance(old, str) and old else None
+        if "path" in fields and isinstance(fp, str) and fp and fp != alias:
+            new["path"] = fp
+    if isinstance(fields, dict):
+        unknown = sorted(k for k in new if k not in fields)
+        if unknown:
+            return None, f"参数里有 `{name}` 没有的字段：{', '.join(unknown)}"
+        try:
+            schema.model_validate(new)
+        except Exception as e:
+            lines = [ln for ln in str(e).splitlines() if ln.strip()][:6]
+            return None, f"不符合 `{name}` 的参数结构：" + " / ".join(lines)[:400]
+    elif isinstance(schema, dict):
+        missing = [k for k in (schema.get("required") or []) if k not in new]
+        if missing:
+            return None, f"缺少 `{name}` 的必填参数：{', '.join(missing)}"
+    return new, ""
+
+
+def _brief(value, limit: int = 1500) -> str:
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    except Exception:
+        text = str(value)
+    return _mask(text if len(text) <= limit else text[:limit] + "…")
+
+
+def set_rewrite(name: str, before, after, by: list) -> None:
+    """这次工具调用的参数被钩子改写了：记在线程上，确认卡（界面 / -p）据此标出来、列改动前后。"""
+    _tls.rewrite = {"tool": name, "before": before, "after": after, "by": list(by)}
+
+
+def clear_rewrite() -> None:
+    _tls.rewrite = None
+
+
+def rewrite_note() -> str:
+    """确认卡上那段：参数已被钩子改写 + 改动前后。没有改写返回空串。"""
+    rw = getattr(_tls, "rewrite", None)
+    if not rw:
+        return ""
+    who = "、".join(f"「{n}」" for n in rw["by"]) or ""
+    return (f"参数已被钩子{who}改写（模型给的是改写前的，确认的是改写后的）\n"
+            f"改写前：{_brief(rw['before'])}\n改写后：{_brief(rw['after'])}")
+
+
+@dataclass
+class PreToolResult:
+    decision: str = ""          # deny / ask / allow / ""（没有钩子或都没意见）
+    reason: str = ""            # deny / ask 的原因（给模型 / 确认卡）
+    updated: dict | None = None  # 钩子改写后的参数（allow / ask 带 updatedInput 时）；None = 没改
+    rewriters: list = field(default_factory=list)
+    stop: dict | None = None    # continue:false：{hook, event, reason}
+    views: list = field(default_factory=list)   # 跑过的钩子行（调用方工具行画好后再画）
+
+
 def _pre_tool_decision(run: HookRun) -> tuple[str, str]:
     """一个调用工具前钩子的决定：(allow / deny / ask / "", 原因)。
 
     退出码 2 = deny（错误输出当原因）；退出码 0 看标准输出 JSON：
     hookSpecificOutput.permissionDecision（allow / deny / ask）+ permissionDecisionReason，
-    或旧写法 decision（approve / block）+ reason，{"continue": false} 也算 deny；
-    出错 / 超时按 on_error：放行（没有意见）或 deny；被停止算 deny。"""
+    或旧写法 decision（approve / block）+ reason；出错 / 超时按 on_error：放行（没有意见）或 deny；
+    被停止算 deny。{"continue": false} 由 pre_tool_use 先判（结束整轮，优先于这里）。"""
     if run.outcome == STOPPED:
         return DENY, "已停止：调用工具前的钩子没跑完"
     if run.outcome == BLOCK:
@@ -1176,48 +1318,72 @@ def _pre_tool_decision(run: HookRun) -> tuple[str, str]:
     if decision not in (ALLOW, DENY, ASK):
         legacy = data.get("decision")
         decision = DENY if legacy in ("block", "deny") else ALLOW if legacy in ("approve", "allow") else ""
-    if data.get("continue") is False:
-        decision = DENY
     if decision == DENY:
         run.outcome = BLOCK                       # 界面上这一行标「拦下」
     return decision, _why(run) if decision else ""
 
 
-def pre_tool_use(name: str, args, call_id: str = "") -> tuple[str, str]:
-    """调用工具前。返回 (决定, 原因)：deny / ask / allow / ""（没有钩子或都没意见）。
+def pre_tool_use(name: str, args, call_id: str = "") -> PreToolResult:
+    """调用工具前。几个钩子依次跑、取最严的（deny > ask > allow），碰到 deny / continue:false 就停。
 
-    几个钩子都跑，取最严的（deny > ask > allow），碰到 deny 就停。allow 只是「钩子不反对」，
-    不免灵犀自己的确认卡；ask 由调用方弹确认卡（任何权限模式都弹）。"""
+    - allow 只是「钩子不反对」，不免灵犀自己的确认卡；ask 由调用方弹确认卡（任何权限模式都弹）。
+    - allow / ask 带 updatedInput：改写参数（整体替换），后面的钩子拿到的是改写后的参数——守门的钩子
+      判的是真正要执行的那组。校验和之后的全部判断由调用方（streaming._execute_tool）按改写后的参数做。
+    - {"continue": false}：结束整轮（result.stop），这次工具不执行。
+    钩子行先收着不画（工具行还没画出来），调用方画好工具行后 draw_views。"""
+    res = PreToolResult()
     project, cwd = _context()
     names = tool_names(name, args)
     picked = hooks_for(PRE_TOOL_USE, project, tools=names, root=cwd)
     if not picked:
-        return "", ""
+        return res
     ui = _ui()
-    extra = _tool_payload(name, args, call_id, names, cwd)
-    decision, reasons = "", {DENY: [], ASK: []}
-    for hook in picked:
-        run = run_hook(hook, cwd=cwd, extra=extra, should_stop=_stop_requested)
-        d, why = _pre_tool_decision(run)
-        if d:
-            run.note = _DECISION_NOTES[d]
-        if d or run.outcome != OK:
-            _show(ui, run)                       # 没意见、正常通过的不画：每次调工具都画一行太吵
-        if d in reasons:
-            reasons[d].append(f"钩子「{run.name}」：{why}" if why else f"钩子「{run.name}」（没写原因）")
-        if _RANK[d] > _RANK[decision]:
-            decision = d
-        if decision == DENY:
-            break
-    text = "\n".join(reasons.get(decision, []))
-    return decision, _mask(_tail(text, MODEL_OUTPUT_CHARS))
+    current = dict(args) if isinstance(args, dict) else {}
+    reasons = {DENY: [], ASK: []}
+    prev_defer = getattr(_tls, "defer_draw", False)
+    _tls.defer_draw = True
+    try:
+        for hook in picked:
+            extra = _tool_payload(name, current, call_id, names, cwd)
+            run = run_hook(hook, cwd=cwd, extra=extra, should_stop=_stop_requested)
+            stop = _stop_asked(run)
+            if stop:
+                _show(ui, run)
+                res.stop, res.decision, res.reason = stop, DENY, stop_text(stop)
+                return res
+            d, why = _pre_tool_decision(run)
+            upd = run.specific().get("updatedInput") if d in (ALLOW, ASK) else None
+            if upd is not None and not isinstance(upd, dict):
+                d, why = DENY, "钩子给的 updatedInput 不是一个对象，没有执行"
+                run.outcome = BLOCK
+            elif isinstance(upd, dict) and upd != current:
+                current = dict(upd)
+                res.updated = current
+                res.rewriters.append(run.name)
+            notes = [_DECISION_NOTES[d]] if d else []
+            if run.name in res.rewriters:
+                notes.append("改写了参数")
+            run.note = "，".join(notes)
+            if d or run.outcome != OK:
+                _show(ui, run)                   # 没意见、正常通过的不画：每次调工具都画一行太吵
+            if d in reasons:
+                reasons[d].append(f"钩子「{run.name}」：{why}" if why else f"钩子「{run.name}」（没写原因）")
+            if _RANK[d] > _RANK[res.decision]:
+                res.decision = d
+            if res.decision == DENY:
+                break
+    finally:
+        _tls.defer_draw = prev_defer
+    res.reason = _mask(_tail("\n".join(reasons.get(res.decision, [])), MODEL_OUTPUT_CHARS))
+    return res
 
 
 def post_tool_use(name: str, args, call_id: str, result_text: str) -> str:
     """调用工具后。返回追加到工具结果后面、给模型看的说明（没有返回空串）。
 
     退出码 2：错误输出交给模型；退出码 0：JSON 里的 {"decision": "block", "reason"} 和
-    hookSpecificOutput.additionalContext 交给模型，纯文字的标准输出只在界面上看得到（和 Claude Code 一样）。"""
+    hookSpecificOutput.additionalContext 交给模型，纯文字的标准输出只在界面上看得到（和 Claude Code 一样）。
+    {"continue": false}：工具已经执行，结果照常记下，然后结束这一轮（request_stop）。"""
     project, cwd = _context()
     names = tool_names(name, args)
     picked = hooks_for(POST_TOOL_USE, project, tools=names, root=cwd)
@@ -1231,6 +1397,12 @@ def post_tool_use(name: str, args, call_id: str, result_text: str) -> str:
         run = run_hook(hook, cwd=cwd, extra=extra, should_stop=_stop_requested)
         if run.outcome == STOPPED:
             _show(ui, run)
+            break
+        stop = _stop_asked(run)
+        if stop:
+            _show(ui, run)
+            request_stop(stop)
+            notes.append(f"\n\n（{stop_text(stop)}，工具已经执行。）")
             break
         parts = []
         if run.outcome == BLOCK or _block_by_json(run):
@@ -1251,8 +1423,9 @@ def post_tool_use(name: str, args, call_id: str, result_text: str) -> str:
 def user_prompt_submit(prompt: str) -> tuple[str, str]:
     """你的消息交给模型之前。返回 (拦下的说明, 给模型的补充)；拦下说明非空 = 这条消息不发给模型。
 
-    退出码 2 / JSON {"decision": "block"} 拦下；退出码 0 的标准输出（JSON 就取 additionalContext）
-    作为这一轮的补充。出错按 on_error 放行（默认）或拦下。"""
+    退出码 2 / JSON {"decision": "block"} 拦下；{"continue": false} 同样不处理这条消息、结束这一轮
+    （说明里带 stopReason）。退出码 0 的标准输出（JSON 就取 additionalContext）作为这一轮的补充。
+    出错按 on_error 放行（默认）或拦下。"""
     project, cwd = _context()
     ui = _ui()
     ctx = []
@@ -1261,6 +1434,10 @@ def user_prompt_submit(prompt: str) -> tuple[str, str]:
         if run.outcome == STOPPED:
             _show(ui, run)
             return "已停止：提交消息时的钩子没跑完，消息没有发给模型。", ""
+        stop = _stop_asked(run)
+        if stop:
+            _show(ui, run)
+            return stop_text(stop) + "（这条消息没有发给模型）", ""
         _block_by_json(run)
         if run.failed:
             run.note = "消息没有发给模型"
@@ -1276,46 +1453,66 @@ def user_prompt_submit(prompt: str) -> tuple[str, str]:
     return "", "\n\n".join(ctx)
 
 
-def _gather_context(event: str, *, source: str = "", extra: dict | None = None) -> str:
-    """只做事 + 可以补充内容的时机（会话开始时、子 Agent 开始时）：跑完拼补充，出错的画一行。"""
+def _gather_context(event: str, *, source: str = "", extra: dict | None = None) -> tuple:
+    """只做事 + 可以补充内容的时机（会话开始时、子 Agent 开始时）：跑完拼补充，出错的画一行。
+    返回 (补充, continue:false 的信息或 None)；碰到 continue:false 就不再跑后面的。"""
     project, cwd = _context()
     ui = _ui()
     ctx = []
     for hook in hooks_for(event, project, root=cwd, source=source):
         run = run_hook(hook, cwd=cwd, extra=extra, should_stop=_stop_requested)
+        stop = _stop_asked(run)
+        if stop:
+            _show(ui, run)
+            return "\n\n".join(ctx), stop
         if run.outcome != OK:
             _show(ui, run)
             continue
         text = run.context()
         if text:
             ctx.append(f"钩子「{run.name}」补充：\n{_mask(_tail(text, MODEL_OUTPUT_CHARS))}")
-    return "\n\n".join(ctx)
+    return "\n\n".join(ctx), None
 
 
 def session_start(source: str) -> str:
     """会话开始时（这次启动后这个会话第一次发消息）：source 是 startup（新会话）/ resume（接着以前的）。
-    返回补充内容，整个会话每次发给模型时都带着（放在末尾那段易变运行态里）。"""
-    return _gather_context(SESSION_START, source=source, extra={"source": source})
+    返回补充内容，整个会话每次发给模型时都带着（放在末尾那段易变运行态里）。
+    continue:false：request_stop，这一轮不调模型（agent._session_and_prompt_hooks 收）。"""
+    text, stop = _gather_context(SESSION_START, source=source, extra={"source": source})
+    if stop:
+        request_stop(stop)
+    return text
 
 
-def subagent_start(agent_id: str, task: str) -> str:
-    """子 Agent 开始时（在子 Agent 自己的线程里）。返回补充内容，接在它的任务后面。"""
+def subagent_start(agent_id: str, task: str) -> tuple:
+    """子 Agent 开始时（在子 Agent 自己的线程里）。返回 (补充内容, continue:false 的信息或 None)；
+    补充接在它的任务后面；continue:false 时子 Agent 不开跑（subagent._run_child）。"""
     return _gather_context(SUBAGENT_START, extra={"agent_id": agent_id, "agent_type": "worker", "task": task})
 
 
-def pre_compact(trigger: str) -> None:
-    """压缩上下文前（调模型写摘要之前）：trigger 是 auto（超长自动压）/ manual（/compact）。只做事。"""
+def pre_compact(trigger: str) -> dict | None:
+    """压缩上下文前（调模型写摘要之前）：trigger 是 auto（超长自动压）/ manual（/compact）。只做事。
+    continue:false：这次不压缩；auto 时还结束这一轮（不带着超长的历史去调模型），manual 时只是取消 /compact。
+    返回 continue:false 的信息（调用方据此跳过压缩），没有返回 None。"""
     project, cwd = _context()
     ui = _ui()
     for hook in hooks_for(PRE_COMPACT, project, root=cwd, source=trigger):
         run = run_hook(hook, cwd=cwd, extra={"trigger": trigger, "custom_instructions": ""},
                        should_stop=_stop_requested)
+        stop = _stop_asked(run)
+        if stop:
+            _show(ui, run)
+            request_stop(stop, halt=trigger != "manual")
+            return stop
         if run.outcome != OK:
             _show(ui, run)
+    return None
 
 
-def _stop_like(event: str, handbacks: int, extra: dict) -> list:
-    """回答结束前 / 子 Agent 结束前：退出码 2 或 JSON {"decision": "block"} = 要求接着做。返回这些运行。"""
+def _stop_like(event: str, handbacks: int, extra: dict) -> tuple:
+    """回答结束前 / 子 Agent 结束前：退出码 2 或 JSON {"decision": "block"} = 要求接着做。
+    {"continue": false} 优先于 block（Claude Code 的规则）：不再交回、结束这一轮。
+    返回 (要求接着做的运行, continue:false 的信息或 None)。"""
     project, cwd = _context()
     ui = _ui()
     blocked = []
@@ -1324,7 +1521,11 @@ def _stop_like(event: str, handbacks: int, extra: dict) -> list:
                        should_stop=_stop_requested)
         if run.outcome == STOPPED:
             _show(ui, run)
-            return []
+            return [], None
+        stop = _stop_asked(run)
+        if stop:
+            _show(ui, run)
+            return [], stop
         _block_by_json(run)
         if run.outcome == BLOCK:
             n = handbacks + 1
@@ -1333,7 +1534,7 @@ def _stop_like(event: str, handbacks: int, extra: dict) -> list:
             blocked.append(run)
         if run.outcome != OK:
             _show(ui, run)                       # 通过的不画：每轮结束都画一行太吵
-    return blocked
+    return blocked, None
 
 
 def _blocked_detail(runs: list) -> str:
@@ -1342,16 +1543,23 @@ def _blocked_detail(runs: list) -> str:
 
 
 def stop(handbacks: int, last_message: str) -> tuple[list, str]:
-    """灵犀想结束这一轮回答时（主会话）。返回 (要求接着做的运行, 交给模型的说明)；都放行返回 ([], "")。"""
-    runs = _stop_like(STOP, handbacks, {"last_assistant_message": (last_message or "")[:4000]})
+    """灵犀想结束这一轮回答时（主会话）。返回 (要求接着做的运行, 交给模型的说明)；都放行返回 ([], "")。
+    continue:false：request_stop（回答照常留下，终态改成 cancelled、带 stopReason），不交回。"""
+    runs, halt = _stop_like(STOP, handbacks, {"last_assistant_message": (last_message or "")[:4000]})
+    if halt:
+        request_stop(halt)
+        return [], ""
     return runs, _blocked_detail(runs)
 
 
-def subagent_stop(agent_id: str, handbacks: int, last_message: str) -> str:
-    """子 Agent 想结束时（在它自己的线程里）。返回交给它接着做的说明；放行返回空串。"""
-    runs = _stop_like(SUBAGENT_STOP, handbacks, {
+def subagent_stop(agent_id: str, handbacks: int, last_message: str) -> tuple:
+    """子 Agent 想结束时（在它自己的线程里）。返回 (交给它接着做的说明, continue:false 的信息或 None)；
+    放行返回 ("", None)。"""
+    runs, halt = _stop_like(SUBAGENT_STOP, handbacks, {
         "agent_id": agent_id, "agent_type": "worker", "last_assistant_message": (last_message or "")[:4000]})
-    return _blocked_detail(runs) if runs and handbacks < FINISH_MAX_HANDBACKS else ""
+    if halt:
+        return "", halt
+    return (_blocked_detail(runs) if runs and handbacks < FINISH_MAX_HANDBACKS else ""), None
 
 
 def session_end(sess, reason: str, *, wait: bool = False) -> None:

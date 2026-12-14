@@ -132,7 +132,7 @@ class Session:
         "last_worker", "resume_pending", "model_user_choice",
         "last_run_save_failed",
         "background_owner_id", "replay_pending",
-        "hooks_declined", "hooks_started", "hook_session_context", "hook_turn_context",
+        "hooks_declined", "hooks_started", "hook_session_context", "hook_turn_context", "hook_stop",
         "headless", "ephemeral",
     )
 
@@ -187,6 +187,8 @@ class Session:
         # 钩子补充给模型的内容：会话开始时的整个会话都带，提交消息时的只带这一轮（运行期，不落盘）
         self.hook_session_context = ""
         self.hook_turn_context = ""
+        # 钩子要求结束这一轮（{"continue": false}）：{hook, event, reason}，agent_loop 收尾时改成 cancelled 终态
+        self.hook_stop = None
         # 进度快照锁：保护"计划 + 台账"这组会一起被读走存盘的状态。
         # 保存时要在同一瞬间取走它们，否则可能拍到"计划已更新、台账还没更新"的半截状态。
         # **锁序固定为 memory._LOCK → snapshot_lock**，反向获取会死锁。

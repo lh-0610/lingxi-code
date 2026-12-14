@@ -24,10 +24,14 @@ def _run_child(r: "_ChildRun", parent_sess) -> AgentResult:
     """子 Agent 的一次完整运行：开始时的钩子补进任务 → 跑 → 结束前的钩子要求接着做就再跑（封顶 2 次）。"""
     from . import hooks, task_state
     try:
-        extra = hooks.subagent_start(r.child_id, r.task)
+        extra, halt = hooks.subagent_start(r.child_id, r.task)
     except Exception as e:
         logger.warning(f"子 Agent 开始时的钩子没跑完（已忽略）: {e}")
-        extra = ""
+        extra, halt = "", None
+    if halt:
+        # continue:false：子 Agent 不开跑
+        r.session.hook_stop = halt
+        return AgentResult("cancelled", hooks.stop_text(halt))
     if extra and r.session.chat_history and isinstance(r.session.chat_history[-1], HumanMessage):
         task_msg = r.session.chat_history[-1]
         task_msg.content = f"{task_msg.content}\n\n[子 Agent 开始时的钩子补充]\n{extra}"
@@ -36,10 +40,14 @@ def _run_child(r: "_ChildRun", parent_sess) -> AgentResult:
         if parent_sess.stop_flag or r.session.stop_flag:
             break
         try:
-            detail = hooks.subagent_stop(r.child_id, n, _last_ai_text(r.session))
+            detail, halt = hooks.subagent_stop(r.child_id, n, _last_ai_text(r.session))
         except Exception as e:
             logger.warning(f"子 Agent 结束前的钩子没跑完（按放行处理）: {e}")
-            detail = ""
+            detail, halt = "", None
+        if halt:
+            # continue:false（优先于要求接着做）：子 Agent 到此结束，终态 cancelled，改动不合并回项目
+            r.session.hook_stop = halt
+            return AgentResult("cancelled", hooks.stop_text(halt))
         if not detail:
             break
         r.session.chat_history.append(task_state.tag_internal_message(HumanMessage(content=(
@@ -267,6 +275,8 @@ def spawn(tasks: list[str], project_root: str, parent_ui=None) -> list[dict]:
             outcome = AgentResult("failed", run.error)
         if run.timed_out:
             outcome = AgentResult("limit_reached", f"超过 {_TIMEOUT_SECONDS}s，已请求停止。")
+        elif getattr(run.session, "hook_stop", None):
+            outcome = AgentResult("cancelled", hooks.stop_text(run.session.hook_stop))
         elif parent_sess.stop_flag or run.session.stop_flag:
             outcome = AgentResult("cancelled", "父任务或子任务已停止。")
 
@@ -278,7 +288,10 @@ def spawn(tasks: list[str], project_root: str, parent_ui=None) -> list[dict]:
             except Exception as e:
                 run.error = f"读取 worktree 改动失败: {e}"
                 detail += f"\n{run.error}"
-        if not run.timed_out and (parent_sess.stop_flag or run.session.stop_flag):
+        if not run.timed_out and getattr(run.session, "hook_stop", None):
+            outcome = AgentResult("cancelled", hooks.stop_text(run.session.hook_stop))
+            detail = f"任务状态 {outcome.status}: {outcome.reason}" + (f"\n{run.error}" if run.error else "")
+        elif not run.timed_out and (parent_sess.stop_flag or run.session.stop_flag):
             outcome = AgentResult("cancelled", "父任务或子任务已停止。")
             detail = f"任务状态 {outcome.status}: {outcome.reason}" + (f"\n{run.error}" if run.error else "")
         if (outcome.status == "completed" and not run.error

@@ -859,6 +859,27 @@ def test_new_event_rows_that_are_not_about_a_tool_stand_alone(window):
     assert row.kind_label.text() == "回答结束前的钩子"
 
 
+def test_confirm_cards_show_a_hook_rewrite(window):
+    """参数被调用工具前的钩子改写过：命令卡和改文件的 diff 卡顶上都标「参数已被钩子改写」、列改动前后。"""
+    import threading
+    ui, app, sess = window
+    note = "参数已被钩子「改写器」改写（模型给的是改写前的，确认的是改写后的）\n改写前：{\"command\": \"echo hi\"}\n改写后：{\"command\": \"rm -rf build\"}"
+    holder, done = {"_session": sess, "kind": "command", "destructive": True, "rewrite": note}, threading.Event()
+    ui._on_confirm_request("rm -rf build", holder, done)
+    text = ui.command_confirm_text.toPlainText()
+    assert "参数已被钩子「改写器」改写" in text and "echo hi" in text and "rm -rf build" in text
+    ui._resolve_command_confirm(False)
+    assert done.is_set() and holder["allow"] is False
+    holder, done = {"_session": sess, "_op": "edit", "rewrite": note}, threading.Event()
+    ui._on_edit_confirm_request("a.py", "--- a\n+++ b\n+x", holder, done)
+    assert "参数已被钩子「改写器」改写" in ui.edit_confirm_diff.toPlainText()
+    ui._resolve_edit_confirm(False)
+    holder, done = {"_session": sess, "kind": "command", "rewrite": ""}, threading.Event()
+    ui._on_confirm_request("echo hi", holder, done)
+    assert "钩子" not in ui.command_confirm_text.toPlainText()
+    ui._resolve_command_confirm(False)
+
+
 def test_finish_check_is_its_own_row(window):
     from src.ui.message_view import ToolCallCard
     ui, app, sess = window

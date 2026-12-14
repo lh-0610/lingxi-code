@@ -303,6 +303,14 @@ class CliUI:
             self.emit({"type": "text", "text": text})
         elif tag == "think_msg":
             self.emit({"type": "thinking", "text": text})
+        elif tag == "hook_row":         # 钩子跑了一次（拦下 / 要求接着做 / 出错 / 改写了参数……）
+            import json as _json
+            try:
+                view = _json.loads(text)
+            except ValueError:
+                return
+            if isinstance(view, dict):
+                self.emit({"type": "hook", **view})
 
     def render_final_markdown(self, markdown_text, speak: bool = True):
         self.sync_history()
@@ -327,8 +335,14 @@ class CliUI:
 
     # ── 审批 ──
     def _deny(self, what: str, target: str, mode: str, detail: str = "") -> tuple[bool, str]:
+        from . import hooks as _hooks
         from . import permission_modes as _pm
+        rewrite = _hooks.rewrite_note()
+        if rewrite:                     # 参数被调用工具前的钩子改写过：和界面确认卡一样标出来
+            detail = "；".join(p for p in (detail, "参数已被钩子改写") if p)
         record = {"what": what, "target": _short(target, 300), "mode": mode, "detail": detail}
+        if rewrite:
+            record["rewrite"] = rewrite
         self.denials.append(record)
         self.emit({"type": "permission_denied", **record})
         note = f"（{detail}）" if detail else ""
