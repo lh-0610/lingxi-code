@@ -224,7 +224,6 @@ PLAN_MODE_READONLY_TOOLS = {
     "web_search",  # 网络搜索只读
     "read_image",  # 读图只读（视觉模型识别成文本，网络外发同 web_search）
     "search_knowledge",  # 知识库语义检索只读
-    "semantic_search",  # 代码语义检索只读（索引存在数据目录，不碰项目文件）
     "find_definition", "find_references",  # jedi 代码导航，只读分析
     "find_tests", "related_files",  # 测试发现 / 关联文件，只读分析
     "get_project_instructions",  # 读取项目规则文件，只读
@@ -1682,7 +1681,6 @@ PARALLEL_SAFE_TOOLS = {
     "read_image",  # 读图：只读文件 + 视觉识别，无磁盘副作用
     "get_project_instructions",  # 读取项目规则文件，只读
     "describe_mcp_tools",  # 读已经拉到本地的 MCP 工具说明，不调远程
-    "semantic_search",  # 代码语义检索：只读项目文件，索引写在数据目录（按项目加锁）
     # browser_* 一律不并行（连只读的也不）：单页有状态，快照会重置 ref、动作互相踩（§5.3）
 }
 

@@ -19,7 +19,7 @@ Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG �
 | [background.md](docs/architecture/background.md) | 后台进程管理（B10a）、后台任务面板（B10b，右侧停靠栏的「后台」标签） | `background.py` `ui/background_panel.py` |
 | [undo-and-verification.md](docs/architecture/undo-and-verification.md) | 文件改动的安全撤销（B11a）、验证闭环与自动修复 | `file_history.py` `file_transaction.py` `verification.py`，以及写盘工具 |
 | [tools.md](docs/architecture/tools.md) | 工具列表、计划稳定性、改后自我校验 | `tools*.py`：新增或修改工具 |
-| [subsystems.md](docs/architecture/subsystems.md) | 子 Agent 与 worktree、代码导航、持久化、会话历史、角色卡、托盘、桌面通知、斜杠命令、钩子（Claude Code / Codex 同名事件、PreToolUse 决策、信任卡）、MCP、RAG、代码语义检索、长期记忆、侧栏浏览器、主题弹窗、右键菜单、自绘标题栏、持久化文件清单 | `subagent.py` `worktree.py` `lsp_client.py` `codeintel.py` `memory*.py` `mcp_client.py` `rag/`（含 `code_chunk.py` `code_index.py`） `floating.py` `ui/desktop_notify.py` `slash_commands.py` `ui/slash_menu.py` `hooks.py` `ui/hook_trust_card.py` `ui/hook_dialog.py` `ui/confirm_bars.py`（钩子 ask 卡） `browser/` `tools_browser.py` `ui/browser_panel.py` `ui/dialogs.py` `ui/context_menus.py` `ui/titlebar.py` |
+| [subsystems.md](docs/architecture/subsystems.md) | 子 Agent 与 worktree、代码导航、持久化、会话历史、角色卡、托盘、桌面通知、斜杠命令、钩子（Claude Code / Codex 同名事件、PreToolUse 决策、信任卡）、MCP、RAG、长期记忆、侧栏浏览器、主题弹窗、右键菜单、自绘标题栏、持久化文件清单 | `subagent.py` `worktree.py` `lsp_client.py` `codeintel.py` `memory*.py` `mcp_client.py` `rag/` `floating.py` `ui/desktop_notify.py` `slash_commands.py` `ui/slash_menu.py` `hooks.py` `ui/hook_trust_card.py` `ui/hook_dialog.py` `ui/confirm_bars.py`（钩子 ask 卡） `browser/` `tools_browser.py` `ui/browser_panel.py` `ui/dialogs.py` `ui/context_menus.py` `ui/titlebar.py` |
 
 `docs/architecture/` 跟代码一起改、一起提交；`docs/` 下其余资料（规格、方案、评审记录）只在本地，不进仓库。
 
@@ -117,6 +117,7 @@ python scripts/replay_sessions.py
 - **C1** claude CLI 版本探测回退：现行 CLI 早稳定支持 `--permission-mode`，每次探测多起子进程不划算。
 - **B3** `projects._load` 去锁：文件极小、读极快，且写前防清空正需要锁。
 - **C2** `_project_cwd` 改公开别名：纯改名无价值。
+- **代码语义检索（向量索引找代码）**：做过（60aea3b）、评测后移除（2026-12-14）。灵犀 src/ 128 个文件、22 道「某行为在哪个函数」的题，DeepSeek flash：只给 grep / 读文件 / 找定义 / 代码地图 准确率 86%，再加 semantic_search 也是 86%，省 35% token、19% 轮数；纯向量 top5 只有 68%。准确率没提高，换来的是首建几分钟、每项目几十 MB 索引、改代码要增量更新、整个代码库要发给嵌入服务，模型越强 grep 越够用——和 Claude Code / Codex 不建向量索引同一取舍。知识库 RAG（`search_knowledge`，找文档）不受影响。
 
 ### 待办 backlog（真问题，按优先级排期）
 `docs/glm_code_review_2026-06-19.md`（该文件本地可见、未入库）里的项已全部处理：默认模型找不到时退到能直接用的云模型（`models.fallback_model_index`）；`read_file` / `search_in_file` 按需读（`tools._read_window`）；token 估算按真实用量重新拟合并计入工具定义（`streaming._text_tokens` / `_tools_overhead_tokens`，见 `docs/architecture/core.md` 上下文长度一节）。流式错误分类和补丁写入失败回滚的边界分别见 `docs/architecture/core.md`（主循环边界与错误恢复）和 `docs/architecture/tools.md`（apply_patch）。

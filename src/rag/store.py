@@ -87,12 +87,9 @@ def _client(path: str):
 
 
 class VectorStore:
-    def __init__(self, name: str = "default", root: str | None = None):
-        """root：索引放在哪个目录下（其下的 chroma/ 是 Chroma 数据目录），默认知识库的
-        rag_index_dir()；代码语义索引传 paths.code_index_dir()。都在调用时取，跟着数据根走。"""
+    def __init__(self, name: str = "default"):
         self.name = name
-        self._root = root or rag_index_dir()
-        self.dir = os.path.join(self._root, "chroma")   # Chroma client 数据目录
+        self.dir = os.path.join(rag_index_dir(), "chroma")   # Chroma client 数据目录
         self.metas: list[dict] = []      # 兼容字段：Chroma 下不再全量驻留，保持空
         self.manifest: dict = {}         # 索引锚（generation / kb_dir / embed_model / ...）
         self._col = None                 # 当前 collection 句柄（None = 未建索引）
@@ -115,7 +112,7 @@ class VectorStore:
 
     def _legacy_dir(self) -> str:
         """旧版 numpy 索引目录（仅用于提示用户重建）。"""
-        return os.path.join(self._root, self.name)
+        return os.path.join(rag_index_dir(), self.name)
 
     # ── 加载 ──
 
@@ -330,96 +327,6 @@ class VectorStore:
             self.manifest = new_manifest
             self._cache = {i: v for i, v in zip(ids, embs)}
             self._loaded = True
-
-    # ── 增量写（代码语义索引用：按来源文件删旧块、加新块，不走整库重建）──
-    # 知识库走 rebuild（整库事务提交）；代码索引每次只动改过的几个文件，整库重写太慢。
-    # 这几步之间崩了怎么收拾由调用方的文件清单负责（rag/code_index.py：先把文件从清单里
-    # 摘掉再删 / 加块，加完才记回清单，崩了下次会把它当新文件重做）。
-
-    def _ensure_col(self):
-        """当前 collection；还没有就建一个空的（cosine 空间）。"""
-        with _LOCK:
-            self.load(for_write=True)
-            if self._col is None:
-                client = _client(self.dir)
-                self._col = client.get_or_create_collection(
-                    self._cname, metadata={"hnsw:space": "cosine"})
-            return self._col
-
-    def drop(self) -> None:
-        """删掉整个索引（换了嵌入模型 / 切块规则，旧向量不能再用）。"""
-        with _LOCK:
-            client = _client(self.dir)
-            names = {c.name for c in client.list_collections()}
-            for n in (self._cname, self._staging_cname, self._old_cname):
-                if n in names:
-                    client.delete_collection(n)
-            self._col, self.manifest, self._cache = None, {}, None
-            self._loaded = True
-
-    def delete_sources(self, sources) -> None:
-        """删掉这些来源（metadata 的 source）的全部块。"""
-        sources = list(sources)
-        with _LOCK:
-            self.load(for_write=True)
-            if self._col is None or not sources:
-                return
-            for i in range(0, len(sources), 200):
-                self._col.delete(where={"source": {"$in": sources[i:i + 200]}})
-
-    def source_vectors(self, source: str, key: str = "ehash") -> dict:
-        """这个来源已入库的块：{metadata[key]: 向量}，给改过的文件复用没变的块。"""
-        with _LOCK:
-            self.load()
-            if self._col is None:
-                return {}
-            try:
-                got = self._col.get(where={"source": source}, include=["embeddings", "metadatas"])
-            except Exception as e:
-                logger.warning(f"[RAG] 读取 {source} 的已有向量失败，将重新嵌入: {e}")
-                return {}
-            embs = got.get("embeddings")
-            embs = [] if embs is None else list(embs)
-            out = {}
-            for md, v in zip(got.get("metadatas") or [], embs):
-                k = (md or {}).get(key)
-                if isinstance(v, np.ndarray):
-                    v = v.tolist()
-                if k and _valid_vec(v):
-                    out[k] = v
-            return out
-
-    def add_items(self, ids, vectors, documents, metadatas) -> None:
-        """加一批块。向量先校验（二维、全有限）再 L2 归一化；不合格整批拒绝、一条都不写。"""
-        if not (len(ids) == len(vectors) == len(documents) == len(metadatas)):
-            raise ValueError("ids / vectors / documents / metadatas 数量不一致")
-        if not ids:
-            return
-        arr = np.asarray(vectors, dtype=np.float32)
-        if arr.ndim != 2 or not np.isfinite(arr).all():
-            raise ValueError("向量矩阵不是二维或含 nan/inf，拒绝写入")
-        norms = np.linalg.norm(arr, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
-        arr = arr / norms
-        with _LOCK:
-            col = self._ensure_col()
-            for s in range(0, len(ids), _ADD_BATCH):
-                e = s + _ADD_BATCH
-                col.add(ids=list(ids[s:e]), embeddings=arr[s:e].tolist(),
-                        documents=list(documents[s:e]), metadatas=list(metadatas[s:e]))
-
-    def sources(self) -> set:
-        """索引里出现过的所有来源（收拾残留块用）。"""
-        with _LOCK:
-            self.load()
-            if self._col is None:
-                return set()
-            try:
-                got = self._col.get(include=["metadatas"])
-            except Exception as e:
-                logger.warning(f"[RAG] 读取来源列表失败: {e}")
-                return set()
-            return {(m or {}).get("source", "") for m in (got.get("metadatas") or [])}
 
     # ── 检索 ──
 
