@@ -132,7 +132,7 @@ class Session:
         "last_worker", "resume_pending", "model_user_choice",
         "last_run_save_failed",
         "background_owner_id", "replay_pending",
-        "hooks_declined",
+        "hooks_declined", "hooks_started", "hook_session_context", "hook_turn_context",
     )
 
     # 旧的布尔开关保留为派生视图（不是存储字段）：读 = 档位不是 off；写 = 开→high、关→off。
@@ -181,6 +181,11 @@ class Session:
         self.replay_pending = False
         # 这次会话里说过「这次不运行」的项目钩子：项目根 → 当时 hooks.json 的指纹（运行期，不落盘）
         self.hooks_declined = {}
+        # 「会话开始时」钩子跑过没有（这次启动后）：跑过记来源 startup / resume，会话结束时清掉（运行期，不落盘）
+        self.hooks_started = ""
+        # 钩子补充给模型的内容：会话开始时的整个会话都带，提交消息时的只带这一轮（运行期，不落盘）
+        self.hook_session_context = ""
+        self.hook_turn_context = ""
         # 进度快照锁：保护"计划 + 台账"这组会一起被读走存盘的状态。
         # 保存时要在同一瞬间取走它们，否则可能拍到"计划已更新、台账还没更新"的半截状态。
         # **锁序固定为 memory._LOCK → snapshot_lock**，反向获取会死锁。

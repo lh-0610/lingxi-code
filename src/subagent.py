@@ -20,6 +20,36 @@ def _run_agent_loop(ui):
     return agent.agent_loop(ui)
 
 
+def _run_child(r: "_ChildRun", parent_sess) -> AgentResult:
+    """子 Agent 的一次完整运行：开始时的钩子补进任务 → 跑 → 结束前的钩子要求接着做就再跑（封顶 2 次）。"""
+    from . import hooks, task_state
+    try:
+        extra = hooks.subagent_start(r.child_id, r.task)
+    except Exception as e:
+        logger.warning(f"子 Agent 开始时的钩子没跑完（已忽略）: {e}")
+        extra = ""
+    if extra and r.session.chat_history and isinstance(r.session.chat_history[-1], HumanMessage):
+        task_msg = r.session.chat_history[-1]
+        task_msg.content = f"{task_msg.content}\n\n[子 Agent 开始时的钩子补充]\n{extra}"
+    result = _run_agent_loop(r.ui)
+    for n in range(hooks.FINISH_MAX_HANDBACKS + 1):
+        if parent_sess.stop_flag or r.session.stop_flag:
+            break
+        try:
+            detail = hooks.subagent_stop(r.child_id, n, _last_ai_text(r.session))
+        except Exception as e:
+            logger.warning(f"子 Agent 结束前的钩子没跑完（按放行处理）: {e}")
+            detail = ""
+        if not detail:
+            break
+        r.session.chat_history.append(task_state.tag_internal_message(HumanMessage(content=(
+            "[子 Agent 结束前的钩子要求接着做]\n" + detail
+            + f"\n\n请按上面的要求接着做（第 {n + 1} / {hooks.FINISH_MAX_HANDBACKS} 次交回）。"
+              "确实做不了的话，说明原因后再结束。")), kind="hook"))
+        result = _run_agent_loop(r.ui)
+    return result
+
+
 class HeadlessUI:
     """Minimal UI surface used by agent_loop/streaming/tools in worker threads."""
 
@@ -126,7 +156,16 @@ def spawn(tasks: list[str], project_root: str, parent_ui=None) -> list[dict]:
         }]
 
     parent_sess = _session.current_session()
+    # 子 Agent 自己不弹钩子信任卡：本项目有它们会碰到的钩子又没信任过，先在主会话里问
+    try:
+        from . import hooks
+        hooks.ask_trust_for_children()
+    except Exception as e:
+        logger.warning(f"派子 Agent 前问钩子信任失败（项目钩子在子 Agent 里不跑）: {e}")
     semaphore = threading.Semaphore(_MAX_CONCURRENT)
+    # 数据根是线程本地的（Web 多用户 / 测试隔离）：带进子 Agent 的线程，钩子配置和信任记录才读得对
+    from . import paths as _paths
+    data_dir = getattr(_paths._data_ctx, "dir", None)
     runs: list[_ChildRun] = []
     stop_monitor = threading.Event()
 
@@ -177,13 +216,15 @@ def spawn(tasks: list[str], project_root: str, parent_ui=None) -> list[dict]:
         def _runner(r=run):
             with semaphore:
                 r.started = True
+                if data_dir:
+                    _paths.set_data_dir(data_dir)
                 _session.bind_thread(r.session)
                 try:
                     r.session.is_generating = True
                     if parent_sess.stop_flag or r.session.stop_flag:
                         r.result = AgentResult("cancelled", "父任务或子任务已停止。")
                     else:
-                        r.result = _run_agent_loop(r.ui)
+                        r.result = _run_child(r, parent_sess)
                 except Exception as e:
                     r.result = AgentResult("failed", str(e))
                     logger.error(f"子 Agent {r.index} 失败: {e}", exc_info=True)
@@ -191,6 +232,8 @@ def spawn(tasks: list[str], project_root: str, parent_ui=None) -> list[dict]:
                     r.session.is_generating = False
                     r.finished = True
                     _session.unbind_thread()
+                    if data_dir:
+                        _paths.set_data_dir(None)
 
         t = threading.Thread(target=_runner, name=f"subagent-{i}", daemon=True)
         run.thread = t

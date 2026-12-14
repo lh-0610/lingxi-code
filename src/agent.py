@@ -265,6 +265,12 @@ def agent_loop(ui, *, resume=None) -> AgentResult:
     """
     from . import recovery, run_records
     sess = _session_mod.current_session()
+    # 会话开始时 / 提交消息时的钩子：排在一切之前。提交消息时的钩子拦下了，这条消息从历史里撤掉、
+    # 不开这一轮（没有调用模型、没有写运行记录）
+    if resume is None and not getattr(sess, "is_subagent", False):
+        blocked = _session_and_prompt_hooks(ui, sess)
+        if blocked is not None:
+            return blocked
     # 恢复处置排在 begin_run **之前**：它把现场变化和结果未知的操作并入
     # pending_verification，由 begin_run 在 reset_verification 之后填回。
     # 排在后面，这些义务就被本轮的重置清掉了。
@@ -313,6 +319,70 @@ def agent_loop(ui, *, resume=None) -> AgentResult:
             _hooks.after_turn_async(sess, result.status, clean_text)   # 一轮结束后的钩子：后台跑，不挡下一轮
         except Exception as _hook_err:
             logger.debug(f"一轮结束后的钩子没起来（已忽略）: {_hook_err}")
+
+
+def _prompt_text(content) -> str:
+    """用户消息的文字（带图的消息只取文字块）。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text", "")) for b in content
+                         if isinstance(b, dict) and b.get("type") == "text")
+    return str(content or "")
+
+
+def _session_and_prompt_hooks(ui, sess):
+    """一轮开头：会话开始时（这次启动后第一次）、提交消息时的钩子。拦下返回 AgentResult，放行返回 None。"""
+    from . import hooks, task_state
+    sess.hook_turn_context = ""
+    if not getattr(sess, "hooks_started", ""):
+        source = "resume" if any(isinstance(m, AIMessage) for m in sess.chat_history) else "startup"
+        sess.hooks_started = source
+        try:
+            sess.hook_session_context = hooks.session_start(source)
+        except Exception as e:
+            logger.warning(f"会话开始时的钩子没跑完（已忽略）: {e}")
+    last = sess.chat_history[-1] if sess.chat_history else None
+    if last is None or not task_state.is_verified_user_input(last):
+        return None
+    hooks.begin_tool_call()
+    try:
+        reason, context = hooks.user_prompt_submit(_prompt_text(last.content))
+    except Exception as e:
+        logger.warning(f"提交消息时的钩子没跑完（照常发送）: {e}")
+        reason, context = "", ""
+    finally:
+        hooks.end_tool_call()
+    if not reason:
+        sess.hook_turn_context = context
+        return None
+    _withdraw_user_message(sess, last)
+    try:
+        ui.show_message(f"\n这条消息没有发给模型：{reason}\n", "tool_result")
+    except Exception:
+        pass
+    try:
+        save_session()
+    except Exception as e:
+        logger.warning(f"撤掉被拦下的消息后存盘失败: {e}")
+    logger.info(f"提交消息时的钩子拦下了用户消息: {reason[:80]}")
+    return AgentResult("cancelled", reason)
+
+
+def _withdraw_user_message(sess, msg) -> None:
+    """把被拦下的用户消息从历史里撤掉，连同任务要求里记的引用（发送失败时同样这么撤，见 ui/send.py）。"""
+    with sess.snapshot_lock:
+        if sess.chat_history and sess.chat_history[-1] is msg:
+            sess.chat_history.pop()
+        mid = getattr(msg, "id", None)
+        task = getattr(sess, "current_task", None)
+        if mid and isinstance(task, dict):
+            ids = task.get("request_message_ids")
+            if isinstance(ids, list) and mid in ids:
+                ids.remove(mid)
+            sources = task.get("request_sources")
+            if isinstance(sources, dict):
+                sources.pop(mid, None)
 
 
 def _deliver_result(ui, sess, snapshot):
@@ -540,6 +610,10 @@ def _agent_loop_body(ui):
             result, clean_text, rerun, finish_views = _finish_hooks_gate(ui, result, clean_text)
             if rerun:
                 continue
+            result, clean_text, rerun, stop_views = _stop_hooks_gate(ui, result, clean_text)
+            if rerun:
+                continue
+            finish_views = finish_views + stop_views
             final_msg = _build_ai_message(gathered, clean_text, [])
             if finish_views:
                 # 最后一次没通过、不再交回：钩子那几行随回答落盘，重画历史照样画
@@ -904,6 +978,45 @@ def _empty_reply_result(ui, gathered, round_i):
             f"疑似服务端 idle timeout 中断"
         )
     return AgentResult("failed", f"模型未返回正文（结束原因: {stop_reason or '空流'}）。")
+
+
+def _stop_hooks_gate(ui, result, clean_text):
+    """回答结束前的钩子（Stop）：排在完成前检查之后，主会话每次想结束都跑（子 Agent 跑 SubagentStop）。
+
+    退出码 2 / JSON {"decision": "block"} = 要求接着做：带原因插一条内部消息交回模型，封顶 2 次；
+    还要求就允许结束、回复前面写一句（结果状态不变：这不是验证）。返回同 `_finish_hooks_gate`。"""
+    sess = _session_mod.current_session()
+    if state.stop_flag or getattr(sess, "is_subagent", False):
+        return result, clean_text, False, []
+    from . import hooks
+    v = sess.verification
+    handbacks = int(v.get("stop_hook_handbacks") or 0)
+    hooks.begin_tool_call()
+    try:
+        blocked, detail = hooks.stop(handbacks, clean_text)
+    except Exception as e:
+        logger.warning(f"回答结束前的钩子没跑完（按放行处理）: {e}")
+        blocked, detail = [], ""
+    views = hooks.end_tool_call()[0]
+    if not blocked or state.stop_flag:
+        return result, clean_text, False, views
+    if handbacks < hooks.FINISH_MAX_HANDBACKS:
+        v["stop_hook_handbacks"] = handbacks + 1
+        from . import task_state as _ts
+        msg = _ts.tag_internal_message(HumanMessage(content=(
+            "[回答结束前的钩子要求接着做]\n"
+            "你刚才想结束这一轮，但项目设置的钩子要求接着做：\n\n"
+            + detail
+            + f"\n\n请按上面的要求接着做（第 {handbacks + 1} / {hooks.FINISH_MAX_HANDBACKS} 次交回）。"
+              "确实做不了的话，说明原因后再结束。"
+        )), kind="hook")
+        msg.additional_kwargs["lingxi_hooks"] = views
+        state.chat_history.append(msg)
+        return result, clean_text, True, []
+    names = "、".join(f"「{r.name}」" for r in blocked)
+    clean_text = (f"回答结束前的钩子{names}还要求接着做（已经交回 {handbacks} 次，不再交回）。\n\n"
+                  + (clean_text or ""))
+    return result, clean_text, False, views
 
 
 def _completion_gate(ui, clean_text):

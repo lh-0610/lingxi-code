@@ -819,12 +819,14 @@ def _msg_to_plain_text(msg) -> str:
 
 
 def _compact_history(
-    messages, budget=HISTORY_TOKEN_BUDGET, keep_recent=HISTORY_KEEP_RECENT
+    messages, budget=HISTORY_TOKEN_BUDGET, keep_recent=HISTORY_KEEP_RECENT, before_llm=None,
+    trigger="auto",
 ):
     """超预算时用 LLM 压缩中段消息为摘要（滚动缓存 + 失败降级）。
 
     返回 (新 messages, dropped_count)。不 mutate state.chat_history。
     缓存命中（covered_upto >= cut）时不调 LLM，零成本复用。
+    before_llm(trigger)：真要调 LLM 写摘要之前调一次（「压缩上下文前」的钩子；离线回放不传）。
     """
     est = _estimate_tokens(messages)
     if est <= budget:
@@ -870,6 +872,11 @@ def _compact_history(
             HumanMessage(content=full_text),
         ]
 
+        if before_llm is not None:
+            try:
+                before_llm(trigger)
+            except Exception as _hook_err:
+                logger.warning(f"压缩上下文前的钩子没跑完（照常压缩）: {_hook_err}")
         try:
             # 压缩用全局 state.llm（当前 active model）。压缩只是生成摘要、不影响回复正确性，
             # 没必要为它让每个 worker 各按自己 model 创建实例（也便于测试 mock state.llm）。
@@ -927,7 +934,9 @@ def compact_now(messages, keep_recent=HISTORY_KEEP_RECENT):
     cut = len(messages) - keep_recent
     if cut <= 1:
         return 0, before, before
-    result, _dropped = _compact_history(messages, budget=0, keep_recent=keep_recent)
+    from . import hooks as _hooks
+    result, _dropped = _compact_history(messages, budget=0, keep_recent=keep_recent,
+                                        before_llm=_hooks.pre_compact, trigger="manual")
     comp = state.compaction
     if not comp.get("summary") or comp.get("covered_upto") != cut:
         return 0, before, before
@@ -1138,7 +1147,7 @@ def _append_volatile_context(messages, extra: str = ""):
 _EMPTY_VOLATILE = "<system-reminder>\n当前会话暂无计划和待验证事项。\n</system-reminder>"
 
 
-def _prepare_stream_history(ui, hook_context: str = ""):
+def _prepare_stream_history(ui, hook_context: str = "", compact_hook=None):
     """构造本轮真正发给 LLM 的 history + 建 Debug record。
 
     依次：归一化图片 → 剥跟随轮图片 / 文本模型图片 / DeepSeek reasoning →
@@ -1236,7 +1245,9 @@ def _prepare_stream_history(ui, hook_context: str = ""):
     # 会话历史压缩：超过预算时用 LLM 压缩中段为摘要（滚动缓存，失败降级裁剪）。
     # state.chat_history 本身不改，UI 上保留完整历史，只是发给 LLM 的 history_for_send 被压缩。
     _fresh_forced = bool(state.compaction.pop("forced_fresh", False))   # 刚 /compact 过
-    history_for_send, _trimmed = _compact_history(history_for_send, budget=_budget)
+    # compact_hook 只有实时发送才传（离线回放替换了 _compact_history，签名里没有它）
+    _compact_kw = {"before_llm": compact_hook} if compact_hook is not None else {}
+    history_for_send, _trimmed = _compact_history(history_for_send, budget=_budget, **_compact_kw)
     if _trimmed > 0:
         logger.info(f"会话历史超阈值，本轮压缩裁剪 {_trimmed} 条旧消息")
         try:
@@ -1590,12 +1601,12 @@ def _stream_with_tools(ui):
 
     # 「发消息前」的钩子：脚本打印的内容作为运行态补充（在等待响应的指示下跑，不另起一行）
     hook_context = ""
+    from . import hooks as _hooks
     try:
-        from . import hooks as _hooks
         hook_context = _hooks.before_send()
     except Exception as _hook_err:
         logger.warning(f"发消息前的钩子没跑完（这次不带补充）: {_hook_err}")
-    history_for_send, _debug_rec = _prepare_stream_history(ui, hook_context)
+    history_for_send, _debug_rec = _prepare_stream_history(ui, hook_context, compact_hook=_hooks.pre_compact)
 
     try:
         # 用【本会话】model 的 llm_with_tools（worker 线程绑的会话），不读全局 state.llm_with_tools
@@ -1706,6 +1717,7 @@ def _can_parallel(tool_calls):
     结果是"跑过了、也没有任何线索"。两份清单分开维护必然会漂移（`check_code` 就漂过），
     所以这里直接以 needs_record 为准，而不是再抄一份名单。"""
     from . import run_records as _rr
+    from . import hooks as _hooks
     return (
         len(tool_calls) > 1
         and getattr(state, "agent_mode", "act") != "plan"
@@ -1717,6 +1729,8 @@ def _can_parallel(tool_calls):
             and (bool(tc.get("args")) or tc.get("name") in NO_ARG_OK_TOOLS)
             for tc in tool_calls
         )
+        # 「调用工具前」的钩子要在工具跑之前判断：预取是在判断之前就把工具跑掉了
+        and not _hooks.has_pre_tool_hooks(tool_calls)
     )
 
 
@@ -1767,6 +1781,34 @@ def _mcp_call_refusal(mcp_name: str, ui) -> str:
         from .tools import _no_ui_refusal
         return _no_ui_refusal("调用 MCP 工具")
     return ""
+
+
+def _append_to_result(result, note: str):
+    """工具结果后面接一段说明；带图的结果（截图 / 读图）图照样留着。"""
+    from .tool_images import WithImages
+    if isinstance(result, WithImages):
+        return WithImages(str(result) + note, result.images, result.to_model)
+    return str(result) + note
+
+
+def _hook_ask_user(name: str, display_name: str, args, reason: str, ui) -> str:
+    """调用工具前的钩子说 ask：弹一张卡问你（任何权限模式都弹、不给「记住」）。
+    同意返回空串（之后照常走这个工具自己的确认）；不同意 / 没法问返回交给模型的说明。"""
+    from . import session as _session
+    why = reason or "（钩子没写原因）"
+    if getattr(_session.current_session(), "is_subagent", False):
+        return (f"未执行 `{name}`：调用工具前的钩子要求这一步先问用户，子 Agent 没法问。\n{why}\n"
+                "把这一步写进结果，交回主会话由用户确认后再做。")
+    _ui = ui if hasattr(ui, "confirm_command") else getattr(state, "ui_ref", None)
+    if _ui is None or not hasattr(_ui, "confirm_command"):
+        return f"未执行 `{name}`：调用工具前的钩子要求先问用户，但现在没有确认界面。\n{why}"
+    from .permission_modes import KIND_HOOK_ASK
+    text = f"调用 {display_name} 之前，钩子要求先问你：\n{why}\n\n参数:\n" + _pretty_args(args)
+    allowed, feedback = _ui.confirm_command(text, kind=KIND_HOOK_ASK, tool=name)
+    if allowed:
+        return ""
+    msg = f"已拒绝：用户不允许执行工具 `{name}`（调用工具前的钩子要求先问）。"
+    return msg + (f"\n用户补充说明：{feedback}" if feedback else "")
 
 
 def _execute_tool(tc, ui, _preinvoked=None):
@@ -1903,6 +1945,36 @@ def _execute_tool(tc, ui, _preinvoked=None):
         ui.show_message(_stats, "tool_stat")          # 改文件那一行右边的 +N −M
     logger.info(f"执行工具: {name}({detail})")
 
+    # ── 调用工具前的钩子（PreToolUse）──
+    # 排在所有确认卡之前：deny 优先于权限模式的放行（「跳过权限确认」也拦）；allow 不免确认卡；
+    # ask 不管什么权限模式都先弹一张卡问你。钩子跑过的行单独收、最后和工具结果一起落盘。
+    from . import hooks as _hooks
+    pre_hook_views = []
+    if _preinvoked is None:
+        _hooks.begin_tool_call()
+        try:
+            _pre_decision, _pre_reason = _hooks.pre_tool_use(name, args, call_id)
+        except Exception as _pre_err:
+            logger.warning(f"调用工具前的钩子没跑完（按没有意见处理）: {_pre_err}")
+            _pre_decision, _pre_reason = "", ""
+        pre_hook_views = _hooks.end_tool_call()[0]
+        _refused = ""
+        if _pre_decision == _hooks.DENY:
+            _refused = (f"已被调用工具前的钩子拦下，`{name}` 没有执行：\n{_pre_reason}\n"
+                        "按上面的原因换个做法，别原样再调用。")
+        elif _pre_decision == _hooks.ASK:
+            _refused = _hook_ask_user(name, display_name, args, _pre_reason, ui)
+        if _refused:
+            _pre_kwargs = {"lingxi_hooks": pre_hook_views} if pre_hook_views else {}
+            state.chat_history.append(ToolMessage(content=_refused, tool_call_id=call_id,
+                                                  additional_kwargs=_pre_kwargs))
+            logger.info(f"调用工具前的钩子没让执行 {name}: {_refused[:60]}")
+            return
+    else:
+        # 预取在钩子判断之前就跑了（_can_parallel 本该挡住：钩子配置是刚加的）。已经跑过了，
+        # 再说「拦下、没有执行」是假话，只能如实跳过
+        logger.warning(f"{name} 已经并行预取执行过，调用工具前的钩子没有机会判断")
+
     # ── MCP / Git 写操作执行前确认 ──
     # call_mcp_tool 转发的按它实际会调的那个 MCP 工具算：确认、"记住"、改动追踪都和直接调一样
     from .mcp_client import forwarded_tool_name
@@ -1988,7 +2060,6 @@ def _execute_tool(tc, ui, _preinvoked=None):
         # B11a：写文件工具建立撤销记录时从这里取本次调用的运行归属。
         _rr.set_current_operation(operation)
 
-    from . import hooks as _hooks
     # 钩子：收集这次调用里跑过的钩子（随工具结果落盘，重画历史照样画）和写过的文件（改完文件后的钩子用）
     _hooks.begin_tool_call()
     try:
@@ -2020,7 +2091,15 @@ def _execute_tool(tc, ui, _preinvoked=None):
                 result = str(result) + _note
     except Exception as _hook_err:
         logger.warning(f"改完文件后的钩子没跑完（不影响这次写入）: {_hook_err}")
-    hook_views = _hooks.end_tool_call()[0]
+    # 调用工具后的钩子（PostToolUse）：拿到结果（先打码再给脚本），能追加一段给模型看的说明
+    try:
+        from .secret_mask import mask as _mask_for_hook
+        _post_note = _hooks.post_tool_use(name, args, call_id, _mask_for_hook(str(result)))
+        if _post_note:
+            result = _append_to_result(result, _post_note)
+    except Exception as _hook_err:
+        logger.warning(f"调用工具后的钩子没跑完（不影响这次结果）: {_hook_err}")
+    hook_views = pre_hook_views + _hooks.end_tool_call()[0]
 
     # 截图 / 读图直接交给主模型看的原图（tool_images.WithImages）：打码只管文字，图先取下来，
     # 存进历史时再拼成「文字 + 图片块」。界面、日志、账本照旧只看文字

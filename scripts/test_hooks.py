@@ -824,6 +824,41 @@ def test_blocked_command_marks_its_row_and_opens_the_reason(window):
     assert row.property("failed") == "true"
 
 
+def test_pre_tool_use_rows_hang_under_the_tool_and_mark_a_deny(window):
+    """调用工具前 / 后的钩子行挂在工具行下面；PreToolUse 拦下时工具行标「被钩子拦下」。"""
+    from src.ui.message_view import ToolCallCard
+    ui, app, sess = window
+    ui._append_html("灵犀\n", "ai_label")
+    ui._append_html("\n✏️ 写入", "tool_tag")
+    ui._append_html("  config.json\n", "tool_detail")
+    ui._append_html(json.dumps(_view(event="PreToolUse", name="保护密钥", outcome="block", code=2,
+                                     status="拦下 · 退出码 2", note="不让调用", failed=True,
+                                     out="不许改 config.json")), "hook_row")
+    card = ui.chat_area.findChildren(ToolCallCard)[-1]
+    (row,) = card.hook_rows()
+    assert card.tone == "bad" and card.status_text == "被钩子拦下"
+    assert row.kind_label.text() == "钩子拦下" and row.is_open()
+    ui._append_html("\n✏️ 写入", "tool_tag")
+    ui._append_html("  a.py\n", "tool_detail")
+    ui._append_html(json.dumps(_view(event="PostToolUse", name="lint", outcome="block", code=2,
+                                     status="有反馈 · 退出码 2", note="已告诉灵犀", failed=True,
+                                     out="E501")), "hook_row")
+    card = ui.chat_area.findChildren(ToolCallCard)[-1]
+    (row,) = card.hook_rows()
+    assert row.kind_label.text() == "调用工具后的钩子" and card.status_text != "被钩子拦下"
+
+
+def test_new_event_rows_that_are_not_about_a_tool_stand_alone(window):
+    from src.ui.message_view import ToolCallCard
+    ui, app, sess = window
+    ui._append_html("灵犀\n", "ai_label")
+    ui._append_html(json.dumps(_view(event="Stop", name="还有待办", outcome="block", code=2,
+                                     status="要求接着做 · 退出码 2", failed=True, out="TODO")), "hook_row")
+    (row,) = _rows(ui)
+    assert not isinstance(row.parentWidget(), ToolCallCard)
+    assert row.kind_label.text() == "回答结束前的钩子"
+
+
 def test_finish_check_is_its_own_row(window):
     from src.ui.message_view import ToolCallCard
     ui, app, sess = window
@@ -955,7 +990,7 @@ def test_settings_tab_lists_toggles_and_saves(window, monkeypatch, tmp_path):
     dlg = SettingsDialog(ui)
     try:
         labels = [w.text() for w in dlg._hooks_container.findChildren(QLabel)]
-        assert "执行命令前" in labels and "一轮结束后" in labels
+        assert "执行命令前　before_command" in labels and "一轮结束后　after_turn" in labels
         assert "拦下 · 退出码 2 · 5 分钟前" in labels and "没运行过" in labels
         boxes = dlg._hooks_container.findChildren(QCheckBox)
         assert [b.isChecked() for b in boxes] == [True, False]
@@ -977,6 +1012,28 @@ def test_settings_tab_lists_toggles_and_saves(window, monkeypatch, tmp_path):
         assert made.result() == hook_dialog.dialogs.QDialog.Accepted
         added = [h for h in hooks.all_hooks(None)[0] if h.event == hooks.BEFORE_FINISH]
         assert added and added[0].run == "pytest -q" and added[0].timeout == 300
+        made.deleteLater()
+        # 新时机：调用工具前有工具名匹配、能设出错时拦下；会话开始时按来源匹配、拦不了（出错时那一栏灰掉）
+        made = hook_dialog.HookDialog(dlg, project=None)
+        made.event_box.setCurrentIndex(hooks.EVENTS.index(hooks.PRE_TOOL_USE))
+        assert made.event_box.currentText() == "调用工具前　PreToolUse"
+        assert made.match_edit.isEnabled() and made.err_block.isEnabled()
+        assert "mcp__" in made.match_label.text() and "deny" in made.event_note.text()
+        made.match_edit.setText("Bash | mcp__github__.*")
+        made.run_edit.setText("python guard.py")
+        made.err_block.setChecked(True)
+        made._save()
+        pre = [h for h in hooks.all_hooks(None)[0] if h.event == hooks.PRE_TOOL_USE]
+        assert pre and pre[0].match == ("Bash", "mcp__github__.*") and pre[0].on_error == hooks.ON_ERROR_BLOCK
+        made.deleteLater()
+        made = hook_dialog.HookDialog(dlg, project=None, editing=pre[0])
+        assert made.err_block.isChecked()
+        made.event_box.setCurrentIndex(hooks.EVENTS.index(hooks.SESSION_START))
+        assert made.match_edit.isEnabled() and not made.err_block.isEnabled()
+        made._save()
+        moved = [h for h in hooks.all_hooks(None)[0] if h.event == hooks.SESSION_START]
+        assert moved and moved[0].on_error == hooks.ON_ERROR_ALLOW          # 拦不了的时机不存 on_error
+        assert not [h for h in hooks.all_hooks(None)[0] if h.event == hooks.PRE_TOOL_USE]
         made.deleteLater()
     finally:
         dlg.deleteLater()

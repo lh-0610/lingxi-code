@@ -1,22 +1,34 @@
 """钩子：到了某个时机，自动运行你写好的脚本（设计稿「钩子 · 到了时机自动跑你的脚本」）。
 
-五个时机：
-- after_edit      改完文件后：编辑 / 写入 / 追加 / 补丁成功之后。输出追加到这次工具结果里给模型看，不能撤回改动
-- before_command  执行命令前：run_command（含后台命令）执行之前，**能拦下**
-- before_finish   说完成之前：模型想结束这一轮、而这一轮改过文件时。不通过就把输出交给模型接着修，封顶 2 次
-- before_send     发消息前：每次发给模型之前，脚本打印的内容作为运行态补充（放在每轮末尾那段，不打断提示缓存）
-- after_turn      一轮结束后：只做事（通知、写日志），不影响灵犀
+时机名和 Claude Code / Codex CLI / Qwen Code / Cline 一样（别人写给它们的脚本稍改就能用）：
+- SessionStart      会话开始时：这次启动后会话第一次发消息。打印的内容整个会话都给模型看
+- UserPromptSubmit  提交消息时：你发的消息交给模型之前，**能拦下**（这条消息不发给模型）
+- PreToolUse        调用工具前：**能拦下**（allow / deny / ask），deny 的原因作为工具结果交给模型
+- PostToolUse       调用工具后：拿到工具结果，可以追加一段给模型看的说明
+- PreCompact        压缩上下文前：自动压缩 / /compact 调模型写摘要之前，只做事
+- SubagentStart     子 Agent 开始时：打印的内容补进子 Agent 的任务
+- SubagentStop      子 Agent 结束前：能要求它接着做，封顶 2 次
+- Stop              回答结束前：能要求灵犀接着做，封顶 2 次
+- SessionEnd        会话结束时：删掉会话、退出灵犀时，只做事
+
+灵犀原来的五个时机照旧可用（行为不变），和上面的对应关系：
+- before_command  执行命令前 ≈ PreToolUse + matcher run_command，按命令开头匹配，在 PreToolUse 之后跑
+- after_edit      改完文件后 ≈ PostToolUse + matcher write_file|edit_file|append_file|apply_patch，
+                  按文件名匹配、有 {file} 占位，非 0 退出码都算没通过（pytest / ruff 没过是 1）
+- before_finish   说完成之前 ≈ Stop，但只在这一轮改过文件时跑，非 0 都算没通过
+- before_send     发消息前：每次发给模型之前（灵犀特有）
+- after_turn      一轮结束后：Stop 之后、只做事（≈ Codex 的 notify）
 
 配置两份，都生效：我的 chat_memory/hooks.json（所有项目）、本项目 <项目>/.lingxi/hooks.json。
+两种写法都认：灵犀的 {"PreToolUse": [{"match": "run_command", "run": "..."}]}，和 Claude Code 的
+{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "..."}]}]}}。
 项目里的钩子可能是别人写的（clone 下来的仓库），第一次要用时先问信任；hooks.json 内容一变就再问。
 
-脚本的约定和 Claude Code 的钩子一样：工作目录是项目根；环境变量 LINGXI_EVENT / LINGXI_FILE /
-LINGXI_COMMAND / LINGXI_PROJECT_DIR / LINGXI_SESSION_ID，标准输入一段 JSON。退出码 0 = 通过，
-2 = 拦下（错误输出当原因）。其它退出码：
-- 执行命令前、发消息前、一轮结束后：算脚本出错，按这个钩子的 on_error 放行（默认）或拦下；
-- 改完文件后、说完成之前：这两个是「检查」，pytest、ruff check 没过退出码是 1，所以非 0 都算没通过——
-  只有命令根本没找到（cmd 的 9009）算脚本出错。
-超时（默认 60 秒）也算脚本出错。钩子跑的命令本身不再过钩子。
+脚本拿到的（和 Claude Code 一样）：工作目录是项目根；标准输入一段 JSON（hook_event_name /
+session_id / cwd / tool_name / tool_input ……）；环境变量 LINGXI_EVENT / LINGXI_PROJECT_DIR /
+CLAUDE_PROJECT_DIR ……。退出码 0 = 通过（标准输出是 JSON 的话按里面的决定），2 = 拦下（错误输出当原因）。
+其它退出码 / 超时（默认 60 秒）算脚本出错：能拦下的时机按这个钩子的 on_error 放行（默认）或拦下，
+别的时机记一行、照常往下走。钩子跑的命令本身不再过钩子。
 
 文件随时读（不缓存）：改了配置立即生效，不用重启。
 """
@@ -37,16 +49,59 @@ logger = logging.getLogger("lingxi")
 
 AFTER_EDIT, BEFORE_COMMAND, BEFORE_FINISH, BEFORE_SEND, AFTER_TURN = (
     "after_edit", "before_command", "before_finish", "before_send", "after_turn")
-EVENTS = (AFTER_EDIT, BEFORE_COMMAND, BEFORE_FINISH, BEFORE_SEND, AFTER_TURN)
+LEGACY_EVENTS = (AFTER_EDIT, BEFORE_COMMAND, BEFORE_FINISH, BEFORE_SEND, AFTER_TURN)
+# 主流写法（Claude Code / Codex CLI / Qwen Code / Cline 同名）
+SESSION_START, USER_PROMPT_SUBMIT, PRE_TOOL_USE, POST_TOOL_USE = (
+    "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
+PRE_COMPACT, SUBAGENT_START, SUBAGENT_STOP, STOP, SESSION_END = (
+    "PreCompact", "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
+NEW_EVENTS = (SESSION_START, USER_PROMPT_SUBMIT, PRE_TOOL_USE, POST_TOOL_USE, PRE_COMPACT,
+              SUBAGENT_START, SUBAGENT_STOP, STOP, SESSION_END)
+EVENTS = NEW_EVENTS + LEGACY_EVENTS
 EVENT_LABELS = {
+    SESSION_START: "会话开始时",
+    USER_PROMPT_SUBMIT: "提交消息时",
+    PRE_TOOL_USE: "调用工具前",
+    POST_TOOL_USE: "调用工具后",
+    PRE_COMPACT: "压缩上下文前",
+    SUBAGENT_START: "子 Agent 开始时",
+    SUBAGENT_STOP: "子 Agent 结束前",
+    STOP: "回答结束前",
+    SESSION_END: "会话结束时",
     AFTER_EDIT: "改完文件后",
     BEFORE_COMMAND: "执行命令前",
     BEFORE_FINISH: "说完成之前",
     BEFORE_SEND: "发消息前",
     AFTER_TURN: "一轮结束后",
 }
-# 有「匹配」的时机：改完文件后按文件名，执行命令前按命令开头；其余时机没有匹配
-MATCH_EVENTS = (AFTER_EDIT, BEFORE_COMMAND)
+# 有「匹配」的时机：工具前后按工具名（含 MCP 工具名），改完文件后按文件名，执行命令前按命令开头，
+# 会话开始 / 结束、压缩前按来源（startup / resume、delete / exit、auto / manual）；其余时机没有匹配
+TOOL_EVENTS = (PRE_TOOL_USE, POST_TOOL_USE)
+SOURCE_EVENTS = (SESSION_START, SESSION_END, PRE_COMPACT)
+MATCH_EVENTS = TOOL_EVENTS + SOURCE_EVENTS + (AFTER_EDIT, BEFORE_COMMAND)
+# 能拦下 / 能判没通过的时机：脚本出错时才看 on_error（别的时机出错只记一行、照常往下走）
+ON_ERROR_EVENTS = LEGACY_EVENTS + (PRE_TOOL_USE, USER_PROMPT_SUBMIT)
+# 退出码 2 = 拦下 / 要求接着做的时机；其余新时机拦不了，2 也算脚本出错
+_BLOCKING_NEW = (USER_PROMPT_SUBMIT, PRE_TOOL_USE, POST_TOOL_USE, SUBAGENT_STOP, STOP)
+# 子 Agent 里会碰到的时机：派出之前在主会话里先问好信任（子 Agent 自己不弹信任卡）
+CHILD_EVENTS = (SUBAGENT_START, SUBAGENT_STOP, PRE_TOOL_USE, POST_TOOL_USE, PRE_COMPACT,
+                AFTER_EDIT, BEFORE_COMMAND, BEFORE_SEND)
+
+# matcher 里写 Claude Code / Codex 的工具名也认：换成灵犀自己的工具（不分大小写）
+TOOL_ALIASES = {
+    "bash": ("run_command",), "shell": ("run_command",), "local_shell": ("run_command",),
+    "write": ("write_file",), "edit": ("edit_file",), "multiedit": ("edit_file",),
+    "read": ("read_file", "read_files"), "grep": ("search_files", "search_in_file"),
+    "glob": ("search_files", "list_directory"), "ls": ("list_directory",),
+    "webfetch": ("fetch_url",), "websearch": ("web_search",), "task": ("spawn_agents",),
+}
+
+# 决定（PreToolUse）
+ALLOW, DENY, ASK = "allow", "deny", "ask"
+_RANK = {"": 0, ALLOW: 1, ASK: 2, DENY: 3}
+
+TOOL_RESPONSE_CHARS = 20000     # PostToolUse 交给脚本的工具结果（取开头）
+SESSION_END_EXIT_TIMEOUT = 10   # 退出灵犀时每个「会话结束时」钩子最多等这么久（别让退出卡住）
 
 SCOPE_MINE, SCOPE_PROJECT = "mine", "project"
 ON_ERROR_ALLOW, ON_ERROR_BLOCK = "allow", "block"
@@ -81,6 +136,9 @@ class Hook:
     scope: str = SCOPE_MINE
     path: str = ""          # 配置文件
     index: int = 0          # 在这个时机列表里的位置（改 / 删时定位）
+    section: str = ""       # 文件里这个时机实际写的键（pre_tool_use 这类别名），空 = event
+    wrapped: bool = False   # 写在最外层的 "hooks" 里（Claude Code 的 settings 写法）
+    sub: int = -1           # Claude Code 写法的一组里第几个（{"matcher", "hooks": [...]}）；-1 = 单独一项
 
     @property
     def label(self) -> str:
@@ -119,15 +177,45 @@ class HookRun:
 
     @property
     def failed(self) -> bool:
-        """没通过（拦下 / 检查没过），或者出错且这个钩子设了出错就拦下。"""
+        """没通过（拦下 / 检查没过），或者出错且这个钩子设了出错就拦下（只在能拦下的时机算）。"""
         if self.outcome == BLOCK:
             return True
-        return self.outcome in (ERROR, TIMEOUT) and self.on_error == ON_ERROR_BLOCK
+        return (self.outcome in (ERROR, TIMEOUT) and self.on_error == ON_ERROR_BLOCK
+                and self.event in ON_ERROR_EVENTS)
 
     def text(self) -> str:
         """给人 / 给模型看的脚本输出：错误输出在前（拦下的原因），标准输出在后。"""
         parts = [p.strip("\n") for p in (self.reason, self.output) if p and p.strip()]
         return "\n".join(parts)
+
+    def json(self) -> dict:
+        """退出码 0 时标准输出要是一段 JSON 对象（Claude Code 的写法），返回它；不是返回 {}。"""
+        if self.code != 0:
+            return {}
+        out = (self.output or "").strip()
+        if not out.startswith("{"):
+            return {}
+        try:
+            data = json.loads(out)
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def specific(self) -> dict:
+        """JSON 里的 hookSpecificOutput（各时机自己的字段）。"""
+        hso = self.json().get("hookSpecificOutput")
+        return hso if isinstance(hso, dict) else {}
+
+    def context(self) -> str:
+        """补充给模型的内容：JSON 里的 additionalContext；不是 JSON 就是标准输出原文
+        （Claude Code 的 SessionStart / UserPromptSubmit 也这样）。"""
+        if self.outcome != OK:
+            return ""
+        data = self.json()
+        if data:
+            ctx = self.specific().get("additionalContext")
+            return ctx.strip() if isinstance(ctx, str) else ""
+        return (self.output or "").strip()
 
     def status(self) -> str:
         """状态那一小段：✓ 0.3s / 拦下 · 退出码 2 / ✗ 没通过 · 退出码 1 / 出错 · 退出码 9009（已放行）……"""
@@ -137,9 +225,12 @@ class HookRun:
         if self.outcome == STOPPED:
             return "已停止"
         if self.outcome == BLOCK:
-            head = "拦下" if self.event == BEFORE_COMMAND else "✗ 没通过"
-            return f"{head} · 退出码 {self.code}"
-        tail = "（已拦下）" if self.on_error == ON_ERROR_BLOCK else "（已放行）"
+            head = _BLOCK_HEADS.get(self.event, "✗ 没通过")
+            return head if self.code in (0, None) else f"{head} · 退出码 {self.code}"
+        if self.event not in ON_ERROR_EVENTS:
+            tail = "（已忽略）"
+        else:
+            tail = "（已拦下）" if self.on_error == ON_ERROR_BLOCK else "（已放行）"
         if self.outcome == TIMEOUT:
             return f"超时 {secs}{tail}"
         return f"出错 · 退出码 {self.code}{tail}"
@@ -152,6 +243,12 @@ class HookRun:
             "status": self.status(), "note": self.note[:80], "failed": self.failed,
             "out": _tail(self.text(), VIEW_OUTPUT_CHARS),
         }
+
+
+_BLOCK_HEADS = {
+    BEFORE_COMMAND: "拦下", PRE_TOOL_USE: "拦下", USER_PROMPT_SUBMIT: "拦下",
+    STOP: "要求接着做", SUBAGENT_STOP: "要求接着做", POST_TOOL_USE: "有反馈",
+}
 
 
 def _secs(duration: float) -> str:
@@ -211,48 +308,108 @@ def _parse_match(raw) -> tuple:
     return tuple(x.strip() for x in items if x and x.strip())
 
 
-def _parse_entry(event: str, raw, *, scope: str, path: str, index: int) -> tuple[Hook | None, str]:
-    if not isinstance(raw, dict):
-        return None, f"{EVENT_LABELS[event]}第 {index + 1} 个不是对象"
+def _cmd_of(raw: dict) -> str:
+    """一项里要运行的命令：灵犀写 run，Claude Code / Codex 写 command。"""
     run = raw.get("run")
     if not isinstance(run, str) or not run.strip():
-        return None, f"{EVENT_LABELS[event]}第 {index + 1} 个没写 run（要运行的命令）"
+        run = raw.get("command")
+    return run.strip() if isinstance(run, str) else ""
+
+
+def _parse_one(event: str, raw: dict, match, *, where: str, **place) -> tuple[Hook | None, str]:
+    run = _cmd_of(raw)
+    if not run:
+        return None, f"{where}没写 run（要运行的命令）"
     try:
         timeout = int(raw.get("timeout", DEFAULT_TIMEOUT))
     except (TypeError, ValueError):
         timeout = DEFAULT_TIMEOUT
     name = raw.get("name") if isinstance(raw.get("name"), str) else ""
     return Hook(
-        event=event, run=run.strip(), name=name.strip()[:NAME_MAX],
-        match=_parse_match(raw.get("match")) if event in MATCH_EVENTS else (),
+        event=event, run=run, name=name.strip()[:NAME_MAX],
+        match=_parse_match(match) if event in MATCH_EVENTS else (),
         timeout=max(1, min(timeout, MAX_TIMEOUT)),
         on_error=ON_ERROR_BLOCK if raw.get("on_error") == ON_ERROR_BLOCK else ON_ERROR_ALLOW,
         enabled=raw.get("enabled", True) is not False,
-        scope=scope, path=path, index=index,
+        **place,
     ), ""
 
 
+def _parse_entry(event: str, raw, *, scope: str, path: str, index: int, section: str = "",
+                 wrapped: bool = False) -> tuple[list, list]:
+    """一项配置 → 钩子。灵犀写法一项一个；Claude Code 写法一项是一组（matcher + hooks 列表）。
+    返回 (钩子, 错误说明)。"""
+    where = f"{EVENT_LABELS[event]}第 {index + 1} 个"
+    if not isinstance(raw, dict):
+        return [], [f"{where}不是对象"]
+    place = dict(scope=scope, path=path, index=index, section=section or event, wrapped=wrapped)
+    match = raw.get("match", raw.get("matcher"))
+    group = raw.get("hooks")
+    if not isinstance(group, list):
+        hook, problem = _parse_one(event, raw, match, where=where, **place)
+        return ([hook], []) if hook is not None else ([], [problem])
+    found, errors = [], []
+    for j, sub in enumerate(group):
+        sub_where = f"{where}里的第 {j + 1} 条"
+        if not isinstance(sub, dict):
+            errors.append(f"{sub_where}不是对象")
+            continue
+        if sub.get("type", "command") != "command":
+            errors.append(f"{sub_where}是 type={sub.get('type')}，灵犀只支持 command")
+            continue
+        hook, problem = _parse_one(event, sub, match, where=sub_where, sub=j, **place)
+        if hook is not None:
+            found.append(hook)
+        else:
+            errors.append(problem)
+    return found, errors
+
+
+def _norm_key(key: str) -> str:
+    return re.sub(r"[\s_\-]", "", key).lower()
+
+
+_EVENT_KEYS = {_norm_key(e): e for e in EVENTS}
+
+
+def canonical_event(key) -> str | None:
+    """配置里写的时机名 → 灵犀认的名字：大小写、下划线随意（pre_tool_use / preToolUse 都是 PreToolUse）。"""
+    if not isinstance(key, str):
+        return None
+    if key in EVENTS:
+        return key
+    return _EVENT_KEYS.get(_norm_key(key))
+
+
 def load_file(path: str, scope: str) -> tuple[list, list]:
-    """读一份配置里的全部钩子（含关掉的）。返回 (钩子, 错误说明)。"""
+    """读一份配置里的全部钩子（含关掉的）。返回 (钩子, 错误说明)。
+
+    最外层直接写时机，或者像 Claude Code 的 settings 那样包在 "hooks" 里，两种都认。"""
     data, err = _read_json(path)
     errors = [err] if err else []
     hooks = []
-    for event in EVENTS:
-        items = data.get(event)
-        if items is None:
-            continue
-        if not isinstance(items, list):
-            errors.append(f"{EVENT_LABELS[event]}（{event}）要是一个列表")
-            continue
-        for i, raw in enumerate(items):
-            hook, problem = _parse_entry(event, raw, scope=scope, path=path, index=i)
-            if hook is not None:
-                hooks.append(hook)
-            else:
-                errors.append(problem)
-    unknown = sorted(k for k in data if k not in EVENTS)
+    unknown = []
+    containers = [(data, False)]
+    if isinstance(data.get("hooks"), dict):
+        containers.append((data["hooks"], True))
+    for container, wrapped in containers:
+        for key, items in container.items():
+            if not wrapped and key == "hooks" and isinstance(items, dict):
+                continue
+            event = canonical_event(key)
+            if event is None:
+                unknown.append(key)
+                continue
+            if not isinstance(items, list):
+                errors.append(f"{EVENT_LABELS[event]}（{key}）要是一个列表")
+                continue
+            for i, raw in enumerate(items):
+                found, problems = _parse_entry(event, raw, scope=scope, path=path, index=i,
+                                               section=key, wrapped=wrapped)
+                hooks += found
+                errors += problems
     if unknown:
-        errors.append(f"不认识的时机：{'、'.join(unknown)}（只有 {'、'.join(EVENTS)}）")
+        errors.append(f"不认识的时机：{'、'.join(sorted(unknown))}（只有 {'、'.join(EVENTS)}）")
     return hooks, errors
 
 
@@ -275,22 +432,40 @@ def _write_json(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def _locate(data: dict, hook: Hook) -> int:
-    """hook 在文件里现在的位置：先认原位置（内容没变），再按内容找；找不到返回 -1。"""
-    items = data.get(hook.event)
+def _container(data: dict, hook: Hook):
+    box = data.get("hooks") if hook.wrapped else data
+    return box if isinstance(box, dict) else None
+
+
+def _find(data: dict, hook: Hook) -> tuple:
+    """hook 在文件里现在的位置：(它所在的列表, 下标)。先认原位置（内容没变），再按内容找；
+    找不到返回 (None, -1)。"""
+    box = _container(data, hook)
+    items = box.get(hook.section or hook.event) if box is not None else None
     if not isinstance(items, list):
-        return -1
+        return None, -1
 
     def same(raw):
-        return isinstance(raw, dict) and raw.get("run", "").strip() == hook.run and \
+        if not isinstance(raw, dict):
+            return False
+        if hook.sub >= 0:
+            group = raw.get("hooks")
+            return (isinstance(group, list) and 0 <= hook.sub < len(group)
+                    and isinstance(group[hook.sub], dict) and _cmd_of(group[hook.sub]) == hook.run)
+        return _cmd_of(raw) == hook.run and \
             ((raw.get("name") or "").strip()[:NAME_MAX] in ("", hook.name))
     if 0 <= hook.index < len(items) and same(items[hook.index]):
-        return hook.index
-    return next((i for i, raw in enumerate(items) if same(raw)), -1)
+        return items, hook.index
+    return items, next((i for i, raw in enumerate(items) if same(raw)), -1)
+
+
+_KNOWN_KEYS = ("name", "run", "command", "match", "matcher", "timeout", "on_error", "enabled", "type")
 
 
 def save_hook(hook: Hook, scope: str, project: str | None = None, *, replace: Hook | None = None) -> str:
-    """新建 / 改一个钩子，写回配置文件（别的内容原样保留）。返回写进的文件。"""
+    """新建 / 改一个钩子，写回配置文件（别的内容原样保留）。返回写进的文件。
+
+    Claude Code 写法里一组中的一条改了以后，挪成单独的一项（同组别的条目不动）。"""
     if hook.event not in EVENTS:
         raise ValueError("没选什么时候跑")
     if not hook.run.strip():
@@ -303,19 +478,17 @@ def save_hook(hook: Hook, scope: str, project: str | None = None, *, replace: Ho
         raise ValueError(err)
     entry = hook.to_entry()
     if replace is not None and replace.path and os.path.normcase(replace.path) == os.path.normcase(path) \
-            and replace.event == hook.event:
-        pos = _locate(data, replace)
-        items = data.setdefault(hook.event, [])
+            and replace.event == hook.event and replace.sub < 0:
+        items, pos = _find(data, replace)
         if pos >= 0:
             # 原位改：保留这一项里我们不认识的键
             old = items[pos] if isinstance(items[pos], dict) else {}
-            keep = {k: v for k, v in old.items()
-                    if k not in ("name", "run", "match", "timeout", "on_error", "enabled")}
+            keep = {k: v for k, v in old.items() if k not in _KNOWN_KEYS}
             items[pos] = {**entry, **keep}
             _write_json(path, data)
             return path
     elif replace is not None:
-        delete_hook(replace)                     # 换了时机 / 换了存放位置：从原处删掉再新加
+        delete_hook(replace)                     # 换了时机 / 换了存放位置 / 原来在一组里：从原处删掉再新加
         data, err = _read_json(path)
         if err:
             raise ValueError(err)
@@ -327,27 +500,37 @@ def save_hook(hook: Hook, scope: str, project: str | None = None, *, replace: Ho
     return path
 
 
-def delete_hook(hook: Hook) -> None:
+def _locate_or_raise(hook: Hook) -> tuple:
     data, err = _read_json(hook.path)
     if err:
         raise ValueError(err)
-    pos = _locate(data, hook)
+    items, pos = _find(data, hook)
     if pos < 0:
         raise ValueError("配置文件里已经没有这个钩子了（可能刚被改过）")
-    del data[hook.event][pos]
-    if not data[hook.event]:
-        del data[hook.event]
+    return data, items, pos
+
+
+def delete_hook(hook: Hook) -> None:
+    data, items, pos = _locate_or_raise(hook)
+    if hook.sub >= 0:
+        group = items[pos]["hooks"]
+        del group[hook.sub]
+        if not group:
+            del items[pos]
+    else:
+        del items[pos]
+    box = _container(data, hook)
+    key = hook.section or hook.event
+    if not box.get(key):
+        del box[key]
+    if hook.wrapped and not data.get("hooks"):
+        del data["hooks"]
     _write_json(hook.path, data)
 
 
 def set_enabled(hook: Hook, enabled: bool) -> None:
-    data, err = _read_json(hook.path)
-    if err:
-        raise ValueError(err)
-    pos = _locate(data, hook)
-    if pos < 0:
-        raise ValueError("配置文件里已经没有这个钩子了（可能刚被改过）")
-    raw = data[hook.event][pos]
+    data, items, pos = _locate_or_raise(hook)
+    raw = items[pos]["hooks"][hook.sub] if hook.sub >= 0 else items[pos]
     if enabled:
         raw.pop("enabled", None)
     else:
@@ -450,9 +633,14 @@ def _project_allowed(project: str, hooks: list) -> bool:
 _CMD_SPLIT = re.compile(r"&&|\|\||[|;&]")
 
 
-def matches(hook: Hook, *, file: str = "", command: str = "", root: str = "") -> bool:
+def matches(hook: Hook, *, file: str = "", command: str = "", root: str = "",
+            tools: tuple = (), source: str = "") -> bool:
     if not hook.match:
         return True
+    if hook.event in TOOL_EVENTS:
+        return match_tool(hook.match, tools)
+    if hook.event in SOURCE_EVENTS:
+        return any(fnmatch.fnmatchcase((source or "").lower(), p.lower()) for p in hook.match)
     if hook.event == AFTER_EDIT:
         rel = _rel(file, root).replace("\\", "/")
         names = {rel.lower(), os.path.basename(rel).lower()}
@@ -462,6 +650,46 @@ def matches(hook: Hook, *, file: str = "", command: str = "", root: str = "") ->
         parts = [cmd] + [p.strip() for p in _CMD_SPLIT.split(cmd) if p.strip()]
         return any(fnmatch.fnmatchcase(c.lower(), p.lower()) for p in hook.match for c in parts)
     return True
+
+
+def match_tool(patterns: tuple, names) -> bool:
+    """工具名匹配，按 Claude Code 的 matcher 习惯：`|` 隔开几个名字，每个可以是通配（* ?，不分大小写）、
+    Claude Code / Codex 的工具名（Bash → run_command，见 TOOL_ALIASES），整串还可以是正则
+    （mcp__github__.* 、Notebook.*，区分大小写、要整个名字对上）。names 是这次调用的几个名字：
+    灵犀的工具名、call_mcp_tool 实际转发到的 MCP 工具、MCP 工具的 Claude Code 写法 mcp__服务__工具。"""
+    names = [n for n in names if n]
+    if not patterns:
+        return True
+    lowered = [n.lower() for n in names]
+    for p in patterns:
+        alias = TOOL_ALIASES.get(p.lower())
+        if alias and any(a in names for a in alias):
+            return True
+        if any(fnmatch.fnmatchcase(n, p.lower()) for n in lowered):
+            return True
+    try:
+        rx = re.compile("|".join(patterns))
+    except re.error:
+        return False
+    return any(rx.fullmatch(n) for n in names)
+
+
+def tool_names(name: str, args) -> tuple:
+    """这次工具调用的几个名字（matcher 拿它们去比）：灵犀的工具名；MCP 调用再加上实际调的
+    MCP 工具（call_mcp_tool 转发的）和它的 Claude Code 写法 mcp__服务__工具。"""
+    names = [name]
+    try:
+        from .mcp_client import claude_style_name, forwarded_tool_name
+        fwd = forwarded_tool_name(name, args)
+        if fwd:
+            names += [fwd, claude_style_name(fwd)]
+    except Exception as e:
+        logger.debug(f"取 MCP 工具名失败: {e}")
+    out = []
+    for n in names:
+        if n and n not in out:
+            out.append(n)
+    return tuple(out)
 
 
 def _rel(path: str, root: str) -> str:
@@ -524,27 +752,47 @@ def _classify(event: str, code: int, stderr: str = "") -> str:
     if code in CMD_NOT_FOUND_CODES or (code == 1 and _NOT_FOUND_RE.search(stderr or "")):
         return ERROR                             # 命令根本没找到：脚本出错，不是「检查没过」
     if code == 2:
-        return BLOCK
+        # 新时机里只有能拦下 / 能要求接着做的才认 2；会话开始、压缩前这些拦不了，2 也是出错
+        return BLOCK if event in LEGACY_EVENTS or event in _BLOCKING_NEW else ERROR
     if event in (AFTER_EDIT, BEFORE_FINISH):
         return BLOCK                             # 检查没过（pytest / ruff check 退出码是 1）
     return ERROR
 
 
+def _permission_mode(sess) -> str:
+    try:
+        from . import permission_modes
+        return permission_modes.current(sess)
+    except Exception:
+        return ""
+
+
 def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: dict | None = None,
-             should_stop=None) -> HookRun:
-    """跑一个钩子，等它结束（或超时 / 用户停止）。不抛异常。"""
+             should_stop=None, timeout: int | None = None) -> HookRun:
+    """跑一个钩子，等它结束（或超时 / 用户停止）。不抛异常。timeout 给了就用它（不超过钩子自己的）。
+
+    标准输入那段 JSON 的字段和 Claude Code 一样（hook_event_name / session_id / cwd / permission_mode，
+    工具前后再加 tool_name / tool_input / tool_use_id ……）；老时机另外保留原来的 event / file / command。"""
     from . import session as _session
     sess = _session.current_session()
     shown_file = _rel(file, cwd) if file else ""
     cmdline = hook.run.replace("{file}", subprocess.list2cmdline([shown_file]) if shown_file else "")
     run = HookRun(event=hook.event, name=hook.label, command=cmdline, scope=hook.scope,
                   on_error=hook.on_error)
-    payload = {"event": hook.event, "session_id": getattr(sess, "current_session_id", None) or "",
-               "project_dir": cwd, "file": file, "command": command, **(extra or {})}
+    session_id = getattr(sess, "current_session_id", None) or ""
+    payload = {"hook_event_name": hook.event, "event": hook.event, "session_id": session_id,
+               "cwd": cwd, "project_dir": cwd, "permission_mode": _permission_mode(sess)}
+    if hook.event in LEGACY_EVENTS:
+        payload.update({"file": file, "command": command})
+    payload.update(extra or {})
     env = dict(os.environ)
     env.update({"LINGXI_EVENT": hook.event, "LINGXI_FILE": file or "", "LINGXI_COMMAND": command or "",
-                "LINGXI_PROJECT_DIR": cwd or "", "LINGXI_SESSION_ID": payload["session_id"],
+                "LINGXI_PROJECT_DIR": cwd or "", "LINGXI_SESSION_ID": session_id,
+                "CLAUDE_PROJECT_DIR": cwd or "",
                 "PYTHONIOENCODING": env.get("PYTHONIOENCODING", "utf-8")})
+    if payload.get("tool_name"):
+        env["LINGXI_TOOL_NAME"] = str(payload["tool_name"])
+    limit = min(hook.timeout, timeout) if timeout else hook.timeout
     t0 = time.monotonic()
     try:
         proc = subprocess.Popen(
@@ -566,7 +814,7 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
 
     talker = threading.Thread(target=_talk, daemon=True)
     talker.start()
-    deadline = t0 + hook.timeout
+    deadline = t0 + limit
     stopped = timed_out = False
     while talker.is_alive():
         talker.join(0.2)
@@ -588,7 +836,7 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
         run.outcome = STOPPED
     elif timed_out:
         run.outcome = TIMEOUT
-        run.reason = (run.reason + "\n" if run.reason else "") + f"超过 {hook.timeout} 秒没结束，已结束它"
+        run.reason = (run.reason + "\n" if run.reason else "") + f"超过 {limit} 秒没结束，已结束它"
     elif run.code is None:
         run.outcome = ERROR
     else:
@@ -608,13 +856,13 @@ def _stop_requested() -> bool:
 
 
 def hooks_for(event: str, project: str | None, *, file: str = "", command: str = "", root: str = "",
-              ask_trust: bool = True) -> list:
+              tools: tuple = (), source: str = "", ask_trust: bool = True) -> list:
     """这个时机要跑的钩子（开着的、匹配上的；项目的要信任过），我的在前。"""
     hooks, errors = all_hooks(project)
     for e in errors:
         logger.warning(f"钩子配置有问题：{e}")
     picked = [h for h in hooks if h.event == event and h.enabled
-              and matches(h, file=file, command=command, root=root)]
+              and matches(h, file=file, command=command, root=root, tools=tools, source=source)]
     mine = [h for h in picked if h.scope == SCOPE_MINE]
     theirs = [h for h in picked if h.scope == SCOPE_PROJECT]
     if theirs:
@@ -809,10 +1057,14 @@ def before_finish(handbacks: int) -> tuple[list, str]:
 
 
 def before_send() -> str:
-    """发给模型之前：开着的「发消息前」钩子打印的内容，拼成一段补充说明（没有返回空串）。"""
+    """发给模型之前：会话开始时 / 提交消息时钩子补充的内容，加上开着的「发消息前」钩子打印的内容，
+    拼成一段补充说明（没有返回空串）。都放在每轮末尾那段易变运行态里，不打断前缀缓存。"""
+    from . import session as _session
+    sess = _session.current_session()
+    parts = [p for p in (getattr(sess, "hook_session_context", ""), getattr(sess, "hook_turn_context", ""))
+             if isinstance(p, str) and p]
     project, cwd = _context()
     ui = _ui()
-    parts = []
     for hook in hooks_for(BEFORE_SEND, project, root=cwd):
         run = run_hook(hook, cwd=cwd, should_stop=_stop_requested)
         if run.outcome != OK:
@@ -852,6 +1104,328 @@ def after_turn_async(sess, status: str, reply: str) -> None:
         has_any = False
     if has_any:
         threading.Thread(target=_job, daemon=True, name="hooks-after-turn").start()
+
+
+# ── 主流写法的时机（Claude Code / Codex 同名）────────────────
+
+_DECISION_NOTES = {DENY: "不让调用", ASK: "要求先问你", ALLOW: "放行（照常确认）"}
+
+
+def _why(run: HookRun) -> str:
+    """拦下 / 要求接着做的原因：JSON 里的 reason（或 permissionDecisionReason / stopReason），
+    不是 JSON 就是错误输出（退出码 2 的约定），再没有就是标准输出。"""
+    data = run.json()
+    if data:
+        for value in (run.specific().get("permissionDecisionReason"), data.get("reason"), data.get("stopReason")):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ""
+    return (run.reason or "").strip() or (run.output or "").strip()
+
+
+def _block_by_json(run: HookRun) -> bool:
+    """退出码 0 但标准输出 JSON 里写了 {"decision": "block"} 或 {"continue": false}：按拦下算。"""
+    if run.outcome != OK:
+        return False
+    data = run.json()
+    if data.get("decision") == "block" or data.get("continue") is False:
+        run.outcome = BLOCK
+        return True
+    return False
+
+
+def _abs_path(path: str, cwd: str) -> str:
+    try:
+        from .tools_common import _resolve_path
+        return _resolve_path(path)
+    except Exception:
+        return path if os.path.isabs(path) or not cwd else os.path.join(cwd, path)
+
+
+def _tool_payload(name: str, args, call_id: str, names: tuple, cwd: str) -> dict:
+    """工具前后交给脚本的那几个字段，和 Claude Code 同名：tool_name / tool_input / tool_use_id。"""
+    tool_input = dict(args) if isinstance(args, dict) else {}
+    path = tool_input.get("path")
+    if isinstance(path, str) and path and "file_path" not in tool_input:
+        # Claude Code 的写文件工具参数叫 file_path（绝对路径）：照着它写的脚本也取得到
+        tool_input["file_path"] = _abs_path(path, cwd)
+    payload = {"tool_name": name, "tool_input": tool_input, "tool_use_id": call_id or ""}
+    mcp = next((n for n in names if n.startswith("mcp__")), "")
+    if mcp:
+        payload["mcp_tool"] = mcp
+    return payload
+
+
+def _pre_tool_decision(run: HookRun) -> tuple[str, str]:
+    """一个调用工具前钩子的决定：(allow / deny / ask / "", 原因)。
+
+    退出码 2 = deny（错误输出当原因）；退出码 0 看标准输出 JSON：
+    hookSpecificOutput.permissionDecision（allow / deny / ask）+ permissionDecisionReason，
+    或旧写法 decision（approve / block）+ reason，{"continue": false} 也算 deny；
+    出错 / 超时按 on_error：放行（没有意见）或 deny；被停止算 deny。"""
+    if run.outcome == STOPPED:
+        return DENY, "已停止：调用工具前的钩子没跑完"
+    if run.outcome == BLOCK:
+        return DENY, _why(run)
+    if run.outcome in (ERROR, TIMEOUT):
+        if run.on_error == ON_ERROR_BLOCK:
+            return DENY, f"钩子出错（{run.status()}），按设置拦下：{_tail(run.text(), 600)}"
+        return "", ""
+    data = run.json()
+    decision = run.specific().get("permissionDecision")
+    if decision not in (ALLOW, DENY, ASK):
+        legacy = data.get("decision")
+        decision = DENY if legacy in ("block", "deny") else ALLOW if legacy in ("approve", "allow") else ""
+    if data.get("continue") is False:
+        decision = DENY
+    if decision == DENY:
+        run.outcome = BLOCK                       # 界面上这一行标「拦下」
+    return decision, _why(run) if decision else ""
+
+
+def pre_tool_use(name: str, args, call_id: str = "") -> tuple[str, str]:
+    """调用工具前。返回 (决定, 原因)：deny / ask / allow / ""（没有钩子或都没意见）。
+
+    几个钩子都跑，取最严的（deny > ask > allow），碰到 deny 就停。allow 只是「钩子不反对」，
+    不免灵犀自己的确认卡；ask 由调用方弹确认卡（任何权限模式都弹）。"""
+    project, cwd = _context()
+    names = tool_names(name, args)
+    picked = hooks_for(PRE_TOOL_USE, project, tools=names, root=cwd)
+    if not picked:
+        return "", ""
+    ui = _ui()
+    extra = _tool_payload(name, args, call_id, names, cwd)
+    decision, reasons = "", {DENY: [], ASK: []}
+    for hook in picked:
+        run = run_hook(hook, cwd=cwd, extra=extra, should_stop=_stop_requested)
+        d, why = _pre_tool_decision(run)
+        if d:
+            run.note = _DECISION_NOTES[d]
+        if d or run.outcome != OK:
+            _show(ui, run)                       # 没意见、正常通过的不画：每次调工具都画一行太吵
+        if d in reasons:
+            reasons[d].append(f"钩子「{run.name}」：{why}" if why else f"钩子「{run.name}」（没写原因）")
+        if _RANK[d] > _RANK[decision]:
+            decision = d
+        if decision == DENY:
+            break
+    text = "\n".join(reasons.get(decision, []))
+    return decision, _mask(_tail(text, MODEL_OUTPUT_CHARS))
+
+
+def post_tool_use(name: str, args, call_id: str, result_text: str) -> str:
+    """调用工具后。返回追加到工具结果后面、给模型看的说明（没有返回空串）。
+
+    退出码 2：错误输出交给模型；退出码 0：JSON 里的 {"decision": "block", "reason"} 和
+    hookSpecificOutput.additionalContext 交给模型，纯文字的标准输出只在界面上看得到（和 Claude Code 一样）。"""
+    project, cwd = _context()
+    names = tool_names(name, args)
+    picked = hooks_for(POST_TOOL_USE, project, tools=names, root=cwd)
+    if not picked:
+        return ""
+    ui = _ui()
+    extra = _tool_payload(name, args, call_id, names, cwd)
+    extra["tool_response"] = (result_text or "")[:TOOL_RESPONSE_CHARS]
+    notes = []
+    for hook in picked:
+        run = run_hook(hook, cwd=cwd, extra=extra, should_stop=_stop_requested)
+        if run.outcome == STOPPED:
+            _show(ui, run)
+            break
+        parts = []
+        if run.outcome == BLOCK or _block_by_json(run):
+            parts.append(_why(run))
+        ctx = run.specific().get("additionalContext") if run.outcome in (OK, BLOCK) else None
+        if isinstance(ctx, str) and ctx.strip():
+            parts.append(ctx.strip())
+        parts = [p for p in parts if p]
+        if parts:
+            run.note = "已告诉灵犀"
+            notes.append(f"\n\n调用工具后的钩子「{run.name}」补充（工具已经执行）：\n"
+                         + _mask(_tail("\n".join(parts), MODEL_OUTPUT_CHARS)))
+        if parts or run.outcome != OK:
+            _show(ui, run)
+    return "".join(notes)
+
+
+def user_prompt_submit(prompt: str) -> tuple[str, str]:
+    """你的消息交给模型之前。返回 (拦下的说明, 给模型的补充)；拦下说明非空 = 这条消息不发给模型。
+
+    退出码 2 / JSON {"decision": "block"} 拦下；退出码 0 的标准输出（JSON 就取 additionalContext）
+    作为这一轮的补充。出错按 on_error 放行（默认）或拦下。"""
+    project, cwd = _context()
+    ui = _ui()
+    ctx = []
+    for hook in hooks_for(USER_PROMPT_SUBMIT, project, root=cwd):
+        run = run_hook(hook, cwd=cwd, extra={"prompt": prompt}, should_stop=_stop_requested)
+        if run.outcome == STOPPED:
+            _show(ui, run)
+            return "已停止：提交消息时的钩子没跑完，消息没有发给模型。", ""
+        _block_by_json(run)
+        if run.failed:
+            run.note = "消息没有发给模型"
+            _show(ui, run)
+            why = _why(run) if run.outcome == BLOCK else run.status()
+            return f"钩子「{run.name}」拦下了这条消息：{why or '（没写原因）'}", ""
+        if run.outcome != OK:
+            _show(ui, run)
+            continue
+        text = run.context()
+        if text:
+            ctx.append(f"钩子「{run.name}」补充：\n{_mask(_tail(text, MODEL_OUTPUT_CHARS))}")
+    return "", "\n\n".join(ctx)
+
+
+def _gather_context(event: str, *, source: str = "", extra: dict | None = None) -> str:
+    """只做事 + 可以补充内容的时机（会话开始时、子 Agent 开始时）：跑完拼补充，出错的画一行。"""
+    project, cwd = _context()
+    ui = _ui()
+    ctx = []
+    for hook in hooks_for(event, project, root=cwd, source=source):
+        run = run_hook(hook, cwd=cwd, extra=extra, should_stop=_stop_requested)
+        if run.outcome != OK:
+            _show(ui, run)
+            continue
+        text = run.context()
+        if text:
+            ctx.append(f"钩子「{run.name}」补充：\n{_mask(_tail(text, MODEL_OUTPUT_CHARS))}")
+    return "\n\n".join(ctx)
+
+
+def session_start(source: str) -> str:
+    """会话开始时（这次启动后这个会话第一次发消息）：source 是 startup（新会话）/ resume（接着以前的）。
+    返回补充内容，整个会话每次发给模型时都带着（放在末尾那段易变运行态里）。"""
+    return _gather_context(SESSION_START, source=source, extra={"source": source})
+
+
+def subagent_start(agent_id: str, task: str) -> str:
+    """子 Agent 开始时（在子 Agent 自己的线程里）。返回补充内容，接在它的任务后面。"""
+    return _gather_context(SUBAGENT_START, extra={"agent_id": agent_id, "agent_type": "worker", "task": task})
+
+
+def pre_compact(trigger: str) -> None:
+    """压缩上下文前（调模型写摘要之前）：trigger 是 auto（超长自动压）/ manual（/compact）。只做事。"""
+    project, cwd = _context()
+    ui = _ui()
+    for hook in hooks_for(PRE_COMPACT, project, root=cwd, source=trigger):
+        run = run_hook(hook, cwd=cwd, extra={"trigger": trigger, "custom_instructions": ""},
+                       should_stop=_stop_requested)
+        if run.outcome != OK:
+            _show(ui, run)
+
+
+def _stop_like(event: str, handbacks: int, extra: dict) -> list:
+    """回答结束前 / 子 Agent 结束前：退出码 2 或 JSON {"decision": "block"} = 要求接着做。返回这些运行。"""
+    project, cwd = _context()
+    ui = _ui()
+    blocked = []
+    for hook in hooks_for(event, project, root=cwd):
+        run = run_hook(hook, cwd=cwd, extra={**extra, "stop_hook_active": handbacks > 0},
+                       should_stop=_stop_requested)
+        if run.outcome == STOPPED:
+            _show(ui, run)
+            return []
+        _block_by_json(run)
+        if run.outcome == BLOCK:
+            n = handbacks + 1
+            run.note = (f"交给灵犀接着做（第 {n} / {FINISH_MAX_HANDBACKS} 次）"
+                        if n <= FINISH_MAX_HANDBACKS else f"已经交回过 {FINISH_MAX_HANDBACKS} 次，不再交回")
+            blocked.append(run)
+        if run.outcome != OK:
+            _show(ui, run)                       # 通过的不画：每轮结束都画一行太吵
+    return blocked
+
+
+def _blocked_detail(runs: list) -> str:
+    return "\n\n".join(f"钩子「{r.name}」（{r.command}）：\n{_mask(_tail(_why(r), MODEL_OUTPUT_CHARS)) or '（没写原因）'}"
+                       for r in runs)
+
+
+def stop(handbacks: int, last_message: str) -> tuple[list, str]:
+    """灵犀想结束这一轮回答时（主会话）。返回 (要求接着做的运行, 交给模型的说明)；都放行返回 ([], "")。"""
+    runs = _stop_like(STOP, handbacks, {"last_assistant_message": (last_message or "")[:4000]})
+    return runs, _blocked_detail(runs)
+
+
+def subagent_stop(agent_id: str, handbacks: int, last_message: str) -> str:
+    """子 Agent 想结束时（在它自己的线程里）。返回交给它接着做的说明；放行返回空串。"""
+    runs = _stop_like(SUBAGENT_STOP, handbacks, {
+        "agent_id": agent_id, "agent_type": "worker", "last_assistant_message": (last_message or "")[:4000]})
+    return _blocked_detail(runs) if runs and handbacks < FINISH_MAX_HANDBACKS else ""
+
+
+def session_end(sess, reason: str, *, wait: bool = False) -> None:
+    """会话结束时：reason 是 delete（删掉会话）/ exit（退出灵犀）。只对这次启动后跑过
+    「会话开始时」的会话跑一次；只做事，项目的钩子只跑信任过的（这时不弹信任卡）。
+
+    wait=False 在后台跑；退出灵犀时 wait=True 当场跑完，每个钩子最多等 SESSION_END_EXIT_TIMEOUT 秒。"""
+    if not getattr(sess, "hooks_started", "") or getattr(sess, "is_subagent", False):
+        return
+    sess.hooks_started = ""
+    from . import session as _session
+    data_dir = getattr(paths._data_ctx, "dir", None)
+
+    def _job():
+        prev = _session.get_bound()
+        if data_dir and not wait:
+            paths.set_data_dir(data_dir)
+        _session.bind_thread(sess)
+        try:
+            project, cwd = _context()
+            for hook in hooks_for(SESSION_END, project, root=cwd, source=reason, ask_trust=False):
+                run_hook(hook, cwd=cwd, extra={"reason": reason},
+                         timeout=SESSION_END_EXIT_TIMEOUT if wait else None)
+        except Exception as e:
+            logger.warning(f"会话结束时的钩子没跑完: {e}")
+        finally:
+            if prev is not None:
+                _session.bind_thread(prev)
+            else:
+                _session.unbind_thread()
+
+    if wait:
+        _job()
+    else:
+        threading.Thread(target=_job, daemon=True, name="hooks-session-end").start()
+
+
+def session_end_all(reason: str = "exit") -> None:
+    """退出灵犀：打开过的会话挨个跑「会话结束时」（当场跑完，每个钩子封顶几秒）。"""
+    from . import session as _session
+    for sess in _session.live_sessions():
+        try:
+            session_end(sess, reason, wait=True)
+        except Exception as e:
+            logger.warning(f"会话结束时的钩子没跑完: {e}")
+
+
+def ask_trust_for_children() -> None:
+    """派子 Agent 之前（主会话的线程里）：本项目有子 Agent 会碰到的钩子又还没信任过，先在这里问。
+    子 Agent 自己不弹信任卡，不先问的话项目里的这些钩子在子 Agent 里一个都不跑。"""
+    project, _cwd = _context()
+    if not project:
+        return
+    found, _errors = load_file(project_path(project), SCOPE_PROJECT)
+    wanted = [h for h in found if h.enabled and h.event in CHILD_EVENTS]
+    if wanted:
+        _project_allowed(project, wanted)
+
+
+def has_pre_tool_hooks(tool_calls) -> bool:
+    """这几个工具调用里有没有会碰到「调用工具前」钩子的（开着、匹配上，不管信任过没有）。
+    有就不能并行预取：预取是在钩子判断之前就把工具跑掉了。"""
+    try:
+        project, _cwd = _context()
+        pre = [h for h in all_hooks(project)[0] if h.event == PRE_TOOL_USE and h.enabled]
+    except Exception:
+        return True                              # 读不了配置：宁可不并行
+    if not pre:
+        return False
+    for tc in tool_calls:
+        names = tool_names(tc.get("name", ""), tc.get("args") or {})
+        if any(matches(h, tools=names) for h in pre):
+            return True
+    return False
 
 
 def clean_views(raw) -> list:

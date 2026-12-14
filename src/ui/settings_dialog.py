@@ -602,7 +602,8 @@ class SettingsDialog(dialogs.CardDialog):
         from .. import hooks
         self._add_section(layout, "钩子")
         hint = QLabel(
-            "到了时机自动运行你写的命令或脚本：改完文件后格式化、执行命令前拦下不想要的操作、说完成之前跑测试……\n"
+            "到了时机自动运行你写的命令或脚本：调用工具前拦下不想要的操作、调用工具后格式化、回答结束前跑测试……\n"
+            "• 时机名、标准输入的 JSON 和 Claude Code / Codex 一样（PreToolUse、PostToolUse、Stop……），写给它们的脚本稍改就能用\n"
             "• 退出码 0 = 通过，2 = 拦下（错误输出当原因）；「改完文件后」「说完成之前」非 0 都算没通过，输出交给灵犀接着处理\n"
             "• 我的：所有项目都生效；本项目：存在项目的 .lingxi/hooks.json 里，别人项目里带的钩子第一次运行前会问你\n"
             "• 改了立即生效，不用重启，也不用点「保存」"
@@ -659,7 +660,7 @@ class SettingsDialog(dialogs.CardDialog):
             group = [h for h in found if h.event == event]
             if not group:
                 continue
-            head = QLabel(hooks.EVENT_LABELS[event])
+            head = QLabel(f"{hooks.EVENT_LABELS[event]}　{event}")
             head.setObjectName("providerCardHint")
             self._hooks_layout.addWidget(head)
             for hook in group:
