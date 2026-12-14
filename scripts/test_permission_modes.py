@@ -64,6 +64,18 @@ def test_what_each_mode_lets_through(sess, mode, edit, plain, risky, git, mcp):
     assert _decide(sess, mode, command=_MCP, kind=pm.KIND_MCP, tool="fetch") == mcp
 
 
+@pytest.mark.parametrize("mode", ["manual", "accept_edits", "auto", "bypass"])
+def test_a_hook_asking_is_asked_in_every_mode_and_never_remembered(sess, mode):
+    """钩子（PreToolUse）返回 ask：哪种模式都问，连"跳过权限确认"也问；记住过同一条命令也不算。
+    界面和无界面运行（-p）共用 check_command，这条规则放在那里两边才都生效。"""
+    pm.apply(sess, mode)
+    sess.command_prefix_allowlist.add("python")
+    check = pm.check_command(sess, "python -m pytest", kind=pm.KIND_HOOK_ASK, tool="run_command")
+    assert check.allowed is False and check.remember_key == ""
+    assert _decide(sess, mode, command="python -m pytest", kind=pm.KIND_HOOK_ASK,
+                   tool="run_command") == "询问"
+
+
 def test_plan_mode_asks_for_everything_and_keeps_the_exec_rule(sess):
     pm.apply(sess, "auto")
     pm.apply(sess, "plan")

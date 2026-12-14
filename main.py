@@ -2,6 +2,15 @@ import sys
 import os
 import ctypes
 
+
+# 命令行无界面运行：python main.py -p "任务" …（见 src/cli.py）。放在最前面——
+# 下面的 Qt 环境变量和窗口代码一概不碰，跑完一个任务就退出
+if __name__ == "__main__" and len(sys.argv) > 1:
+    from src.cli import wants_cli as _wants_cli
+    if _wants_cli(sys.argv[1:]):
+        from src.cli import main as _cli_main
+        sys.exit(_cli_main(sys.argv[1:]))
+
 # 设置独立 AppID（Windows 任务栏图标）
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("lingxi.ai.desktop")

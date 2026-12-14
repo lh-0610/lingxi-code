@@ -817,6 +817,9 @@ def _save_session_locked(*, session=None, started=None):
     # 子 Agent 是临时会话：不落盘、不进侧栏历史（其改动经 worktree 合并回主项目即可）
     if getattr(sess, "is_subagent", False):
         return SaveOutcome(skipped="子 Agent 会话不落盘", elapsed_ms=_elapsed())
+    # 命令行无界面运行没加 --save：不动用户的会话列表（运行记录照样进 logs/run_ledger.jsonl）
+    if getattr(sess, "ephemeral", False):
+        return SaveOutcome(skipped="无界面运行没要求保存会话", elapsed_ms=_elapsed())
 
     if session is None:
         chat_history = state.chat_history

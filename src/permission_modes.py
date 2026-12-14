@@ -9,11 +9,12 @@
     auto 自动               放行     放行              问
     bypass 跳过权限确认     放行     放行              放行
 
-放行只在 ui/confirm_bars.py 的 confirm_command / confirm_edit 开头判一次，按**发起确认的那个
-会话**的模式，不分散到各个工具里。交互式命令（BLOCKED_COMMANDS）在更早的地方就被拒了，
+放行只在确认入口判一次（界面 ui/confirm_bars.py、命令行无界面运行 headless.CliUI 的
+confirm_command / confirm_edit 开头，都调这里的 check_command / check_edit），按**发起确认的那个
+会话**的模式，不分散到各个工具里。界面判到要问就弹卡，无界面时判到要问就拒绝。交互式命令（BLOCKED_COMMANDS）在更早的地方就被拒了，
 任何模式都不会放行；子 Agent、手机遥控的规则不经过这里。
 
-"自动"只是按规则拦危险命令（confirm_bars._is_destructive_command）和脚本改文件
+"自动"只是按规则拦危险命令（is_destructive_command）和脚本改文件
 （下面的 script_writes_files），不像 Claude Code 那样有模型逐条判断风险，所以菜单里不标"推荐"。
 """
 import os
@@ -116,6 +117,182 @@ def allows_command(mode, *, risky: bool) -> bool:
     if mode == "auto":
         return not risky
     return False
+
+
+# ── 弹卡之前的放行判定（界面确认卡和无界面运行共用）──────────────────
+# 确认卡（ui/confirm_bars.py）和命令行 -p（headless.py）都先问这里"这一步用不用问人"：
+# 界面上判到要问就弹卡，无界面时判到要问就拒绝。两边不各写一份，免得 CLI 放行了界面会问的东西。
+
+# 删除和移动**每次必问、不给"记住"**：它们让文件从这个路径上消失，是永久数据丢失那一类，
+# 与危险命令 / Git 写操作同一取舍——"接受编辑 / 自动"模式也不放行
+ALWAYS_ASK_PATH_OPS = ("delete", "move")
+PATH_OPS = ("edit", "copy", "delete", "move")
+
+
+def is_destructive_command(command: str) -> bool:
+    """启发式判断命令是否"危险"（永久数据丢失类）。匹配则**不**给"记住"选项。
+
+    匹配规则保守：宁可多问一次，不要漏给 AI 永久授权后被 rm -rf。
+    """
+    if not command:
+        return False
+    c = command.lower()
+    c_no_sql_comments = re.sub(r'/\*.*?\*/', ' ', c, flags=re.S)
+    patterns = [
+        r'\brm\b(?=.*(?:\s|^)(?:-\w*r\w*|-\w*f\w*|--recursive|--force)\b)',
+        r'\bdel\s+(?:/[sfqa]\b|/[sfqa]\s)',          # del /s /f /q
+        r'\brmdir\s+(?:/s|/q)',
+        r'\brd\s+(?:/s|/q)',                         # rd /s /q 是 rmdir 的简写
+        r'\berase\s+(?:/[sfq]\b|/[sfq]\s)',
+        # git 里丢数据、改写历史的那几条（"自动"模式靠这份清单拦，漏了就不问直接跑）：
+        r'\bgit\s+clean\b(?=.*\s(?:-\w*f|--force))',  # 删掉所有没进 git 的文件
+        r'\bgit\s+reset\b(?=.*--hard)',
+        r'\bgit\s+checkout\b(?=.*\s(?:--(?:\s|$)|\.(?:\s|$)|-f\b|--force))',  # 丢弃工作区改动
+        r'\bgit\s+restore\b',
+        r'\bgit\s+push\b(?=.*\s(?:--force|-f\b|--force-with-lease|--delete|-d\b|\+\S))',
+        r'\bgit\s+branch\b(?=.*\s-d\b)',             # 命令已转小写：-D 和 -d 一起拦
+        r'\bgit\s+stash\s+(?:drop|clear)\b',
+        r'\bgit\s+(?:filter-branch|filter-repo|update-ref\s+-d)\b',
+        r'\bremove-item\b.*-(?:recurse|force)',
+        r'\bformat\s+[a-z]:',                        # format C:
+        r'\bmkfs\b',
+        r'\bdd\s+(?:if|of)=',
+        r'\bsudo\b',
+        r'\brunas\b',
+        r'\bshutdown\b',
+        r'\breboot\b',
+        r'\bchmod\s+777',
+        r'>\s*/dev/sd',                              # 直接写裸盘
+        r':>\s*/',                                   # truncate root
+    ]
+    sql_patterns = [
+        r'\bdrop\s+(?:table|database|schema)\b',
+        r'\btruncate\s+table\b',
+    ]
+    return (
+        any(re.search(p, c) for p in patterns)
+        or any(re.search(p, c_no_sql_comments) for p in sql_patterns)
+    )
+
+
+def normalize_command(command: str) -> str:
+    """允许列表用的命令规范化：去首尾空白 + 折叠中间连续空格，便于"相同命令"匹配。"""
+    return " ".join((command or "").split())
+
+
+def base_command(command: str) -> str:
+    """从命令字符串里抽出 base（第一个 token），用作前缀白名单的 key。
+
+    例："git status --short" → "git"；"  python  -m pytest" → "python"；"" → ""。
+    `cd foo && git status` 返回 "cd"——有意为之：用户**不能**通过"信任 cd"绕过后面接的危险
+    操作（destructive 判定会先把整个字符串扫一遍，命中就拒绝白名单短路）。
+    带路径前缀的（/usr/bin/git、C:\\Tools\\python.exe）取 basename，不同安装路径的同一工具算一个。
+    """
+    s = (command or "").strip()
+    if not s:
+        return ""
+    return os.path.basename(s.split(None, 1)[0]).lower()
+
+
+def remember_key(command: str, kind: str, tool: str = "") -> str:
+    """"记住同类"记的是什么：shell 命令记 base 命令（git / python …）；MCP 记 "mcp:工具名"
+    ——以前从文案取第一个词，记住一个 MCP 工具等于以后所有 MCP 工具都不再问。"""
+    if kind == KIND_COMMAND:
+        return base_command(command)
+    if kind == KIND_MCP and tool:
+        return f"mcp:{tool}"
+    return ""
+
+
+def trustable_path(path) -> bool:
+    """能不能"信任对此文件的修改"：得是真实文件。apply_patch 的确认用占位名 "(patch)"——
+    一次可能改好几个文件，信任它等于以后所有补丁、改任何文件都不再问。"""
+    p = (path or "").strip()
+    return bool(p) and not (p.startswith("(") and p.endswith(")"))
+
+
+class CommandCheck:
+    """`check_command` 的结论：allowed=不用问就放行；其余是要问时卡片要用的判定结果。"""
+    __slots__ = ("allowed", "destructive", "script_write", "script_write_reason", "remember_key")
+
+    def __init__(self, allowed, destructive, script_write, script_write_reason, remember_key):
+        self.allowed = allowed
+        self.destructive = destructive
+        self.script_write = script_write
+        self.script_write_reason = script_write_reason
+        self.remember_key = remember_key
+
+    @property
+    def risky(self) -> bool:
+        return self.destructive or self.script_write
+
+
+def check_command(sess, command: str, *, kind: str = KIND_COMMAND, tool: str = "",
+                  stdin: str = "", browser_consequential: bool = False, cwd=None) -> CommandCheck:
+    """命令类确认（shell / Git 写 / MCP / 派子 Agent / 浏览器）用不用问。按发起确认的会话判。
+
+    放行优先级：
+      0. 钩子要求问（KIND_HOOK_ASK）→ 必须问，任何模式都不放行、不给"记住"
+      1. Git 写、派子 Agent、命令被"危险"判定、或脚本会写文件 → 永不绕过白名单，
+         必须问（只有"跳过权限确认"模式放行）
+      2. 权限模式：自动放行普通命令，跳过权限确认全部放行。browser 和 MCP 一样判到要问就必问：
+         问不问已由 tools_browser 按模式×动作×来源先判过（security.decide_action），这里再按
+         模式放行会把"localhost 首次点击要问"绕掉
+      3. 记住过的同类操作 → 放行（shell 命令按 base 命令，MCP 按工具名）。先查本会话内存
+         白名单，再查落盘的持久规则（设置 → 权限 可撤销）
+      4. 精确字符串命中旧版白名单 → 放行（向后兼容，仅 shell 命令、不带 stdin）
+    """
+    from . import permission_rules as _rules
+    from . import session as _session
+    if kind == KIND_HOOK_ASK:
+        # 钩子要求问（PreToolUse 返回 ask）：不看权限模式、不看记住过的规则，必须问，也不给
+        # "记住"。无界面运行没法问，按需要问处理（拒绝）
+        return CommandCheck(False, False, False, "", "")
+    # 危险操作必须每次确认，永不被白名单绕过。
+    # 脚本里用 subprocess 调 rm -rf / git reset --hard，和直接写在命令行里一样危险
+    destructive = kind in ALWAYS_ASK_KINDS or (
+        kind == KIND_COMMAND and is_destructive_command(command + ("\n" + stdin if stdin else ""))) or (
+        kind == KIND_BROWSER and browser_consequential)
+    # 跑"会写文件的脚本"和 edit_file 一样是改文件操作：每次必问、不给"记住"。
+    # 不然模型写个脚本批量改文件，逐处确认就全绕过了（真实任务里实测出现过）
+    reason = ""
+    if kind == KIND_COMMAND and not destructive:
+        if cwd is None:
+            from .tools_common import _shell_cwd
+            cwd = _shell_cwd()
+        reason = script_write_reason(command, stdin, cwd)
+    risky = destructive or bool(reason)
+    key = "" if risky or kind == KIND_BROWSER else remember_key(command, kind, tool)
+    result = CommandCheck(False, destructive, bool(reason), reason, key)
+    if allows_command(current(sess), risky=risky or kind in (KIND_MCP, KIND_BROWSER)):
+        result.allowed = True
+    elif key and key in getattr(sess, "command_prefix_allowlist", ()):
+        result.allowed = True
+    # 持久规则：risky 时 key 为空，所以落盘规则同样绕不过危险判定
+    elif key and _rules.allows_command(key, _session.project_of(sess)):
+        result.allowed = True
+    # 旧版精确白名单只认整条命令串：带 stdin 时同一条 "python -" 后面跟的是别的代码，不算
+    elif (not risky and kind == KIND_COMMAND and not stdin
+          and normalize_command(command) in getattr(sess, "command_allowlist", ())):
+        result.allowed = True
+    return result
+
+
+def check_edit(sess, path: str, op: str = "edit") -> bool:
+    """写文件 / 路径操作（edit / copy / delete / move）不用问就放行吗。按发起确认的会话判。
+
+    delete 与 move 只有"跳过权限确认"放行；其余：用户选过"信任对此文件的修改"（会话白名单 →
+    持久规则），或模式是接受编辑 / 自动 / 跳过权限确认。"""
+    from . import permission_rules as _rules
+    from . import session as _session
+    op = op if op in PATH_OPS else "edit"
+    if op in ALWAYS_ASK_PATH_OPS:
+        return current(sess) == "bypass"
+    if trustable_path(path) and path in getattr(sess, "edit_path_allowlist", ()):
+        return True
+    if _rules.allows_edit(path, _session.project_of(sess)):
+        return True
+    return allows_edit(current(sess))
 
 
 # ── 脚本改文件识别 ─────────────────────────────────────────────

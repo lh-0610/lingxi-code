@@ -1,0 +1,485 @@
+"""命令行无界面运行（main.py -p，src/cli.py + src/headless.py）。
+
+只换掉模型（假模型按脚本吐回复 / 工具调用），主循环、工具、完成闸门、运行记录、权限判定都是真的。
+覆盖：三种输出格式、需要确认的操作被拒绝且原因交给模型、ask_user / propose_plan、退出码、
+Ctrl+C 干净停下（停后台命令、关浏览器、写运行记录）、不动会话列表、不导入窗口代码、
+用到浏览器才建 QApplication，以及同一个评测用例 CLI 和评测脚本跑出一样的结果。
+"""
+import _thread
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+from langchain_core.messages import AIMessageChunk
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EVALS = os.path.join(ROOT, "scripts", "evals")
+
+
+def _forbidden(*args, **kwargs):
+    raise AssertionError("测试里不许联网")
+
+
+def tool(name, args, cid):
+    return [AIMessageChunk(content="", tool_calls=[{"name": name, "args": args, "id": cid}])]
+
+
+def say(text):
+    return [AIMessageChunk(content=text)]
+
+
+class Scripted:
+    """按脚本一轮一轮吐；步骤可以是 chunk 列表，也可以是函数（拿到发给模型的消息，返回 chunk 列表）。"""
+
+    def __init__(self, rounds):
+        self.rounds = list(rounds)
+        self.calls = 0
+        self.seen = []
+
+    def stream(self, messages):
+        self.seen.append(list(messages))
+        step = self.rounds[min(self.calls, len(self.rounds) - 1)]
+        self.calls += 1
+        if callable(step):
+            step = step(messages)
+        yield from step
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch, isolated_memory):
+    """隔离的数据根 + 不联网 + 能用的模型。返回 (run, use_model, project, memory_dir)。"""
+    monkeypatch.setattr(socket.socket, "connect", _forbidden)
+    monkeypatch.setattr(socket, "create_connection", _forbidden)
+    from src import agent, cli, config, models, state
+    monkeypatch.setattr(config, "AUTO_CHECK_AFTER_EDIT", False)
+    monkeypatch.setattr(config, "NOTIFY_ENABLED", False)
+    monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: [])
+    monkeypatch.setattr(state, "ui_ref", None)
+    monkeypatch.setattr(state, "current_project", state.current_project)
+    model_name = next(m[0] for m in models.MODEL_LIST if m[1] not in ("claude-code", "ollama"))
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "app.py").write_text("value = 1\n", encoding="utf-8")
+
+    def use_model(rounds):
+        model = Scripted(rounds)
+        monkeypatch.setattr(agent, "resolve_bound_llm", lambda sess: (model, model))
+        return model
+
+    def run(*extra, output="json", project_dir=None):
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["-p", "改一下 app.py", "--project", str(project_dir or project), "--model", model_name,
+                "--output", output, *extra]
+        code = cli.main(argv, stdout=out, stderr=err, shutdown=False)
+        return code, out.getvalue(), err.getvalue()
+
+    return run, use_model, project, isolated_memory
+
+
+def _result(stdout):
+    return json.loads(stdout)
+
+
+# ══════════════════════════════════════
+# 三种输出
+# ══════════════════════════════════════
+
+def test_text_output_is_just_the_final_reply(env):
+    run, use_model, project, _ = env
+    use_model([tool("read_file", {"path": "app.py"}, "r1"), say("app.py 里只有 value = 1。")])
+    code, out, err = run("--mode", "manual", output="text")
+    assert code == 0
+    assert out == "app.py 里只有 value = 1。\n"          # 标准输出只有最终回复
+    assert "· read_file(" in err and "终态 completed" in err    # 进度和摘要在标准错误
+
+
+def test_json_output_has_status_reply_files_evidence_and_ledger(env):
+    run, use_model, project, _ = env
+    use_model([
+        tool("write_file", {"path": "app.py", "content": "value = 2\n"}, "w1"),
+        tool("run_tests", {}, "t1"),
+        tool("git_diff", {}, "d1"),
+        say("改好了。"),
+    ])
+    (project / "test_app.py").write_text("from app import value\n\ndef test_v():\n    assert value == 2\n",
+                                         encoding="utf-8")
+    code, out, _ = run("--mode", "accept_edits")
+    obj = _result(out)
+    assert code == 0 and obj["status"] == "completed" and obj["exit_code"] == 0
+    assert obj["reply"] == "改好了。"
+    assert obj["changed_files"] == ["app.py"]
+    assert (project / "app.py").read_text(encoding="utf-8") == "value = 2\n"
+    runs = obj["validation"]
+    assert runs and runs[-1]["kind"] == "tests" and runs[-1]["status"] == "passed"
+    assert runs[-1]["exit_code"] == 0 and runs[-1]["stale"] is False
+    usage = obj["usage"]
+    assert usage["rounds"] == 4
+    assert usage["tools"]["write_file"]["calls"] == 1 and usage["tools"]["run_tests"]["calls"] == 1
+    assert usage["input"] is None            # 假模型不报用量：保持未知，不填 0
+    assert obj["run_id"] and obj["denied"] == [] and obj["mode"] == "accept_edits"
+
+
+def test_stream_json_one_event_per_line(env):
+    run, use_model, _, _ = env
+    use_model([tool("read_file", {"path": "app.py"}, "r1"), say("看完了")])
+    code, out, _ = run("--mode", "manual", output="stream-json")
+    events = [json.loads(line) for line in out.splitlines()]     # 每一行都是完整 JSON
+    kinds = [e["type"] for e in events]
+    assert code == 0
+    assert kinds[0] == "init" and kinds[-1] == "result"
+    calls = [e for e in events if e["type"] == "assistant" and e["tool_calls"]]
+    assert calls[0]["tool_calls"][0]["name"] == "read_file"
+    results = [e for e in events if e["type"] == "tool_result"]
+    assert results[0]["name"] == "read_file" and "value = 1" in results[0]["content"]
+    assert kinds.index("assistant") < kinds.index("tool_result")   # 顺序和实际发生的一致
+    assert any(e["type"] == "text" and "看完了" in e["text"] for e in events)
+    assert events[-1]["status"] == "completed" and events[-1]["reply"] == "看完了"
+
+
+# ══════════════════════════════════════
+# 审批：要问的没人答 → 拒绝，原因交给模型
+# ══════════════════════════════════════
+
+def _tool_messages(model):
+    last = model.seen[-1]
+    return [m for m in last if type(m).__name__ == "ToolMessage"]
+
+
+def test_manual_mode_denies_edit_and_tells_the_model(env):
+    run, use_model, project, _ = env
+    model = use_model([tool("write_file", {"path": "app.py", "content": "value = 2\n"}, "w1"),
+                       say("改不了：需要确认。")])
+    code, out, _ = run("--mode", "manual")
+    obj = _result(out)
+    assert (project / "app.py").read_text(encoding="utf-8") == "value = 1\n"
+    assert obj["denied"] and obj["denied"][0]["what"].startswith("改文件")
+    assert obj["denied"][0]["mode"] == "manual"
+    told = _tool_messages(model)[0].content
+    assert "无界面运行" in told and "已自动拒绝" in told and "--mode" in told
+    assert obj["changed_files"] == [] and code == 0
+
+
+def test_accept_edits_denies_command_auto_allows_it(env):
+    run, use_model, project, _ = env
+    cmd = f'"{sys.executable}" -c "print(41 + 1)"'
+    use_model([tool("run_command", {"command": cmd}, "c1"), say("完")])
+    _, out, _ = run("--mode", "accept_edits")
+    assert _result(out)["denied"][0]["what"].startswith("执行命令")
+    model = use_model([tool("run_command", {"command": cmd}, "c1"), say("完")])
+    _, out, _ = run("--mode", "auto")
+    assert _result(out)["denied"] == []
+    assert "42" in _tool_messages(model)[0].content
+
+
+def test_auto_still_denies_dangerous_and_delete_only_bypass_allows(env):
+    run, use_model, project, _ = env
+    use_model([tool("delete_path", {"path": "app.py"}, "x1"), say("删不了")])
+    _, out, _ = run("--mode", "auto")
+    obj = _result(out)
+    assert (project / "app.py").exists()
+    assert obj["denied"][0]["what"].startswith("删除文件")
+    use_model([tool("delete_path", {"path": "app.py"}, "x1"), say("删了")])
+    _, out, _ = run("--mode", "bypass")
+    assert _result(out)["denied"] == [] and not (project / "app.py").exists()
+
+
+def test_permission_decision_is_shared_with_the_confirm_card():
+    """CLI 和界面确认卡问的是同一个判定函数——改一处两边一起变，不会出现 CLI 放行了界面会问的东西。"""
+    import inspect
+    from src import headless, permission_modes
+    from src.ui import confirm_bars
+    for src_mod in (headless, confirm_bars):
+        text = inspect.getsource(src_mod)
+        assert "check_command(" in text and "check_edit(" in text
+    sess = type("S", (), {"agent_mode": "act", "permission_mode": "auto", "command_prefix_allowlist": set(),
+                          "command_allowlist": set(), "edit_path_allowlist": set(), "project": None})()
+    assert permission_modes.check_command(sess, "git reset --hard", cwd=".").allowed is False
+    assert permission_modes.check_command(sess, "git status", cwd=".").allowed is True
+    assert permission_modes.check_edit(sess, "a.py", "delete") is False
+
+
+def test_ask_user_and_propose_plan_do_not_wait(env):
+    run, use_model, _, _ = env
+    q = [{"question": "用哪种写法？", "header": "写法", "options": [{"label": "A", "recommended": True}, {"label": "B"}]}]
+    model = use_model([tool("ask_user", {"questions": q}, "a1"), say("按 A 做了")])
+    code, out, _ = run("--mode", "manual")
+    told = _tool_messages(model)[0].content
+    assert "没人能回答" in told or "没有人能回答" in told
+    assert "不要停下来等回答" in told and code == 0
+    model = use_model([tool("propose_plan", {"title": "改值", "plan": "1. 把 value 改成 2"}, "p1"),
+                       say("方案：把 value 改成 2")])
+    code, out, _ = run("--mode", "plan")
+    told = _tool_messages(model)[0].content
+    assert "没法弹批准卡" in told and "最终回复" in told
+    assert _result(out)["reply"] == "方案：把 value 改成 2"
+
+
+# ══════════════════════════════════════
+# 退出码
+# ══════════════════════════════════════
+
+@pytest.mark.parametrize("status,code", [
+    ("completed", 0), ("failed", 1), ("unverified", 3), ("limit_reached", 4), ("cancelled", 130)])
+def test_exit_code_follows_terminal_status(env, monkeypatch, status, code):
+    from src import agent
+    from src.agent_result import AgentResult
+    run, _, _, _ = env
+    monkeypatch.setattr(agent, "agent_loop", lambda ui: AgentResult(status, "原因"))
+    got, out, _ = run()
+    obj = _result(out)
+    assert got == code and obj["exit_code"] == code and obj["status"] == status
+
+
+def test_round_limit_from_the_real_loop(env):
+    run, use_model, _, _ = env
+    use_model([tool("read_file", {"path": "app.py"}, "r1")])      # 一直调工具
+    got, out, _ = run("--max-rounds", "1")
+    assert got == 4 and _result(out)["status"] == "limit_reached"
+
+
+def test_unverified_when_code_changed_without_tests(env):
+    run, use_model, project, _ = env
+    use_model([tool("write_file", {"path": "app.py", "content": "value = 2\n"}, "w1"),
+               say("改好了"), say("没法验证")])
+    got, out, _ = run("--mode", "accept_edits")
+    assert got == 3 and _result(out)["status"] == "unverified"
+
+
+def test_usage_errors_exit_2(env, tmp_path):
+    from src import cli
+    err = io.StringIO()
+    assert cli.main(["-p", "x", "--project", str(tmp_path / "nope")], stderr=err, shutdown=False) == 2
+    assert "不存在" in err.getvalue()
+    err = io.StringIO()
+    assert cli.main(["-p", "x", "--project", str(tmp_path), "--model", "没有这个模型zzz"],
+                    stderr=err, shutdown=False) == 2
+    assert "没有匹配" in err.getvalue()
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--mode", "manual"], stderr=io.StringIO(), shutdown=False)     # 缺 -p
+    assert e.value.code == 2
+
+
+# ══════════════════════════════════════
+# 会话列表、运行记录
+# ══════════════════════════════════════
+
+def test_default_run_leaves_session_list_alone(env):
+    run, use_model, _, memory = env
+    use_model([say("好")])
+    code, out, _ = run()
+    assert code == 0 and _result(out)["session_id"] is None
+    index = memory / "index.json"           # 存盘入口总会先建一个空索引（子 Agent 也一样），里面不能有条目
+    assert not index.exists() or json.loads(index.read_text(encoding="utf-8")) in ([], {})
+    import re
+    sessions = [p for p in os.listdir(memory) if re.fullmatch(r"\d{8}_\d{6}_\d+(\.inflight)?\.json", p)]
+    assert sessions == []                                   # 没有会话文件、也没有执行前记录
+    assert not (memory / "last_model.json").exists()
+
+
+def test_save_puts_session_into_the_list_with_its_run_record(env):
+    run, use_model, project, memory = env
+    use_model([say("好")])
+    code, out, _ = run("--save")
+    obj = _result(out)
+    assert code == 0 and obj["saved"] is True and obj["session_id"]
+    index = json.loads((memory / "index.json").read_text(encoding="utf-8"))
+    entries = index if isinstance(index, list) else list(index.values())
+    assert any(isinstance(e, dict) and e.get("id") == obj["session_id"] for e in entries) or \
+        obj["session_id"] in json.dumps(index, ensure_ascii=False)
+    body = json.loads((memory / f"{obj['session_id']}.json").read_text(encoding="utf-8"))
+    assert body["progress"]["last_run"]["outcome"] == "completed"
+    assert not (memory / "last_model.json").exists()      # 不改界面下次默认选的模型
+
+
+# ══════════════════════════════════════
+# Ctrl+C
+# ══════════════════════════════════════
+
+class _FakePage:
+    """假的 src.browser.page：只看收尾有没有关浏览器。"""
+    open = True
+    closed = 0
+
+    @classmethod
+    def is_browser_open(cls):
+        return cls.open
+
+    @classmethod
+    def close_browser(cls):
+        cls.closed += 1
+        cls.open = False
+
+
+def _bg_command():
+    return f'"{sys.executable}" -c "import time; time.sleep(120)"'
+
+
+def test_ctrl_c_stops_cleanly_and_writes_the_run_record(env, monkeypatch):
+    from src import background, paths, session
+    run, use_model, project, memory = env
+    monkeypatch.setitem(sys.modules, "src.browser.page", _FakePage)
+    _FakePage.open, _FakePage.closed = True, 0
+    seen = {}
+
+    def press_ctrl_c(messages):
+        sess = session.current_session()
+        seen["owner"] = sess.background_owner_id
+        _thread.interrupt_main()                 # 主线程收到 KeyboardInterrupt，和按 Ctrl+C 一样
+        deadline = time.time() + 10
+        while not sess.stop_flag and time.time() < deadline:
+            time.sleep(0.05)
+        seen["stopped"] = sess.stop_flag
+        return say("还没做完")
+
+    use_model([tool("run_command", {"command": _bg_command(), "background": True}, "b1"), press_ctrl_c])
+    code, out, err = run("--mode", "bypass", "--save")
+    obj = _result(out)
+    assert seen["stopped"] is True
+    assert code == 130 and obj["status"] == "cancelled" and obj["forced_exit"] is False
+    assert "正在停下" in err
+    assert _FakePage.closed == 1                                     # 关了浏览器
+    running = [s for s in background.list_snapshots(owner_id=seen["owner"]) if s.get("running") is not False]
+    assert running == []                                             # 停了后台命令
+    body = json.loads((memory / f"{obj['session_id']}.json").read_text(encoding="utf-8"))
+    assert body["progress"]["last_run"]["outcome"] == "cancelled"     # 写了运行记录
+    ledger_lines = open(os.path.join(paths.LOG_DIR, "run_ledger.jsonl"), encoding="utf-8").read().splitlines()
+    assert any(json.loads(line).get("run_id") == obj["run_id"] and json.loads(line).get("outcome") == "cancelled"
+               for line in ledger_lines)
+
+
+def test_second_ctrl_c_exits_without_waiting(env, monkeypatch):
+    from src import session
+    run, use_model, _, _ = env
+    monkeypatch.setitem(sys.modules, "src.browser.page", _FakePage)
+    released = threading.Event()
+
+    def press_twice(messages):
+        sess = session.current_session()
+        _thread.interrupt_main()
+        deadline = time.time() + 10
+        while not sess.stop_flag and time.time() < deadline:
+            time.sleep(0.05)
+        _thread.interrupt_main()                # 第二次：不等这一轮收尾
+        released.wait(10)
+        return say("迟到的回复")
+
+    use_model([press_twice])
+    code, out, _ = run()
+    released.set()
+    obj = _result(out)
+    assert code == 130 and obj["forced_exit"] is True and obj["status"] == "cancelled"
+
+
+# ══════════════════════════════════════
+# 不导入窗口代码；用到浏览器才建 QApplication（子进程里量，测试进程早就导入了 Qt）
+# ══════════════════════════════════════
+
+_PROBE = r"""
+import json, os, sys
+sys.path.insert(0, os.environ["LX_ROOT"])
+from langchain_core.messages import AIMessageChunk
+from src import agent, cli, config, models
+config.AUTO_CHECK_AFTER_EDIT = False
+models.get_model_config_issues = lambda i=None: []
+class M:
+    def stream(self, messages):
+        yield AIMessageChunk(content="ok")
+m = M()
+agent.resolve_bound_llm = lambda sess: (m, m)
+name = next(x[0] for x in models.MODEL_LIST if x[1] not in ("claude-code", "ollama"))
+code = cli.main(["-p", "hi", "--project", os.environ["LX_PROJECT"], "--model", name, "--output", "json"])
+loaded = sorted(k for k in sys.modules if k.startswith("src.ui") or k in ("PySide6.QtWidgets", "src.browser.page"))
+from src import headless
+got = headless.run_in_worker(lambda: headless.request_qt_app() is not None)
+from PySide6.QtWidgets import QApplication
+app = QApplication.instance()
+print("PROBE" + json.dumps({"code": code, "loaded": loaded, "worker_got_app": got,
+                            "platform": app.platformName() if app else None}))
+"""
+
+
+def test_no_window_code_and_qt_only_on_demand(tmp_path):
+    env = {**os.environ, "LX_ROOT": ROOT, "LX_PROJECT": str(tmp_path),
+           "LINGXI_DATA_DIR": str(tmp_path / "data"), "LINGXI_LOG_DIR": str(tmp_path / "logs"),
+           "LINGXI_CONFIG_PATH": str(tmp_path / "none.json"), "PYTHONIOENCODING": "utf-8"}
+    env.pop("QT_QPA_PLATFORM", None)
+    r = subprocess.run([sys.executable, "-c", _PROBE], env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=240, stdin=subprocess.DEVNULL)
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("PROBE")), None)
+    assert line, r.stdout[-2000:] + r.stderr[-2000:]
+    probe = json.loads(line[len("PROBE"):])
+    assert probe["code"] == 0
+    assert probe["loaded"] == []                       # 跑完任务也没碰窗口代码 / 浏览器
+    assert probe["worker_got_app"] is True             # worker 要浏览器时主线程现建
+    assert probe["platform"] == "offscreen"
+
+
+def test_main_py_dispatches_before_qt(tmp_path):
+    """main.py 认出 -p 就走 CLI：参数错了也是 CLI 的报错，不会先去开窗口。"""
+    env = {**os.environ, "LINGXI_DATA_DIR": str(tmp_path / "data"), "LINGXI_LOG_DIR": str(tmp_path / "logs"),
+           "LINGXI_CONFIG_PATH": str(tmp_path / "none.json"), "PYTHONIOENCODING": "utf-8"}
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "main.py"), "-p", "x", "--project",
+                        str(tmp_path / "missing")], env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL)
+    assert r.returncode == 2 and "项目目录不存在" in r.stderr
+    from src.cli import wants_cli
+    assert wants_cli(["-p", "x"]) and wants_cli(["--print=x"]) and wants_cli(["-px"])
+    assert not wants_cli([]) and not wants_cli(["--project", "x"])
+
+
+# ══════════════════════════════════════
+# 同一个评测用例：CLI 和评测脚本结果一致
+# ══════════════════════════════════════
+
+def _eval_script():
+    return [
+        tool("read_file", {"path": "calc.py"}, "r1"),
+        tool("edit_file", {"path": "calc.py", "old_string": "return a + b        # BUG: 应该是 a - b",
+                           "new_string": "return a - b"}, "e1"),
+        tool("run_tests", {}, "t1"),
+        tool("git_diff", {}, "d1"),
+        say("subtract 写成了加法，改回减法；测试全绿。"),
+    ]
+
+
+def test_eval_case_same_result_via_cli_and_runner(env, tmp_path, monkeypatch):
+    sys.path.insert(0, EVALS)
+    import runner
+    run, use_model, _, _ = env
+    case = next(c for c in runner.load_cases(["001"]))
+    fixture = os.path.join(runner.FIXTURES_DIR, case["fixture"])
+
+    # 评测脚本那条路
+    work_r = tmp_path / "via_rnr"   # 两边目录名一样长：工具结果里带路径，字数要能逐项比
+    shutil.copytree(fixture, work_r)
+    model_r = use_model(_eval_script())
+    idx = runner.resolve_model(next(m[0] for m in __import__("src.models", fromlist=["x"]).MODEL_LIST
+                                    if m[1] not in ("claude-code", "ollama")))
+    output_r, metrics, err_r = runner.run_once(case, str(work_r), idx)
+    passed_r, details_r = runner.evaluate(case, str(work_r), fixture, output_r, metrics["tool_log"])
+
+    # 命令行那条路
+    work_c = tmp_path / "via_cli"
+    shutil.copytree(fixture, work_c)
+    model_c = use_model(_eval_script())
+    code, out, _ = run("--mode", "auto", output="stream-json", project_dir=work_c)
+    events = [json.loads(line) for line in out.splitlines()]
+    obj = events[-1]
+    calls_c = [(c["name"], c["args"]) for e in events if e["type"] == "assistant" for c in e["tool_calls"]]
+    passed_c, details_c = runner.evaluate(case, str(work_c), fixture, obj["reply"], calls_c)
+
+    assert err_r is None and code == 0 and obj["status"] == "completed"
+    assert passed_r and passed_c, (details_r, details_c)
+    assert calls_c == [(n, a) for n, a in metrics["tool_log"]]          # 同样的工具调用
+    assert model_r.calls == model_c.calls                                # 同样的轮数
+    assert (work_r / "calc.py").read_bytes() == (work_c / "calc.py").read_bytes()
+    assert obj["changed_files"] == ["calc.py"]
+    assert obj["usage"]["rounds"] == metrics["ledger"]["rounds"]
+    assert obj["usage"]["tools"] == metrics["ledger"]["tools"]
