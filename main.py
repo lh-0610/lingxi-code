@@ -61,6 +61,12 @@ if __name__ == "__main__":
         _crash_log.install_exception_logging()
     except Exception:
         pass
+    # pythonw / 打包版没有控制台：起 git、命令这类控制台程序时别每次闪黑框（见 win_subprocess）
+    try:
+        from src import win_subprocess as _win_subprocess
+        _win_subprocess.install()
+    except Exception:
+        pass
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
