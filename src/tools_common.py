@@ -4,6 +4,7 @@
 共用。本模块只依赖 state / session / verification / paths，**不 import tools**，故无循环。
 """
 import os
+import threading
 import re
 
 from . import state
@@ -184,7 +185,8 @@ def _norm_vpath(path: str) -> str:
 def _mark_current_dirty(full_path: str) -> None:
     try:
         _v_mark_dirty(_session.get_verification(), _norm_vpath(full_path),
-                      abs_path=os.path.realpath(_resolve_path(full_path)))
+                      abs_path=os.path.realpath(_resolve_path(full_path)),
+                      outside=_outside_project(_resolve_path(full_path)) == "outside")
     except Exception as e:
         logger.debug(f"验证状态标记 dirty 失败: {e}")
     # 这次工具调用写过哪些文件：写文件工具结束后按它们跑「改完文件后」的钩子
@@ -254,3 +256,62 @@ def _no_ui_refusal(what: str) -> str:
         return ""
     return (f"已拒绝：现在没有确认界面，不能{what}。"
             "无界面运行需要显式打开 state.headless_auto_approve。")
+
+
+def _outside_project(full: str) -> str:
+    """目标和当前项目（工作区）的关系：'' 在项目里；'outside' 明明白白在项目外；
+    'link' 写的是项目里的路径、经符号链接 / junction 指到了外面（这种一律不写）。"""
+    from .file_history import _inside, session_workspace
+    workspace = session_workspace()
+    if not workspace or not full:
+        return ""
+    try:
+        if _inside(os.path.realpath(full), workspace):
+            return ""
+        if _inside(os.path.normpath(os.path.abspath(full)), workspace):
+            return "link"
+    except (OSError, ValueError):
+        return ""
+    return "outside"
+
+
+def _outside_project_refusal(full: str, action: str = "写入") -> str:
+    """在弹确认卡之前就该拒绝的项目外操作；不用拒绝返回空串。
+
+    项目外的文件可以新建、改写（确认卡每次都问、不给记住，见 permission_modes.ALWAYS_ASK_PATH_OPS）——
+    无项目时根本没有项目，用户的文件在桌面、下载文件夹哪儿都有（实测：粘贴了桌面上的简历，以前写不进它
+    旁边，模型只好写进工作区再用 copy 命令搬过去）。删除、移动会让文件从原处消失，仍然只限项目里；
+    经符号链接逃出项目的一律不写。"""
+    where = _outside_project(full)
+    if not where:
+        return ""
+    from .file_history import session_workspace
+    workspace = session_workspace()
+    if where == "link":
+        return f"未{action}：{full} 经符号链接 / junction 指到了当前项目（{workspace}）之外，不能{action}。"
+    if action in ("删除", "移动"):
+        return (f"未{action}：{full} 不在当前项目（{workspace}）里。删除和移动只限当前项目里的文件；"
+                f"要{action}那里的文件，请用户自己操作，或把项目切换到那个文件夹。不要用 run_command 绕开。")
+    return ""
+
+
+# 用户在确认卡上批准过的项目外写入：确认卡记下、写盘（file_history.prepare_write）时取走，一次一用。
+# 项目外的写入必须有这条批准才落盘——哪条路径漏了确认卡，也写不出项目去。按线程记：确认和写盘
+# 在同一个 worker 线程里先后发生。
+_outside_approvals = threading.local()
+
+
+def approve_outside_write(full: str) -> None:
+    approved = getattr(_outside_approvals, "paths", None)
+    if approved is None:
+        approved = _outside_approvals.paths = set()
+    approved.add(os.path.normcase(os.path.realpath(full)))
+
+
+def take_outside_approval(full: str) -> bool:
+    approved = getattr(_outside_approvals, "paths", None) or set()
+    key = os.path.normcase(os.path.realpath(full))
+    if key in approved:
+        approved.discard(key)
+        return True
+    return False

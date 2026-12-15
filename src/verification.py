@@ -35,6 +35,7 @@ def new_verification() -> dict:
     """创建一个全新的验证状态字典（Session.__init__ 调用）。"""
     return {
         "dirty_files": [],        # 相对路径列表（去重后）of 成功写入的文件
+        "outside_files": [],      # 其中在当前项目外的（用户批准过的项目外写入）：只要求看过，不要求测试
         "code_dirty_files": [],   # 需要代码验证的子集（代码文件）
         "checks": {},             # path -> {"passed": bool|None, "checker": str}
         "tests_run": False,       # 是否调过 run_tests
@@ -83,6 +84,7 @@ def new_verification() -> dict:
 def reset_verification(v: dict) -> None:
     """新用户消息开始时重置验证状态（agent_loop 开头调用）。"""
     v["dirty_files"] = []
+    v["outside_files"] = []
     v["code_dirty_files"] = []
     v["checks"] = {}
     v["tests_run"] = False
@@ -146,20 +148,25 @@ def bump_change_revision(v: dict, *, affects_checks: bool = True) -> int:
     return v["change_revision"]
 
 
-def mark_dirty(v: dict, rel_path: str, *, abs_path: str | None = None) -> None:
+def mark_dirty(v: dict, rel_path: str, *, abs_path: str | None = None, outside: bool = False) -> None:
     """写文件工具成功后调用，标记文件为脏。
 
     rel_path: 相对于项目根的路径（已规范化的）。
     abs_path: 这个文件**实际**在哪儿（知道的话）。放行时要求检查覆盖到这个位置——
     相对路径本身说不出它相对的是哪个目录，跨目录的检查就能把它蒙混过去。
+    outside: 文件在当前项目外（用户在确认卡上批准过的项目外写入）。它不属于这个项目的测试，
+    只要求看过（read_file 整份读回，或 git_diff 指到它），不算代码改动、不让测试结论作废。
     """
     if not rel_path:
         return
+    code = _is_code_file(rel_path) and not outside
     bump_change_revision(v, affects_checks=not _is_prose_file(rel_path))
     # 去重
     if rel_path not in v["dirty_files"]:
         v["dirty_files"].append(rel_path)
-    if _is_code_file(rel_path) and rel_path not in v["code_dirty_files"]:
+    if outside and rel_path not in v.setdefault("outside_files", []):
+        v["outside_files"].append(rel_path)
+    if code and rel_path not in v["code_dirty_files"]:
         v["code_dirty_files"].append(rel_path)
     if abs_path:
         v.setdefault("dirty_abs", {})[rel_path] = _real(abs_path)
@@ -170,7 +177,7 @@ def mark_dirty(v: dict, rel_path: str, *, abs_path: str | None = None) -> None:
     v["diff_roots"] = []
     v["diff_sides"] = {}
     # 写入即失效：测试结果作废（如果有代码文件被改）
-    if _is_code_file(rel_path):
+    if code:
         v["tests_run"] = False
         v["tests_passed"] = None
         v["tests_reason"] = ""
@@ -458,6 +465,30 @@ def mark_diff_reviewed(v: dict, *, root: str | None = None) -> None:
     v["diff_reviewed"] = True
     if root:
         _add_root(v, "diff_roots", root)
+
+
+def note_full_read(v: dict, rel_path: str, *, abs_path: str | None = None) -> bool:
+    """read_file 完整读回了本轮改过的一个**非代码**文件（Word / Excel / PPT / PDF、文档、配置……）：
+    算看过它的最终内容，和 git_diff 看过它同等。本轮改的全是这种文件、又都完整读回过，整个范围算看过。
+
+    起因：模型生成简历 Word 后用 read_file 整份读回核对过，只因没调 git_diff，回复开头被加上
+    「验证仍未完整完成」（2026-12-15 实测）。代码文件不算——要的是看改动在哪（diff），只读最终内容
+    看不出多删了什么。写入会清掉审阅记录（mark_dirty），所以只有「最后一次写之后」的读算数。"""
+    if not rel_path or rel_path not in (v.get("dirty_files") or []):
+        return False
+    if _is_code_file(rel_path) and rel_path not in (v.get("outside_files") or []):
+        return False        # 项目外的文件没有 git、也不归项目的测试管：读回最终内容就是能做的检查
+    where = (v.get("dirty_abs") or {}).get(rel_path) or abs_path
+    if not where:
+        return False
+    _add_root(v, "diff_roots", where)
+    if v.get("code_dirty_files") or v.get("unknown_changes"):
+        return True
+    located = v.get("dirty_abs") or {}
+    roots = v.get("diff_roots") or []
+    if all(any(covers(r, located.get(f) or f) for r in roots) for f in v.get("dirty_files") or []):
+        v["diff_reviewed"] = True
+    return True
 
 
 def record_diff_files(v: dict, paths) -> None:

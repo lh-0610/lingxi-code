@@ -87,6 +87,13 @@ class DragDropTextEdit(QTextEdit):
         self.setAcceptRichText(False)
 
     def insertFromMimeData(self, source):
+        # 右键菜单「粘贴」等不经过 Ctrl+V 拦截的粘贴：复制来的文件交给窗口按文件处理，
+        # 不然插进去的是剪贴板附带的 "file:///..." 网址
+        accept = getattr(self.window(), "_accept_local_files", None)
+        if accept is not None:
+            from .image_input import local_paths_of
+            if accept(local_paths_of(source), at_cursor=True):
+                return
         # 只取纯文本，丢弃所有富文本格式（颜色 / 背景 / 字体等）
         if source.hasText():
             self.insertPlainText(source.text())

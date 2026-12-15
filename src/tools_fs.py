@@ -147,7 +147,7 @@ def move_path(source: str, destination: str) -> str:
         destination: 新路径。
     """
     try:
-        src, dst, reject = _both_paths(source, destination)
+        src, dst, reject = _both_paths(source, destination, "移动")
         if reject:
             return reject
         if not os.path.lexists(src):
@@ -278,12 +278,20 @@ def make_directory(path: str) -> str:
         return f"建目录失败: {e}"
 
 
-def _both_paths(source: str, destination: str):
-    """解析两个路径并过子 Agent 沙箱。返回 (源绝对路径, 目标绝对路径, 拒绝文案)。"""
+def _both_paths(source: str, destination: str, action: str = "复制"):
+    """解析两个路径并过子 Agent 沙箱、项目范围。返回 (源绝对路径, 目标绝对路径, 拒绝文案)。
+
+    移动的源和目标都必须在项目里（原文件要从原处挪走）；复制只读源，项目外的可以复制进来，
+    复制到项目外由确认卡按"项目外写入"每次问。"""
     src = _resolve_path(source)
     dst = _resolve_path(destination)
     for path in (src, dst):
         reject = _subagent_path_rejection(path, "文件")
+        if reject:
+            return src, dst, reject
+    from .tools_common import _outside_project_refusal
+    for path in ((src, dst) if action == "移动" else (dst,)):
+        reject = _outside_project_refusal(path, action)      # 复制到项目外：这里不拒，确认卡按项目外写入问
         if reject:
             return src, dst, reject
     return src, dst, ""

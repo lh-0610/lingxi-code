@@ -17,8 +17,71 @@ from PySide6.QtGui import (
 )
 
 
+# 拖进来 / 粘贴进来的文件怎么处理（拖放、Ctrl+V、右键「粘贴」共用 _accept_local_files）
+_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp')
+# 这些把内容直接贴进输入框（任何模型都看得懂，不依赖它会不会调工具）
+_INLINE_TEXT_EXTS = ('.txt', '.md', '.py', '.js', '.ts', '.html', '.css',
+                     '.json', '.xml', '.yaml', '.yml', '.toml', '.ini',
+                     '.cfg', '.sh', '.bat', '.ps1', '.c', '.cpp', '.h',
+                     '.java', '.go', '.rs', '.rb', '.php', '.sql', '.csv',
+                     '.log')
+_INLINE_TEXT_LIMIT = 200000  # 字符上限（不是字节——中文一个字符 3 字节）
+
+
+def local_paths_of(mime) -> list:
+    """剪贴板 / 拖放数据里的本地文件路径（Windows 写法）。不是本地文件（网址等）的不算。"""
+    if mime is None or not mime.hasUrls():
+        return []
+    out = []
+    for url in mime.urls():
+        path = url.toLocalFile()
+        if path:
+            out.append(os.path.normpath(path))
+    return out
+
 
 class ImageInputMixin:
+    def _accept_local_files(self, paths, *, at_cursor=True) -> bool:
+        """拖进来或粘贴进来的本地文件：图片进待发送图片；代码 / 文本文件把内容贴进输入框；
+        其它（PDF、Word、Excel、PPT、文件夹……）插入它的路径，模型用 read_file 读。
+
+        以前粘贴文件只插 "file:///C:/..." 这串网址（剪贴板里附带的文字），拖进 PDF / Office
+        文件则什么都不发生。返回是否处理了（一个都没处理就交还给默认行为）。"""
+        texts = []
+        handled = False
+        for path in paths:
+            lower = path.lower()
+            if lower.endswith(_IMAGE_EXTS) and os.path.isfile(path):
+                self._add_pending_image(path)
+                handled = True
+            elif lower.endswith(_INLINE_TEXT_EXTS) and os.path.isfile(path):
+                try:
+                    with open(path, "r", encoding="utf-8", errors="replace") as f:
+                        # 多读 1 个字符探测是否真被截断，避免拿字节数跟字符上限比
+                        content = f.read(_INLINE_TEXT_LIMIT + 1)
+                except OSError:
+                    texts.append(path)
+                    continue
+                fname = os.path.basename(path)
+                if len(content) > _INLINE_TEXT_LIMIT:
+                    texts.append(f"[File: {fname}]\n[文件过长，仅插入前 {_INLINE_TEXT_LIMIT // 1000}K 字符]\n"
+                                 f"{content[:_INLINE_TEXT_LIMIT]}")
+                else:
+                    texts.append(f"[File: {fname}]\n{content}")
+            elif os.path.exists(path):
+                texts.append(path)
+        if texts:
+            cursor = self.entry.textCursor()
+            if not at_cursor:
+                cursor.movePosition(QTextCursor.End)
+            before = cursor.document().characterAt(cursor.position() - 1) if cursor.position() else ""
+            lead = "" if not before or before in ("\n", "\u2029") else "\n"
+            cursor.insertText(lead + "\n".join(texts) + "\n")
+            self.entry.setTextCursor(cursor)
+            self.entry.setFocus()
+            handled = True
+        return handled
+
     def _add_image_from_qimage(self, qimage):
         """从 QImage（剪贴板截图等）添加待发送图片"""
         import tempfile
@@ -237,45 +300,7 @@ class ImageInputMixin:
                 event.acceptProposedAction()
                 return
 
-        if event.mimeData().hasUrls():
-            handled = False
-            for url in event.mimeData().urls():
-                path = url.toLocalFile()
-                if not path:
-                    continue
-                lower = path.lower()
-                if lower.endswith(('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp')):
-                    self._add_pending_image(path)
-                    handled = True
-                elif lower.endswith(('.txt', '.md', '.py', '.js', '.ts', '.html', '.css',
-                                     '.json', '.xml', '.yaml', '.yml', '.toml', '.ini',
-                                     '.cfg', '.sh', '.bat', '.ps1', '.c', '.cpp', '.h',
-                                     '.java', '.go', '.rs', '.rb', '.php', '.sql', '.csv',
-                                     '.log')):
-                    try:
-                        limit = 200000  # 字符上限（不是字节——中文一个字符 3 字节）
-                        with open(path, "r", encoding="utf-8", errors="replace") as f:
-                            # 多读 1 个字符探测是否真被截断，避免拿字节数跟字符上限比
-                            content = f.read(limit + 1)
-                        truncated = len(content) > limit
-                        content = content[:limit]
-                        fname = os.path.basename(path)
-                        if truncated:
-                            limit_k = limit // 1000
-                            insert_text = (
-                                f"[File: {fname}]\n"
-                                f"[文件过长，仅插入前 {limit_k}K 字符]\n"
-                                f"{content}"
-                            )
-                        else:
-                            insert_text = f"[File: {fname}]\n{content}"
-                        cursor = self.entry.textCursor()
-                        cursor.movePosition(QTextCursor.End)
-                        cursor.insertText(insert_text)
-                        handled = True
-                    except Exception:
-                        pass
-            if handled:
-                event.acceptProposedAction()
-                return
+        if self._accept_local_files(local_paths_of(event.mimeData()), at_cursor=False):
+            event.acceptProposedAction()
+            return
         super().dropEvent(event)

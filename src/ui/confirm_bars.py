@@ -52,6 +52,7 @@ _PATH_OP_CARDS = {
     "copy": ("确认复制文件", "需要确认", "copy_lucide.svg", "复制文件确认"),
     "delete": ("确认删除文件", "会删文件", "trash_lucide.svg", "删除文件确认"),
     "move": ("确认移动文件", "会移走文件", "file-pen.svg", "移动文件确认"),
+    "outside": ("确认写入项目外的文件", "项目外", "file-pen.svg", "项目外写入确认"),
 }
 from ..permission_modes import ALWAYS_ASK_PATH_OPS as _ALWAYS_ASK_PATH_OPS  # noqa: E402
 

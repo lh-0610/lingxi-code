@@ -648,23 +648,71 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
 # ══════════════════════════════════════
 
 _EAST_ASIA_FONT = "微软雅黑"
+_LATIN_FONT = "Calibri"
 _CODE_FONT = "Consolas"
+# 正文 / 标题的字号与间距（磅）。python-docx 自带模板：正文 11 磅、段后 10 磅、1.15 倍行距，
+# 一级标题才 14 磅、段前 24 磅——实测一份 4 页的简历生成出来 7 页，名字（一级标题）还偏小
+# 纸张也要改：自带模板是美国 Letter 纸、左右边距 3.17cm（正文只有 15cm 宽）。同一份简历内容比原 PDF
+# 还少两成，排出来却是 7 页对 4 页（实测）。改成中文文档常用的 A4、边距 2cm、五号字、单倍行距
+_BODY_PT = 10.5
+_LINE_SPACING = 1.0
+_PAGE_CM = (21.0, 29.7)
+_MARGIN_CM = 2.0
+_HEADINGS = {1: (20, 12, 6), 2: (14, 12, 4), 3: (12, 8, 2)}    # 级别: (字号, 段前, 段后)
 
 
-def _set_east_asia(style_or_run_element, font=_EAST_ASIA_FONT):
+def _set_fonts(rpr, *, latin=_LATIN_FONT, east_asia=_EAST_ASIA_FONT):
+    """rFonts 写成明确的字体，并去掉主题字体属性——同一个 rFonts 上 asciiTheme 比 ascii 优先，
+    自带模板的正文主题字体是 Cambria（衬线），留着它英文数字就是衬线体，和中文的雅黑不搭（实测）。"""
     from docx.oxml.ns import qn
-    rpr = style_or_run_element.get_or_add_rPr()
     fonts = rpr.find(qn("w:rFonts"))
     if fonts is None:
         fonts = rpr.makeelement(qn("w:rFonts"), {})
         rpr.insert(0, fonts)
-    fonts.set(qn("w:eastAsia"), font)
+    for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+        fonts.attrib.pop(qn(attr), None)
+    fonts.set(qn("w:ascii"), latin)
+    fonts.set(qn("w:hAnsi"), latin)
+    fonts.set(qn("w:eastAsia"), east_asia)
+
+
+def _set_east_asia(style_or_run_element, font=_EAST_ASIA_FONT):
+    _set_fonts(style_or_run_element.get_or_add_rPr(), east_asia=font)
 
 
 def _docx_setup(doc):
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+    defaults = doc.styles.element.find(qn("w:docDefaults"))
+    if defaults is not None:
+        rpr = defaults.find(qn("w:rPrDefault") + "/" + qn("w:rPr"))
+        if rpr is not None:
+            _set_fonts(rpr)
     for name in ["Normal"] + [f"Heading {n}" for n in range(1, 10)] + ["Title"]:
         try:
             _set_east_asia(doc.styles[name].element)
+        except KeyError:
+            pass
+    normal = doc.styles["Normal"]
+    normal.font.size = Pt(_BODY_PT)
+    normal.paragraph_format.space_after = Pt(4)
+    normal.paragraph_format.line_spacing = _LINE_SPACING
+    from docx.shared import Cm
+    for section in doc.sections:
+        section.page_width, section.page_height = Cm(_PAGE_CM[0]), Cm(_PAGE_CM[1])
+        section.left_margin = section.right_margin = Cm(_MARGIN_CM)
+        section.top_margin = section.bottom_margin = Cm(_MARGIN_CM)
+    for level, (size, before, after) in _HEADINGS.items():
+        try:
+            style = doc.styles[f"Heading {level}"]
+        except KeyError:
+            continue
+        style.font.size = Pt(size)
+        style.paragraph_format.space_before = Pt(before)
+        style.paragraph_format.space_after = Pt(after)
+    for name in ("List Bullet", "List Bullet 2", "List Bullet 3"):
+        try:
+            doc.styles[name].paragraph_format.space_after = Pt(2)
         except KeyError:
             pass
 
@@ -765,6 +813,7 @@ def _docx_add_blocks(doc, blocks, resolve_image, warnings_out) -> list:
                     p = doc.add_paragraph()
                     p.paragraph_format.left_indent = Cm(0.75 * (level + 1))
                     p.paragraph_format.first_line_indent = Cm(-0.6)
+                    p.paragraph_format.space_after = Pt(2)
                     p.add_run(f"{item['number']}. ")
                 else:
                     name = "List Bullet" + (f" {level + 1}" if level else "")
@@ -783,6 +832,7 @@ def _docx_add_blocks(doc, blocks, resolve_image, warnings_out) -> list:
             for r, row in enumerate(rows):
                 for c, runs in enumerate(row):
                     cell_p = table.cell(r, c).paragraphs[0]
+                    cell_p.paragraph_format.space_after = Pt(0)
                     if r == 0 and block["header"]:
                         runs = [(t, dict(f, b=True)) for t, f in runs]
                     _docx_runs(cell_p, runs)
@@ -811,7 +861,7 @@ def _docx_add_blocks(doc, blocks, resolve_image, warnings_out) -> list:
                     pic_p = doc.paragraphs[-1]
                     pic_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     shape = doc.inline_shapes[-1]
-                    max_w = Cm(15.5)
+                    max_w = Cm(_PAGE_CM[0] - 2 * _MARGIN_CM)
                     if shape.width > max_w:
                         shape.height = int(shape.height * max_w / shape.width)
                         shape.width = max_w

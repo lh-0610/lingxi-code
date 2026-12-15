@@ -82,7 +82,7 @@ def _read_one(path, offset, limit, max_chars=READ_FILE_MAX_CHARS):
         if note:
             return note
         if lines is not None:
-            return _paginate_lines(lines, offset, limit, max_chars)
+            return _noted(full, _paginate_lines(lines, offset, limit, max_chars))
         if ext in _IMAGE_EXTS:
             return (f"这是图片文件（{ext}），read_file 只读文本。"
                     f'用 read_image(path="{path}") 让视觉模型识别成文字。')
@@ -95,7 +95,21 @@ def _read_one(path, offset, limit, max_chars=READ_FILE_MAX_CHARS):
             window = _read_window(f, offset, limit, max_chars)
     except Exception as e:
         return f"读取失败: {e}"
-    return _paginate_lines(window, offset, limit, max_chars)
+    return _noted(full, _paginate_lines(window, offset, limit, max_chars))
+
+
+def _noted(full, rendered: str) -> str:
+    """一次读完了整个文件（分页结尾是「完整文件」）：本轮改过的非代码文件记成看过最终内容。"""
+    if rendered.endswith("行]") and "\n[完整文件，共 " in rendered[-40:]:
+        try:
+            from . import session as _session
+            from .tools_common import _norm_vpath
+            from .verification import note_full_read
+            note_full_read(_session.get_verification(), _norm_vpath(full), abs_path=full)
+        except Exception as e:
+            from .paths import logger
+            logger.debug(f"记录读回失败: {e}")
+    return rendered
 
 
 _COUNT_CHUNK_CHARS = 1 << 18

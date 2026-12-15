@@ -399,16 +399,11 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
                     if not img.isNull():
                         self._add_image_from_qimage(img)
                         return True
-                # 粘贴的是文件路径（如从资源管理器复制的文件）
-                if mime.hasUrls():
-                    handled = False
-                    for url in mime.urls():
-                        path = url.toLocalFile()
-                        if path and path.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp')):
-                            self._add_pending_image(path)
-                            handled = True
-                    if handled:
-                        return True
+                # 从资源管理器复制的文件：和拖进来一样处理（图片进待发送、文本贴内容、其它插路径）。
+                # 剪贴板里同时附带 "file:///..." 文字，走默认粘贴就只剩这串网址
+                from .image_input import local_paths_of
+                if self._accept_local_files(local_paths_of(mime), at_cursor=True):
+                    return True
                 # 普通文本粘贴，走默认处理
         return super().eventFilter(obj, event)
 

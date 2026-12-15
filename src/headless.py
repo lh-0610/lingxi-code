@@ -223,7 +223,8 @@ _KIND_WHAT = {
     "git_write": "Git 写操作", "mcp": "调用 MCP 工具", "spawn_agents": "派出并行子 Agent",
     "browser": "这个浏览器操作",
 }
-_OP_WHAT = {"edit": "改文件", "copy": "复制文件", "delete": "删除文件", "move": "移动文件"}
+_OP_WHAT = {"edit": "改文件", "copy": "复制文件", "delete": "删除文件", "move": "移动文件",
+            "outside": "改项目外的文件"}
 TOOL_RESULT_EVENT_CHARS = 4000      # stream-json 里一条工具结果最多带这么多字
 
 
@@ -384,4 +385,4 @@ class CliUI:
         what = _OP_WHAT.get(op, "改文件")
         shown = os.path.basename(path) if path and path != "(patch)" else "（补丁）"
         return self._deny(f"{what}「{shown}」", path or "", _pm.current(sess),
-                          "删除和移动只有 bypass 模式放行" if op in _pm.ALWAYS_ASK_PATH_OPS else "")
+                          "删除、移动和改项目外的文件只有 bypass 模式放行" if op in _pm.ALWAYS_ASK_PATH_OPS else "")

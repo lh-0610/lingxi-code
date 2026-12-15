@@ -15,6 +15,7 @@ from . import file_history as _file_history
 from .paths import logger
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
     _project_cwd, _resolve_path, _subagent_path_rejection, _mark_current_dirty, _mark_current_check,
+    _outside_project_refusal, _outside_project, approve_outside_write,
 )
 
 
@@ -34,6 +35,13 @@ def _confirm_file_write(full: str, old_content: str, new_content: str,
         reject = _subagent_path_rejection(full, "文件")
         if reject:
             return False, reject
+        what = {"delete": "删除", "move": "移动", "copy": "复制"}.get(op, "写入")
+        reject = _outside_project_refusal(full, what)
+        if reject:
+            return False, reject
+        if _outside_project(full) == "outside":
+            # 项目外的新建 / 改写：用专门的确认卡，每次都问、不给记住、接受编辑 / 自动模式也不放行
+            op = "outside"
     try:
         from . import session as _session
         if getattr(_session.current_session(), "is_subagent", False):
@@ -42,9 +50,14 @@ def _confirm_file_write(full: str, old_content: str, new_content: str,
         pass
     ui = getattr(state, "ui_ref", None)
     if ui is None:
-        what = {"delete": "删除文件", "move": "移动文件", "copy": "复制文件"}.get(op, "改文件")
+        what = {"delete": "删除文件", "move": "移动文件", "copy": "复制文件",
+                "outside": "改项目外的文件"}.get(op, "改文件")
         refusal = _no_ui_refusal(what)
-        return (False, refusal) if refusal else (True, None)
+        if refusal:
+            return False, refusal
+        if op == "outside":
+            approve_outside_write(full)
+        return True, None
     import difflib as _difflib
     base = os.path.basename(full)
     diff_text = preview
@@ -69,6 +82,8 @@ def _confirm_file_write(full: str, old_content: str, new_content: str,
             _msg += f"\n用户补充说明：{user_feedback}"
         logger.info(f"用户拒绝{op}操作 {full}")
         return False, _msg
+    if op == "outside":
+        approve_outside_write(full)
     return True, None
 
 

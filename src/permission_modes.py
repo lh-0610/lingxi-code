@@ -124,9 +124,11 @@ def allows_command(mode, *, risky: bool) -> bool:
 # 界面上判到要问就弹卡，无界面时判到要问就拒绝。两边不各写一份，免得 CLI 放行了界面会问的东西。
 
 # 删除和移动**每次必问、不给"记住"**：它们让文件从这个路径上消失，是永久数据丢失那一类，
-# 与危险命令 / Git 写操作同一取舍——"接受编辑 / 自动"模式也不放行
-ALWAYS_ASK_PATH_OPS = ("delete", "move")
-PATH_OPS = ("edit", "copy", "delete", "move")
+# 与危险命令 / Git 写操作同一取舍——"接受编辑 / 自动"模式也不放行。
+# outside（新建 / 改写当前项目外的文件）同样每次必问：模式放行的是"项目里的改动"，项目外是用户
+# 别处的文件（桌面上的简历……），每一次都要用户亲眼看过
+ALWAYS_ASK_PATH_OPS = ("delete", "move", "outside")
+PATH_OPS = ("edit", "copy", "delete", "move", "outside")
 
 
 def is_destructive_command(command: str) -> bool:

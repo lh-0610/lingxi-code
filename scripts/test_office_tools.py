@@ -43,6 +43,7 @@ def picture(workspace):
 class _RecordingUI(_FakeUI):
     def confirm_edit(self, full, diff_text, op="edit"):
         self.diffs = getattr(self, "diffs", []) + [diff_text]
+        self.ops = getattr(self, "ops", []) + [op]
         return super().confirm_edit(full, diff_text, op)
 
 
@@ -315,9 +316,9 @@ class TestDocx:
         assert any(r.font.name == "Consolas" and "code line 1" in r.text for p in doc.paragraphs for r in p.runs)
 
     def test_wide_image_is_scaled_to_the_page(self, workspace, picture):
-        from docx.shared import Cm
         doc, _data, _ = self._doc(workspace, picture)
-        assert doc.inline_shapes[0].width <= Cm(15.5) + 1
+        s = doc.sections[0]
+        assert doc.inline_shapes[0].width <= s.page_width - s.left_margin - s.right_margin + 1
 
     def test_missing_image_leaves_placeholder_and_warns(self, workspace):
         doc, _data, warns = self._doc(workspace, None, "![没有](nope.png)\n")
@@ -327,6 +328,40 @@ class TestDocx:
         _doc, data, _ = self._doc(workspace, picture)
         styles = zipfile.ZipFile(io.BytesIO(data)).read("word/styles.xml").decode("utf-8")
         assert 'w:eastAsia="微软雅黑"' in styles
+
+
+class TestDocxDefaults:
+    """自带模板是 Letter 纸、左右边距 3.17cm、正文主题字体 Cambria（衬线）、段后 10 磅：同一份简历内容比原
+    PDF 少两成，排出来 7 页对 4 页，英文数字还是衬线体（2026-12-15 实测，用 Word 数的页数）。"""
+
+    def _doc(self):
+        import docx
+        data, _ = W.build_docx("# 名字\n\n正文 English 123\n\n## 小节\n\n- 一项", lambda s: None)
+        return docx.Document(io.BytesIO(data)), data
+
+    def test_a4_and_two_centimetre_margins(self):
+        from docx.shared import Cm
+        doc, _ = self._doc()
+        s = doc.sections[0]
+        assert abs(s.page_width - Cm(21.0)) < Cm(0.05) and abs(s.page_height - Cm(29.7)) < Cm(0.05)
+        assert all(abs(m - Cm(2.0)) < Cm(0.05) for m in (s.left_margin, s.right_margin, s.top_margin, s.bottom_margin))
+
+    def test_latin_text_is_a_sans_font_not_the_theme_serif(self):
+        import re
+        _doc, data = self._doc()
+        styles = zipfile.ZipFile(io.BytesIO(data)).read("word/styles.xml").decode()
+        defaults = re.search(r"<w:docDefaults>.*?</w:docDefaults>", styles, re.S).group(0)
+        assert 'w:ascii="Calibri"' in defaults and "asciiTheme" not in defaults and "hAnsiTheme" not in defaults
+        normal = re.search(r'w:styleId="Normal">.*?</w:style>', styles, re.S).group(0)
+        assert 'w:ascii="Calibri"' in normal and 'w:eastAsia="微软雅黑"' in normal and "Theme" not in normal
+
+    def test_sizes_and_spacing(self):
+        from docx.shared import Pt
+        doc, _ = self._doc()
+        normal = doc.styles["Normal"]
+        assert normal.font.size == Pt(10.5) and normal.paragraph_format.line_spacing == 1.0
+        assert normal.paragraph_format.space_after == Pt(4)
+        assert doc.styles["Heading 1"].font.size == Pt(20) and doc.styles["Heading 2"].font.size == Pt(14)
 
 
 class TestEditDocx:
@@ -663,6 +698,100 @@ class TestTools:
         monkeypatch.setitem(sys.modules, "pptx", None)          # import pptx 时报 ModuleNotFoundError
         out, _ = _drive("write_document", {"path": "m.pptx", "content": "# x"})
         assert "pip install python-pptx" in out and not (workspace / "m.pptx").exists(), out
+
+    def test_writing_outside_the_project_asks_with_its_own_card(self, bound_session, workspace, tmp_path):
+        """粘贴了桌面上的简历：修改版要能写在它旁边。以前点了允许才被拒、理由还是「符号链接」，
+        模型只好写进工作区再用 copy 命令搬过去。现在弹「项目外」专用的确认卡，允许了就写。"""
+        outside = tmp_path / "桌面" / "简历-修改版.docx"
+        outside.parent.mkdir()
+        with _confirming(_RecordingUI()) as ui:
+            out, _ = _drive("write_document", {"path": str(outside), "content": "# x"})
+        assert ui.ops == ["outside"], ui.ops
+        assert out.startswith("已生成 Word") and outside.is_file(), out
+        with _confirming(_RecordingUI(approve=False)) as ui:
+            out, _ = _drive("write_document", {"path": str(tmp_path / "桌面" / "另一份.docx"), "content": "# y"})
+        assert "已拒绝" in out and not (tmp_path / "桌面" / "另一份.docx").exists()
+
+    def test_outside_writes_always_ask_even_in_accept_edits_mode(self, bound_session, workspace, tmp_path):
+        from src import permission_modes as pm
+        path = str(tmp_path / "外面.docx")
+        bound_session.edit_path_allowlist.add(path)                 # 就算这个路径"信任过"
+        for mode, allowed in (("accept_edits", False), ("auto", False), ("bypass", True)):
+            pm.apply(bound_session, mode)
+            assert pm.check_edit(bound_session, path, "outside") is allowed, mode
+        pm.apply(bound_session, "manual")
+
+    def test_an_outside_write_needs_the_users_approval_to_land(self, bound_session, workspace, tmp_path, monkeypatch):
+        """项目外写入必须有确认卡上那次批准：哪条路径漏了批准，写盘这一步也不放行。"""
+        from src import tools_edit
+        monkeypatch.setattr(tools_edit, "approve_outside_write", lambda full: None)
+        outside = tmp_path / "外面.docx"
+        with _confirming(_RecordingUI()):
+            out, _ = _drive("write_document", {"path": str(outside), "content": "# x"})
+        assert "不在当前项目" in out and not outside.exists(), out
+
+    def test_outside_write_can_be_undone(self, bound_session, workspace, tmp_path):
+        outside = tmp_path / "外面.docx"
+        with _confirming(_RecordingUI()):
+            _drive("write_document", {"path": str(outside), "content": "# 第一版"})
+            before = outside.read_bytes()
+            _drive("edit_document", {"path": str(outside),
+                                     "changes": [{"op": "replace", "find": "第一版", "with": "第二版"}]})
+        assert outside.read_bytes() != before
+        rec = fh.latest_undoable(bound_session.current_session_id, fh.session_workspace())
+        assert rec and rec["tool"] == "edit_document"
+        done = fh.execute_undo(rec["checkpoint_id"], session_id=bound_session.current_session_id,
+                               workspace=fh.session_workspace())
+        assert done["status"] == "ok" and outside.read_bytes() == before, done
+
+    def test_delete_and_move_stay_inside_the_project_copy_out_asks(self, bound_session, workspace, tmp_path):
+        outside = tmp_path / "外面"
+        outside.mkdir()
+        (outside / "来源.txt").write_text("外面的文件", encoding="utf-8")
+        (workspace / "a.txt").write_text("项目里的", encoding="utf-8")
+        out_del, _ = _drive("delete_path", {"path": str(outside / "来源.txt")})
+        out_mv, _ = _drive("move_path", {"source": str(outside / "来源.txt"), "destination": "c.txt"})
+        assert "删除和移动只限当前项目" in out_del and "删除和移动只限当前项目" in out_mv, (out_del, out_mv)
+        assert (outside / "来源.txt").exists()
+        with _confirming(_RecordingUI()) as ui:
+            out_cp, _ = _drive("copy_path", {"source": "a.txt", "destination": str(outside / "b.txt")})
+        assert ui.ops == ["outside"] and (outside / "b.txt").read_text(encoding="utf-8") == "项目里的", out_cp
+        _drive("copy_path", {"source": str(outside / "来源.txt"), "destination": "d.txt"})
+        assert (workspace / "d.txt").read_text(encoding="utf-8") == "外面的文件", "项目外的文件可以复制进来"
+
+    def test_outside_code_file_only_needs_a_look_not_tests(self, bound_session, workspace, tmp_path):
+        """项目外的 .py 不归这个项目的测试管：只要求看过（读回或 git_diff 指到它）。"""
+        from src.verification import get_verification_gaps
+        script = tmp_path / "桌面脚本.py"
+        with _confirming(_RecordingUI()):
+            _drive("write_file", {"path": str(script), "content": "print(1)\n"})
+        v = bound_session.verification
+        gaps = get_verification_gaps(v)
+        assert not v["code_dirty_files"] and not any("run_tests" in g for g in gaps), gaps
+        assert any("git_diff" in g for g in gaps)
+        out, _ = _drive("git_diff", {"path": str(script)})
+        assert "项目外" in out and "print(1)" in out, out
+        assert not get_verification_gaps(v), get_verification_gaps(v)
+
+    def test_reading_a_written_document_back_counts_as_reviewed(self, bound_session, workspace):
+        """生成 Word 后 read_file 整份读回核对过，以前还因为没调 git_diff 被标「验证仍未完整完成」。"""
+        from src.verification import get_verification_gaps
+        _drive("write_document", {"path": "r.docx", "content": DOC_MD.replace("![图表](pic.png)", "")})
+        v = bound_session.verification
+        assert any("git_diff" in g for g in get_verification_gaps(v))
+        _drive("read_file", {"path": "r.docx", "limit": 3})                      # 只读了一部分：不算
+        assert any("git_diff" in g for g in get_verification_gaps(v))
+        _drive("read_file", {"path": "r.docx"})
+        assert not get_verification_gaps(v), get_verification_gaps(v)
+
+    def test_reading_back_does_not_clear_code_changes(self, bound_session, workspace):
+        """代码文件要看改动（diff），读最终内容不算；有代码改动时整个范围也不因为读回文档就算看过。"""
+        from src.verification import get_verification_gaps
+        _drive("write_file", {"path": "app.py", "content": "x = 1\n"})
+        _drive("write_document", {"path": "r.docx", "content": "# 说明"})
+        _drive("read_file", {"path": "app.py"})
+        _drive("read_file", {"path": "r.docx"})
+        assert any("git_diff" in g for g in get_verification_gaps(bound_session.verification))
 
     def test_plan_mode_blocks_them(self, bound_session, workspace):
         bound_session.agent_mode = "plan"

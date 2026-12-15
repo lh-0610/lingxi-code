@@ -499,9 +499,17 @@ def prepare_write(tool: str, target: str, *, expected_raw=None,
         resolved = os.path.realpath(target)
     except OSError as error:
         return PrepareResult(None, True, f"未写入：目标路径无法解析（{error}）")
+    outside = False
     if not _inside(resolved, workspace):
-        return PrepareResult(None, True,
-                             "未写入：目标路径经符号链接/junction 解析后超出当前工作区，拒绝写入")
+        if _inside(os.path.normpath(os.path.abspath(target)), workspace):
+            return PrepareResult(None, True,
+                                 "未写入：目标路径经符号链接/junction 解析后超出当前工作区，拒绝写入")
+        # 项目外的新建 / 改写：必须是用户在确认卡上批准过的这个路径（确认卡记、这里取走，一次一用）。
+        # 删除 / 移动不走这条，仍然只限项目里
+        from .tools_common import take_outside_approval
+        if kind != KIND_WRITE or not take_outside_approval(resolved):
+            return PrepareResult(None, True, f"未写入：{target} 不在当前项目（{workspace}）里，拒绝写入")
+        outside = True
 
     existed_now = os.path.lexists(resolved)
     if kind in (KIND_DELETE, KIND_MOVE):
@@ -558,6 +566,7 @@ def prepare_write(tool: str, target: str, *, expected_raw=None,
         "tool": tool,
         "workspace": workspace,
         "path": resolved,
+        "outside": outside,          # 用户批准过的项目外写入：撤销时不按"在工作区里"核对
         "kind": kind,
         "dest": os.path.realpath(dest) if (kind == KIND_MOVE and dest) else "",
         "pre": {"existed": False, "sha256": "", "size": 0, "blob": "", "read_error": ""},
@@ -918,7 +927,7 @@ def _assess(record, load_error, session_id, workspace) -> dict:
         return _fail(ST_UNSUPPORTED, f"目标路径无法解析（{error}）")
     if os.path.islink(path):
         return _fail(ST_UNSUPPORTED, "目标已变成符号链接，拒绝按旧记录覆盖")
-    if not _inside(path, record.get("workspace") or ""):
+    if not record.get("outside") and not _inside(path, record.get("workspace") or ""):
         return _fail(ST_UNSUPPORTED, "目标路径已不在记录的工作区内")
 
     current, current_existed, read_error = _read_current(record)

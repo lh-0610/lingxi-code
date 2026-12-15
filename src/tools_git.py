@@ -127,6 +127,19 @@ def _docs_as_text(output: str, cwd: str, staged: bool) -> str:
     return "diff --git ".join(blocks)
 
 
+def _changed_outside_project(resolved: str) -> bool:
+    """本轮改过、又在当前项目外的文件（项目外写入要用户在确认卡上批准）。"""
+    try:
+        from . import session as _session
+        v = _session.get_verification()
+        real = os.path.normcase(os.path.realpath(resolved))
+        located = v.get("dirty_abs") or {}
+        return any(os.path.normcase(os.path.realpath(located.get(f) or f)) == real
+                   for f in (v.get("outside_files") or []))
+    except Exception:
+        return False
+
+
 def _render_change(rel, abs_path, baseline, room):
     """非 Git 项目里一个改动文件的展示文字 + 是否完整展示了。
 
@@ -505,6 +518,9 @@ def git_diff(path: str = "", staged: bool = False, max_chars: int = 8000) -> str
         if path:
             resolved = _resolve_path(path)
             root = _project_cwd()
+            if _changed_outside_project(resolved):
+                # 本轮改过的项目外文件（用户批准过的）：git 管不到，按写前备份对比展示
+                return _review_without_git(path, max_chars, "这个文件在当前项目外（git 管不到），")
             try:
                 if os.path.commonpath([os.path.realpath(resolved), os.path.realpath(root)]) != os.path.realpath(root):
                     return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
