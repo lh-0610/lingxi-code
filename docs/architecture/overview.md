@@ -20,7 +20,7 @@ src/                     # 主代码
   limits.py              # 集中的魔法数字常量（会话上限/重试/截断/搜索分页/debug 预览长度）
   state.py               # 全局共享状态 + **会话级字段代理**：通过 ModuleType property 把 state.X 转发到「当前线程的当前会话」（见 session.py）
   session.py             # 会话级运行时状态容器（Session 对象）+ 注册表 + 线程路由（current_session / bind_thread / active）—— 多会话并发的地基
-  models.py              # BUILTIN_MODEL_LIST + 自定义模型合并 → MODEL_LIST；_create_llm 工厂（带缓存）+ 视觉探测 + get_model_config_issues
+  models.py              # BUILTIN_MODEL_LIST + 自定义模型合并 → MODEL_LIST；_create_llm 工厂（带缓存）+ get_model_config_issues；model_supports_images 定哪个模型能直接收图（设置里选的图片识别模型 / 自定义模型勾了「支持图片输入」/ DeepSeek 官方端点的 flash 模型，2026-12-15 两个通道实测；其余走识图桥接）
   tool_images.py         # 工具结果带图：主模型能看图时截图 / 读图直接给原图（WithImages、发送副本里剥图、只取文字）；图另存一份给界面画缩略图（tool_images/）
   responses_reasoning.py # 补上 langchain 丢掉的 Responses 思考原文增量（reasoning_text.delta），让思考能原文回传
   agent.py               # facade（__getattr__ 代理 state）+ agent_loop 主循环 + resolve_bound_llm（按会话 model 分发/bind_tools 缓存）+ 启动拉起 MCP
@@ -60,7 +60,8 @@ src/                     # 主代码
   tools_rag.py           # search_knowledge（知识库语义检索，只读、Plan 放行、带 scope 分域参数）
   doc_formats.py         # read_file 读非纯文本文档的统一入口 read_document：Notebook、PDF（pypdf）、Excel（openpyxl，带行号列字母、公式给结果和公式）、Word / PPT（标准库解析 zip 里的 XML）
   tools_notebook.py      # notebook_edit：按单元格改 .ipynb（替换 / 插入 / 删除 / 换类型），写盘走 write_file 同一条路
-  doc_writers.py         # 办公文档的生成与修改（纯函数：内容 → 字节、旧字节 + 改法 → 新字节）：Excel（openpyxl；修改前做一次不改内容的打开再保存，比对图片 / 文本框 / 迷你图等元素个数，会丢就拒绝）、Word（python-docx）、PPT（python-pptx）、PDF（Qt QTextDocument + QPdfWriter）；render_text 把文件读成 read_file 那份文字（确认卡、git_diff 用）
+  doc_writers.py         # 办公文档的生成与修改（纯函数：内容 → 字节、旧字节 + 改法 → 新字节）：Excel（openpyxl；修改前做一次不改内容的打开再保存，比对图片 / 文本框 / 迷你图等元素个数，会丢就拒绝）、Word（python-docx）、PPT（python-pptx）、PDF 简易排版（Qt QTextDocument + QPdfWriter，浏览器排版用不了时的退路）；render_text 把文件读成 read_file 那份文字（确认卡、git_diff 用）
+  pdf_web.py             # PDF 浏览器排版：Markdown + 默认样式 + 可选 CSS → 主线程离屏 QWebEnginePage.printToPdf（不跑 JS、只放行本地文件）；@page 的纸张 / 页边距解析后交给打印参数；用不了退回 doc_writers 的简易排版
   tools_office.py        # write_excel / edit_excel / write_document / edit_document：路径、确认卡（成品读成文字的新旧对比）、写盘走 _locked_write（new_bytes）同一条路、留撤销记录
   rag/                   # RAG 知识库引擎（详见 subsystems.md「RAG 知识库检索」节）
     chunk.py             # 切块：iter_markdown_chunks（按标题分层）/ iter_plain_chunks（PDF 页，不解析 Markdown）

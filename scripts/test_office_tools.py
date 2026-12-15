@@ -665,8 +665,9 @@ class TestTools:
     def test_write_document_each_format(self, bound_session, workspace, picture, ext):
         from PySide6.QtGui import QFontDatabase
         out, _ = _drive("write_document", {"path": f"r{ext}", "content": PPT_MD})
-        if ext == ".pdf" and not QFontDatabase.families():
-            # 这个 xdist 进程前面的测试建了没指字体目录的 offscreen 应用：必须明确拒绝、不写空白 PDF
+        if ext == ".pdf" and not QFontDatabase.families() and not out.startswith("已生成"):
+            # 浏览器排版用不了、退回简易排版，而这个 xdist 进程前面的测试建了没指字体目录的 offscreen 应用：
+            # 必须明确拒绝、不写空白 PDF（浏览器排版自己找字体，不受影响）
             assert "找不到任何字体" in out and not (workspace / "r.pdf").exists(), out
             return
         assert out.startswith("已生成") and (workspace / f"r{ext}").stat().st_size > 1000, out

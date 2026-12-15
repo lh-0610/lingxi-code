@@ -151,12 +151,13 @@ def edit_excel(path: str, changes: list[dict]) -> str:
 
 
 @tool(parse_docstring=True)
-def write_document(path: str, content: str) -> str:
+def write_document(path: str, content: str, css: str = "") -> str:
     """把 Markdown 写成 Word（.docx）、PPT（.pptx）或 PDF（.pdf），按扩展名决定；新建或整个重写。改已有的 Word / PPT 用 edit_document。
 
     Args:
         path: 文件路径（.docx / .pptx / .pdf）。
-        content: Markdown 内容：标题、段落、粗体 / 斜体、列表、表格、代码块、链接、本地图片 ![说明](图片路径)。单独一行的 ---（上下各空一行）在 Word / PDF 里是分页，在 PPT 里是分到下一页幻灯片；PPT 每页第一个标题是这页的标题，> 引用块是这页的演讲者备注，第一页只有一级标题和一段文字时做成封面。
+        content: Markdown 内容：标题、段落、粗体 / 斜体、列表、表格、代码块、链接、本地图片 ![说明](图片路径)。单独一行的 ---（上下各空一行）在 Word / PDF 里是分页，在 PPT 里是分到下一页幻灯片；PPT 每页第一个标题是这页的标题，> 引用块是这页的演讲者备注，第一页只有一级标题和一段文字时做成封面。PDF 里还可以直接写 HTML 标签（如 <div class="header" markdown="1">…</div>，带 markdown="1" 时里面照样按 Markdown 解析）配合 css 做版式。
+        css: 只对 PDF 有用：加在默认样式后面的 CSS（PDF 由浏览器内核排版，CSS 都能用；不跑 JS、不加载网络资源）。@page 的 size（A4 / A3 / Letter，可加 landscape）和 margin 决定纸张和页边距。默认样式已经是干净的文档版式，不需要特别设计时不用给。
     """
     try:
         full, ext, err = _target(path, {".docx", ".pptx", ".pdf"}, "write_document")
@@ -170,8 +171,12 @@ def write_document(path: str, content: str) -> str:
         pre_raw = _read_pre_raw(full)
         warnings_out = []
         resolve = _image_resolver(warnings_out)
-        build = {".docx": _w.build_docx, ".pptx": _w.build_pptx, ".pdf": _w.build_pdf}[ext]
-        new_bytes, summary = build(content, resolve)
+        if ext == ".pdf":
+            from . import pdf_web
+            new_bytes, summary = pdf_web.build_pdf(content, resolve, css, base_dir=_resolve_path("."))
+        else:
+            build = {".docx": _w.build_docx, ".pptx": _w.build_pptx}[ext]
+            new_bytes, summary = build(content, resolve)
         head = {".docx": "已生成 Word", ".pptx": "已生成 PPT", ".pdf": "已生成 PDF"}[ext]
         return _save("write_document", full, ext, pre_raw, new_bytes, head, summary + warnings_out)
     except ImportError as e:
