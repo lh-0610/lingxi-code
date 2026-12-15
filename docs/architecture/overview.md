@@ -60,6 +60,8 @@ src/                     # 主代码
   tools_rag.py           # search_knowledge（知识库语义检索，只读、Plan 放行、带 scope 分域参数）
   doc_formats.py         # read_file 读非纯文本文档的统一入口 read_document：Notebook、PDF（pypdf）、Excel（openpyxl，带行号列字母、公式给结果和公式）、Word / PPT（标准库解析 zip 里的 XML）
   tools_notebook.py      # notebook_edit：按单元格改 .ipynb（替换 / 插入 / 删除 / 换类型），写盘走 write_file 同一条路
+  doc_writers.py         # 办公文档的生成与修改（纯函数：内容 → 字节、旧字节 + 改法 → 新字节）：Excel（openpyxl；修改前做一次不改内容的打开再保存，比对图片 / 文本框 / 迷你图等元素个数，会丢就拒绝）、Word（python-docx）、PPT（python-pptx）、PDF（Qt QTextDocument + QPdfWriter）；render_text 把文件读成 read_file 那份文字（确认卡、git_diff 用）
+  tools_office.py        # write_excel / edit_excel / write_document / edit_document：路径、确认卡（成品读成文字的新旧对比）、写盘走 _locked_write（new_bytes）同一条路、留撤销记录
   rag/                   # RAG 知识库引擎（详见 subsystems.md「RAG 知识库检索」节）
     chunk.py             # 切块：iter_markdown_chunks（按标题分层）/ iter_plain_chunks（PDF 页，不解析 Markdown）
     index.py             # 摄取 .md/.pdf → 切块 → embed → 建索引；顶层子目录名 → category 分域

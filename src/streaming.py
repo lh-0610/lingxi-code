@@ -64,6 +64,11 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = args.get("path", "")
     elif name == "notebook_edit":
         detail = f"{args.get('path', '')} · 第 {args.get('cell', '?')} 格 · {args.get('mode') or 'replace'}"
+    elif name in ("write_excel", "write_document"):
+        detail = args.get("path", "")
+    elif name in ("edit_excel", "edit_document"):
+        n = len(args.get("changes") or []) if isinstance(args.get("changes"), list) else 0
+        detail = f"{args.get('path', '')}" + (f" · {n} 处改动" if n else "")
     elif name == "read_image":
         detail = args.get("path", "")
         if str(args.get("question") or "").strip():

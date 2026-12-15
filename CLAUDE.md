@@ -35,8 +35,10 @@ pip install langchain langchain-ollama langchain-openai langchain-anthropic lang
 # 知识库 PDF 摄取（可选；没装则只收 .md，目录里有 .pdf 会在重建索引时明确报错）
 pip install pypdf
 
-# read_file 读 Excel（可选；没装则读 .xlsx 时提示安装。Word / PPT 用标准库，不需要装）
-pip install openpyxl
+# 办公文档（可选）：read_file 读 Excel、write_excel / edit_excel 生成和修改 Excel 用 openpyxl；
+# write_document / edit_document 生成和修改 Word / PPT 用 python-docx / python-pptx（PDF 用 Qt，不用装）。
+# 没装时对应工具报错说明；read_file 读 Word / PPT 用标准库，不需要装
+pip install openpyxl python-docx python-pptx
 
 # MCP 客户端（可选；没装则 MCP 功能静默跳过）
 pip install mcp

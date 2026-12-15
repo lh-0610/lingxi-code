@@ -63,6 +63,7 @@ from .tools_codemap import code_map, find_tests, related_files
 from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_for_py, _module_to_path, _score_test_candidate  # noqa: F401
 from .tools_rag import search_knowledge
 from .tools_notebook import notebook_edit
+from .tools_office import write_excel, edit_excel, write_document, edit_document
 from .tools_explore import explore
 from .tools_code import run_code
 from .tools_fs import delete_path, move_path, copy_path, make_directory
@@ -79,6 +80,7 @@ from .tools_browser import (
 # 导出
 ALL_TOOLS = [
     read_file, read_files, write_file, append_file, edit_file, notebook_edit,
+    write_excel, edit_excel, write_document, edit_document,
     delete_path, move_path, copy_path, make_directory,
     list_directory, run_command,
     search_in_file, search_files,
@@ -190,6 +192,10 @@ TOOL_DISPLAY_NAMES = {
     "append_file": "📝 追加文件",
     "edit_file": "🪄 精确编辑",
     "notebook_edit": "📓 编辑笔记本",
+    "write_excel": "📊 生成表格",
+    "edit_excel": "📊 修改表格",
+    "write_document": "📄 生成文档",
+    "edit_document": "📄 修改文档",
     "delete_path": "🗑 删除文件",
     "move_path": "📦 移动/重命名",
     "copy_path": "📄 复制文件",

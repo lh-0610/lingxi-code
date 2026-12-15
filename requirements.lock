@@ -69,6 +69,7 @@ langgraph-checkpoint==4.0.1
 langgraph-prebuilt==1.0.9
 langgraph-sdk==0.3.12
 langsmith==0.14.12
+lxml==6.2.1
 Markdown==3.10.2
 markdown-it-py==4.0.0
 mcp==2.3.0
@@ -121,10 +122,12 @@ PySide6_Essentials==6.11.1
 pytest==9.0.2
 pytest-xdist==3.8.0
 python-dateutil==2.9.0.post0
+python-docx==1.2.0
 python-dotenv==1.2.2
 python-lsp-jsonrpc==1.1.2
 python-lsp-server==1.15.0
 python-multipart==0.0.24
+python-pptx==1.0.2
 pytokens==0.4.1
 pywin32==312
 pywin32-ctypes==0.2.3
@@ -168,6 +171,7 @@ uvicorn==0.42.0
 watchfiles==1.1.1
 websocket-client==1.9.0
 websockets==16.0
+xlsxwriter==3.3.6
 xxhash==3.6.0
 yarl==1.23.0
 zipp==4.1.0

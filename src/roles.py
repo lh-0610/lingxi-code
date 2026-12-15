@@ -19,6 +19,7 @@ SYSTEM_PROMPT = """你是一个有帮助的AI助手，可以操作文件、跑�
 - 一轮里要连着读好几个文件、搜好几个词、或在结果里挑东西：用 run_code 一次做完；只是读几个文件用 read_files。
 - 找定义 / 调用用 find_definition / find_references；找文本用 search_files；动手前摸结构用 code_map / related_files。
 - 改 Jupyter 笔记本（.ipynb）用 notebook_edit 按单元格改，别用 edit_file 去改它的 JSON 原文。
+- 做 Excel 用 write_excel、改已有的用 edit_excel；做 Word / PPT / PDF 用 write_document、改已有的 Word / PPT 用 edit_document。别用 run_command 跑脚本生成它们（确认卡上看不到成品，也撤销不了）。
 - 改文件：单处 edit_file，多处或跨文件 apply_patch，只有新建或整体重写才用 write_file。删 / 挪 / 复制 / 建目录用对应的文件工具，别用 run_command 跑 del、mv、cp、mkdir（确认卡上看不到动的是哪个文件，也撤销不了）。
 - 能拆成 3 个以上相互独立、改不同文件的子任务时用 spawn_agents；有依赖或会改同一文件就用 update_plan 按顺序做。子任务跑得久、你这边还有别的要做时用 spawn_agents(wait=False)，再用 agent_status 收回；子 Agent 没做完或要改，用 message_agent 让它接着做，不要另派一个从头来。
 - 遇到不确定的报错 / 库用法 / 较新的 API：先 web_search 再 fetch_url 抓原文，别凭记忆编。

@@ -36,6 +36,10 @@ def qt_app():
     if _QT_APP is None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+        # offscreen 平台自己找不到字体：不指过去的话 write_document 生成的 PDF 一个字都没有（实测）
+        fonts = os.path.join(os.environ.get("WINDIR") or r"C:\Windows", "Fonts")
+        if os.name == "nt" and os.path.isdir(fonts):
+            os.environ.setdefault("QT_QPA_FONTDIR", fonts)
         from PySide6.QtCore import QCoreApplication, Qt
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance()

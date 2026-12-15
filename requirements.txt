@@ -46,10 +46,13 @@ tree-sitter-language-pack>=0.13,<1.0
 pypdf>=6.0
 
 # ═══════════════════════════════════════════════════════
-# 可选：read_file 读 Excel（.xlsx / .xlsm）
-# 不装则读 Excel 时明确提示安装；Word / PPT 用标准库解析，不需要额外依赖
+# 办公文档：read_file 读 Excel；write_excel / edit_excel 生成和修改 Excel（openpyxl）
+# write_document / edit_document 生成和修改 Word、PPT（python-docx / python-pptx；PDF 用 Qt，不加依赖）
+# read_file 读 Word / PPT 用标准库，不需要这两个
 # ═══════════════════════════════════════════════════════
 openpyxl>=3.1
+python-docx>=1.1
+python-pptx>=1.0
 
 # ═══════════════════════════════════════════════════════
 # 可选：fetch_url 的正文提取（去掉导航 / 页脚，表格按行转成文本）

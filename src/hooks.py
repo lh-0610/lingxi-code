@@ -122,7 +122,8 @@ _NOT_FOUND_RE = re.compile(r"不是内部或外部命令|is not recognized as an
 OK, BLOCK, ERROR, TIMEOUT, STOPPED = "ok", "block", "error", "timeout", "stopped"
 
 # 被认作「写文件」的工具：它们成功后跑改完文件后的钩子
-EDIT_TOOLS = frozenset({"write_file", "edit_file", "append_file", "apply_patch", "notebook_edit"})
+EDIT_TOOLS = frozenset({"write_file", "edit_file", "append_file", "apply_patch", "notebook_edit",
+                        "write_excel", "edit_excel", "write_document", "edit_document"})
 
 
 @dataclass

@@ -129,6 +129,10 @@ _LEDGER_MAX_COMMANDS = 8  # 命令记录只留最近 N 条，防长任务无限�
 _LEDGER_FILE_OPS = {
     "edit_file": "已编辑",
     "notebook_edit": "已编辑（笔记本）",
+    "write_excel": "已生成（表格）",
+    "edit_excel": "已修改（表格）",
+    "write_document": "已生成（文档）",
+    "edit_document": "已修改（文档）",
     "write_file": "已创建/覆盖",
     "append_file": "已追加",
     "delete_path": "已删除",

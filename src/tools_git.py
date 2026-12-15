@@ -67,6 +67,66 @@ def _record_diff_sides(cwd, shown_rel, staged, other):
 _UNCOVERED_SAMPLE = 20
 
 
+# 办公文档（Excel / Word / PPT / PDF）是 zip 或二进制：git 只会说 "Binary files differ"，
+# 非 Git 时也只能说「二进制文件」——模型看了等于没看。按 read_file 的读法转成文字再比。
+_DOC_EXTS = frozenset({".xlsx", ".xlsm", ".docx", ".pptx", ".pdf"})
+
+
+def _is_doc(rel: str) -> bool:
+    return os.path.splitext(rel or "")[1].lower() in _DOC_EXTS
+
+
+def _doc_text_diff(rel: str, old, new) -> str:
+    """办公文档两个版本（字节，None = 不存在）按文字对比。返回 unified diff 正文（不含 diff --git 头）。"""
+    import difflib
+    from .doc_writers import render_text
+    ext = os.path.splitext(rel)[1].lower()
+    a = render_text(old, ext) if old else ""
+    b = render_text(new, ext) if new else ""
+    body = "".join(difflib.unified_diff(a.splitlines(keepends=True), b.splitlines(keepends=True),
+                                        fromfile=f"a/{rel}", tofile=f"b/{rel}"))
+    return "（办公文档：按 read_file 的读法转成文字后对比）\n" + (body or "（文字内容没变，改的可能只是格式）\n")
+
+
+def _git_bytes(cwd: str, spec: str):
+    """git show 一个版本的原始字节（如 HEAD:./a.xlsx、:./a.xlsx）；没有这个版本返回 None。"""
+    try:
+        r = subprocess.run(["git", "show", spec], cwd=cwd, capture_output=True, timeout=10,
+                           stdin=subprocess.DEVNULL)
+    except Exception:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _docs_as_text(output: str, cwd: str, staged: bool) -> str:
+    """git diff 输出里办公文档那几块的 "Binary files ... differ" 换成文字对比。
+    未暂存视图：索引里的版本 → 工作区文件；暂存视图：HEAD → 索引。"""
+    if "Binary files" not in output:
+        return output
+    blocks = output.split("diff --git ")
+    for i, block in enumerate(blocks):
+        if not i or "Binary files" not in block:
+            continue
+        head = block.split("\n", 1)[0]
+        rel = head.split(" b/", 1)[1].strip() if " b/" in head else ""
+        if not _is_doc(rel):
+            continue
+        if staged:
+            old, new = _git_bytes(cwd, f"HEAD:./{rel}"), _git_bytes(cwd, f":./{rel}")
+        else:
+            old = _git_bytes(cwd, f":./{rel}")
+            try:
+                with open(os.path.join(cwd, rel), "rb") as f:
+                    new = f.read()
+            except OSError:
+                new = None
+        lines = block.split("\n")
+        lines = [ln if not ln.startswith("Binary files ") else _doc_text_diff(rel, old, new).rstrip("\n")
+                 for ln in lines]
+        blocks[i] = "\n".join(lines)
+    return "diff --git ".join(blocks)
+
+
 def _render_change(rel, abs_path, baseline, room):
     """非 Git 项目里一个改动文件的展示文字 + 是否完整展示了。
 
@@ -81,6 +141,12 @@ def _render_change(rel, abs_path, baseline, room):
         now = None
     except OSError as error:
         return f"### {rel}\n读取失败（{error}），无法展示。", False
+    if _is_doc(rel):
+        text = f"### {rel}\n" + _doc_text_diff(rel, before if known else None, now)
+        if len(text) > room:
+            return (f"### {rel}\n（内容太长，这次没展示。单独看：git_diff(path=\"{rel}\", max_chars=30000)）",
+                    False)
+        return text, True
     if any(b is not None and b"\0" in b[:8192] for b in (before, now)):
         size = len(now) if now is not None else 0
         return f"### {rel}\n二进制文件（现在 {size} 字节），不展示内容。", True
@@ -187,6 +253,20 @@ def _untracked_as_diff(cwd, path, max_chars):
     parts, shown = [], []
     for rel in files[:_NEW_FILES_MAX]:
         head = f"diff --git a/{rel} b/{rel}\nnew file (git 还没跟踪)\n--- /dev/null\n+++ b/{rel}"
+        if _is_doc(rel):
+            try:
+                with open(os.path.join(cwd, rel), "rb") as f:
+                    content = _doc_text_diff(rel, None, f.read())
+            except OSError as e:
+                parts.append(f"{head}\n（读取失败：{e}）")
+                continue
+            if len(content) > max_chars:
+                parts.append(f"{head}\n（文件超过 {max_chars} 字，这次没展示。"
+                             f"单独看：git_diff(path=\"{rel}\", max_chars=30000)）")
+                continue
+            parts.append(f"diff --git a/{rel} b/{rel}\nnew file (git 还没跟踪)\n" + content.rstrip("\n"))
+            shown.append(rel)
+            continue
         try:
             content = _read_text(cwd, rel, max_chars + 1)
         except OSError as e:
@@ -444,7 +524,7 @@ def git_diff(path: str = "", staged: bool = False, max_chars: int = 8000) -> str
                 return _review_without_git(path, max_chars, "当前项目不是 git 仓库，")
             return f"git diff 执行出错: {stderr or '未知错误'}"
 
-        tracked = result.stdout or ""
+        tracked = _docs_as_text(result.stdout or "", cwd, staged)
         # 未跟踪的新文件 `git diff` 一个字都看不见：把范围内的新文件按"整文件新增"附在后面。
         # 以前只能靠 git_status 看见文件名，带 path 查一个新文件还会回"工作区干净"——
         # 新建了文件的任务按文件逐个审阅时，这份义务永远解不开（C1 为此调了 16 次 git_diff）。

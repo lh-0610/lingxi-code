@@ -113,8 +113,8 @@ def _write_failure_result(prep, error, expected_bytes, action: str) -> str:
     return f"{action}失败: {error}\n⚠️ 本次改动不可撤销（{prep.reason}）"
 
 
-def _locked_write(tool_name: str, full: str, pre_raw, new_text: str, action: str,
-                  *, append_mode: bool = False):
+def _locked_write(tool_name: str, full: str, pre_raw, new_text, action: str,
+                  *, append_mode: bool = False, new_bytes: bytes | None = None):
     """用户允许写入之后的实际写入段（B11a）：与撤销共用同一把锁。
 
     重新核对、备份、**实际写盘**、写后定格全部在 `file_history._LOCK` 的同一
@@ -129,13 +129,15 @@ def _locked_write(tool_name: str, full: str, pre_raw, new_text: str, action: str
     预期内容未知 → 读回核对必然不定，按不可撤销处理（禁用撤销，不覆盖外部内容）。
     读回与预期不一致（并发写入）→ post_failed，同样只禁用撤销、不覆盖外部内容。
 
+    new_bytes：直接写这些字节（Excel / Word 这类二进制文件），这时 new_text 不用。
+
     返回 (True, undo_note) 或 (False, 中止/失败文案)。
     """
     with _file_history.write_lock():
         prep = _file_history.prepare_write(tool_name, full, expected_raw=pre_raw)
         if prep.abort:
             return False, prep.reason
-        tail = _file_history.encode_text_bytes(new_text)
+        tail = new_bytes if new_bytes is not None else _file_history.encode_text_bytes(new_text)
         if not append_mode:
             expected = tail
         else:
