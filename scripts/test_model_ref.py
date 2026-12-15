@@ -97,8 +97,10 @@ class TestVisionModelRef:
         assert models.get_vision_model_index() == -1
 
     def test_supports_vision_compares_entry_not_model_id(self, model_list, monkeypatch):
-        """当前模型是内置 deepseek-flash、图片识别模型是自定义同 id 那个 → 不能算支持视觉。"""
+        """当前模型是内置 deepseek-flash、图片识别模型是自定义同 id 那个 → 不能算支持视觉。
+        （内置这条指向别的网关，免得被「DeepSeek 官方 flash 能看图」那条规则算进来。）"""
         from src import config
+        monkeypatch.setattr(config, "DEEPSEEK_BASE_URL", "https://gateway.example.com/v1")
         monkeypatch.setattr(config, "VISION_MODEL_ID", "⚙ deepseek-v4.1-flash")
         monkeypatch.setattr(state, "current_model_index", 3)
         assert models.current_model_supports_vision() is True
@@ -108,7 +110,71 @@ class TestVisionModelRef:
     def test_supports_vision_false_when_unset(self, model_list, monkeypatch):
         from src import config
         monkeypatch.setattr(config, "VISION_MODEL_ID", "")
-        monkeypatch.setattr(state, "current_model_index", 3)
+        monkeypatch.setattr(config, "CUSTOM_MODELS", [])
+        monkeypatch.setattr(state, "current_model_index", 4)
+        assert models.current_model_supports_vision() is False
+
+
+class TestModelSupportsImages:
+    """哪些模型能直接收图：设置里选的识图模型 / 自定义勾了「支持图片输入」/ DeepSeek 官方 flash。"""
+
+    LIST = [
+        ("deepseek-flash", "deepseek", "deepseek-flash", False),
+        ("deepseek-flash", "responses", "deepseek-flash", True),
+        ("deepseek-pro", "responses", "deepseek-pro", True),
+        ("⚙ 看图模型", "custom", "my-vision", False),
+        ("⚙ 纯文本", "custom", "my-text", False),
+        ("⚙ 官方 flash", "custom", "deepseek-flash-x", False),
+        ("mimo-v2.5-pro", "mimo", "mimo-v2.5-pro", False),
+    ]
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch):
+        from src import config
+        monkeypatch.setattr(models, "MODEL_LIST", self.LIST)
+        monkeypatch.setattr(config, "VISION_MODEL_ID", "")
+        monkeypatch.setattr(config, "DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+        monkeypatch.setattr(config, "RESPONSES_BASE_URL", "https://api.deepseek.com")
+        monkeypatch.setattr(config, "CUSTOM_MODELS", [
+            {"model_id": "my-vision", "supports_vision": True, "base_url": "https://x.example.com"},
+            {"model_id": "my-text", "base_url": "https://x.example.com"},
+            {"model_id": "deepseek-flash-x", "base_url": "https://api.deepseek.com/v1"},
+        ])
+        self.config = config
+
+    def test_deepseek_flash_on_official_endpoint_both_channels(self):
+        """现场：没选识图模型时，用 Responses 通道的 deepseek-flash 发图被拦下。"""
+        assert models.model_supports_images(0) is True
+        assert models.model_supports_images(1) is True
+
+    def test_other_deepseek_models_not_assumed(self):
+        assert models.model_supports_images(2) is False
+
+    def test_flash_behind_other_gateway_not_assumed(self, monkeypatch):
+        monkeypatch.setattr(self.config, "RESPONSES_BASE_URL", "https://gateway.example.com/v1")
+        assert models.model_supports_images(1) is False
+        assert models.model_supports_images(0) is True
+
+    def test_custom_model_checkbox_is_honoured(self):
+        assert models.model_supports_images(3) is True
+        assert models.model_supports_images(4) is False
+
+    def test_custom_model_pointing_at_deepseek_flash(self):
+        assert models.model_supports_images(5) is True
+
+    def test_vision_pick_still_counts_and_others_stay_text_only(self, monkeypatch):
+        assert models.model_supports_images(6) is False
+        monkeypatch.setattr(self.config, "VISION_MODEL_ID", "mimo-v2.5-pro")
+        assert models.model_supports_images(6) is True
+
+    def test_bad_index(self):
+        assert models.model_supports_images(99) is False
+        assert models.model_supports_images(None) is False
+
+    def test_current_model_follows_rules(self, monkeypatch):
+        monkeypatch.setattr(state, "current_model_index", 1)
+        assert models.current_model_supports_vision() is True
+        monkeypatch.setattr(state, "current_model_index", 4)
         assert models.current_model_supports_vision() is False
 
 

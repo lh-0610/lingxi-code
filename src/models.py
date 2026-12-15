@@ -339,18 +339,46 @@ def get_vision_model_index():
     return resolve_model_ref(VISION_MODEL_ID, exclude_types=("claude-code",))
 
 
-def current_model_supports_vision():
-    """当前选中的模型是否就是用户选定的图片识别模型。
+def model_supports_images(index) -> bool:
+    """这个模型能不能直接收图（用户发的图、工具结果里的截图）。三种情况算能：
 
-    是 → 可以直接发图，不走 OCR 桥接；否 → 调 describe_images_with_vision 先识别。
-    没配 vision_model_id → 返回 False（让 UI 提示用户去设置里选）。
+    - 用户在设置里选的图片识别模型。比的是**解析后的下标**而不是 model_id：两个模型可能
+      共用同一个 model_id（内置 deepseek-flash vs 自定义 ⚙ deepseek-v4.1-flash），只比 id
+      会把另一个也算进来；
+    - 自定义模型勾了「支持图片输入」；
+    - DeepSeek 官方端点上的 flash 模型：2026-12-15 实测 /chat/completions 和 /responses
+      两个通道都读得出用户图里和工具结果图里的内容。别的 DeepSeek 模型没实测，不算。
 
-    比的是**解析后的下标**而不是 model_id：两个模型可能共用同一个 model_id
-    （内置 deepseek-flash vs 自定义 ⚙ deepseek-v4.1-flash），只比 id 会把自定义那个
-    误判成图片识别模型。
+    其余一律不算：给不能看图的模型发图会直接报错，宁可走识图桥接。
     """
+    try:
+        _, mtype, model_id, _ = MODEL_LIST[index]
+    except (IndexError, TypeError):
+        return False
     vision_idx = get_vision_model_index()
-    return vision_idx >= 0 and vision_idx == state.current_model_index
+    if vision_idx >= 0 and vision_idx == index:
+        return True
+    if mtype == "custom":
+        cm = _lookup_custom_model(model_id) or {}
+        if cm.get("supports_vision"):
+            return True
+        base_url = cm.get("base_url", "")
+    elif mtype == "deepseek":
+        base_url = config.DEEPSEEK_BASE_URL
+    elif mtype == "responses":
+        base_url = config.RESPONSES_BASE_URL
+    else:
+        return False
+    return _is_deepseek_endpoint(base_url) and "flash" in str(model_id).lower()
+
+
+def current_model_supports_vision():
+    """当前选中的模型能不能直接收图（规则见 model_supports_images）。
+
+    能 → 直接发图，不走识图桥接；不能 → 用设置里的图片识别模型先把图转成文字
+    （describe_images_with_vision），没选识图模型时 UI 提示去设置里选。
+    """
+    return model_supports_images(state.current_model_index)
 
 
 def check_ollama():
