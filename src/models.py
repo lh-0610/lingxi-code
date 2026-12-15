@@ -518,11 +518,13 @@ def _create_llm(model_index=None, reasoning=None, effort=None):
             "base_url": config.DEEPSEEK_BASE_URL,
             "timeout": LONG_TIMEOUT,
         }
-        # DeepSeek V4 服务端默认开启思考模式，但 langchain 不能把 reasoning_content
-        # 回传到下一轮，会触发 "reasoning_content must be passed back" 400 错。
-        # 必须显式禁用思考模式。未来如果灵犀能正确保留 reasoning_content，再支持开启。
-        if "v4" in model_id.lower():
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        # Chat Completions 通道不开思考（这个类型没有思考档位）：DeepSeek 所有模型服务端默认开思考，
+        # 不显式关就每轮悄悄思考——2026-12-15 实测 deepseek-flash 不传参数时一轮工具调用后思考
+        # 1300 token，照样计费、更慢，而 langchain 丢掉 reasoning_content、灵犀发送前也剥掉
+        # （images._strip_reasoning_for_deepseek），思考白做。官方文档说带 tools 时不回传会 400，
+        # 实测没有触发。以前只在模型名带 "v4" 时关，2026-09 起官方名字是 deepseek-flash，就漏了。
+        # 要思考走 responses 通道（有档位、思考原文会回传）。
+        kwargs["extra_body"] = _deepseek_no_thinking()
         return ChatOpenAI(**kwargs)
     elif mtype == "responses":
         # OpenAI Responses API 协议（DeepSeek V4-Flash 等挂在 /responses 端点）。
@@ -591,6 +593,9 @@ def _create_llm(model_index=None, reasoning=None, effort=None):
         }
         if base_url:
             kwargs["base_url"] = base_url
+        if _is_deepseek_endpoint(base_url):
+            # 指向 DeepSeek 官方的自定义模型同上：这个协议没有思考档位、也回传不了思考内容，不关就白花思考 token
+            kwargs["extra_body"] = _deepseek_no_thinking()
         return ChatOpenAI(**kwargs)
     else:
         kwargs = {
@@ -603,6 +608,21 @@ def _create_llm(model_index=None, reasoning=None, effort=None):
 
 
 _create_llm_uncached = _create_llm
+
+
+def _deepseek_no_thinking() -> dict:
+    """每次给一份新的（extra_body 不共用同一个字典）。"""
+    return {"thinking": {"type": "disabled"}}
+
+
+def _is_deepseek_endpoint(base_url) -> bool:
+    """base_url 指向 DeepSeek 官方 API（api.deepseek.com 及其子路径）。"""
+    from urllib.parse import urlparse
+    try:
+        host = (urlparse(str(base_url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == "api.deepseek.com" or host.endswith(".deepseek.com")
 
 
 def _create_llm(model_index=None, reasoning=None, effort=None):

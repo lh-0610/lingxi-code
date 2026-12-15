@@ -107,7 +107,7 @@ python scripts/replay_sessions.py
 ### 配置
 - `config.json` 含 API 密钥，**已 `.gitignore`，禁止提交**
 - MiMo 模型走 Anthropic 兼容接口（`ChatAnthropic` + 自定义 `base_url`）
-- DeepSeek V4 默认开 thinking，要显式 `extra_body={"thinking": {"type": "disabled"}}` 才能关
+- DeepSeek 所有模型（含 `deepseek-flash`）服务端默认开思考，要显式 `extra_body={"thinking": {"type": "disabled"}}` 才能关。Chat Completions 通道（`deepseek` 类型，以及 base_url 指向 api.deepseek.com 的自定义 OpenAI 协议模型）一律关：它没有思考档位、思考内容也回传不了，不关就每轮白花思考 token（`models._deepseek_no_thinking`）；要思考走 responses 通道
 - PyInstaller 打包配置见 `lingxi.spec`（产物 exe 名为中文「灵犀Code」）；`python installer/build.py` 打包并用 Inno Setup 出安装程序（`installer/lingxi.iss`，AppId 不能改）
 
 ## 已知限制与有意取舍（避免 code review 反复重提）

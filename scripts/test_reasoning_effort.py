@@ -198,6 +198,43 @@ def test_unsupported_model_ignores_effort(monkeypatch):
         assert extra.get("thinking") == {"type": "disabled"}
 
 
+@pytest.mark.parametrize("model_id", ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"])
+def test_deepseek_chat_channel_always_disables_thinking(monkeypatch, model_id):
+    """Chat Completions 通道没有思考档位、也回传不了 reasoning_content：DeepSeek 默认开思考，不显式关就每轮
+    悄悄思考、白花 token（2026-12-15 实测 deepseek-flash 一轮工具调用后思考 1300 token）。以前只在模型名
+    带 "v4" 时关，2026-09 起官方名字叫 deepseek-flash，就漏了。"""
+    monkeypatch.setattr(models, "MODEL_LIST", [(model_id, "deepseek", model_id, False)])
+    monkeypatch.setattr(models.config, "DEEPSEEK_API_KEY", "sk-test")
+    llm = models._create_llm_uncached(model_index=0)
+    assert (llm.extra_body or {}).get("thinking") == {"type": "disabled"}, llm.extra_body
+
+
+@pytest.mark.parametrize("base_url, disabled", [
+    ("https://api.deepseek.com", True),
+    ("https://api.deepseek.com/v1", True),
+    ("https://api.siliconflow.cn/v1", False),
+    ("https://api.deepseek.com.evil.io/v1", False),
+    ("https://notdeepseek.com/v1", False),
+    ("", False),
+])
+def test_custom_openai_model_on_deepseek_disables_thinking(monkeypatch, base_url, disabled):
+    """自定义 OpenAI 兼容模型指向 DeepSeek 官方：同一个问题，同样关思考；别家的地址不碰。"""
+    monkeypatch.setattr(models, "MODEL_LIST", [("⚙ ds", "custom", "deepseek-flash", False)])
+    monkeypatch.setattr(models, "_lookup_custom_model",
+                        lambda model_id: {"protocol": "openai", "api_key": "k", "base_url": base_url})
+    llm = models._create_llm_uncached(model_index=0)
+    got = (llm.extra_body or {}).get("thinking")
+    assert got == ({"type": "disabled"} if disabled else None), (base_url, llm.extra_body)
+
+
+def test_deepseek_extra_body_is_not_shared_between_instances(monkeypatch):
+    monkeypatch.setattr(models, "MODEL_LIST", [("deepseek-flash", "deepseek", "deepseek-flash", False)])
+    monkeypatch.setattr(models.config, "DEEPSEEK_API_KEY", "sk-test")
+    a = models._create_llm_uncached(model_index=0)
+    b = models._create_llm_uncached(model_index=0)
+    assert a.extra_body is not b.extra_body
+
+
 def test_custom_openai_protocol_ignores_effort(monkeypatch):
     """自定义 OpenAI 兼容协议没有通用分档字段，声明支持思考也不发。"""
     monkeypatch.setattr(models, "MODEL_LIST", [("My", "custom", "m", True)])
