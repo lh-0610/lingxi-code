@@ -775,18 +775,7 @@ class SidebarMixin:
         import threading
         thread = getattr(sess, "thread", None) or getattr(sess, "last_worker", None)
         sess.stop_flag = True
-        pc = getattr(sess, "pending_confirm", None)
-        if pc:
-            try:
-                # 各种挂起请求的元组最后两项都是 (回传结果的 dict, event)；选择卡不写答案，
-                # 工具回「没等到回答」
-                result_holder, done_event = pc[-2], pc[-1]
-                if result_holder is not None:
-                    result_holder["allow"] = False
-                done_event.set()
-            except Exception:
-                pass
-            sess.pending_confirm = None
+        self._release_docked_confirm(sess)
         if wait and thread and thread is not threading.current_thread():
             thread.join(timeout)
             if thread.is_alive():
@@ -809,6 +798,8 @@ class SidebarMixin:
     def _delete_session(self, session_id):
         from .. import session as _session
         _sess = _session.get(session_id)
+        if _sess is None and _session.get_active().current_session_id == session_id:
+            _sess = _session.get_active()
         if _sess is not None:
             # B09a：会话要没了，挂着的待启动请求一并取消（不发给别的会话）
             self._cancel_pending_run(_sess, "会话已删除，待发送的消息已取消")
@@ -839,14 +830,14 @@ class SidebarMixin:
         except Exception:
             pass
         agent.delete_session(session_id)
+        if _sess is not None:
+            # 这个对象不再落盘：排队中的收尾信号、队列改动还可能存它一次，会把刚删的会话写回来
+            _sess.ephemeral = True
         if agent.current_session_id == session_id:
-            from ..roles import get_system_prompt
-            agent.chat_history.clear()
-            # 用 get_system_prompt() 而不是裸 SYSTEM_PROMPT，保留角色卡 / 项目上下文 / .lingxirules
-            agent.chat_history.append(SystemMessage(content=get_system_prompt()))
-            state.current_session_id = None
-            state.current_session_title = None
-            self.chat_area.clear()
+            # 删的是正在看的这个：换一个全新的 Session，不把旧对象清一清接着用。早先只清了历史和 id，
+            # 计划、任务和固定限制、运行记录、排队消息都留在上面，跟着进了下一段对话、发给了模型
+            self._activate_session(self.create_session_for_kind(getattr(_sess, "session_kind", "code")))
+            return
         self._refresh_session_list()
 
     def _load_session(self, session_id):
@@ -854,7 +845,9 @@ class SidebarMixin:
         _prev = _session.get_active()  # 切换前的会话，新建会话继承它的 model/mode
         # B09b：切走前把旧会话的队列暂停（保留条目；尚未接纳的派发等待由
         # 下面的 _cancel_pending_run 取消）。在保存前改，本次 save 顺带落盘。
-        self._queue_pause_for_switch(_prev)
+        # 点的就是当前会话时没有切走，队列照常自动往下发
+        if session_id != _prev.current_session_id:
+            self._queue_pause_for_switch(_prev)
         # 存当前 active（不打断正在后台跑的会话；save 内部会把它 re-key 进注册表）
         agent.save_session()
         # 命中注册表 → 该会话已在内存（可能正在后台跑），直接切 active，绝不重读盘覆盖它。
@@ -917,7 +910,8 @@ class SidebarMixin:
                     logger.warning(
                         f"切会话时项目切换未能持久化（重启后可能不一致）: {session_project}")
                 state.current_project = session_project
-                state.shell_cwd = None  # 切项目时 cd 上下文回新项目根
+                # 不动 shell_cwd：它是会话自己的（cd 到哪儿了），清掉的话切走再切回来，
+                # 同一条命令就换了目录执行，模型还不知道
         # 系统提示词按【目标会话】的 kind 重建（此刻 state.rag_mode 已随 active）
         from ..roles import get_system_prompt
         if state.chat_history and isinstance(state.chat_history[0], SystemMessage):
@@ -941,21 +935,8 @@ class SidebarMixin:
             self._update_btn_state("enabled" if self._has_input else "disabled")
 
         self._refresh_queue_panel()      # B09b：队列面板切到新会话的队列
-        # 该会话在后台跑时积压的确认（命令/编辑）→ 现在切过来了，弹出来让用户处理。
-        # worker 一直阻塞在 done.wait()，弹卡点完才会继续。
-        pc = target.pending_confirm
-        if pc is not None:
-            target.pending_confirm = None
-            if pc[0] == "command":
-                self._on_confirm_request(pc[1], pc[2], pc[3])
-            elif pc[0] == "ask":
-                self._on_ask_user_request(pc[1], pc[2], pc[3])
-            elif pc[0] == "plan":
-                self._on_plan_request(pc[1], pc[2], pc[3])
-            elif pc[0] == "hooks_trust":
-                self._on_hooks_trust_request(pc[1], pc[2], pc[3])
-            else:  # "edit"
-                self._on_edit_confirm_request(pc[1], pc[2], pc[3], pc[4])
+        # 该会话停靠着的确认（后台跑时积压的，或上次离开时没点完的）→ 现在切过来了，弹出来让用户处理
+        self._show_docked_card()
 
     def _get_session_project(self, session_id):
         """从 index 取指定 session 的 project 字段（不在 index 中返回 None）。"""
@@ -1040,7 +1021,6 @@ class SidebarMixin:
                 self, "项目切换",
                 "项目切换未能保存（磁盘 / 权限问题）。本次仍会切换，但重启后可能恢复为原项目。")
         state.current_project = path
-        state.shell_cwd = None  # 切项目时 cd 上下文回新项目根
         # 切到的项目自动展开（点项目名 = 切换并展开;折叠靠左侧 ▸ 箭头）
         if hasattr(self, "_collapsed_projects"):
             self._collapsed_projects.discard(path)

@@ -113,7 +113,7 @@ def callback_env(monkeypatch):
     resolves = []
     monkeypatch.setattr(tp, "answer_callback", lambda cid, text="": answers.append((cid, text)) or True)
     monkeypatch.setattr(cb, "_resolve_remote_confirm",
-                        lambda cid, allow, remember=False: resolves.append((cid, allow, remember)) or True)
+                        lambda cid, allow, remember=False, msg_id=None: resolves.append((cid, allow, remember)) or True)
     monkeypatch.setattr(poll.config, "TELEGRAM_CHAT_ID", "12345")
     return answers, resolves
 

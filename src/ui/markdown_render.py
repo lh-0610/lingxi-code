@@ -488,6 +488,162 @@ def _blank_line_before_lists(md_text):
     return "".join(chunks)
 
 
+# ── 代码块先拿出来，渲染完再放回去 ────────────────────────────────
+# Python-Markdown 的围栏代码块只认行首：列表项里缩进的 ``` 成了一行行内代码，换行、缩进、复制按钮
+# 全没了；回复被截断、围栏没闭合时整段代码被当正文。所以围栏不交给它认：先换成占位，
+# 占位放进所在的列表项（它认的缩进是每层 4 格），渲染完再换回 <pre>。
+# 控制字符做占位：先从原文里清掉，不会和正文冲突（\x02 \x03 是 Python-Markdown 自己要用的）
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_BLOCK_MARK = re.compile(r"(?:<p>\s*)?\x0eB(\d+)\x0f(?:\s*</p>)?")
+_FENCE_LANG = re.compile(r"[`~]+ *[A-Za-z0-9#.+_-]*")      # 围栏开头那行只跟着一个语言名
+_ANY_FENCE = re.compile(r"( *)(`{3,}|~{3,})([^\n]*)")
+# Python-Markdown 认的列表项（和 _LIST_ITEM 一样不收 *；「1)」它不认）
+_LIST_OWNER = re.compile(r"( *)(?:[-+]|\d{1,3}\.)\s+\S")
+
+
+def _list_indent(lines: list, i: int, indent: int) -> int:
+    """第 i 行缩进了 indent 格的代码块属于哪个列表项：返回放进那一项要用的缩进，不在列表里返回 0。"""
+    for k in range(i - 1, max(-1, i - 400), -1):      # 往回找也封顶：几百行以前的列表项不算
+        line = lines[k]
+        if not line.strip():
+            continue
+        m = _LIST_OWNER.match(line)
+        if m and len(m.group(1)) < indent:
+            return (len(m.group(1)) // 4 + 1) * 4
+        if not m and not line.startswith(" ") and k and not lines[k - 1].strip():
+            return 0                         # 空行后面顶格的一段：前面的列表已经结束了
+    return 0
+
+
+def _stash_fences(md_text: str, blocks: list) -> str:
+    """围栏代码块换成占位，渲染好的 <pre> 放进 blocks。缩进的、没闭合的（到文末为止）都认。"""
+    import html as _html
+    lines = md_text.split("\n")
+    out, i, unclosed = [], 0, set()
+    while i < len(lines):
+        m = _ANY_FENCE.fullmatch(lines[i].rstrip("\r"))
+        indent = len(m.group(1)) if m else 0
+        owner = _list_indent(lines, i, indent) if indent else 0
+        # 顶格或在列表项里的才是代码块；` 围栏那行后面再有反引号的是行内代码；
+        # 列表外缩进 4 格以上本来就是代码，原样给它
+        if not m or (m.group(2)[0] == "`" and "`" in m.group(3)) or (indent > 3 and not owner):
+            out.append(lines[i])
+            i += 1
+            continue
+        fence = m.group(2)
+        key = (fence[0], len(fence))
+        end = None if key in unclosed else next(
+            (k for k in range(i + 1, len(lines))
+             if (s := lines[k].strip()).startswith(fence) and not s.strip(fence[0])), None)
+        if end is None:
+            unclosed.add(key)                # 后面都没有能配上的结尾，再遇到同样的不用重找
+            if not _FENCE_LANG.fullmatch(lines[i].strip()):
+                out.append(lines[i])         # 「``` 后面跟一句话」又没有结尾：不像代码块
+                i += 1
+                continue
+            end = len(lines)
+        body = [ln[min(indent, len(ln) - len(ln.lstrip(" "))):].rstrip("\r") for ln in lines[i + 1:end]]
+        code = "\n".join(body)
+        blocks.append(f"<pre><code>{_html.escape(code, quote=False)}\n</code></pre>")
+        out += ["", f"{' ' * owner}\x0eB{len(blocks) - 1}\x0f", ""]
+        i = end + 1
+    return "\n".join(out)
+
+
+# ── 渲染耗时封顶 ──────────────────────────────────────────────────
+# Python-Markdown 找链接 / 行内代码对每个 [ 和 ` 都往后扫到段尾，一段里这类符号多了就是二次方
+# （实测 16KB 的「[」在主线程卡 38 秒，48KB 的「_a 」卡 7 秒；模型复读时真会写出来）。按「每段符号数的平方」累计估算，
+# 超过预算的那几段不解析，原文照样显示。正常的长回复、几百行带代码的表格离预算还远
+_COST_CHARS = re.compile(r"[\[`&<_]|\]\(")
+_COST_BUDGET = 1_500_000
+_UNIT_BREAK = re.compile(r"\s*$|\s*\||\s*(?:[-+]|\d{1,3}[.)])\s|#{1,6}\s")
+
+
+def _stash_costly(md_text: str, blocks: list) -> str:
+    """把解析起来太慢的段落换成占位（转义后的原文）。"""
+    import html as _html
+    out, unit, spent = [], [], 0
+
+    def flush():
+        nonlocal spent
+        text = "\n".join(unit).strip("\n")
+        cost = len(_COST_CHARS.findall(text)) ** 2
+        if cost and spent + cost > _COST_BUDGET:
+            blocks.append("<p>" + _html.escape(text, quote=False).replace("\n", "<br>") + "</p>")
+            out.extend(["", f"\x0eB{len(blocks) - 1}\x0f", ""])
+        else:
+            spent += cost
+            out.extend(unit)
+        unit.clear()
+
+    for line in md_text.split("\n"):
+        if unit and _UNIT_BREAK.match(line):
+            flush()
+        unit.append(line)
+    if unit:
+        flush()
+    return "\n".join(out)
+
+
+# 正文里放行的 HTML：换行，和不带属性、里面没有别的标签的几种文字样式（模型在表格里爱写 <br>）
+_SAFE_HTML = r"(<br\s*/?>|<(?:b|strong|u|s|del|sub|sup|kbd|small)>[^<>\n]{0,500}</(?:b|strong|u|s|del|sub|sup|kbd|small)>)"
+
+
+_md = None       # 配好的 Markdown 实例：markdown 库首次渲染时才导入，之后复用（只在主线程用）
+
+
+def _markdown(md_text: str) -> str:
+    """Markdown → HTML。代码以外的原始 HTML 一律当文字显示。
+
+    直通的话 Qt 富文本会照着去读文件：<IMG SRC="file:///…">、background 属性一渲染就打开那个路径，
+    不用点；<title> / <script> 里的字则整段消失。图片也不画：写成「图片：说明」，网址的能点开。"""
+    global _md
+    if _md is None:
+        _md = _build_markdown()
+    _md.reset()
+    return _md.convert(md_text)
+
+
+def _build_markdown():
+    from xml.etree.ElementTree import Element
+
+    import markdown
+    from markdown.inlinepatterns import (HtmlInlineProcessor, ImageInlineProcessor,
+                                         ImageReferenceInlineProcessor,
+                                         ShortImageReferenceInlineProcessor)
+
+    def _as_text(el):
+        if el is None:
+            return None
+        src, alt = el.get("src") or "", el.get("alt") or ""
+        if src.startswith(("http://", "https://")):
+            new = Element("a", {"href": src})
+            new.text = f"图片：{alt}" if alt else src
+        else:
+            new = Element("span")
+            new.text = f"图片：{alt}（{src}）" if alt else f"图片：{src}"
+        return new
+
+    def _no_image(base):
+        class _Image(base):
+            def handleMatch(self, m, data):
+                el, start, end = super().handleMatch(m, data)
+                return _as_text(el), start, end
+        return _Image
+
+    md = markdown.Markdown(extensions=["tables", "nl2br"])
+    md.preprocessors.deregister("html_block")
+    md.inlinePatterns.deregister("html")
+    md.inlinePatterns.register(HtmlInlineProcessor(_SAFE_HTML, md), "html", 90)
+    for name, base, prio in (("image_link", ImageInlineProcessor, 150),
+                             ("image_reference", ImageReferenceInlineProcessor, 140),
+                             ("short_image_ref", ShortImageReferenceInlineProcessor, 125)):
+        pattern = md.inlinePatterns[name].pattern
+        md.inlinePatterns.deregister(name)
+        md.inlinePatterns.register(_no_image(base)(pattern, md), name, prio)
+    return md
+
+
 # 表格的分隔行：| --- | :--: | ---: |（两边的竖线可省）
 _TABLE_SEP = re.compile(r"^ {0,3}\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$")
 
@@ -534,7 +690,6 @@ class MarkdownRenderMixin:
 
     def _md_to_html(self, md_text):
         """Markdown 转带内联样式的 HTML（QTextBrowser 不支持 <style> 标签）"""
-        import markdown
         import re as _re
 
         # 注意：不要做 `md_text.replace('\n\n', '\n&nbsp;\n')` 这种"保留空行"的 hack——
@@ -542,6 +697,9 @@ class MarkdownRenderMixin:
         # 空行没了，整篇会被当成一个块：表格后面的标题 / 列表会被表格扩展整行吞成单元格。
         # 段落间距交给下面的 <p style="margin:6px 0"> 处理即可。
 
+        blocks = []
+        md_text = _stash_fences(_CTRL.sub("", md_text or ""), blocks)
+        md_text = _stash_costly(md_text, blocks)
         md_text = _blank_line_before_lists(md_text)
         md_text = _blank_line_before_tables(md_text)
         md_text = _protect_literal_asterisks(md_text)
@@ -550,15 +708,16 @@ class MarkdownRenderMixin:
         # 行内代码/裸文本里的 localhost 地址 → 可点链接（点了在浏览器面板打开）
         md_text = _linkify_localhost(md_text)
 
-        html = markdown.markdown(md_text, extensions=['tables', 'fenced_code', 'nl2br'])
+        html = _markdown(md_text)
 
         # 正文里光秃秃的网址变成链接（以前只认 localhost，公网地址点不了）；代码里的不动
         html = _autolink_bare_urls(html)
         # 列表摊平成段落（QLabel 自带的列表缩进不好看），但要留下项目符号 / 序号
         html = _flatten_lists(html, self._t("mv_muted"))
         # 去掉 <em>/<i> 斜体标签，避免动作描述*...* 与正常对话字体不一样
-        html = _re.sub(r'</?em[^>]*>', '', html)
-        html = _re.sub(r'</?i[^>]*>', '', html)
+        html = _re.sub(r'</?(?:em|i)>', '', html)
+        # 代码块放回来（上面几步都不该碰代码里的字）
+        html = _BLOCK_MARK.sub(lambda m: blocks[int(m.group(1))], html)
         # 段落只留下边距：上下各 6 时，段落、标题、列表挨在一起的空隙忽大忽小
         html = html.replace('<p>', '<p style="margin:0 0 8px 0;">')
         # 代码块：markdown 输出的是 <pre><code class="language-python">，带 class 的标签下面按 '<code>'

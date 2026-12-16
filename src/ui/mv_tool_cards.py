@@ -34,6 +34,7 @@ from .mv_base import (
 # 改文件的工具单独一行、不进组：改了什么要一眼看得到
 _EDIT_TOOLS = ("写入文件", "追加文件", "精确编辑", "批量补丁", "删除文件", "移动/重命名",
                "复制文件", "新建目录")
+_COMMAND_TOOLS = ("执行命令",)      # 输出逐行推来、最后一行是退出码的
 _TOOL_VERBS = {
     "执行命令": "运行", "读取文件": "读取", "读取多个文件": "读取", "读取图片": "读取",
     "列出目录": "列出", "单文件搜索": "搜索", "跨文件搜索": "搜索", "精确编辑": "编辑",
@@ -274,6 +275,7 @@ class ToolCallCard(QFrame):
         self._last_line = ""
         self.tone = ""               # "" 做完了 / bad 失败 / warn 已停止
         self.status_text = ""
+        self._held = None            # 命令的第一段输出看着像失败：等结束了再定（见 _command_outcome）
         self._t0 = None
         self._clock_timer = None
         self._spinner = None
@@ -439,9 +441,12 @@ class ToolCallCard(QFrame):
         raw = text or ""
         if not raw.strip():
             return
-        tone, label = _tool_outcome(raw)
-        if tone and (self.tone != "bad" or tone == "bad"):
-            self.tone, self.status_text = ("" if tone == "ok" else tone), label
+        if self.name in _COMMAND_TOOLS:
+            self._command_outcome(raw)
+        else:
+            tone, label = _tool_outcome(raw)
+            if tone and (self.tone != "bad" or tone == "bad"):
+                self.tone, self.status_text = ("" if tone == "ok" else tone), label
         chunk = strip_leading_emoji(raw).strip("\n")
         new_lines = chunk.split("\n")
         self._lines.extend(new_lines)
@@ -459,6 +464,32 @@ class ToolCallCard(QFrame):
             self._last_line = lines[-1]
         self._sync()
         self.state_changed.emit()
+
+    def _command_outcome(self, raw: str):
+        """命令的输出是逐行推来的，成败以最后那行退出码为准。
+
+        输出里有一行以 ❌ /「登录失败:」开头不算失败——那是命令自己打印的（复审 V5：退出码 0 的命令
+        被标成红色「失败」，重开会话又不标）。只有一段、又没有退出码的才看开头：命令被拒绝、
+        被钩子拦下、没跑起来时就是这样。"""
+        first = raw.strip()
+        last = first.splitlines()[-1].strip()
+        if last.startswith("✓ 退出码") or (not self._chunks and first.startswith("退出码")):
+            tone, label = _tool_outcome(last if last.startswith("✓ 退出码") else first.splitlines()[0])
+        elif first.startswith("⏹"):
+            tone, label = _tool_outcome(first)
+        elif not self._chunks:
+            tone, label = _tool_outcome(first)
+            if self.is_running():
+                self._held = (tone, label) if tone else None
+                return
+        elif self._held is None and self._chunks == 1 and self.tone:
+            tone, label = "ok", ""           # 第一段是命令自己的输出，后面还有：撤掉刚才的判断
+        else:
+            self._held = None
+            return
+        self._held = None
+        if tone:
+            self.tone, self.status_text = ("" if tone == "ok" else tone), label
 
     def set_changed_files(self, paths: list):
         """列出这条命令运行期间变了的文件：前几个是可点的文件名，全部的在悬停提示里。"""
@@ -525,6 +556,8 @@ class ToolCallCard(QFrame):
         self._clock_timer.stop()
         self._clock_timer = None
         self.duration = time.monotonic() - self._t0
+        if self._held is not None:           # 从头到尾就这一段、没有退出码：是没跑起来
+            (self.tone, self.status_text), self._held = self._held, None
         if self._spinner is not None:
             self._spinner.setParent(None)
             self._spinner.deleteLater()
@@ -842,6 +875,7 @@ class HookRow(QFrame):
         h.addWidget(self.kind_label, 0, Qt.AlignVCenter)
         if view.get("name") and event != "before_finish":
             name = QLabel(view["name"])
+            name.setTextFormat(Qt.PlainText)
             name.setProperty("mv", "hookName")
             h.addWidget(name, 0, Qt.AlignVCenter)
         cmd = _ElidedLabel()
@@ -853,6 +887,7 @@ class HookRow(QFrame):
         if view.get("note"):
             status += f" → {view['note']}"
         self.status_label = QLabel(status)
+        self.status_label.setTextFormat(Qt.PlainText)
         self.status_label.setProperty("mv", "hookStatus")
         outcome = view.get("outcome")
         tone = "bad" if failed else ("ok" if outcome == "ok" else "warn")

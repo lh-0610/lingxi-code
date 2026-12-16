@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import syntax_highlight
+from ._base import plain_tip
 from .fonts import CAPTION, MONO_CSS, mono_font
 
 # 每一类行的前景色主题键：新增绿、删除红，其余走常规文字色
@@ -147,6 +148,7 @@ class _BrowserTabLabel(QWidget):
         self.icon.setFixedSize(14, 14)
         self.icon.setScaledContents(True)
         self.title = QLabel("新标签页", self)
+        self.title.setTextFormat(Qt.PlainText)       # 标题是网页写的，当富文本会去加载里面的 <img>
         self.dot = QLabel(self)
         self.dot.setFixedSize(7, 7)
         self.dot.setVisible(False)
@@ -342,6 +344,7 @@ class FilePanel(QFrame):
         top_lay.setSpacing(6)
 
         self.path_label = QLabel(top)
+        self.path_label.setTextFormat(Qt.PlainText)
         self.path_label.setObjectName("filePanelPath")
         self.path_label.setFont(mono_font(CAPTION))
         self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -403,6 +406,7 @@ class FilePanel(QFrame):
         self.banner_icon = QLabel(self.banner)
         self.banner_icon.setFixedSize(14, 14)
         self.banner_text = QLabel(self.banner)
+        self.banner_text.setTextFormat(Qt.PlainText)
         self.banner_text.setObjectName("expandBannerText")
         self.banner_back = QPushButton("回到对话", self.banner)
         self.banner_back.setObjectName("expandBannerBack")
@@ -906,7 +910,7 @@ class FilePanel(QFrame):
             p = view.page_url()
             tip = (view.tab_title() + "\n" + p) if p and p != "about:blank" \
                 else "模型可操作的侧边栏浏览器（F12 开发者工具）"
-            self.tabs.setTabToolTip(index, tip)
+            self.tabs.setTabToolTip(index, plain_tip(tip))
             # 宽度跟着标题变：重挂一次让标签栏重排（setTabButton 会先藏"旧按钮"，就是它自己）
             self.tabs.setTabButton(index, QTabBar.LeftSide, label)
             label.show()

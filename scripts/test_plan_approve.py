@@ -318,7 +318,7 @@ def test_background_session_parks_and_shows_when_switched_to(card):
 
 
 def test_approval_switches_the_session_that_proposed_not_the_one_on_screen(card):
-    """卡是 A 的、你看着 B 时点「按这个做」：切的是 A。"""
+    """A 出了方案，你去看 B：卡停靠回 A，不留在 B 的界面上；回来点「按这个做」切的是 A。"""
     ui, app, home = card
     other = session.Session()
     other.agent_mode = "plan"
@@ -326,8 +326,11 @@ def test_approval_switches_the_session_that_proposed_not_the_one_on_screen(card)
     session.register(other)
     session.set_active(other)
     try:
+        assert ui._plan_done is None and home.pending_confirm[0] == "plan" and not done.is_set()
+        session.set_active(home)
+        app.processEvents()
         ui._resolve_plan("approve")
-        assert home.agent_mode == "act" and other.agent_mode == "plan"
+        assert done.is_set() and home.agent_mode == "act" and other.agent_mode == "plan"
     finally:
         session.set_active(home)
         session.drop(other.key)

@@ -134,7 +134,7 @@ class _ResolveHost(ConfirmBarsMixin):
         self._command_confirm_kind = holder.get("kind")
         self._command_confirm_browser_origin = holder.get("browser_origin", "")
         self._command_confirm_browser_action = holder.get("browser_action", "")
-        self.command_confirm_feedback = SimpleNamespace(text=lambda: "")
+        self.command_confirm_feedback = SimpleNamespace(text=lambda: "", clear=lambda: None)
         self.command_confirm_bar = SimpleNamespace(setVisible=lambda v: None)
         self.command_confirm_text = SimpleNamespace(
             clear=lambda: None, toPlainText=lambda: "")
@@ -248,9 +248,16 @@ class TestBrowserRemoteRemember:
     @pytest.fixture
     def remote(self, monkeypatch):
         monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", True)
-        pushed = []
-        monkeypatch.setattr(telegram_push, "push_confirm",
-                            lambda text, cid, is_destructive=False: pushed.append(is_destructive) or 123)
+        pushed, waiting = [], []
+
+        def push(text, cid, is_destructive=False):
+            pushed.append(is_destructive)
+            result, done = waiting[-1]
+            result.update(allow=True, remember=True, by_remote=True)   # 手机收到后点了"记住同类"
+            done.set()
+            return 123
+
+        monkeypatch.setattr(telegram_push, "push_confirm", push)
         monkeypatch.setattr(telegram_push, "edit_message_text", lambda *a, **k: None)
         sess = session.Session()
         session.bind_thread(sess)
@@ -259,10 +266,7 @@ class TestBrowserRemoteRemember:
 
         class _Signal:
             def emit(self, command, result, done):
-                result["allow"] = True
-                result["remember"] = True        # 模拟手机端点了"记住同类"
-                result["by_remote"] = True
-                done.set()
+                waiting.append((result, done))      # 电脑上的卡先弹出来，等手机决出
         host.bridge = SimpleNamespace(confirm_request=_Signal())
         yield SimpleNamespace(sess=sess, host=host, pushed=pushed)
         session.unbind_thread()

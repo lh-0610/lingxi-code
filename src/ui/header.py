@@ -434,27 +434,28 @@ class HeaderMixin:
         if hasattr(self, "_header_bar"):  # 主 UI 已构造完
             self._refresh_header_compactness()
 
-    def _load_role_card(self):
-        from .. import session as _session
-        if _session.get_active().is_generating:
-            self._force_stop_generation()
+    def _start_chat_for_role(self):
+        """换了角色（或恢复默认）：停掉当前这一轮，开一段新对话。
 
+        开的是**全新的 Session**，不回收旧的：停止是非阻塞的，旧 worker 可能还在等一个慢工具返回，
+        回收的话它的工具结果和运行记录会写进新对话，旧会话在磁盘上永远停在「运行中」。
+        留着旧对象，它照常往自己的会话里收尾。"""
+        from .. import session as _session
+        prev = _session.get_active()
+        if prev.is_generating:
+            self._force_stop_generation()
+        self._cancel_pending_run(prev, "已开始新对话，待发送的消息已取消（输入保留在输入框）")
+        self._queue_pause_for_switch(prev)
+        self._new_chat()
+
+    def _load_role_card(self):
         def _apply_role_card(path):
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     content = f.read()
                 role_name = os.path.splitext(os.path.basename(path))[0]
                 agent.set_role_card(content, role_name, path)
-
-                # 新建对话应用角色
-                # B09a：这个 Session 对象马上要被 reset_history"回收"成空白新对话，
-                # 挂在它身上的待启动请求一并取消（输入保留在输入框）。
-                from .. import session as _session
-                self._cancel_pending_run(_session.get_active(),
-                                         "已开始新对话，待发送的消息已取消（输入保留在输入框）")
-                agent.reset_history()
-                self.chat_area.clear()
-                self._refresh_session_list()
+                self._start_chat_for_role()      # 新建对话应用角色
 
                 # 更新按钮样式
                 display_name = agent.get_current_role_name() or role_name
@@ -518,13 +519,7 @@ class HeaderMixin:
 
         elif action == clear_action:
             agent.clear_role_card()
-            # B09a：reset_history 会回收当前 Session 对象，先取消挂着的待启动请求
-            from .. import session as _session
-            self._cancel_pending_run(_session.get_active(),
-                                     "已开始新对话，待发送的消息已取消（输入保留在输入框）")
-            agent.reset_history()
-            self.chat_area.clear()
-            self._refresh_session_list()
+            self._start_chat_for_role()
             self._style_role_btn(active=False)
             self._append_html("已恢复默认角色\n\n", "tool_result")
 

@@ -652,7 +652,8 @@ class MessageView(_ViewRoot, QScrollArea):
         cv = QVBoxLayout(card)
         cv.setContentsMargins(14, 12, 14, 12)
         cv.setSpacing(8)
-        msg = QLabel(_esc(error_msg))
+        msg = QLabel(str(error_msg or ""))
+        msg.setTextFormat(Qt.PlainText)      # 错误原文照样显示，不转义也不当 HTML
         msg.setWordWrap(True)
         msg.setProperty("mv", "retryMsg")
         cv.addWidget(msg)

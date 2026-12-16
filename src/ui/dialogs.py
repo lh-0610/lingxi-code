@@ -329,6 +329,7 @@ class _OverlayMixin:
         self._scrim = self._inline
         self._return_focus = None
         if self._inline:
+            self.setProperty("lxOverlay", True)      # titlebar.hit_test 靠它认出遮罩
             self.setWindowFlags(Qt.Widget)
             self.setFocusPolicy(Qt.StrongFocus)
             self._anchor.installEventFilter(self)
@@ -342,7 +343,25 @@ class _OverlayMixin:
         win = self._anchor
         self.setGeometry(win.rect())
         self.raise_()
+        self._spare_window_buttons()
+        # 窗口改大小时这里先于顶栏重排：等它排完再按按钮的新位置算一次
+        QTimer.singleShot(0, self, self._spare_window_buttons)
         return win.size()
+
+    def _spare_window_buttons(self):
+        """遮罩在最小化 / 最大化 / 关闭键那一块开个口：弹窗开着时窗口照样能收起、关掉。
+        （用系统标题栏时它们本来就在遮罩外面；自绘后画在窗口里，被盖住就点不到了。）"""
+        from PySide6.QtCore import QPoint, QRect
+        from PySide6.QtGui import QRegion
+
+        from .titlebar import WindowButtons
+        win = self._anchor
+        btns = win.findChild(WindowButtons) if win is not None else None
+        if btns is None or not btns.isVisible():
+            self.clearMask()
+            return
+        hole = QRect(btns.mapTo(win, QPoint(0, 0)), btns.size())
+        self.setMask(QRegion(self.rect()).subtracted(QRegion(hole)))
 
     def eventFilter(self, obj, event):
         from PySide6.QtCore import QEvent
@@ -384,13 +403,16 @@ class _OverlayMixin:
         if not getattr(self, "_inline", False):
             return super().focusNextPrevChild(nxt)
         # Tab 只在弹窗里转：沿焦点链找下一个属于本弹窗、能接 Tab 焦点的控件
+        # 焦点链是整个窗口的一个环，长会话里有几千个控件，要走完一圈才算没有（以前只走 1000 步，
+        # 危险弹窗里 Tab 到「删除」后就回不到「取消」了）
         cur = self.focusWidget() or self
         w = cur
-        for _ in range(1000):
+        while True:
             w = w.nextInFocusChain() if nxt else w.previousInFocusChain()
-            if w is cur:
+            if w is None or w is cur:
                 break
-            if (self.isAncestorOf(w) and w.isVisibleTo(self) and w.isEnabled()
+            # isAncestorOf(自己) 也是真：弹窗本身不算一站，不然 Tab 会停在看不见焦点的地方
+            if (w is not self and self.isAncestorOf(w) and w.isVisibleTo(self) and w.isEnabled()
                     and (w.focusPolicy() & Qt.TabFocus) == Qt.TabFocus):
                 w.setFocus(Qt.TabFocusReason if nxt else Qt.BacktabFocusReason)
                 return True

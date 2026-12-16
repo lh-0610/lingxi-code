@@ -231,8 +231,12 @@ def hit_test(window: QWidget, local: QPoint, *, maximized: bool, buttons: Window
     if y >= CAPTION_HEIGHT:
         return HTCLIENT
     child = window.childAt(local)
+    if child is not None and child.property("lxOverlay"):
+        return HTCAPTION          # 弹窗的遮罩盖着顶栏：空白处照样能拖窗口（下面的按钮点不到）
     node = child
     while node is not None and node is not window:
+        if node.property("lxOverlay"):
+            return HTCLIENT       # 弹窗的卡片伸到了顶栏高度
         if isinstance(node, QTabBar):
             if node.tabAt(node.mapFrom(window, local)) >= 0:
                 return HTCLIENT

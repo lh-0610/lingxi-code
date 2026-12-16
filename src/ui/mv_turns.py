@@ -356,6 +356,7 @@ class StepHeader(QWidget):
         h.setContentsMargins(0, 4, 0, 4)
         h.setSpacing(12)
         self._title = QLabel(title)
+        self._title.setTextFormat(Qt.PlainText)      # 步骤名是模型写的，「把 <title> 改成中文」要原样显示
         self._title.setWordWrap(True)
         self._title.setProperty("mv", "stepTitle")
         h.addWidget(self._title, 1)

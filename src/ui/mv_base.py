@@ -317,6 +317,7 @@ class _ElidedLabel(QLabel):
     def __init__(self, text: str = "", parent=None):
         super().__init__(parent)
         self._full = ""
+        self.setTextFormat(Qt.PlainText)     # 命令、路径、输出原样显示：默认会把 <div> 当 HTML 画
         self.setProperty("elided", True)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setMinimumWidth(0)
@@ -544,6 +545,7 @@ class MetaLine(QWidget):
         for text in (model_name, mode):
             if text:
                 lbl = QLabel(text)
+                lbl.setTextFormat(Qt.PlainText)
                 lbl.setProperty("mv", "meta")
                 h.addWidget(lbl)
         self._t0 = time.monotonic()

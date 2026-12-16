@@ -377,6 +377,7 @@ class TaskPanel(QFrame):
         banner_lay.setContentsMargins(10, 6, 10, 6)
         banner_lay.setSpacing(6)
         self.banner_text = QLabel(self.switch_banner)
+        self.banner_text.setTextFormat(Qt.PlainText)     # 原因是模型写的
         self.banner_text.setWordWrap(True)
         self.undo_btn = QPushButton("撤销任务切换", self.switch_banner)
         self.undo_btn.setCursor(Qt.PointingHandCursor)
@@ -688,6 +689,7 @@ class TaskPanel(QFrame):
             lay.setContentsMargins(4, 3, 4, 3)
             lay.setSpacing(10)
             name = QLabel(row)
+            name.setTextFormat(Qt.PlainText)
             name.setObjectName("fileName")
             name.setText(name.fontMetrics().elidedText(path, Qt.ElideMiddle, 230))
             lay.addWidget(name, 1)

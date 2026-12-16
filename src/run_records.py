@@ -629,6 +629,10 @@ def finalize_run(sess, run, result, *, ui=None) -> FinalizeReport:
         if active is not None and active != run["id"]:
             logger.info(f"忽略旧运行 {run['id']} 的收尾（当前运行是 {active}）")
             return FinalizeReport(result=result, saved=False, stale=True)
+        if active is None and current is None:
+            # 会话在这一轮途中被清成了一段新对话（reset_history）：这次运行不属于它了
+            logger.warning(f"忽略运行 {run['id']} 的收尾：会话已被重置")
+            return FinalizeReport(result=result, saved=False, stale=True)
         if (isinstance(current, dict) and current.get("id") == run["id"]
                 and current.get("phase") == "ended"):
             return FinalizeReport(result=result, saved=False, duplicate=True)
@@ -1058,6 +1062,13 @@ def commit_operation(sess, operation, *, ui=None) -> CommitReport:
     """
     if operation is None or not records_enabled(sess):
         return CommitReport(committed=False, save=SaveOutcome(skipped="无需记录"),
+                            marker_cleared=False)
+
+    if getattr(sess, "current_session_id", None) != operation.session_id:
+        # 会话在工具执行途中被清成了一段新对话（reset_history）：结果不属于它，存了就是把
+        # 一条孤儿工具结果写成一个新会话。执行前记录留着——旧会话重开时按「结果未知」处理
+        logger.warning(f"工具 {operation.tool} 的结果未提交：会话已不是发起时的那个（{operation.session_id}）")
+        return CommitReport(committed=False, save=SaveOutcome(skipped="会话已被重置"),
                             marker_cleared=False)
 
     receipt = {

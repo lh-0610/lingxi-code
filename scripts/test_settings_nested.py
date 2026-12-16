@@ -78,7 +78,7 @@ def test_search_settings_save_and_apply_without_restart(tmp_path, monkeypatch):
 
 
 def test_context_trim_line_is_a_setting(tmp_path, monkeypatch):
-    """设置 → 高级 → 上下文长度：回收线能填、存成数字；没填过显示默认值，乱填回落默认。"""
+    """设置 → 高级 → 上下文长度：回收线能填、存成数字；没填过显示默认值；填的不是数字就不保存。"""
     import json
     from PySide6.QtWidgets import QApplication
     from src.ui import dialogs
@@ -104,6 +104,9 @@ def test_context_trim_line_is_a_setting(tmp_path, monkeypatch):
     dlg._save()
     assert json.loads(cfg_path.read_text(encoding="utf-8"))["context_trim_tokens"] == 0, "0 = 不提前回收，是合法值"
     dlg.fields["context_trim_tokens"].setText("很多")
+    dlg._save()
+    assert json.loads(cfg_path.read_text(encoding="utf-8"))["context_trim_tokens"] == 0, "填错不写，原来的值还在"
+    dlg.fields["context_trim_tokens"].setText("")
     dlg._save()
     assert json.loads(cfg_path.read_text(encoding="utf-8"))["context_trim_tokens"] == CONTEXT_TRIM_TOKENS_DEFAULT
     dlg.deleteLater()

@@ -175,6 +175,9 @@ def test_reject_stops_card_owner_not_active(confirmation_ui, kind, target, feedb
     ta, result = start(a, kind, target)
     pump(lambda: _holder(ui, kind) is not None)
     session.set_active(b)
+    assert _holder(ui, kind) is None and a.pending_confirm is not None, "换前台：卡停靠回 A，不留在 B 的界面上"
+    session.set_active(a)
+    pump(lambda: _holder(ui, kind) is not None)
     getattr(ui, f"{kind}_confirm_feedback").setText(feedback)
     QTest.keyClick(getattr(ui, f"{kind}_confirm_bar"), Qt.Key_Escape)
     ta.join(5)

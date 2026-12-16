@@ -18,6 +18,8 @@
   跨会话/跨重启的那层在 `permission_rules.py`，撤销入口是设置 → 权限
 - QMainWindow 的 `show / raise_ / activateWindow`
 """
+import re
+import secrets
 import threading
 
 from .. import state as _state
@@ -25,7 +27,7 @@ from .. import permission_rules as _rules
 from .. import telegram_push
 from .. import config as _config  # 运行时读 _config.REMOTE_TELEGRAM_CONFIRM（设置里改完即时生效，无需重启）
 from .fonts import MONO_CSS, mono_font
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextBrowser, QVBoxLayout,
 )
@@ -34,10 +36,15 @@ from PySide6.QtWidgets import (
 # ---------------------------------------------------------------------------
 # 手机 Telegram 遥控确认注册表
 # ---------------------------------------------------------------------------
-# key = confirm_id, value = {"result": dict, "done": threading.Event, "msg_id": int|None}
+# key = confirm_id, value = {"result": dict, "done": threading.Event, "msg_id": int|None, "label": str}
+# label 是决出后要写到手机那条消息上的结果文案：推送还没回来（不知道消息 id）时先记着
 _pending_remote_confirms: dict = {}
 _pending_lock = threading.Lock()
 _confirm_counter = [0]
+# 确认编号的进程前缀。只用从 1 数起的计数，重启后编号会重复：手机上旧消息的「允许」
+# 会批准这次运行里编号相同的另一条命令
+_CONFIRM_PREFIX = secrets.token_hex(6)
+
 
 def _trustable_path(path) -> bool:
     """能不能"信任对此文件的修改"（判据在 permission_modes.trustable_path，无界面运行共用）。"""
@@ -71,21 +78,68 @@ def _remember_persistently(kind: str, value: str, sess) -> None:
 def _new_confirm_id() -> str:
     with _pending_lock:   # 多会话并发确认时 counter 自增不原子会撞 id，覆盖彼此的 pending 条目
         _confirm_counter[0] += 1
-        return str(_confirm_counter[0])
+        return f"{_CONFIRM_PREFIX}{_confirm_counter[0]}"
 
 
-def _resolve_remote_confirm(cid: str, allow: bool, remember: bool = False) -> bool:
+def _register_remote_confirm(result: dict, done) -> str:
+    """登记一条等手机决出的确认，返回编号。"""
+    cid = _new_confirm_id()
+    with _pending_lock:
+        _pending_remote_confirms[cid] = {"result": result, "done": done, "msg_id": None, "label": ""}
+    return cid
+
+
+def _push_remote_confirm(cid: str, text: str, is_destructive: bool = False) -> None:
+    """把确认推到手机，在旁路线程里做：Telegram 连不上时推送要等满 10 秒超时，
+    放在弹卡之前的话，每张电脑上的确认卡都得晚 10 秒才出来。"""
+    with _pending_lock:
+        entry = _pending_remote_confirms.get(cid)
+    if entry is None:
+        return
+
+    def _run():
+        if entry["done"].is_set():
+            return                              # 电脑上已经点了，不用再推
+        msg_id = telegram_push.push_confirm(text, cid, is_destructive=is_destructive)
+        with _pending_lock:
+            entry["msg_id"] = msg_id
+            label = entry["label"]
+        if msg_id and label:                    # 推送途中已经决出：把按钮换成结果
+            telegram_push.edit_message_text(msg_id, label)
+
+    threading.Thread(target=_run, daemon=True, name="telegram-confirm").start()
+
+
+def _finish_remote_confirm(cid: str, result: dict) -> None:
+    """确认已决出：摘掉登记。电脑上点的，给手机那条消息补上结果；手机自己点的
+    由 _resolve_remote_confirm 改过了，不再覆盖（避免错标"PC 端操作"）。"""
+    with _pending_lock:
+        entry = _pending_remote_confirms.pop(cid, None)
+        if entry is None or result.get("by_remote"):
+            return
+        label = ("已允许" if result.get("allow") else "已拒绝") + "（PC 端操作）"
+        entry["label"] = label
+        msg_id = entry["msg_id"]
+    if msg_id:
+        # 同样放旁路：手机消息改得慢不该拖住已经批准的命令
+        threading.Thread(target=telegram_push.edit_message_text, args=(msg_id, label),
+                         daemon=True, name="telegram-confirm").start()
+
+
+def _resolve_remote_confirm(cid: str, allow: bool, remember: bool = False, msg_id=None) -> bool:
     """从手机端 callback_data 解析操作确认。
 
     allow: 是否允许操作
     remember: 允许时是否"记住同类"（对命令：加入白名单；对编辑：加入路径白名单）
+    msg_id: 被点的按钮在哪条消息上；和这条确认推出去的消息对不上就不认（推送还没回来时没有可比的）
     返回 True 表示找到并处理，False 表示已过期/找不到。
     answerCallbackQuery 由调用方负责，这里不调。
     """
     with _pending_lock:
-        entry = _pending_remote_confirms.pop(cid, None)
-    if entry is None:
-        return False
+        entry = _pending_remote_confirms.get(cid)
+        if entry is None or (msg_id and entry["msg_id"] and msg_id != entry["msg_id"]):
+            return False
+        del _pending_remote_confirms[cid]
     # 只有 done 还没被设置时才写入结果（PC 端可能已经先处理了——先点先到）
     won = not entry["done"].is_set()
     if won:
@@ -101,7 +155,7 @@ def _resolve_remote_confirm(cid: str, allow: bool, remember: bool = False) -> bo
             _req_sess = entry["result"].get("_session")
             if _req_sess is not None:
                 _req_sess.stop_flag = True
-        # 让主线程隐藏可能还挂着的 PC 确认卡（仅 UI，不碰 result/done）。
+        # 让主线程收掉这张卡（前台显示着的，或停靠在后台会话上的；靠 by_remote 认，只收这一张）。
         # 必须在 done.set() 之前 emit：dismiss 先入主线程队列，worker 唤醒后即便
         # 立刻弹下一张卡，FIFO 也保证 dismiss 先处理、不会误清掉新卡。
         ui = getattr(_state, "ui_ref", None)
@@ -111,15 +165,17 @@ def _resolve_remote_confirm(cid: str, allow: bool, remember: bool = False) -> bo
             except Exception:
                 pass
     entry["done"].set()
-    msg_id = entry.get("msg_id")
-    if msg_id:
-        if allow and remember:
-            label = "已记住同类并允许"
-        elif allow:
-            label = "已允许"
-        else:
-            label = "已拒绝"
-        telegram_push.edit_message_text(msg_id, label)
+    if allow and remember:
+        label = "已记住同类并允许"
+    elif allow:
+        label = "已允许"
+    else:
+        label = "已拒绝"
+    with _pending_lock:
+        entry["label"] = label
+        pushed_id = entry["msg_id"]
+    if pushed_id:
+        telegram_push.edit_message_text(pushed_id, label)
     return True
 
 
@@ -181,6 +237,9 @@ class ConfirmBarsMixin:
 
         # ── 工作目录行 ──
         self._cmd_confirm_cwd = QLabel("")
+        # 说明里会带脚本原文（「依据：…」那行），按纯文本画：像 HTML 的内容不能被当标签吃掉
+        self._cmd_confirm_desc.setTextFormat(Qt.PlainText)
+        self._cmd_confirm_cwd.setTextFormat(Qt.PlainText)
         self._cmd_confirm_cwd.setObjectName("commandConfirmCwd")
         self._cmd_confirm_cwd.setWordWrap(True)
         v.addWidget(self._cmd_confirm_cwd)
@@ -226,6 +285,7 @@ class ConfirmBarsMixin:
         # 等待回调的状态
         self._command_confirm_result_holder = None
         self._command_confirm_done_event = None
+        self._command_confirm_command = ""        # 卡上那条命令的原文（停靠回会话时要用）
         # 当前请求是否危险命令 / 脚本改文件（决定第 2 行显示与否）
         self._command_confirm_destructive = False
         self._command_confirm_script_write = False
@@ -240,6 +300,9 @@ class ConfirmBarsMixin:
 
         self.command_confirm_bar = bar
         self._style_command_confirm_bar()
+        # 前台换会话时，正显示的卡停靠回它自己的会话
+        from .. import session as _session
+        _session.watch_active(self._on_active_session_changed)
 
     def _style_command_confirm_bar(self):
         """根据当前主题刷确认卡片配色 + 图标。_apply_theme 里调。"""
@@ -364,15 +427,22 @@ class ConfirmBarsMixin:
         "sudo rm", "sudo chmod 777", "--force", "-f",
     )
 
+    # 逐段切开一行命令：空白、引号里的整段、分隔符、其它。每个字符都落在某一段里，
+    # 拼回来就是原文——确认卡给用户看的必须是真正要执行的那条
+    _CMD_TOKEN_RE = re.compile(r'''\s+|"[^"]*"|'[^']*'|&&|\|\||>>|[|;<>&]|[^\s"'|;<>&]+|["']''')
+    _CMD_SEPARATORS = frozenset({"&&", "||", "|", ";", "&"})
+    _CMD_DANGER_TOKENS = frozenset({"rm", "rmdir", "mkfs", "dd", "drop", "delete", "format", "-rf", "-fr"})
+
     def _format_command_html(self, command: str) -> str:
-        """将命令字符串转换为带语法高亮的 HTML（用于 QTextBrowser）。"""
+        """将命令字符串转换为带语法高亮的 HTML（用于 QTextBrowser）。
+
+        只给原文分段上色，一个字符都不增不减。早先用 POSIX 规则分词再用空格拼回去，
+        Windows 路径的反斜杠和引号都没了：卡上写的和实际执行的不是同一条命令。"""
         import html as _html
-        import shlex
-        import re
 
         is_dark = getattr(self, "theme", "light") == "dark"
         if is_dark:
-            accent        = "#7c5cbf"   # 命令名（首 token）
+            accent        = "#7c5cbf"   # 命令名（每段的第一个词）
             kw_color      = "#c084fc"   # 关键字（命令名/工具名）
             danger_color  = "#f87171"   # 危险词（rm、format、dd 等）
             flag_color    = "#60a5fa"   # flag (-xxx)
@@ -390,79 +460,42 @@ class ConfirmBarsMixin:
             str_color     = "#b45309"
             default_color = "#1f2937"
 
-        text = command.strip()
-
         # 检测是否为危险命令（整条命令级别）
-        text_lower = text.lower()
+        text_lower = command.lower()
         is_dangerous = any(dw.lower() in text_lower for dw in ConfirmBarsMixin._CMD_DANGER_WORDS)
 
         keywords_lower = {kw.lower() for kw in ConfirmBarsMixin._CMD_KEYWORDS}
 
+        def _color_of(tok: str, first: bool) -> tuple[str, str]:
+            low = tok.lower()
+            if low in ConfirmBarsMixin._CMD_DANGER_TOKENS:
+                return danger_color, "bold"
+            if tok in ConfirmBarsMixin._CMD_SEPARATORS or tok in (">", ">>", "<"):
+                return sep_color, "normal"
+            if tok[0] in "\"'":
+                return str_color, "normal"
+            if first:
+                return accent, "bold"
+            if tok.startswith("-"):
+                return flag_color, "normal"
+            if low in keywords_lower:
+                return kw_color, "600"
+            if "/" in tok or "\\" in tok or tok.startswith("~") or re.search(r"\.\w{1,5}$", tok):
+                return path_color, "normal"
+            return default_color, "normal"
+
         def _highlight_line(line: str) -> str:
-            """对单行命令进行语法高亮。"""
-            try:
-                tokens = shlex.split(line)
-            except ValueError:
-                tokens = line.split()
+            parts, first = [], True              # first：这一段命令的第一个词还没出现
+            for tok in ConfirmBarsMixin._CMD_TOKEN_RE.findall(line):
+                if tok.isspace():
+                    parts.append(tok)
+                    continue
+                color, weight = _color_of(tok, first)
+                first = tok in ConfirmBarsMixin._CMD_SEPARATORS
+                parts.append(f'<span style="color:{color};font-weight:{weight}">{_html.escape(tok)}</span>')
+            return "".join(parts)
 
-            highlighted_parts: list[str] = []
-
-            for i, tok in enumerate(tokens):
-                tok_escaped = _html.escape(tok)
-                tok_lower = tok.lower()
-
-                line_break_after = False
-
-                # ① 危险关键词（如 rm, -rf 等）
-                if any(dw.lower() in tok_lower for dw in ("rm", "rmdir", "mkfs", "dd", "DROP", "DELETE", "FORMAT")):
-                    color = danger_color
-                    weight = "bold"
-                # ② 管道 / 重定向 / 链接符
-                elif tok in ("|", "&&", "||", ";", ">>", ">"):
-                    color = sep_color
-                    weight = "normal"
-                    # 链接符后强制换行（重定向 >>/> 通常短，不换）
-                    if tok in ("&&", "||", "|", ";"):
-                        line_break_after = True
-                # ③ flags（-xxx）
-                elif tok.startswith("-"):
-                    color = flag_color
-                    weight = "normal"
-                # ④ 关键词（命令名 + 工具名）
-                elif tok_lower in keywords_lower or (i == 0 and tok_lower not in keywords_lower):
-                    # 第一个 token 总是命令名
-                    if i == 0:
-                        color = accent
-                        weight = "bold"
-                    else:
-                        color = kw_color
-                        weight = "600"
-                # ⑤ 路径 / URL（含 / 或 . 或 ~）
-                elif ("/" in tok or tok.startswith("~") or
-                      re.search(r'\.\w{1,5}$', tok) or "://" in tok):
-                    color = path_color
-                    weight = "normal"
-                # ⑥ 引号字符串
-                elif (tok.startswith('"') and tok.endswith('"')) or \
-                     (tok.startswith("'") and tok.endswith("'")):
-                    color = str_color
-                    weight = "normal"
-                else:
-                    color = default_color
-                    weight = "normal"
-
-                highlighted_parts.append(
-                    f'<span style="color:{color};font-weight:{weight}">{tok_escaped}</span>'
-                )
-                if line_break_after:
-                    highlighted_parts.append("<br>")
-
-            return " ".join(highlighted_parts)
-
-        # 逐行处理，保留换行符（用 <br> 拼接，确保 QTextBrowser 正确渲染）
-        lines = text.split("\n")
-        highlighted_lines = [_highlight_line(line) for line in lines]
-        result = "<br>".join(highlighted_lines)
+        result = "<br>".join(_highlight_line(line) for line in command.split("\n"))
 
         # 危险命令在开头加醒目警告
         if is_dangerous:
@@ -478,7 +511,8 @@ class ConfirmBarsMixin:
 
         - 危险命令（rm -rf / format / sudo 等）会隐藏"允许并记住"行，避免被
           AI 永久授权后造成数据损失
-        - 旧请求未解时新请求会"取代"旧请求：deny 解阻塞旧 worker，再显示新卡
+        - 同一个会话旧请求未解时新请求会"取代"旧请求：deny 解阻塞旧 worker，再显示新卡。
+          别的会话的卡不取代，停靠回那个会话
         - 卡片显示后强制 raise + activateWindow，避免被其它窗口遮
         """
         if not hasattr(self, "command_confirm_bar"):
@@ -494,6 +528,7 @@ class ConfirmBarsMixin:
             _origin.pending_confirm = ("command", command, result_holder, done_event)
             self._refresh_session_list()   # 侧栏给该会话标「待确认」
             return
+        self._dock_open_cards(_session.get_active())
         if self._command_confirm_done_event is not None:
             # 旧请求被新的取代：先 deny 解阻塞旧 worker，再走新流程显示新卡
             try:
@@ -511,6 +546,7 @@ class ConfirmBarsMixin:
 
         self._command_confirm_result_holder = result_holder
         self._command_confirm_done_event = done_event
+        self._command_confirm_command = command
         # 危险与否、什么类型由 confirm_command 判好传进来（按调用方给的 kind），卡片不再
         # 从文案里重新猜；没带这些键的旧调用退回按命令内容判断
         from .. import permission_modes as _pm
@@ -613,19 +649,20 @@ class ConfirmBarsMixin:
                            else "信任此来源，本会话内不再询问（不落盘，会话结束即失效）")
                 self._cmd_remember_btn.setToolTip(tip)
             else:
-                # base 命令放进「允许并记住」的 tooltip（如"信任所有 git 类命令"）
-                base = self._extract_base_command(command)
+                # 写真正会记下的那个（check_command 定的）：`cd web && npm test` 记的是 npm，
+                # 按第一个词写会说成「信任 cd」。没带这个键的旧调用才退回取第一个词
+                key = self._command_confirm_remember_key
+                if key is None:
+                    key = self._extract_base_command(command)
+                # 空 = 这条没有可记的（往文件里写输出、拆不出命令名）：给了按钮点下去也什么都不记，藏起来
+                self._cmd_remember_btn.setVisible(bool(key))
                 self._cmd_remember_btn.setToolTip(
-                    f"信任所有 `{base}` 类命令，以后不再询问（设置 → 权限 可撤销）" if base
-                    else "信任所有同类命令，以后不再询问（设置 → 权限 可撤销）"
-                )
+                    f"信任 MCP 工具 `{key[4:]}`，以后不再询问（设置 → 权限 可撤销）" if key.startswith("mcp:")
+                    else f"信任所有 `{key}` 类命令，以后不再询问（设置 → 权限 可撤销）")
 
-        # 工作目录行
-        try:
-            from .. import state as _st
-            cwd = _st.current_project or "（无项目 · 全局工作区）"
-        except Exception:
-            cwd = ""
+        # 工作目录行：发起确认的线程算好带过来的实际执行目录（跟随 cd、隔离区、会话自己的项目），
+        # 不能在这里读全局当前项目——cd 过、或会话属于别的项目时，写的和真正执行的不是一个目录
+        cwd = holder.get("cwd") or _state.current_project or "（无项目 · 全局工作区）"
         self._cmd_confirm_cwd.setText(f"工作目录  {cwd}" if cwd else "")
         # browser 卡片正文已带页面 URL，工作目录行无关，隐藏
         self._cmd_confirm_cwd.setVisible(bool(cwd) and kind != _pm.KIND_BROWSER)
@@ -687,10 +724,17 @@ class ConfirmBarsMixin:
         self._command_confirm_result_holder["allow"] = allow
         self._command_confirm_result_holder["feedback"] = feedback
         self._command_confirm_done_event.set()
+        self._clear_command_card()
+
+    def _clear_command_card(self):
+        """收起命令卡、清掉指针。不碰 result / done：决定权在调用方。"""
         self._command_confirm_result_holder = None
         self._command_confirm_done_event = None
-        self.command_confirm_bar.setVisible(False)
-        self.command_confirm_text.clear()
+        self._command_confirm_command = ""
+        if hasattr(self, "command_confirm_bar"):
+            self.command_confirm_bar.setVisible(False)
+            self.command_confirm_text.clear()
+            self.command_confirm_feedback.clear()
         self._command_confirm_destructive = False
         self._command_confirm_script_write = False
         self._command_confirm_remember_key = None
@@ -710,10 +754,7 @@ class ConfirmBarsMixin:
             self._command_confirm_done_event.set()
         except Exception:
             pass
-        self._command_confirm_result_holder = None
-        self._command_confirm_done_event = None
-        if hasattr(self, "command_confirm_bar"):
-            self.command_confirm_bar.setVisible(False)
+        self._clear_command_card()
 
     # ══════════════════════════════════════
     # edit_file diff 预览条
@@ -722,7 +763,7 @@ class ConfirmBarsMixin:
     def _build_edit_confirm_bar(self):
         """AI 调 edit_file 时弹的 diff 预览卡（结构跟 command_confirm_bar 对齐，复用样式）。
 
-        默认隐藏；点 1=允许此次 / 2=信任此文件后续编辑 / 3=拒绝。
+        默认隐藏；1=接受并写入 / 2=拒绝 / 3=接受并信任此文件（删除、移动、项目外写入没有这项）。
         diff 用 unified diff 格式，加号绿色 / 减号红色。
         """
         bar = QFrame()
@@ -813,6 +854,7 @@ class ConfirmBarsMixin:
         self._edit_confirm_result_holder = None
         self._edit_confirm_done_event = None
         self._edit_confirm_path = ""  # 当前待批 path，按钮 callback 用
+        self._edit_confirm_diff_text = ""   # diff 原文（停靠回会话时要用）
         self._edit_confirm_op = "edit"   # edit / delete / move / copy，决定标题与能否"记住"
 
         # 装事件过滤器接 1 / 2 / 3 / Esc 键
@@ -922,6 +964,7 @@ class ConfirmBarsMixin:
             _origin.pending_confirm = ("edit", path, diff_text, result_holder, done_event)
             self._refresh_session_list()
             return
+        self._dock_open_cards(_session.get_active())
         if self._edit_confirm_done_event is not None:
             # 旧请求被新的取代：先 deny 解阻塞旧 worker，再走新流程显示新卡
             try:
@@ -940,6 +983,7 @@ class ConfirmBarsMixin:
         self._edit_confirm_result_holder = result_holder
         self._edit_confirm_done_event = done_event
         self._edit_confirm_path = path
+        self._edit_confirm_diff_text = diff_text
         op = result_holder.get("_op") or "edit"
         self._edit_confirm_op = op
         title, badge, icon, _push = _PATH_OP_CARDS.get(op, _PATH_OP_CARDS["edit"])
@@ -979,20 +1023,27 @@ class ConfirmBarsMixin:
                 origin.stop_flag = True
         if allow and remember and origin is not None:
             p = self._edit_confirm_path
-            # 删除/移动不接受"记住"：按钮虽然藏了，数字键 3 仍会触发 click，这里再挡一层
+            # 删除/移动不接受"记住"：按钮和数字键 3 都已挡住，这里再挡一层
             if _trustable_path(p) and self._edit_confirm_op not in _ALWAYS_ASK_PATH_OPS:
                 origin.edit_path_allowlist.add(p)
                 _remember_persistently(_rules.KIND_EDIT_PATH, p, origin)
         self._edit_confirm_result_holder["allow"] = allow
         self._edit_confirm_result_holder["feedback"] = feedback
         self._edit_confirm_done_event.set()
+        self._clear_edit_card()
+
+    def _clear_edit_card(self):
+        """收起改文件卡、清掉指针。不碰 result / done：决定权在调用方。"""
         self._edit_confirm_result_holder = None
         self._edit_confirm_done_event = None
         self._edit_confirm_path = ""
+        self._edit_confirm_diff_text = ""
         self._edit_confirm_op = "edit"
-        self.edit_confirm_bar.setVisible(False)
-        self.edit_confirm_diff.clear()
-        self.edit_confirm_path.setText("")
+        if hasattr(self, "edit_confirm_bar"):
+            self.edit_confirm_bar.setVisible(False)
+            self.edit_confirm_diff.clear()
+            self.edit_confirm_path.setText("")
+            self.edit_confirm_feedback.clear()
 
     def _release_pending_edit(self):
         """关窗 / 退出时唤醒挂着的 edit confirm 请求，避免 worker 无限挂起。"""
@@ -1004,38 +1055,140 @@ class ConfirmBarsMixin:
             self._edit_confirm_done_event.set()
         except Exception:
             pass
-        self._edit_confirm_result_holder = None
-        self._edit_confirm_done_event = None
-        if hasattr(self, "edit_confirm_bar"):
-            self.edit_confirm_bar.setVisible(False)
+        self._clear_edit_card()
 
     def _on_dismiss_confirm(self):
-        """手机端已决出确认 → 主线程收掉可能还挂着的 PC 卡片。
+        """手机端已决出确认 → 主线程收掉**那一张** PC 卡片。
 
         只动 UI + 清 UI 状态指针，**绝不碰 result/done**（已由 _resolve_remote_confirm
         写好并 set）。把 done_event 指针清成 None，使之后误点 PC 卡按钮成为 no-op
         （_resolve_command_confirm / _resolve_edit_confirm 开头有 None 守卫）。
-        同一时刻只有一个确认在 pending，这里两张卡都收一遍，另一张是 no-op。
+
+        认的是结果上的 by_remote：几个会话能同时各有一条确认在等，手机批的可能是后台会话那条。
+        见卡就收的话，前台那张没决出的卡没了、它的 worker 还在等，停止也放不掉；而后台会话停靠着的
+        那张已经决出，切过去又弹出来，点拒绝会停掉它正在跑的这一轮。
         """
-        if hasattr(self, "command_confirm_bar"):
-            self.command_confirm_bar.setVisible(False)
-            self.command_confirm_text.clear()
-        self._command_confirm_result_holder = None
-        self._command_confirm_done_event = None
-        self._command_confirm_destructive = False
-        self._command_confirm_script_write = False
-        self._command_confirm_remember_key = None
-        self._command_confirm_kind = None
-        self._command_confirm_browser_origin = ""
-        self._command_confirm_browser_action = ""
-        if hasattr(self, "edit_confirm_bar"):
-            self.edit_confirm_bar.setVisible(False)
-            self.edit_confirm_diff.clear()
-            self.edit_confirm_path.setText("")
-        self._edit_confirm_result_holder = None
-        self._edit_confirm_done_event = None
-        self._edit_confirm_path = ""
-        self._edit_confirm_op = "edit"
+        def decided(holder):
+            return isinstance(holder, dict) and bool(holder.get("by_remote"))
+
+        if decided(self._command_confirm_result_holder):
+            self._clear_command_card()
+        if decided(self._edit_confirm_result_holder):
+            self._clear_edit_card()
+        from .. import session as _session
+        docked = [s for s in _session.live_sessions()
+                  if s.pending_confirm is not None and decided(s.pending_confirm[-2])]
+        for sess in docked:
+            sess.pending_confirm = None
+        if docked:
+            self._refresh_session_list()      # 侧栏的「待确认」跟着去掉
+
+    # ══════════════════════════════════════
+    # 卡片跟着会话走
+    # ══════════════════════════════════════
+    # 卡片是窗口级的（每种一张），会话却可以有好几个。规矩：显示着的卡一定属于前台会话；
+    # 离开会话时没决出的卡停靠回那个会话的 pending_confirm，回来再弹。没点过的卡既不算同意也不算拒绝。
+
+    def _on_plan_request(self, payload, holder, done):
+        """方案卡只记得结果和事件，停靠回会话还要方案原文：在这里顺手记下，其余照 PlanCardMixin。"""
+        super()._on_plan_request(payload, holder, done)
+        if getattr(self, "_plan_holder", None) is holder:      # 真弹出来了（不是停到后台会话）
+            self._plan_payload = payload
+
+    def _open_cards(self) -> list:
+        """正显示着、还挂着请求的卡：[(种类, 停靠用的参数, 结果 dict, 完成事件, 收起函数)]。"""
+        cards = [
+            ("command", (self._command_confirm_command,), self._command_confirm_result_holder,
+             self._command_confirm_done_event, self._clear_command_card),
+            ("edit", (self._edit_confirm_path, self._edit_confirm_diff_text),
+             self._edit_confirm_result_holder, self._edit_confirm_done_event, self._clear_edit_card),
+            ("ask", (getattr(self, "_ask_questions", None),), getattr(self, "_ask_holder", None),
+             getattr(self, "_ask_done", None), self._ask_clear),
+            ("plan", (getattr(self, "_plan_payload", None),), getattr(self, "_plan_holder", None),
+             getattr(self, "_plan_done", None), self._plan_clear),
+            ("hooks_trust", (getattr(self, "_hook_trust_payload", None),),
+             getattr(self, "_hook_trust_holder", None), getattr(self, "_hook_trust_done", None),
+             self._hook_trust_clear),
+        ]
+        return [c for c in cards if c[3] is not None and isinstance(c[2], dict)]
+
+    def _on_active_session_changed(self, previous, current):
+        """前台换了会话（session.set_active 当场回调）：前一个会话的卡停靠回去；
+        新会话有停靠着的，等这次切换的界面都画完再弹。"""
+        import shiboken6
+        if threading.current_thread() is not threading.main_thread() or not shiboken6.isValid(self):
+            return
+        self._dock_open_cards(current)
+        if current.pending_confirm is not None:
+            QTimer.singleShot(0, self, self._show_docked_card)
+
+    def _dock_open_cards(self, current):
+        """不属于 current 的卡停靠回各自的会话，收起界面。**不写结果、不唤醒 worker**。"""
+        for kind, args, holder, done, clear in self._open_cards():
+            origin = holder.get("_session")
+            if origin is None or origin is current:
+                continue
+            if not done.is_set():
+                holder["_draft"] = self._card_draft(kind)
+                origin.pending_confirm = (kind, *args, holder, done)
+            clear()
+
+    def _show_docked_card(self):
+        """前台会话有停靠着的确认 / 选择 / 方案卡就弹出来。worker 一直阻塞在 done.wait()，点完才继续。"""
+        from .. import session as _session
+        sess = _session.get_active()
+        pc = sess.pending_confirm
+        if pc is None:
+            return
+        sess.pending_confirm = None
+        if not pc[-1].is_set():               # 停靠期间已经在手机上决出的不再弹
+            show = {"command": self._on_confirm_request, "edit": self._on_edit_confirm_request,
+                    "ask": self._on_ask_user_request, "plan": self._on_plan_request,
+                    "hooks_trust": self._on_hooks_trust_request}[pc[0]]
+            show(*pc[1:])
+            self._restore_card_draft(pc[0], pc[-2].pop("_draft", None))
+        self._refresh_session_list()
+
+    def _card_draft(self, kind):
+        """离开时卡上已经填了一半的内容（选了哪几项、写了什么意见），回来照样填上。"""
+        if kind == "command":
+            return self.command_confirm_feedback.text()
+        if kind == "edit":
+            return self.edit_confirm_feedback.text()
+        if kind == "ask":
+            return (self._ask_idx, self._ask_picked, self._ask_other, self._ask_saved_pick)
+        if kind == "plan":
+            return (self._plan_mode, self._plan_feedback.text())
+        return None
+
+    def _restore_card_draft(self, kind, draft):
+        if not draft:
+            return
+        if kind == "command":
+            self.command_confirm_feedback.setText(draft)
+        elif kind == "edit":
+            self.edit_confirm_feedback.setText(draft)
+        elif kind == "ask":
+            idx, self._ask_picked, self._ask_other, self._ask_saved_pick = draft
+            self._ask_go(idx)
+        elif kind == "plan":
+            mode, feedback = draft
+            self._plan_mode_btns[mode].setChecked(True)
+            self._plan_mode_changed(mode)
+            self._plan_feedback.setText(feedback)
+            self._plan_sync_buttons()
+
+    @staticmethod
+    def _release_docked_confirm(sess):
+        """停止 / 删除会话：放掉停靠在它身上的确认（按拒绝算；选择卡不写答案，工具回「没等到回答」）。"""
+        pc = getattr(sess, "pending_confirm", None)
+        if pc is None:
+            return
+        sess.pending_confirm = None
+        # 各种挂起请求的元组最后两项都是 (回传结果的 dict, event)
+        if isinstance(pc[-2], dict):
+            pc[-2]["allow"] = False
+        pc[-1].set()
 
     # ══════════════════════════════════════
     # worker 线程同步等待入口
@@ -1092,32 +1245,20 @@ class ConfirmBarsMixin:
                   "remember_key": remember_key, "stdin": stdin,
                   "browser_origin": browser_origin, "browser_action": browser_action,
                   # 这次调用的参数被调用工具前的钩子改写过：卡片上标出来、列改动前后（worker 线程上取）
-                  "rewrite": _hooks.rewrite_note()}
+                  "rewrite": _hooks.rewrite_note(),
+                  # 实际会在哪个目录执行：只有这条线程绑着发起的会话，卡片那边算不出来
+                  "cwd": self._confirm_cwd(kind)}
         done = threading.Event()
 
-        # --- 手机 Telegram 遥控确认（与 PC 卡片竞争，先点先到） ---
-        remote_cid = None
-        remote_msg_id = None
-        if _config.REMOTE_TELEGRAM_CONFIRM:
-            remote_cid = _new_confirm_id()
-            with _pending_lock:
-                _pending_remote_confirms[remote_cid] = {
-                    "result": result, "done": done, "msg_id": None,
-                }
-            stdin_note = f"\n\n交给它的输入：\n{stdin[:1500]}" + ("…" if len(stdin) > 1500 else "") if stdin else ""
-            remote_msg_id = telegram_push.push_confirm(
-                f"执行命令？\n\n{command}{stdin_note}\n\n请点击下方按钮",
-                remote_cid,
-                is_destructive=risky,
-            )
-            if remote_msg_id:
-                with _pending_lock:
-                    entry = _pending_remote_confirms.get(remote_cid)
-                    if entry:
-                        entry["msg_id"] = remote_msg_id
-
-        # --- PC 端内联卡片（始终弹，保证 PC 端也能操作） ---
+        # 手机 Telegram 遥控确认与 PC 卡片竞争，先点先到。先登记、先弹电脑上的卡，再推手机
+        remote_cid = _register_remote_confirm(result, done) if _config.REMOTE_TELEGRAM_CONFIRM else None
         self.bridge.confirm_request.emit(command, result, done)
+        if remote_cid:
+            stdin_note = f"\n\n交给它的输入：\n{stdin[:1500]}" + ("…" if len(stdin) > 1500 else "") if stdin else ""
+            # 手机上的「记住同类」和电脑卡片同一个条件：危险的、没有可记的都不给
+            can_remember = not risky and (bool(browser_origin) if kind == _pm.KIND_BROWSER else bool(remember_key))
+            _push_remote_confirm(remote_cid, f"执行命令？\n\n{command}{stdin_note}\n\n请点击下方按钮",
+                                 is_destructive=not can_remember)
         done.wait()
 
         # 手机端点了"记住同类"——补加白名单（PC 路径已在 _resolve_command_confirm 里加过）。
@@ -1133,15 +1274,8 @@ class ConfirmBarsMixin:
                 _sess.command_prefix_allowlist.add(remember_key)
                 _remember_persistently(_rules.KIND_COMMAND, remember_key, _sess)
 
-        # 清理远程注册表（如果远程那边还没触发）
         if remote_cid:
-            with _pending_lock:
-                _pending_remote_confirms.pop(remote_cid, None)
-            # 仅当 PC 先点（远程消息还挂着按钮）时补一条结果文案；手机自己点的
-            # 由 _resolve_remote_confirm 已改过消息，不再覆盖（避免错标"PC 端操作"）。
-            if remote_msg_id and not result.get("by_remote"):
-                label = "已允许" if result.get("allow") else "已拒绝"
-                telegram_push.edit_message_text(remote_msg_id, f"{label}（PC 端操作）")
+            _finish_remote_confirm(remote_cid, result)
 
         return bool(result.get("allow", False)), result.get("feedback", "")
 
@@ -1174,31 +1308,16 @@ class ConfirmBarsMixin:
         result = {"_session": _sess, "_op": op, "rewrite": _hooks.rewrite_note()}
         done = threading.Event()
 
-        # --- 手机 Telegram 遥控确认 ---
-        remote_cid = None
-        remote_msg_id = None
-        if _config.REMOTE_TELEGRAM_CONFIRM:
-            remote_cid = _new_confirm_id()
-            with _pending_lock:
-                _pending_remote_confirms[remote_cid] = {
-                    "result": result, "done": done, "msg_id": None,
-                }
+        # 手机 Telegram 遥控确认：同 confirm_command，先弹电脑上的卡再推手机
+        remote_cid = _register_remote_confirm(result, done) if _config.REMOTE_TELEGRAM_CONFIRM else None
+        self.bridge.edit_confirm_request.emit(path or "", diff_text or "", result, done)
+        if remote_cid:
             # 截取 diff 前 800 字符（Telegram 消息有 4096 上限）
             diff_preview = (diff_text or "")[:800]
             if len(diff_text or "") > 800:
                 diff_preview += "\n…(已截断)"
-            remote_msg_id = telegram_push.push_confirm(
-                f"{_PATH_OP_CARDS[op][3]}\n\n{path}\n\n{diff_preview}\n\n请点击下方按钮",
-                remote_cid,
-            )
-            if remote_msg_id:
-                with _pending_lock:
-                    entry = _pending_remote_confirms.get(remote_cid)
-                    if entry:
-                        entry["msg_id"] = remote_msg_id
-
-        # --- PC 端内联卡片 ---
-        self.bridge.edit_confirm_request.emit(path or "", diff_text or "", result, done)
+            _push_remote_confirm(remote_cid,
+                                 f"{_PATH_OP_CARDS[op][3]}\n\n{path}\n\n{diff_preview}\n\n请点击下方按钮")
         done.wait()
 
         # 手机端点了"记住同类"——补加文件白名单（PC 路径已在 _resolve_edit_confirm 里加过）。
@@ -1207,20 +1326,21 @@ class ConfirmBarsMixin:
             _sess.edit_path_allowlist.add(path)
             _remember_persistently(_rules.KIND_EDIT_PATH, path, _sess)
 
-        # 清理
         if remote_cid:
-            with _pending_lock:
-                _pending_remote_confirms.pop(remote_cid, None)
-            # 同 confirm_command：手机自己点的不再覆盖文案（避免错标"PC 端操作"）
-            if remote_msg_id and not result.get("by_remote"):
-                label = "已允许" if result.get("allow") else "已拒绝"
-                telegram_push.edit_message_text(remote_msg_id, f"{label}（PC 端操作）")
+            _finish_remote_confirm(remote_cid, result)
 
         return bool(result.get("allow", False)), result.get("feedback", "")
 
     # ══════════════════════════════════════
     # 静态辅助
     # ══════════════════════════════════════
+
+    @staticmethod
+    def _confirm_cwd(kind: str) -> str:
+        """这次操作实际会在哪个目录执行：shell 命令跟随 cd，其余按会话的项目根 / 隔离区。"""
+        from ..permission_modes import KIND_COMMAND
+        from ..tools_common import _project_cwd, _shell_cwd
+        return _shell_cwd() if kind == KIND_COMMAND else _project_cwd()
 
     # 下面几个判定搬到了 permission_modes（无界面运行共用），这里留同名入口给界面和测试用
     @staticmethod
@@ -1278,8 +1398,8 @@ class ConfirmBarsMixin:
     def _handle_confirm_bar_keys(self, obj, event) -> bool:
         """eventFilter 把确认条相关按键派发到这里。处理掉返回 True。
 
-        - command confirm bar：1=允许 / 2=记住（非危险才有） / 3=拒绝 / Esc=拒绝
-        - edit confirm bar：1=允许 / 2=信任 / 3=拒绝 / Esc=拒绝
+        - command confirm bar：1=允许 / 2=拒绝 / 3=允许并记住（这张卡给了才有） / Esc=拒绝
+        - edit confirm bar：1=接受 / 2=拒绝 / 3=接受并信任此文件（这张卡给了才有） / Esc=拒绝
         """
         if (hasattr(self, 'command_confirm_bar')
                 and obj == self.command_confirm_bar
@@ -1309,7 +1429,9 @@ class ConfirmBarsMixin:
             if key == Qt.Key_2:
                 self._edit_deny_btn.click()
                 return True
-            if key == Qt.Key_3:
+            # 藏起来的按钮按 3 不算数：删除 / 移动 / 项目外写入的卡上只有 1 和 2，
+            # 不看可见性的话按一个不存在的选项等于同意
+            if key == Qt.Key_3 and self._edit_trust_btn.isVisible():
                 self._edit_trust_btn.click()
                 return True
             if key == Qt.Key_Escape:

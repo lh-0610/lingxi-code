@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QPushButton, QSizePolicy, QWidget,
 )
 
+from ._base import plain_tip
+
 MAX_QUOTES = 5
 
 
@@ -95,7 +97,7 @@ class ClampText(QWidget):
         sp = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         sp.setHeightForWidth(True)
         self.setSizePolicy(sp)
-        self.setToolTip(self._text if len(self._text) <= 2000 else self._text[:2000] + "…")
+        self.setToolTip(plain_tip(self._text if len(self._text) <= 2000 else self._text[:2000] + "…"))
         self._cache = None        # (width, [行文字], [每行在全文里的起点])
         self._expanded = False    # Ctrl+F 命中在收起的那几行：临时显示全文
         self._highlight = None    # (起点, 长度)：Ctrl+F 命中处，画选区色

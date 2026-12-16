@@ -498,7 +498,7 @@ class FileCompleter(QWidget):
     # ── 失焦关闭 ──
     def focusOutEvent(self, event):
         # 延迟关闭，让 click 事件有时间触发
-        QTimer.singleShot(150, self._close_if_no_focus)
+        QTimer.singleShot(150, self, self._close_if_no_focus)
         super().focusOutEvent(event)
 
     def _close_if_no_focus(self):

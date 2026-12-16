@@ -141,7 +141,7 @@ def test_stale_poll_thread_drops_updates_after_restart(monkeypatch):
     def fake_get(url, params=None, timeout=None):
         calls.append(params)
         if params.get("offset") == -1:
-            return _Resp(500)
+            return _Resp(200, {"ok": True, "result": []})     # 没有积压
         # 这一轮长轮询期间用户改了配置：shutdown 让代数 +1、新线程起来了
         poll._gen += 1
         return _Resp(200, {"ok": True, "result": [

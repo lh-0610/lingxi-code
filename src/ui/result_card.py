@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from ._base import plain_tip
 from .mv_base import _MONO, _P, _SANS, _ElidedLabel, _icon
 
 
@@ -120,6 +121,7 @@ def _label(text, *, color, size=13, bold=False, mono=False, wrap=True, shrink=Tr
     出现。宽度的事交给外层滚动区（消息流本来就这么处理），高度必须让布局算对。
     """
     lab = QLabel(text)
+    lab.setTextFormat(Qt.PlainText)      # 命令输出、模型写的原因原样显示；要富文本的自己改回去
     lab.setWordWrap(wrap)
     lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
     family = _MONO if mono else _SANS
@@ -222,7 +224,8 @@ class ResultCard(QFrame):
         h.setSpacing(8)
         h.addWidget(_status_mark(self.view.get("tone"), self._ink), 0, Qt.AlignVCenter)
         self.title_label = QLabel(self.view.get("short_title") or self.view.get("title", ""))
-        self.title_label.setToolTip(self.view.get("title", ""))
+        self.title_label.setTextFormat(Qt.PlainText)
+        self.title_label.setToolTip(plain_tip(self.view.get("title", "")))
         self.title_label.setStyleSheet(
             f"color:{self._ink}; font-family:{_SANS}; font-size:13px; font-weight:600;"
             f" background:transparent;")

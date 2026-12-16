@@ -735,7 +735,9 @@ def test_delete_card_hides_remember_and_says_it_deletes(real_ui, workspace):
     assert ui._edit_confirm_title.text() == "确认删除文件"
     assert ui._edit_confirm_badge.text() == "会删文件"
     assert not ui._edit_trust_btn.isVisible()
-    QTest.keyClick(ui.edit_confirm_bar, Qt.Key_3)     # 数字键仍会 click 隐藏的按钮
+    QTest.keyClick(ui.edit_confirm_bar, Qt.Key_3)     # 卡上没有第 3 项：按了不算数
+    assert not done.is_set()
+    QTest.keyClick(ui.edit_confirm_bar, Qt.Key_1)
     assert done.is_set() and result["allow"] is True
     assert rules.list_rules() == [] and not sess.edit_path_allowlist
     session.unbind_thread()

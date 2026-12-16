@@ -38,6 +38,7 @@ class SendMixin:
         self._release_pending_ask()
         self._release_pending_plan()
         self._release_pending_hook_trust()
+        self._release_docked_confirm(sess)      # 刚切过来、停靠的卡还没来得及弹时也要放掉
         if wait and thread and thread is not threading.current_thread():
             thread.join(timeout)
             if thread.is_alive():

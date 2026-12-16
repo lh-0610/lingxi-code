@@ -19,6 +19,7 @@ state.py 的全局字段（行为与重构前完全等价）。
 import collections
 import threading
 import uuid
+import weakref
 
 from . import reasoning as _reasoning
 
@@ -271,11 +272,26 @@ def get_active() -> Session:
         return _active
 
 
+# 前台换了会话时要通知的界面：它把正显示的确认卡停靠回那张卡自己的会话（confirm_bars）。
+# 登记在这里而不是让各个切换入口自己记着调——入口有好几个（点会话、切工作区、切项目、新对话），
+# 漏一个，前一个会话的卡就留在别人的界面上。只有一个主窗口，只留最后登记的；弱引用，窗口没了就失效。
+_active_listener = None
+
+
+def watch_active(callback) -> None:
+    """登记「前台会话换了」的回调：callback(原来的会话, 新的会话)，在换的那条线程上当场调。"""
+    global _active_listener
+    _active_listener = weakref.WeakMethod(callback)
+
+
 def set_active(session: "Session") -> None:
     """切换前台显示的会话。"""
     global _active
     with _lock:
-        _active = session
+        previous, _active = _active, session
+    listener = _active_listener() if _active_listener is not None else None
+    if listener is not None and previous is not None and previous is not session:
+        listener(previous, session)          # 锁外调：界面那边还要读会话、刷列表
 
 
 def current_session() -> "Session":

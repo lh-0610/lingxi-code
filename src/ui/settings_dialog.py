@@ -5,6 +5,7 @@
 """
 import json
 import os
+import re
 import sys
 
 from PySide6.QtCore import Qt, QSize
@@ -1098,10 +1099,10 @@ class SettingsDialog(dialogs.CardDialog):
         edit = QLineEdit()
         # default：config 缺失或为空串时回填的有效默认值。避免用户没填的关键项
         # （如 default_model_id）被空白覆盖保存后跑去吃 config 兜底逻辑
-        if "." in key:
-            edit.setText(str(self._get_nested(key, default) or default))
-        else:
-            edit.setText(str(self.config.get(key, default) or default))
+        raw = self._get_nested(key, default) if "." in key else self.config.get(key, default)
+        # 0 是合法值（轮次 0 = 不限、回收线 0 = 不提前回收）：只有没填才回填默认，
+        # 否则重开设置显示成默认值，随手一存就把 0 改掉了
+        edit.setText(str(default if raw is None or raw == "" else raw))
         edit.setPlaceholderText(placeholder)
         edit.setObjectName("settingsInput")
         edit.setMinimumHeight(32)
@@ -1252,6 +1253,25 @@ class SettingsDialog(dialogs.CardDialog):
         "agent_max_rounds": (int, _AGENT_MAX_ROUNDS_DEFAULT),
         "context_trim_tokens": (int, _CONTEXT_TRIM_TOKENS_DEFAULT),
     }
+    # 数字填错时提示里用的名字
+    _NUM_LABELS = {
+        "rag.top_k": "返回片段数 top_k",
+        "rag.chunk_size": "切块大小",
+        "rag.chunk_overlap": "切块重叠字符数",
+        "rag.rerank_top_n": "重排候选数 rerank_top_n",
+        "rag.min_score": "相似度下限 min_score",
+        "agent_max_rounds": "单次交互的最大轮次",
+        "context_trim_tokens": "上下文回收线",
+    }
+
+    @staticmethod
+    def _parse_number(text: str, caster):
+        """数字框里的字 → 数字。认千分位（150,000 / 150，000 / 150 000 / 150_000），认不出返回 None。"""
+        cleaned = re.sub(r"(?<=\d)[,，_\s](?=\d{3}(?!\d))", "", (text or "").strip())
+        try:
+            return caster(cleaned)
+        except (TypeError, ValueError):
+            return None
 
     # model 列表字段 → config.py 中对应的常量名（用于回填默认值）
     _LIST_DEFAULTS = {
@@ -1409,7 +1429,37 @@ class SettingsDialog(dialogs.CardDialog):
         "remote_control.readonly_blocklist",
     })
 
+    def _config_on_disk(self) -> dict:
+        """保存前重读一遍 config.json：对话框开着的时候别处可能改过它（手动加 MCP 服务、
+        别的窗口），只在最新内容上覆盖本对话框管的键。读不出来（被占用、正写到一半、手改坏了）
+        退回打开时读到的那份。"""
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return self.config
+
     def _save(self):
+        # 数字先全部核对一遍，填错就停下来说清楚，什么都不写：静默换成默认值、
+        # 还提示「已保存，已生效」，用户以为自己填的数在起作用
+        numbers, bad = {}, []
+        for key, (caster, dflt) in self._NUM_DEFAULTS.items():
+            widget = self.fields.get(key)
+            if widget is None or isinstance(widget, (QCheckBox, QComboBox)):
+                continue
+            text = (widget.toPlainText() if isinstance(widget, QTextEdit) else widget.text()).strip()
+            numbers[key] = dflt if not text else self._parse_number(text, caster)      # 空着 = 用默认值
+            if numbers[key] is None:
+                bad.append(f"{self._NUM_LABELS.get(key, key)}：{text}")
+        if bad:
+            dialogs.warning(self, "数字填得不对", "下面几项不是数字，改好再保存。还没有写入任何设置。",
+                            detail="\n".join(bad), detail_label="需要改的")
+            return
+
+        self.config = self._config_on_disk()
         for key, widget in self.fields.items():
             if isinstance(widget, QCheckBox):
                 val = widget.isChecked()
@@ -1425,13 +1475,9 @@ class SettingsDialog(dialogs.CardDialog):
             else:
                 val = widget.text().strip()
 
-            # rag.* 数值字段：文本 → 数字（空/非法回落缺省），存进 config.json 更干净
-            if key in self._NUM_DEFAULTS and not isinstance(widget, (QCheckBox, QComboBox)):
-                caster, dflt = self._NUM_DEFAULTS[key]
-                try:
-                    val = caster(val)
-                except (TypeError, ValueError):
-                    val = dflt
+            # 数值字段：上面核对时已经转成数字，存进 config.json 更干净
+            if key in numbers:
+                val = numbers[key]
 
             # 嵌套 key（含 '.'）走 _set_nested，否则走平铺赋值
             if "." in key:
@@ -1618,6 +1664,7 @@ class _CustomModelEditor(dialogs.CardDialog):
     def __init__(self, parent, initial: dict):
         super().__init__(parent, title="自定义模型", width=520)
         self.result_data = None
+        self._initial = dict(initial or {})     # 编辑器里没有的字段（context_window 等）要原样带回去
         self._parent_window = parent
 
         root = QVBoxLayout(self.body)
@@ -1709,6 +1756,7 @@ class _CustomModelEditor(dialogs.CardDialog):
             dialogs.warning(self, "缺字段", "请填「Model ID」。")
             return
         self.result_data = {
+            **self._initial,
             "name": name,
             "model_id": model_id,
             "protocol": self.f_protocol.currentData() or "openai",

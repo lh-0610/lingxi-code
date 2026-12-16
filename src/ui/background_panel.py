@@ -20,7 +20,7 @@ from langchain_core.messages import HumanMessage
 
 from .. import background, session
 from .fonts import mono_font
-from ._base import BASE_DIR
+from ._base import BASE_DIR, plain_tip
 
 
 def process_status(snap, *, busy=False):
@@ -460,7 +460,7 @@ class BackgroundPanel(QFrame):
         except Exception as exc:
             self._refresh_error = f"刷新失败，以下为旧数据：{type(exc).__name__}: {exc}"
             self.list_note.setText(self._refresh_error[:250])
-            self.list_note.setToolTip(self._refresh_error)
+            self.list_note.setToolTip(plain_tip(self._refresh_error))
             self.list_note.show()
             self.live_label.setText("暂未取得最新状态")
             self.stop_btn.setEnabled(False)
@@ -506,8 +506,8 @@ class BackgroundPanel(QFrame):
             for column, value in enumerate(values):
                 item.setText(column, value)
             exit_text = "—" if snap["exit_code"] is None else str(snap["exit_code"])
-            item.setToolTip(0, snap["command"][:2000] + f"\n来源：{source}\n项目：{project}"
-                            f"\n退出码：{exit_text}")
+            item.setToolTip(0, plain_tip(snap["command"][:2000] + f"\n来源：{source}\n项目：{project}"
+                                      f"\n退出码：{exit_text}"))
             item.setToolTip(1, status)
             item.setToolTip(2, source + "\n项目：" + project)
             item.setForeground(1, QColor(self._color(color)))
@@ -532,7 +532,7 @@ class BackgroundPanel(QFrame):
         feedback = self._feedback.get(bg_id, "")
         self.stop_note.setText(feedback if len(feedback) <= 160 else
                                feedback[:160] + "…（悬停查看完整回执）")
-        self.stop_note.setToolTip(feedback)
+        self.stop_note.setToolTip(plain_tip(feedback))
         self.stop_note.setVisible(bool(feedback))
         if snap is None:
             self.detail_title.setText("该任务不在当前列表中" if bg_id else "选择任务以查看输出")
@@ -555,7 +555,7 @@ class BackgroundPanel(QFrame):
         if self.command_view.toPlainText() != snap["command"]:
             self.command_view.setPlainText(snap["command"])
         location = "工作目录：" + (snap.get("cwd") or "未知")
-        self.location_label.setToolTip(location)
+        self.location_label.setToolTip(plain_tip(location))
         self.location_label.setText(self.location_label.fontMetrics().elidedText(
             location, Qt.ElideMiddle, max(100, self.width() - 84)))
         meta = (f"命令：{snap['command']}\n来源：{_source(snap)}（会话 id：{snap['session_id']}）\n"

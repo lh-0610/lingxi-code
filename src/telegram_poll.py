@@ -19,6 +19,7 @@ _offset = 0               # getUpdates offset
 # 第几代轮询线程。热更新改了 token / 开关会停掉旧线程、起新线程，而旧线程多半正卡在 30s 长轮询里
 # 退不掉；它醒来一看代数不是自己的就退，不会和新线程一起收消息（同一条消息执行两遍）。
 _gen = 0
+_RETRY_S = 5              # 请求失败后隔几秒再试
 
 
 # ─── 内部分发 ────────────────────────────────────────────────────────────────────
@@ -42,6 +43,7 @@ def _handle_callback_query(cb: dict):
         return
 
     data = cb.get("data", "")
+    msg_id = (cb.get("message") or {}).get("message_id")     # 按钮在哪条消息上：一起核对
     # 格式: "c:{confirm_id}:{action}"
     parts = data.split(":")
     if len(parts) == 3 and parts[0] == "c":
@@ -56,13 +58,13 @@ def _handle_callback_query(cb: dict):
         return
 
     if act == "a":
-        ok = _resolve_remote_confirm(cid, allow=True, remember=False)
+        ok = _resolve_remote_confirm(cid, allow=True, remember=False, msg_id=msg_id)
         telegram_push.answer_callback(cb["id"], "✅ 已允许" if ok else "已过期")
     elif act == "d":
-        ok = _resolve_remote_confirm(cid, allow=False, remember=False)
+        ok = _resolve_remote_confirm(cid, allow=False, remember=False, msg_id=msg_id)
         telegram_push.answer_callback(cb["id"], "❌ 已拒绝" if ok else "已过期")
     elif act == "r":
-        ok = _resolve_remote_confirm(cid, allow=True, remember=True)
+        ok = _resolve_remote_confirm(cid, allow=True, remember=True, msg_id=msg_id)
         telegram_push.answer_callback(cb["id"], "✅ 已记住同类并允许" if ok else "已过期")
     else:
         telegram_push.answer_callback(cb["id"], "未知操作")
@@ -82,21 +84,37 @@ def _dispatch(text: str):
 
 # ─── 长轮询主循环 ──────────────────────────────────────────────────────────────
 
+def _skip_backlog(my_gen: int, base_url: str) -> bool:
+    """跳过离线期间堆积的旧消息 / 旧按钮：它们不该一上线就当新指令执行。
+
+    offset=-1 只取最新一条，把 _offset 推到它之后就丢掉了全部积压。**没成功就一直重试，不进主循环**：
+    开机自启时网络往往还没通，这一步失败又照常往下走的话，网络一通 offset=0 会把积压整批收下来执行。
+    返回 False = 等的时候被停掉 / 换了新一代线程。"""
+    global _offset
+    while _running and _gen == my_gen:
+        try:
+            r = httpx.get(f"{base_url}/getUpdates", params={"offset": -1, "timeout": 0}, timeout=10)
+            data = r.json() if r.status_code == 200 else {}
+            if data.get("ok"):
+                if _gen != my_gen:
+                    return False
+                if data.get("result"):
+                    _offset = data["result"][-1]["update_id"] + 1
+                    logger.info(f"Telegram 跳过启动前积压，offset 从 {_offset} 开始")
+                return True
+            logger.warning(f"Telegram 跳过积压失败 [{r.status_code}]，稍后重试: {r.text[:200]}")
+        except Exception as e:
+            logger.warning(f"Telegram 跳过积压失败，稍后重试: {e}")
+        time.sleep(_RETRY_S)
+    return False
+
+
 def _poll_loop(my_gen: int = 0, base_url: str = ""):
     global _offset, _running
     base_url = base_url or _BASE_URL
     logger.info("Telegram 遥控轮询线程已启动")
-    # 启动先跳过积压：离线期间堆积的旧消息/旧回调不该一上线就执行（offset=-1 只取最新一条，
-    # 把 _offset 推到它之后即丢弃全部 backlog；也避免旧 callback 撞上重置归 1 的 confirm 计数器）。
-    try:
-        _r0 = httpx.get(f"{base_url}/getUpdates", params={"offset": -1, "timeout": 0}, timeout=10)
-        if _r0.status_code == 200:
-            _d0 = _r0.json()
-            if _d0.get("ok") and _d0.get("result"):
-                _offset = _d0["result"][-1]["update_id"] + 1
-                logger.info(f"Telegram 跳过启动前积压，offset 从 {_offset} 开始")
-    except Exception:
-        pass
+    if not _skip_backlog(my_gen, base_url):
+        return
     while _running and _gen == my_gen:
         try:
             r = httpx.get(
@@ -106,7 +124,7 @@ def _poll_loop(my_gen: int = 0, base_url: str = ""):
             )
             if r.status_code != 200:
                 logger.warning(f"getUpdates [{r.status_code}]: {r.text[:200]}")
-                time.sleep(5)
+                time.sleep(_RETRY_S)
                 continue
 
             if _gen != my_gen:
@@ -143,7 +161,7 @@ def _poll_loop(my_gen: int = 0, base_url: str = ""):
         except Exception as e:
             if _running:
                 logger.warning(f"Telegram 轮询异常: {e}")
-                time.sleep(5)
+                time.sleep(_RETRY_S)
 
 
 # ─── 公开 API ──────────────────────────────────────────────────────────────────

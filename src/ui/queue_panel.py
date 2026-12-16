@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from .. import input_queue
 from ..limits import QUEUE_EXCERPT_CHARS
+from ._base import plain_tip
 from .quotes import _Bar, split_leading_quotes
 
 _STATE_LABELS = {
@@ -48,6 +49,7 @@ class _Elided(QLabel):
     def __init__(self, text: str, parent=None):
         super().__init__(parent)
         self._full = " ".join((text or "").split())
+        self.setTextFormat(Qt.PlainText)     # 排队的是用户原话，写了 <div> 也照样显示
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.setMinimumWidth(0)
         self.setText(self._full)
@@ -97,7 +99,7 @@ class _QueueText(QWidget):
                 self.more_label = QLabel(f"等 {len(quotes)} 段", self)
                 self.more_label.setObjectName("queueQuoteMore")
         self.body_label = _Elided(body, self) if body else None
-        self.setToolTip(text or "")
+        self.setToolTip(plain_tip(text))
         self.setMinimumHeight(_ROW_H)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
@@ -344,8 +346,9 @@ class QueuePanel(QFrame):
         if note:
             # 为什么停在这里：放在文字下面一行，原因写全（悬停看完整）
             note_lbl = QLabel(input_queue.excerpt(note, 80))
+            note_lbl.setTextFormat(Qt.PlainText)
             note_lbl.setObjectName("queueNote")
-            note_lbl.setToolTip(note)
+            note_lbl.setToolTip(plain_tip(note))
             note_lbl.setWordWrap(True)
             note_lbl.setContentsMargins(26, 0, 0, 8)
             holder.addWidget(note_lbl)
