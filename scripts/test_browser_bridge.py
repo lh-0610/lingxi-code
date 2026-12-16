@@ -44,6 +44,15 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*a, directory=FIXTURES, **kw)
 
     def do_GET(self):
+        if self.path.startswith("/json/"):      # /json/<条数>：接口返回的一大段 JSON
+            body = json.dumps({"items": [f"第 {i} 条" for i in range(int(self.path[6:]))]},
+                              ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/pic/"):
             # 现做的图（截图取原文件用）：/pic/<宽>x<高>.png，左边一块红、右边一块蓝，
             # 截屏截不全时右边的蓝就没了
@@ -653,7 +662,7 @@ def test_clickable_generics_get_refs(browser, servers):
     assert "[cursor=pointer]" in t
     assert '- listitem "买牛奶" [ref=' in t, t
     assert '- generic "键盘可达" [ref=' in t and "[tabindex]" in t, t
-    assert "普通文字" not in t
+    assert '- text: "普通文字"' in t and not re.search(r"普通文字.*\[ref=", t), "普通 div 只当正文给，不发 ref"
     assert t.count("项目 Alpha") == 1, "内容 span 继承 pointer，不该另占一个 ref"
     ref = _ref_of(t, "项目 Alpha")
     r = _call(browser, "lx", method="click", args={"ref": ref})
@@ -826,7 +835,7 @@ def trusted_tools(browser, servers, monkeypatch):
         sess.browser_origin_allowlist.update(old_allow)
 
 
-def test_two_sessions_each_keep_their_own_tab(browser, servers, trusted_tools, monkeypatch):
+def test_two_sessions_each_keep_their_own_tab(browser, servers, trusted_tools, monkeypatch, request):
     """两个会话同时用浏览器：以前后一个 browser_open 直接把前一个的页面顶掉，之后两边轮流切来切去、
     反复快照（2026-12-01 实测）。现在各用各的标签：打开网页时当前标签是别人的就新开一个，
     动作前先切回自己的；没有自己标签的会话不能直接动别人的页面，要 browser_tabs 明确接过来。"""
@@ -839,8 +848,10 @@ def test_two_sessions_each_keep_their_own_tab(browser, servers, trusted_tools, m
         s = _s.Session()
         pm.apply(s, "manual")
         s.browser_origin_allowlist.add(sec.parse_origin(servers[0]))
+        _s.register(s)                       # 界面里开着的会话都在注册表里；不在的算已经关了
         return s
     b_sess, c_sess = new_session(), new_session()
+    request.addfinalizer(lambda: [_s.drop(x.key) for x in (b_sess, c_sess)])
 
     def as_(sess, fn, *a, **kw):
         def run():
@@ -2304,7 +2315,8 @@ def test_tables_with_inputs_are_laid_out_as_a_grid(browser, servers):
     assert '"外层"' in t and "| 内表 | 输入[ref=" in t and "| 外层自己的格 |" not in t, t
     assert re.search(r'\| ↑ \| 支払利息 \| 输入\[ref=e\d+\] \| 输入\[ref=e\d+\] \|', t), t
     # 外层题目表套着答题表：外层不排成网格（题号、题干照常），答题表排成网格
-    assert "| 10 |" not in t and "建物を売却した" not in t, "外层套着答题表的大表照常逐个元素走"
+    assert "| 10 |" not in t and "| 建物を売却した" not in t, "外层套着答题表的大表照常逐个元素走"
+    assert t.count("建物を売却した") == 1, "题干只出一次：外层单元格不把整块内容连起来再写一遍"
     # 网格里的 ref 能直接拿去填
     ref = re.search(r'\| 貸倒引当金 \| △ \| 输入\[ref=e\d+\]="21,600" \| 输入\[ref=(e\d+)\]', t).group(1)
     r = _call(browser, "lx", method="fill", args={"fields": [{"ref": ref, "value": "698,400"}]})
@@ -2809,8 +2821,8 @@ def test_rich_text_editors_are_named_by_their_form_labels(browser, servers, trus
     _tool(browser, tb.browser_open.func, servers[0] + "/editors.html")
     snap = _tool(browser, tb.browser_snapshot.func)
     assert 'textbox "标题"' in snap and 'textbox "正文"' in snap, snap
-    assert '"两栏"' not in snap, "一个标签两个编辑器：不能把同一个名字安到两个框上"
-    assert '"主标签"' not in snap and '"附注"' not in snap, "两个标签一个编辑器：分不清就不猜"
+    assert 'textbox "两栏"' not in snap, "一个标签两个编辑器：不能把同一个名字安到两个框上"
+    assert 'textbox "主标签"' not in snap and 'textbox "附注"' not in snap, "两个标签一个编辑器：分不清就不猜"
     assert snap.count("- textbox [ref=") == 3, snap
 
 
@@ -4210,3 +4222,233 @@ def test_full_page_screenshot_unfolds_horizontal_scroll_boxes(browser, servers, 
     monkeypatch.setattr(bridge_mod.BrowserBridge, "_FULL_PAGE_MAX_WIDTH_CSS", 1000)
     out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
     assert "只截了左边" in out, out
+
+
+# ── 快照和变化不漏题面（2026-12-16 B 站「能工智人」实测）────────────────────────
+
+def test_default_snapshot_includes_short_text(browser, servers, trusted_tools):
+    """默认快照只列按钮和标题，题面上那句「请忽略下方算式…」没列、也没提还有字，模型照标题答错。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    _tool(browser, tb.browser_open.func, base_a + "/quiz.html")
+    ref = re.search(r'A 猫" \[ref=(e\d+)\]', _tool(browser, tb.browser_snapshot.func)).group(1)
+    _tool(browser, tb.browser_click.func, ref)
+    time.sleep(0.1)
+    out = _tool(browser, tb.browser_snapshot.func)
+    assert "请忽略下方算式" in out and "没列出" not in out, out
+
+
+def test_default_snapshot_says_how_much_text_it_left_out(browser, servers, trusted_tools):
+    """正文长就不塞进默认快照，但要说有多少字没列、怎么看；按钮里的字已经列了，不算没列。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    out = _tool(browser, tb.browser_open.func, base_a + "/quiz.html?long=1")
+    assert "很长的说明" not in out, out
+    left = int(re.search(r"另有正文约 (\d+) 字没列出", out).group(1))
+    assert 1080 <= left <= 1090, left          # 6 段 × 180 字 + 走字的 5 个字符
+    assert "很长的说明" in _tool(browser, tb.browser_snapshot.func, "all")
+
+
+def test_click_result_waits_past_a_ticking_clock(browser, servers, trusted_tools):
+    """页面自己在走字：点完不能拿「00:04 → 00:05」当结果就返回，要等到换题。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    out = _tool(browser, tb.browser_open.func, base_a + "/quiz.html")
+    ref = re.search(r'A 猫" \[ref=(e\d+)\]', out).group(1)
+    out = _tool(browser, tb.browser_click.func, ref)
+    assert "请忽略下方算式" in out and "1 + 1 等于几" in out, out
+    assert "只有时间在走" not in out, out
+
+
+def test_click_result_does_not_credit_the_clock_to_the_click(browser, servers, trusted_tools):
+    """点了没反应、只有页面的时间在走：照实说看不出效果。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    out = _tool(browser, tb.browser_open.func, base_a + "/quiz.html?dead=1")
+    ref = re.search(r'A 猫" \[ref=(e\d+)\]', out).group(1)
+    out = _tool(browser, tb.browser_click.func, ref)
+    assert "只有时间在走" in out, out
+
+
+def test_open_json_response_shows_the_json_at_once(browser, servers, trusted_tools):
+    """接口返回的 JSON 没有按钮：直接给内容，不白等 4 秒再说「文字树是空的」。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    t0 = time.monotonic()
+    out = _tool(browser, tb.browser_open.func, base_a + "/api_nav.json")
+    assert "isLogin" in out and "文字树还是空的" not in out, out
+    assert time.monotonic() - t0 < tb._EMPTY_PAGE_WAIT_S, "不该等页面画出来"
+
+
+def test_open_long_json_says_how_much_is_left(browser, servers, trusted_tools):
+    """JSON 太长只给前一截：要说还有多少字，不能让模型以为这就是全部。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    out = _tool(browser, tb.browser_open.func, base_a + "/json/1000")
+    assert "第 0 条" in out and "第 999 条" not in out, out[:300]
+    assert int(re.search(r"另有正文约 (\d+) 字没列出", out).group(1)) > 5000, out[-300:]
+
+
+# ── 2026-12-15 审查 B 组：有后果的操作每次都问、等待的假信号、标签归属 ─────────────────
+
+@pytest.fixture()
+def danger(browser, servers, trusted_tools, monkeypatch):
+    """打开一页有后果的按钮；确认卡一律拒绝并记下。被问到的不会执行；#out 里有记录 = 没问就做了。"""
+    tb = trusted_tools
+    asked = []
+
+    class _Refuse:
+        def confirm_command(self, text, **kw):
+            asked.append((text.splitlines()[0], kw.get("browser_consequential")))
+            return False, ""
+
+    _open_visual(browser, servers, tb, path="/danger.html")
+    monkeypatch.setattr(state, "ui_ref", _Refuse())
+    snap = _tool(browser, tb.browser_snapshot.func)
+
+    def settled_out():
+        _wait(browser, 0.3)
+        return _out(browser)
+
+    return tb, snap, asked, settled_out
+
+
+def _wait(browser, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        browser.processEvents()
+        time.sleep(0.005)
+
+
+@pytest.mark.parametrize("key, name", [("Space", "删除账号"), ("Enter", "删除账号"), ("Space", "提交订单")])
+def test_key_on_a_consequential_button_always_asks(browser, danger, key, name):
+    """审查 B2：同一个按钮点击每次都问，按空格 / 回车却直接执行。信任的本机来源也要问。"""
+    tb, snap, asked, out = danger
+    res = _tool(browser, tb.browser_press_key.func, key, ref=_ref_of(snap, name))
+    assert asked and asked[-1][1] is True and "已拒绝" in res and out() == "", (asked, res, out())
+
+
+def test_key_without_a_ref_is_judged_by_what_has_focus(browser, danger):
+    tb, snap, asked, out = danger
+    _call(browser, "js", code="[...document.querySelectorAll('button')].find(b => b.textContent === '删除账号').focus(); 1")
+    res = _tool(browser, tb.browser_press_key.func, "Space")
+    assert asked and asked[-1][1] is True and "删除账号" in asked[-1][0] and out() == "", (asked, res)
+
+
+def test_key_is_not_sent_when_focus_stays_on_a_consequential_button(browser, danger):
+    """给的元素接不了焦点（标题），键会落在原来有焦点的「删除账号」上：不按，说清楚。"""
+    tb, snap, asked, out = danger
+    _call(browser, "js", code="[...document.querySelectorAll('button')].find(b => b.textContent === '删除账号').focus(); 1")
+    res = _tool(browser, tb.browser_press_key.func, "Space", ref=_ref_of(snap, "普通标题"))
+    assert "按键失败" in res and not asked and out() == "", (asked, res)
+
+
+def test_harmless_keys_are_still_not_asked(browser, danger):
+    tb, snap, asked, out = danger
+    _tool(browser, tb.browser_press_key.func, "Space", ref=_ref_of(snap, "下一步"))
+    assert out() == "next;" and not asked, asked
+    _tool(browser, tb.browser_press_key.func, "Space", ref=_ref_of(snap, "确认密码"))
+    assert not asked, "在输入框里打一个空格不是点「确认」"
+
+
+def test_tiny_drag_on_a_consequential_button_always_asks(browser, danger):
+    """审查 B3：拖 1 像素 = 点了一下。"""
+    tb, snap, asked, out = danger
+    res = _tool(browser, tb.browser_drag.func, _ref_of(snap, "删除账号"), dx=1)
+    assert asked and asked[-1][1] is True and "已拒绝" in res and out() == "", (asked, res)
+
+
+def test_drag_by_offset_onto_a_delete_zone_asks(browser, danger):
+    tb, snap, asked, _out_text = danger
+    pos = _call(browser, "js", code=(
+        "(() => { const c = s => { const r = s.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };"
+        " const a = c(document.getElementById('plain')), b = c(document.getElementById('card'));"
+        " return [b[0] - a[0], b[1] - a[1]].join(','); })()"))["value"]
+    dx, dy = (float(v) for v in pos.split(","))
+    _tool(browser, tb.browser_drag.func, _ref_of(snap, "普通标题"), dx=dx, dy=dy)
+    assert asked and asked[-1][1] is True, asked
+
+
+def test_icon_inside_a_clickable_delete_card_asks(browser, danger):
+    """审查 B7：「删除」卡片是脚本绑的点击，里面的图标有自己的 ref；点图标等于点这张卡片。"""
+    tb, snap, asked, out = danger
+    _tool(browser, tb.browser_click.func, _ref_of(snap, "trash.svg"))
+    assert asked and asked[-1][1] is True and "删除" in asked[-1][0] and out() == "", asked
+
+
+def test_menu_item_is_not_judged_by_its_neighbours(browser, danger):
+    """整个菜单是手型光标：点「复制一份」不能因为旁边有「删除这条」就要问。"""
+    tb, snap, asked, out = danger
+    _tool(browser, tb.browser_click.func, _ref_of(snap, "复制一份"))
+    assert out() == "menu:复制一份;" and not asked, asked
+    _tool(browser, tb.browser_click.func, _ref_of(snap, "删除这条"))
+    assert asked and asked[-1][1] is True
+
+
+def test_wait_gone_does_not_claim_text_it_never_saw_has_disappeared(browser, servers, trusted_tools):
+    """审查 B5：省略号写成 ... 而页面上是 …，以前 0.0 秒就报「等到了：文字消失」。"""
+    tb = trusted_tools
+    _open_visual(browser, servers, tb, path="/danger.html")
+    t0 = time.time()
+    out = _tool(browser, tb.browser_wait.func, text="普通标题...", gone=True, timeout=10)
+    assert "等到了" not in out and "没见到文字" in out, out
+    assert time.time() - t0 < 6, "从没见过就别干等到超时"
+
+
+def test_wait_ref_sees_an_element_hidden_by_its_parent(browser, servers, trusted_tools):
+    """审查 B6：元素自己的样式没变、外层 display:none 了：它就是不在了。"""
+    tb = trusted_tools
+    _open_visual(browser, servers, tb, path="/danger.html")
+    ref = _ref_of(_tool(browser, tb.browser_snapshot.func), "普通标题")
+    out = _tool(browser, tb.browser_wait.func, ref=ref, timeout=1)
+    assert "还在页面上" in out, out
+    _call(browser, "js", code=("const b = document.createElement('div'); const h = document.getElementById('plain');"
+                               "h.replaceWith(b); b.append(h); b.style.display = 'contents'; 1"))
+    assert "还在页面上" in _tool(browser, tb.browser_wait.func, ref=ref, timeout=1), "display:contents 不算藏掉"
+    _call(browser, "js", code="document.getElementById('plain').parentElement.style.display = 'none'; 1")
+    out = _tool(browser, tb.browser_wait.func, ref=ref, timeout=3)
+    assert out.startswith("等到了") and "消失" in out, out
+
+
+def test_steps_keep_the_key_not_delivered_note(browser, servers, trusted_tools):
+    """审查 B8：单个按键工具会说「没确认送到」，连做时这句在第二行、被丢掉，记成了「已按」。"""
+    tb = trusted_tools
+    _open_game(browser, servers, tb)
+    _tool(browser, tb.browser_press_key.func, "Escape", frame="f.0")       # 焦点进了 iframe
+    out = _tool(browser, tb.browser_steps.func, [{"action": "press_key", "key": "ArrowDown"}])
+    step = next(ln for ln in out.splitlines() if ln.startswith("1. "))
+    assert "没确认送到" in step, out
+
+
+# ── 固定等几秒（2026-12-16 实测：「等 6 秒再点」实际 8 秒才点下去）────────────────
+
+def test_wait_a_fixed_number_of_seconds(browser, servers, trusted_tools):
+    """页面早就安静了也要等满：以前 browser_wait(timeout=5) 页面一静就返回，模型只好去跑 sleep。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    _tool(browser, tb.browser_open.func, base_a + "/hold.html")
+    t0 = time.monotonic()
+    out = _tool(browser, tb.browser_wait.func, seconds=1.2)
+    assert out.startswith("等满了 1.2 秒"), out
+    assert time.monotonic() - t0 >= 1.2
+    assert "不和 text / ref 一起用" in _tool(browser, tb.browser_wait.func, text="x", seconds=1)
+
+
+def test_steps_click_right_after_the_fixed_wait(browser, servers, trusted_tools):
+    """「点 → 等 1.5 秒 → 点」放在一次里：等够了马上点，不再多出一轮模型和收尾核对的时间。"""
+    tb = trusted_tools
+    base_a, _ = servers
+    _tool(browser, tb.browser_open.func, base_a + "/hold.html")
+    out = _tool(browser, tb.browser_steps.func, [
+        {"action": "click", "name": "下一题"}, {"action": "wait", "seconds": 1.5},
+        {"action": "click", "name": "完成检测"}])
+    assert "做完了 3 步" in out and "等满了 1.5 秒" in out, out
+    waited = int(re.search(r"隔了 (\d+) 毫秒", out).group(1))
+    # 第一下点完的收尾核对（约半秒）也算在「显示」的时间里；等满之后到点下去不该再拖
+    assert 1500 <= waited < 2400, waited        # 本机实测 1.67 秒
+
+
+def test_steps_summary_says_how_long_it_waits():
+    from src import tools_browser as tb
+    text = tb.steps_summary([{"action": "wait", "seconds": 5}, {"action": "click", "name": "完成检测"}])
+    assert "等 5 秒" in text, text

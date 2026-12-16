@@ -601,6 +601,28 @@ class TestSharedBrowser:
         assert out.startswith("（注意：这个浏览器刚被另一个会话用过"), out
         assert "[ref=e20]" in out and first
 
+    def test_tab_of_a_live_session_is_kept_but_a_gone_one_is_released(self, env, monkeypatch):
+        """审查 B9：会话删掉后，它占过的标签不能永远「是另一个会话在用的」；还开着的会话照样占着。"""
+        pm.apply(env.sess, "auto")
+        monkeypatch.setattr(page, "_browser", SimpleNamespace(current_id=1, tabs={1: object()}, quiet_tabs=set()))
+        other = session.Session()
+        session.register(other)
+        tb._session_tabs[tb._session_token(other)] = 1
+        try:
+            assert "另一个会话在用的页面" in tb.browser_snapshot.func()
+            session.drop(other.key)                          # 会话删了
+            out = tb.browser_snapshot.func()
+            assert "另一个会话在用的页面" not in out and "[ref=" in out, out
+            assert tb._session_tabs == {tb._session_token(env.sess): 1}
+        finally:
+            session.drop(other.key)
+
+    def test_session_reused_for_another_chat_does_not_inherit_the_tab(self, env):
+        """会话对象改给别的对话用（令牌换了）：不再算原来那个会话的标签。"""
+        before = tb._session_token(env.sess)
+        env.sess.background_owner_id = "another-chat"
+        assert tb._session_token(env.sess) != before
+
     def test_waiting_for_the_other_session_can_be_stopped(self, env, monkeypatch):
         tb._tool_lock.acquire()
         try:

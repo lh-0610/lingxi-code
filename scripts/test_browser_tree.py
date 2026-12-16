@@ -129,3 +129,17 @@ def test_over_cap_lists_the_new_page_first():
     # 放得下时照旧：增删都列
     small = tree.compute_delta('- link "a"', '- button "b"', cap=600)
     assert small == '-- link "a"\n+- button "b"'
+
+
+def test_only_numbers_changed():
+    assert tree.only_numbers_changed('-  - text: "00:30"\n+  - text: "00:31"')
+    assert tree.only_numbers_changed('-- text: "已选 1 件"\n+- text: "已选 2 件"')
+    assert not tree.only_numbers_changed('-- text: "02"\n+- text: "03"\n+- text: "新的一行"')
+    assert not tree.only_numbers_changed('-- button "A" [ref=e1]\n+- button "A" [ref=e9]'), "换了元素不算只有数字变"
+    assert not tree.only_numbers_changed(tree.DELTA_EMPTY)
+    assert not tree.only_numbers_changed("")
+
+
+def test_only_clock_changed_is_stricter_than_numbers():
+    assert tree.only_clock_changed('-- text: "剩余 01:30:05"\n+- text: "剩余 01:30:04"')
+    assert not tree.only_clock_changed('-- text: "已选 1 件"\n+- text: "已选 2 件"'), "计数可能正是这次点出来的"

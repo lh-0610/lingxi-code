@@ -69,6 +69,19 @@ def _html_to_text(html: str) -> str:
     return f"标题：{title}\n\n{text}" if title else text
 
 
+def _canonical_url(url: str) -> str:
+    """requests 真正会去请求的那个网址。校验和发请求必须认同一个：`http://127.0.0.1\\@8.8.8.8/` 用 urllib
+    取主机名是 8.8.8.8，requests 却把反斜杠当成路径开头、连的是 127.0.0.1（审查 B1）。网址不合法时抛异常。"""
+    import requests as _requests
+    return _requests.Request("GET", url).prepare().url
+
+
+def _not_public(ip) -> bool:
+    """不是公网地址。用 is_global 反过来判：is_private 那一串漏了 100.64.0.0/10（运营商 NAT、Tailscale、
+    阿里云元数据 100.100.100.200）。组播 / 保留地址里有些也算 global，单独列。"""
+    return not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+
+
 def _ssrf_reject(url: str) -> str:
     """对单个 URL 做 SSRF 校验：协议白名单 + 把主机名解析成 IP 后拒绝
     本机 / 内网 / 链路本地 / 保留地址。返回错误串（应拒绝）或 ""（放行）。
@@ -79,17 +92,23 @@ def _ssrf_reject(url: str) -> str:
     import socket as _socket
     import ipaddress as _ipaddress
 
-    parsed = urllib.parse.urlparse(url)
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError as e:
+        return f"无效网址：{e}"
     if parsed.scheme not in ("http", "https"):
         return f"不支持的协议: {parsed.scheme or '(无协议)'}。只允许 http:// 或 https://"
+    try:
+        parsed = urllib.parse.urlparse(_canonical_url(url))
+    except Exception as e:
+        return f"无效网址：{e}"
     host = parsed.hostname
     if not host:
         return "无效网址：缺少主机名。"
     try:
         for _info in _socket.getaddrinfo(host, None):
             ip = _ipaddress.ip_address(_info[4][0])
-            if (ip.is_private or ip.is_loopback or ip.is_link_local
-                    or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+            if _not_public(ip):
                 return f"拒绝抓取：{host} 解析到非公网地址 {ip}（防 SSRF / 内网探测）。"
     except _socket.gaierror:
         return f"无法解析主机: {host}"
@@ -106,23 +125,39 @@ def _safe_close(resp) -> None:
         pass
 
 
-def _peer_ip_reject(resp) -> str:
+def _peer_ip(resp) -> str:
+    """这次响应实际是从哪个地址来的；取不到返回 ""。
+
+    服务器回 HTTP/1.0 或 Connection: close 时，http.client 读完响应头就把 conn.sock 置空，
+    但响应体还要从那个 socket 读，顺着响应对象能拿到。"""
+    for path in (("raw", "connection", "sock"), ("raw", "_fp", "fp", "raw", "_sock")):
+        node = resp
+        for attr in path:
+            node = getattr(node, attr, None)
+        try:
+            return node.getpeername()[0]
+        except Exception:
+            continue
+    return ""
+
+
+def _peer_ip_reject(resp, redirecting: bool = False) -> str:
     """defense-in-depth 防 DNS 重绑定：检查实际连上的 socket peer IP 是否仍是公网。
     _ssrf_reject 解析时是公网、requests 连接时又解析到内网（重绑定）——这里抓后者。
-    best-effort：拿不到底层 socket（代理 / mock / 已释放）时不在此拦截，主闸门仍是
-    _ssrf_reject；只有【确实】拿到 peer 且是内网才拒绝。"""
+    取不到地址就当没通过：以前跳过不查，内网服务只要回一句 Connection: close 就能绕过这道检查。
+    redirecting：这是一次跳转。requests 会先把跳转响应读完、放掉连接（取不到地址是常态，实测
+    github.com、qq.com），而我们只用它的 Location，下一跳照样从头校验，取不到就放过。
+    走代理时不会调到这里（peer 是代理地址，见 _proxy_applies）。"""
     import ipaddress as _ipaddress
+    peer = _peer_ip(resp)
     try:
-        peer_ip = resp.raw.connection.sock.getpeername()[0]
-    except Exception as e:
-        logger.debug(f"peer IP 校验跳过（拿不到底层 socket）: {type(e).__name__}")
-        return ""   # 拿不到 peer，交回主闸门，不误杀正常请求
-    try:
-        ip = _ipaddress.ip_address(peer_ip)
+        ip = _ipaddress.ip_address(peer.split("%")[0])
     except ValueError:
-        return ""
-    if (ip.is_private or ip.is_loopback or ip.is_link_local
-            or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+        if redirecting:
+            return ""
+        logger.warning(f"peer IP 校验没通过：取不到实际连接的地址（{peer!r}）")
+        return "拒绝抓取：确认不了实际连接到的是不是公网地址（防 DNS 重绑定）。"
+    if _not_public(ip):
         return f"拒绝抓取：实际连接到非公网地址 {ip}（防 DNS 重绑定）。"
     return ""
 
@@ -200,6 +235,7 @@ def _fetch_text(url: str, max_chars: int = 8000) -> tuple[bool, str]:
         reject = _ssrf_reject(current)
         if reject:
             return False, reject
+        current = _canonical_url(current)      # 校验过的就是这一个，请求也用它
         try:
             resp = _requests.get(
                 current, timeout=15,
@@ -218,20 +254,20 @@ def _fetch_text(url: str, max_chars: int = 8000) -> tuple[bool, str]:
         # 直连时校验实际 peer IP（防 DNS 重绑定）。仅当确实走了代理才跳过——那时 peer 是
         # 代理地址、校验无意义（且本地代理会把所有请求误判成内网）。
         proxied = _allow_proxy and _proxy_applies(current)
+        redirecting = (resp.status_code in (301, 302, 303, 307, 308)
+                       and bool(resp.headers.get("Location")))
         if not proxied:
-            peer_reject = _peer_ip_reject(resp)
+            peer_reject = _peer_ip_reject(resp, redirecting)
             if peer_reject:
                 _safe_close(resp)
                 return False, peer_reject
 
-        if resp.status_code in (301, 302, 303, 307, 308):
-            location = resp.headers.get("Location")
-            if location:
-                _safe_close(resp)
-                # 相对跳转按当前 URL 解析成绝对地址，再回到循环顶部重过 SSRF 检查
-                current = urllib.parse.urljoin(current, location)
-                continue
-            # 没给 Location，当普通响应处理
+        if redirecting:
+            _safe_close(resp)
+            # 相对跳转按当前 URL 解析成绝对地址，再回到循环顶部重过 SSRF 检查
+            current = urllib.parse.urljoin(current, resp.headers["Location"])
+            continue
+        # 是跳转状态码但没给 Location 的，当普通响应处理
         break
     else:
         return False, f"重定向次数过多（> {_MAX_REDIRECTS} 跳），已中止: {url}"

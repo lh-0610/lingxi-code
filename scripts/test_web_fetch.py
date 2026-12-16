@@ -32,7 +32,18 @@ def _stub_dns(monkeypatch):
     )
 
 
+class _PublicPeer:
+    """响应底下那条连接：真实响应都取得到对端地址，取不到会被拒（审查 B1）。"""
+    class connection:
+        class sock:
+            @staticmethod
+            def getpeername():
+                return ("93.184.216.34", 443)
+
+
 class FakeResp:
+    raw = _PublicPeer()
+
     def __init__(self, status=200, headers=None, text="", json_data=None):
         self.status_code = status
         self.headers = headers or {}
@@ -184,6 +195,96 @@ class TestFetchUrl:
         monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp())
         out = fetch_url.func("http://looks-public.com/")
         assert "拒绝" in out and "10.0.0.5" in out
+
+
+class TestSsrfRealConnection:
+    """真的起本机服务、真的用 requests 发：假响应的形状和真的不一样，之前两道检查都是这么漏的。"""
+
+    @pytest.fixture
+    def server(self):
+        import http.server
+        import threading
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):      # 默认 HTTP/1.0：回完就关连接
+            def do_GET(self):
+                hits.append(self.path)
+                body = b"INTERNAL-SECRET"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        yield srv.server_address[1], hits
+        srv.shutdown()
+
+    @pytest.fixture
+    def literal_dns(self, monkeypatch):
+        """数字 IP 原样返回；域名解析成公网，但 connect 仍连本机（模拟 DNS 重绑定）。"""
+        import ipaddress
+
+        def dns(host, *a, **k):
+            try:
+                ipaddress.ip_address(host)
+                return [(socket.AF_INET, None, None, "", (host, 0))]
+            except ValueError:
+                return [(socket.AF_INET, None, None, "", ("93.184.216.34", 0))]
+        monkeypatch.setattr(socket, "getaddrinfo", dns)
+
+    @pytest.mark.parametrize("bait", ["8.8.8.8", "example.com"])
+    def test_backslash_host_is_checked_as_requests_sees_it(self, server, literal_dns, bait):
+        port, hits = server
+        out = fetch_url.func(f"http://127.0.0.1:{port}\\@{bait}/admin")
+        assert "拒绝抓取" in out and "127.0.0.1" in out and not hits, (out, hits)
+
+    def test_redirect_with_backslash_host_is_checked_too(self, server, literal_dns, monkeypatch):
+        port, hits = server
+        real = requests.get
+        monkeypatch.setattr(requests, "get", lambda url, *a, **k: FakeResp(
+            302, {"Location": f"http://127.0.0.1:{port}\\@8.8.8.8/admin"}) if "start" in url else real(url, *a, **k))
+        out = fetch_url.func("http://start.example/")
+        assert "拒绝抓取" in out and not hits, (out, hits)
+
+    def test_peer_is_checked_even_when_the_server_closes_the_connection(self, server, monkeypatch):
+        """第一道放行之后（重绑定），回 Connection: close 的内网服务也不能读到响应。"""
+        port, hits = server
+        monkeypatch.setattr("src.tools_web._ssrf_reject", lambda url: "")
+        monkeypatch.setattr(socket, "getaddrinfo", lambda host, p, *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p))])
+        out = fetch_url.func(f"http://rebind.example:{port}/admin")
+        assert "实际连接到非公网地址 127.0.0.1" in out and "INTERNAL-SECRET" not in out and hits
+
+    def test_unknown_peer_is_refused(self, monkeypatch):
+        class _NoPeer(FakeResp):
+            raw = None
+        monkeypatch.setattr("src.tools_web._proxy_applies", lambda url: False)
+        monkeypatch.setattr(requests, "get",
+                            lambda *a, **k: _NoPeer(200, {"Content-Type": "text/plain"}, "secret"))
+        out = fetch_url.func("http://x.com/")
+        assert "拒绝抓取" in out and "secret" not in out
+
+    def test_redirect_whose_connection_is_already_released_is_followed(self, monkeypatch):
+        """requests 读完跳转响应就放掉连接，取不到地址是常态：不能因此拒掉 github.com 这类正常跳转。"""
+        class _Released(FakeResp):
+            raw = None
+        routes = {"http://a.com/": _Released(301, {"Location": "http://b.com/page"}),
+                  "http://b.com/page": FakeResp(200, {"Content-Type": "text/html"}, "<p>final</p>")}
+        monkeypatch.setattr("src.tools_web._proxy_applies", lambda url: False)
+        monkeypatch.setattr(requests, "get", lambda url, *a, **k: routes[url])
+        assert "final" in fetch_url.func("http://a.com/")
+
+    @pytest.mark.parametrize("ip", ["100.100.100.200", "100.64.0.7", "198.18.0.1", "224.0.0.1", "0.0.0.0"])
+    def test_addresses_that_are_not_public(self, ip, literal_dns):
+        assert "拒绝抓取" in fetch_url.func(f"http://{ip}/")
+
+    def test_bad_url_is_reported_not_raised(self):
+        assert "无效网址" in fetch_url.func("http://[::1/")
 
 
 class TestWebSearch:

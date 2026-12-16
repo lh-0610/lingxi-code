@@ -153,6 +153,42 @@ def test_origin_kind():
     assert sec.origin_kind("https://example.com", allow) == sec.ORIGIN_PUBLIC
 
 
+def test_remembered_public_origin_is_not_a_trusted_local_one():
+    """审查 B4：公网来源被「允许并记住」后，普通操作不再问，但「回车即发送」仍然每次问。"""
+    allow = {"https://example.com", "http://localhost:3000"}
+    assert sec.action_origin("http://localhost:3000/x", allow) == sec.ORIGIN_TRUSTED
+    assert sec.action_origin("https://example.com/chat", allow) == sec.ORIGIN_REMEMBERED
+    assert sec.action_origin("https://other.com", allow) == sec.ORIGIN_PUBLIC
+    chat = {"tag": "input", "type": "text", "name": "说点什么"}
+    assert sec.is_consequential(chat, submit=True, origin=sec.ORIGIN_REMEMBERED)
+    for mode in ("manual", "accept_edits", "auto"):
+        assert sec.decide_action(mode, action="interact", origin=sec.ORIGIN_REMEMBERED) == sec.ALLOW
+        assert sec.decide_action(mode, action="open", origin=sec.ORIGIN_REMEMBERED) == sec.ALLOW
+        assert sec.decide_action(mode, action="interact", origin=sec.ORIGIN_REMEMBERED,
+                                 consequential=True) == sec.ASK_ALWAYS
+    # 没信任的本机页面套着记住的公网 iframe：照本机的问；套着没记住的公网：照公网的问
+    assert sec.stricter_origin(sec.ORIGIN_LOCALHOST, sec.ORIGIN_REMEMBERED) == sec.ORIGIN_LOCALHOST
+    assert sec.stricter_origin(sec.ORIGIN_TRUSTED, sec.ORIGIN_REMEMBERED) == sec.ORIGIN_REMEMBERED
+    assert sec.stricter_origin(sec.ORIGIN_PUBLIC, sec.ORIGIN_REMEMBERED) == sec.ORIGIN_PUBLIC
+
+
+@pytest.mark.parametrize("info, key, want", [
+    ({"tag": "button", "type": "button", "name": "删除账号"}, "Space", True),
+    ({"tag": "button", "type": "button", "name": "删除账号"}, "Enter", True),
+    ({"tag": "button", "type": "submit", "inForm": True, "formMethod": "post", "name": "go"}, "Space", True),
+    ({"tag": "button", "type": "button", "name": "下一步"}, "Space", False),
+    ({"tag": "button", "type": "button", "name": "下一步"}, "Enter", False),
+    ({"tag": "button", "type": "button", "name": "删除账号"}, "ArrowDown", False),
+    ({"tag": "input", "type": "password", "name": "确认密码", "editable": True}, "Space", False),
+    ({"tag": "input", "type": "text", "inForm": True, "formMethod": "post", "editable": True}, "Enter", True),
+    ({"tag": "button", "type": "button", "name": "删除账号"}, "Control+Enter", True),
+    (None, "Space", False),
+])
+def test_keys_that_press_a_button_are_judged_like_a_click(info, key, want):
+    """审查 B2：空格 / 回车按在按钮上就是点了它。来源是信任的本机时也一样。"""
+    assert sec.key_is_consequential(info, key, origin=sec.ORIGIN_TRUSTED) is want
+
+
 def test_stricter_origin():
     """iframe 门控：顶层与 frame 取更严的来源。"""
     t, lo, p = sec.ORIGIN_TRUSTED, sec.ORIGIN_LOCALHOST, sec.ORIGIN_PUBLIC

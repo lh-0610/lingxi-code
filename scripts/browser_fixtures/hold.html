@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>停够再点</title></head>
+<body style="margin:0;font:14px sans-serif">
+<!-- 照 B 站「能工智人」第 27 题：页面显示满一定时间再点才算；记下从显示到点下去隔了多久 -->
+<div id="q"><h2>准备好了吗？</h2><button id="next">下一题</button></div><p id="out">-</p>
+<script>
+  document.getElementById('next').onclick = () => {
+    const t0 = performance.now();
+    document.getElementById('q').innerHTML = '<h2>停够 1.5 秒再点</h2><button id="done">完成检测</button>';
+    document.getElementById('done').onclick = () => {
+      document.getElementById('out').textContent = '隔了 ' + Math.round(performance.now() - t0) + ' 毫秒';
+    };
+  };
+</script>
+</body>
+</html>

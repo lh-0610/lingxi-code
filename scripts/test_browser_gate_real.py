@@ -515,6 +515,19 @@ def test_enter_submit_outside_form_public_asks_trusted_not(env):
     assert _js(env.app, "document.title") == "回车发送了"
 
 
+def test_enter_to_send_still_asks_after_remembering_a_public_site(env):
+    """审查 B4：公网网站点过「允许并记住」，普通点击不再问，「回车即发送」照样每次问。"""
+    pm.apply(env.sess, "manual")
+    env.sess.browser_open_allowlist.add(sec.parse_origin(env.public))
+    env.sess.browser_origin_allowlist.add(sec.parse_origin(env.public))
+    out = _run(env.app, tb.browser_open.func, env.public + "/a.html")
+    _run(env.app, tb.browser_click.func, _ref_of(out, "查看详情"))
+    assert not env.ui.asked and _js(env.app, "document.title") == "点了查看详情"
+    out = _run(env.app, tb.browser_open.func, env.public + "/forms.html")
+    _run(env.app, tb.browser_type.func, _ref_of(out, "回车即发送"), "hi", submit=True)
+    assert len(env.ui.asked) == 1, env.ui.asked
+
+
 def test_react_controlled_input_type_works_in_isolated_world(env):
     """隔离世界写 React 式受控输入：值生效且主世界监听器看到变化（DOM 共享）。"""
     pm.apply(env.sess, "auto")

@@ -689,8 +689,39 @@
     generation++;
     if (!root) return { ok: false, error: "没有 body" };
 
+    let r = walkTree(root, mode, maxDepth, maxChars);
+    // 交互快照不带正文。正文不多就一起给，多了也要说有多少没列（_snapshot_text 里提示）——
+    // 只给按钮和标题、又不提还有字，模型会当成页面上就这些：实测 B 站答题页漏了题面上方一句
+    // 「请忽略下方算式，直接选择第三个选项」，照着标题答错；接口返回的 JSON 页被说成「空的」
+    let hiddenText = 0;
+    if (mode === "interactive" && !r.state.truncated && r.state.textChars > 0) {
+      if (!r.lines.length || r.state.textChars <= INLINE_TEXT_CHARS) r = walkTree(root, mode, maxDepth, maxChars, true);
+      hiddenText = r.state.textChars - r.state.textShown;
+    }
+    const { lines, state } = r;
+    const tree = lines.join("\n");
+    return {
+      ok: true, generation, mode, docId, nextSeq: refSeq,
+      url: location.href, title: document.title, contentType: document.contentType,
+      tree,
+      stats: {
+        chars: tree.length, lines: lines.length, nodesVisited: state.nodes,
+        refs: refs.size, truncated: state.truncated, hiddenText,
+        rest: state.truncated && state.cutEl ? restAfter(root, state.cutEl) : null,
+        jsMs: Math.round((performance.now() - t0) * 100) / 100,
+      },
+    };
+  }
+
+  const INLINE_TEXT_CHARS = 600;      // 交互快照里正文不超过这么多字就一起给
+  const INLINE_NODE_CHARS = 2000;     // 一起给时单段最多这么长（整页就是一大段 JSON 时），剩下的算没列出
+
+  // 走一遍页面出文字树。mode=interactive 时不出正文行，但数一下有多少字（state.textChars）；
+  // withText 让交互树也带上正文行——不用 all 模式代替：all 会给每个表格单元格、段落各出一行，
+  // 外层单元格的名字是整块内容连起来的，重复一遍又一遍
+  function walkTree(root, mode, maxDepth, maxChars, withText) {
     const lines = [];
-    const state = { chars: 0, truncated: false, nodes: 0, kept: 0 };
+    const state = { chars: 0, truncated: false, nodes: 0, kept: 0, textChars: 0, textShown: 0 };
     // §3.5 折叠状态：进入 contentinfo/banner 时限制链接数；收起的 combobox 只给选中项。
     let foldActive = false, foldLeft = 0, foldSkipped = 0;
 
@@ -705,6 +736,9 @@
       state.kept++;
       return true;
     }
+
+    // 按钮、链接、标题里面的字已经在它那行的名字里了（named > 0），不算正文
+    let named = 0;
 
     function walk(el, depth) {
       if (state.truncated || state.nodes >= WALK_NODE_CAP) return false;
@@ -745,7 +779,7 @@
       // 收起的 combobox（原生 select 非 multiple）：只遍历选中 option
       const collapsedSelect = (role === "combobox" && el.tagName === "SELECT"
         && !el.multiple && el.getAttribute("aria-expanded") !== "true");
-      let selectSkipped = 0;
+      let selectSkipped = 0, isNamed = false;
 
       try {
         let selfLine = null;
@@ -757,6 +791,8 @@
         if (mode === "interactive") {
           if (isInteractive || LANDMARK.has(role) || role === "heading" || role === "img" || click)
             selfLine = lineFor(el, role, nameOf(el, role, !!click), depth, withRef, click);
+          isNamed = selfLine !== null && !LANDMARK.has(role);
+          if (isNamed) named++;
         } else {
           if (role !== "generic" || click) selfLine = lineFor(el, role, nameOf(el, role, !!click), depth, withRef, click);
           else if (TEXT_LEAF.has(el.tagName) || (!el.children.length && el.textContent.trim())) {
@@ -780,10 +816,13 @@
         // 否则"带子元素的 div"里的文字会丢（diff 假阴性），也与 name 重复
         const walkNode = (c) => {
           if (c.nodeType === 3) {
-            if (mode === "all" && selfLine === null) {
-              const t = clean(c.textContent, 200);
-              if (t) emit("  ".repeat(childDepth) + "- text: " + JSON.stringify(t), el);
-            }
+            if (mode === "all" ? selfLine !== null : named) return;
+            const t = clean(c.textContent, mode === "all" ? 200 : Infinity);
+            if (!t) return;
+            const shown = mode === "all" ? t : clean(t, INLINE_NODE_CHARS);
+            state.textChars += t.length;
+            if ((mode === "all" || withText) && emit("  ".repeat(childDepth) + "- text: " + JSON.stringify(shown), el))
+              state.textShown += Math.min(t.length, INLINE_NODE_CHARS);
             return;
           }
           if (c.nodeType === 1) walkChild(c);
@@ -801,6 +840,7 @@
         }
         return lines.length > lineIdx || (selfLine !== null && lines.length === before);
       } finally {
+        if (isNamed) named--;
         if (isFoldLandmark) {
           if (foldSkipped > 0 && !state.truncated && depth <= maxDepth)
             emit("  ".repeat(depth + 1) + "- text: " + JSON.stringify("…还有 " + foldSkipped + " 个链接，用 browser_find 查"));
@@ -810,18 +850,7 @@
     }
 
     walk(root, 0);
-    const tree = lines.join("\n");
-    return {
-      ok: true, generation, mode, docId, nextSeq: refSeq,
-      url: location.href, title: document.title,
-      tree,
-      stats: {
-        chars: tree.length, lines: lines.length, nodesVisited: state.nodes,
-        refs: refs.size, truncated: state.truncated,
-        rest: state.truncated && state.cutEl ? restAfter(root, state.cutEl) : null,
-        jsMs: Math.round((performance.now() - t0) * 100) / 100,
-      },
-    };
+    return { lines, state };
   }
 
   // 快照截断后，截断区（从第一个没写进去的元素往后）里还有几样要紧的东西。实测：模试页前面
@@ -868,6 +897,7 @@
       if (tag === "A" && n.hasAttribute("href")) return n;
       if ((n.getAttribute("role") || "").trim() === "button") return n;
       if (n.hasAttribute("onclick")) return n;
+      if (n !== el && isClickBox(n, el)) return n;
       if (n.parentElement) n = n.parentElement;
       else {
         const root = n.getRootNode();
@@ -875,6 +905,24 @@
       }
     }
     return el;
+  }
+
+  // el 在一个「整块都能点」的容器 n 里（脚本绑的点击、光标是手型）：点里面的图标等于点这一块，
+  // 按容器判（审查 B7：「删除」卡片里的图标有自己的 ref，按图标的名字判成没后果）。
+  // el 自己就是控件、或者这一块里还有别的控件（一整个列表、菜单）时不算——那时点的是其中一项
+  const CONTROLS = "a[href],button,input,select,textarea,summary,[onclick],[contenteditable],[role=button],"
+    + "[role=link],[role=menuitem],[role=tab],[role=option],[role=checkbox],[role=radio],[role=switch]";
+  function isClickBox(n, el) {
+    if (n === document.body || n === document.documentElement) return false;
+    if (INTERACTIVE.has(roleOf(el)) || el.isContentEditable) return false;
+    return clickMarker(n) === "[cursor=pointer]" && !n.querySelector(CONTROLS);
+  }
+
+  // 正在打字的地方：空格是打一个空格、不是激活它
+  function isEditable(el) {
+    if (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable) return true;
+    return el.tagName === "INPUT"
+      && !/^(submit|image|button|reset|checkbox|radio|file|color|range)$/.test((el.type || "").toLowerCase());
   }
 
   function formOf(el) {
@@ -918,7 +966,7 @@
     const form = formOf(a);
     return {
       docId, fp: fingerprint(el),
-      selfTag: el.tagName.toLowerCase(),
+      selfTag: el.tagName.toLowerCase(), editable: isEditable(el),
       tag: a.tagName.toLowerCase(),
       // el.type 是 IDL 属性：没写 type 的 <button> 默认 "submit"、<input> 默认 "text"；
       // getAttribute 会读成空串，漏判表单默认提交按钮
@@ -1709,6 +1757,16 @@
     return { ok: true };
   }
 
+  // 按键会落在谁身上：这个文档里有焦点的元素（开放 shadow DOM 往里找）。没有焦点给 none，
+  // 焦点在 iframe 里给 iframe（里面是谁要到那个 frame 里再问）
+  function focusInfo() {
+    let a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    if (!a || a === document.body || a === document.documentElement) return { ok: true, none: true };
+    if (a.tagName === "IFRAME" || a.tagName === "FRAME") return { ok: true, iframe: true };
+    return { ok: true, info: infoOf(a) };
+  }
+
   // 按键真的送到了这个文档没有（真实键盘事件 isTrusted）
   const keyArrival = { key: null };
   window.addEventListener("keydown", e => { if (e.isTrusted) keyArrival.key = e.key; }, true);
@@ -1821,17 +1879,22 @@
   }
   function hoverArrived() { return { ok: true, over: hoverArrival.over }; }
 
-  // 元素还在不在页面上（等遮罩 / 弹层消失用）：脱离 DOM 或不可见（display:none 等）都算不在
+  // 元素还在不在页面上（等遮罩 / 弹层消失用）：脱离 DOM 或不可见（display:none 等）都算不在。
+  // 自己的样式没变、被外层 display:none 藏掉的也不在了：看它有没有画出来的矩形（审查 B6）
+  function hasBox(el) {
+    if (el.getClientRects().length) return true;
+    return getComputedStyle(el).display === "contents" && Array.from(el.children).some(hasBox);
+  }
   function hasRef(opts) {
     const r = resolve(opts && opts.ref);
-    return { ok: true, present: !!(r.ok && visible(r.el)) };
+    return { ok: true, present: !!(r.ok && visible(r.el) && hasBox(r.el)) };
   }
 
   window.__lx = {
     snapshot, find, click, type, act, readText, info, watchPrepare, watchSettling, watchBaseline,
     watchReport,
     reveal, pointOf, pointArrived, anchorOf, describeAt,
-    frameBoxes, revealFrame, rectOf, focusRef, focusWindow, keyWatch, keyArrived,
+    frameBoxes, revealFrame, rectOf, focusRef, focusWindow, focusInfo, keyWatch, keyArrived,
     scrollInfo, scrollState, scrollSet, scrollByPx, hoverWatch, hoverArrived, hasRef,
     fillInfo, fill, imageStart, imagePoll,
     console: (opts) => { const out = consoleBuf.slice(); if (opts && opts.clear) consoleBuf.length = 0; return { ok: true, entries: out, url: location.href, docId }; },

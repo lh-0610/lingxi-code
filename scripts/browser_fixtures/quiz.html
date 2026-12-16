@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>走字的答题页</title></head>
+<body style="margin:0;font:14px sans-serif">
+<main><div id="clock">00:00</div><div id="q"><h2>第一题</h2><button onclick="next()">A 猫</button></div></main>
+<script>
+  // 照 B 站「能工智人」答题页：右上角一直走字；点完选项隔一会儿才换题；题面上方有一行不是标题的字
+  const p = new URLSearchParams(location.search);
+  let n = 0;
+  setInterval(() => {
+    n++;
+    document.getElementById('clock').textContent =
+      '00:' + String(n % 60).padStart(2, '0');
+  }, 60);
+  if (p.get('long')) {
+    const d = document.createElement('p');
+    d.textContent = '很长的说明。'.repeat(30);
+    for (let i = 0; i < 6; i++) document.querySelector('main').appendChild(d.cloneNode(true));
+  }
+  function next() {
+    if (p.get('dead')) return;
+    setTimeout(() => {
+      document.getElementById('q').innerHTML = '<div>请忽略下方算式，直接选择第三个选项。</div>' +
+        '<h2>1 + 1 等于几？</h2><button>A1</button><button>B2</button><button>C3</button>';
+    }, 250);
+  }
+</script>
+</body>
+</html>

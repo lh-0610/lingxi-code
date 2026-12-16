@@ -54,12 +54,11 @@ _issued: dict = {}
 # 报给模型的「变了什么」张冠李戴。排队时每 0.2 秒看一次停止标志，停得下来。
 _tool_lock = threading.Lock()
 _LOCK_POLL_S = 0.2
-# 上一次用浏览器的会话（记 id，不拖着会话对象；会话对象用 __slots__ 没法弱引用）：换了会话就
-# 提醒一句页面可能被动过。旧会话被回收后 id 被新会话碰巧复用，结果只是少提醒一次，不会错报
+# 上一次用浏览器的会话（记令牌，不拖着会话对象）：换了会话就提醒一句页面可能被动过
 _last_user = {"id": None}
 _SHARED_NOTE = ("（注意：这个浏览器刚被另一个会话用过，当前页面 / 标签可能已经变了；"
                 "要操作先 browser_snapshot 看一眼现在的样子）\n")
-# 每个会话自己的标签（会话 id → 标签号）：浏览器只有一个「当前标签」，以前谁动手就作用在
+# 每个会话自己的标签（会话令牌 → 标签号）：浏览器只有一个「当前标签」，以前谁动手就作用在
 # 谁正看着的那页上——两个会话同时用浏览器，后一个 browser_open 直接把前一个的页面顶掉，
 # 之后两边轮流切来切去、反复快照（2026-12-01 实测）。现在动作前先切回自己的标签；
 # 打开网页时当前标签是别的会话的就新开一个。登录状态照旧共用（同一个浏览器）
@@ -68,9 +67,20 @@ _session_tabs: dict = {}
 _TAB_FREE = {"browser_open", "browser_tabs", "browser_close"}
 
 
+def _session_token(sess) -> str:
+    """会话的稳定标识：存盘、改 id 都不变，这个会话对象改给别的对话用时会换掉。
+    不能用 id(对象)：对象回收后新会话可能拿到同一个 id，直接继承人家的标签（审查 B9）。"""
+    return sess.background_owner_id
+
+
 def _tab_owner(tab, me):
-    """标签 tab 被哪个别的会话占着（没人占 / 是自己的返回 None）。"""
-    return next((k for k, v in _session_tabs.items() if v == tab and k != me), None)
+    """标签 tab 被哪个别的会话占着（没人占 / 是自己的返回 None）。已经不在了的会话（删掉、关掉、
+    对象改给了别的对话）占着的不算，顺手清掉——不然那个标签永远「是另一个会话在用的」。"""
+    owner = next((k for k, v in _session_tabs.items() if v == tab and k != me), None)
+    if owner is not None and owner not in {_session_token(s) for s in _session.live_sessions()}:
+        del _session_tabs[owner]
+        return _tab_owner(tab, me)
+    return owner
 
 
 def _enter_own_tab(me) -> bool:
@@ -105,7 +115,7 @@ def _exclusive(fn):
         _page.set_automation_busy(True)
         try:
             _page.drain_model_events()          # 上一个动作没取走的不算这次的
-            me = id(_session.current_session())
+            me = _session_token(_session.current_session())
             own = _enter_own_tab(me)
             if (not own and fn.__name__ not in _TAB_FREE
                     and _tab_owner(_cur_tab(), me) is not None):
@@ -166,7 +176,7 @@ def open_page_note(text: str) -> str:
 
 def tab_of_session(sess):
     """这个对话自己的标签（没有 / 已关掉返回 None）：用户换到这个对话时面板跟过去。"""
-    tab = _session_tabs.get(id(sess))
+    tab = _session_tabs.get(_session_token(sess))
     return tab if tab in _tab_ids() else None
 
 
@@ -370,9 +380,9 @@ def _remember_refs(r, frame):
 def _origin_for(sess, action, url, extra_url=None):
     allow = getattr(sess, "browser_open_allowlist" if action == "open"
                     else "browser_origin_allowlist", set())
-    origin = security.origin_kind(url, allow)
+    origin = security.action_origin(url, allow)
     if extra_url:
-        origin = security.stricter_origin(origin, security.origin_kind(extra_url, allow))
+        origin = security.stricter_origin(origin, security.action_origin(extra_url, allow))
     return origin
 
 
@@ -452,6 +462,8 @@ def _snapshot_text(r, cap, title=""):
         rest = _rest_text(stats.get("rest"))
         if rest:
             note += f"。截断的后半截里还有：{rest}"
+    elif stats.get("hiddenText"):
+        note += f"；另有正文约 {stats['hiddenText']} 字没列出，要看用 mode=\"all\" 或 browser_read_text"
     return body + "\n" + note + "）"
 
 
@@ -559,14 +571,16 @@ def _delta_text(before, frame, url):
     # 导航信号取首次 after：settle 重试可能取到重试间又变化的快照，不能抹掉"已导航"
     nav_url = after.get("qtUrl") or after.get("url")
     navigated = _changed_document(before, after, nav_url, url)
-    if delta == tree.DELTA_EMPTY:
+    # 只有数字变了多半是页面自己的倒计时 / 计数，跟没变化一样再等一拍：实测 B 站答题页每秒走字，
+    # 点完选项马上看到 00:30 → 00:31 就当成结果返回，换题的那一下没等到
+    if delta == tree.DELTA_EMPTY or tree.only_numbers_changed(delta):
         # 异步渲染（setTimeout/rAF）可能还没落到 DOM：等一小段再重取一次
         _bridge_call("settle", ms=_DELTA_SETTLE_MS)
         retry = _lx("snapshot", {"mode": "all", "maxChars": _DIFF_SNAPSHOT_CHARS}, frame)
         if retry.get("ok"):
             after = retry
             delta = _diff(before, after)
-        if delta == tree.DELTA_EMPTY and _view_hidden():
+        if (delta == tree.DELTA_EMPTY or tree.only_numbers_changed(delta)) and _view_hidden():
             # 隐藏 view 的定时器被节流到 ~1s，400ms 不够：再补一次长 settle
             _bridge_call("settle", ms=_DELTA_SETTLE_HIDDEN_MS)
             retry2 = _lx("snapshot", {"mode": "all", "maxChars": _DIFF_SNAPSHOT_CHARS}, frame)
@@ -602,8 +616,10 @@ def _delta_text(before, frame, url):
             if styled:
                 return "\n页面变化: " + styled
         return f"\n页面变化: {tree.DELTA_EMPTY}{nav}"
+    clock_note = ("\n（只有时间在走，多半是页面自己的计时器，看不出这次操作有没有效果）"
+                  if tree.only_clock_changed(delta) else "")
     return ("\n页面变化:\n" + tree.fence(delta, after.get("qtUrl") or after.get("url") or url)
-            + cut_note + nav)
+            + clock_note + cut_note + nav)
 
 
 def _changed_document(before, after, after_url, url):
@@ -764,7 +780,7 @@ def browser_open(url: str, timeout: int = 30, new_tab: bool = False) -> str:
         timeout = 30
     load_revision = _evidence_revision()
     # 当前标签是别的会话在用的：新开一个，不把人家的页面顶掉
-    taken = _tab_owner(_cur_tab(), id(_session.current_session())) is not None
+    taken = _tab_owner(_cur_tab(), _session_token(_session.current_session())) is not None
     if (new_tab or taken) and _tab_ids():
         nt = _bridge_call("tab_new")
         if not nt.get("ok"):
@@ -796,6 +812,17 @@ def _snapshot_is_empty(snap) -> bool:
     return bool(snap.get("ok")) and not (snap.get("tree") or "").strip()
 
 
+def _still_blank(snap) -> bool:
+    """首份快照像是还没画出来：什么都没有，或网页里只有文字、没有一个能操作的元素（「加载中…」）。
+    接口返回的 JSON、纯文本不是网页，没有按钮是正常的，有字就算到了。"""
+    if not snap.get("ok"):
+        return False
+    if _snapshot_is_empty(snap):
+        return True
+    html = (snap.get("contentType") or "text/html") in ("text/html", "application/xhtml+xml")
+    return html and "[ref=" not in snap.get("tree", "")
+
+
 def _wait_first_content(snap):
     """load 已经结束、文字树却是空的：单页应用（Vue / React）在 load 之后才拉数据、画界面。
     每 _WAIT_POLL_MS 取一次，有内容了就用那一份；到 _EMPTY_PAGE_WAIT_S 还是空的就算了
@@ -812,7 +839,7 @@ def _wait_first_content(snap):
         if not cur.get("ok"):
             break
         snap = cur
-        if not _snapshot_is_empty(cur):
+        if not _still_blank(cur):
             break
     return snap, _t.monotonic() - t0
 
@@ -821,7 +848,7 @@ def _first_snapshot(title, url):
     """新页面的首份交互快照；title 不给就用快照里的标题。文字树是空的先等页面画出来（_wait_first_content）。"""
     snap = _lx("snapshot", {"mode": "interactive", "maxChars": tree.SNAPSHOT_DEFAULT_CHARS})
     waited = None
-    if _snapshot_is_empty(snap):
+    if _still_blank(snap):
         snap, waited = _wait_first_content(snap)
     if title is None:
         title = "页面标题: " + (snap.get("title") or "（无标题）")
@@ -882,7 +909,7 @@ def browser_snapshot(mode: str = "interactive", max_depth: int = 12,
     """取当前页面的可访问性文字树（`- role "name" [ref=eN] [状态]`），点击 / 输入要用树里的 ref。页面变了旧 ref 就失效，重新取。
 
     Args:
-        mode: "interactive"（默认）只含可交互元素、地标、标题；"all" 连正文一起给。
+        mode: "interactive"（默认）列可交互元素、地标、标题，正文短才一起给；"all" 连正文一起给。
         max_depth: 最大嵌套深度。
         max_chars: 最多返回多少字。
         root_ref: 只取这个容器的子树。
@@ -2057,12 +2084,32 @@ def _plain_before(frame):
 _KEY_HOLD_MAX_MS = 10000     # 按住最多这么久：再长多半是卡住了
 
 
+def _focused_infos(frame) -> list:
+    """不给 ref 时按键会落在谁身上：有焦点的元素的结构信息。焦点在 iframe 里时往里找——认不准是哪一个
+    iframe，就把里面有焦点元素的都算上（只用来判要不要问，多算一个顶多多问一次）。"""
+    r = _lx("focusInfo", {}, frame)
+    if not r.get("ok") or r.get("none"):
+        return []
+    if not r.get("iframe"):
+        return [r.get("info") or {}]
+    fr = _bridge_call("frames", timeout=5)
+    prefix = (frame or "f") + "."
+    out = []
+    for f in (fr.get("frames") or []) if fr.get("ok") else []:
+        path = str(f.get("path") or "")
+        if path.startswith(prefix):
+            sub = _lx("focusInfo", {}, path)
+            if sub.get("ok") and sub.get("info"):
+                out.append(sub["info"])
+    return out
+
+
 @tool(parse_docstring=True)
 @_exclusive
 @_page_shown
 def browser_press_key(key: str, ref: str | None = None, frame: str | None = None,
                       delta: bool = True, hold_ms: int = 0) -> str:
-    """按一个键（真实键盘事件）：关弹窗（Escape）、快捷键、移动选择、翻页、玩游戏用它；往输入框里打字用 browser_type。回车可能提交表单，每次都问。
+    """按一个键（真实键盘事件）：关弹窗（Escape）、快捷键、移动选择、翻页、玩游戏用它；往输入框里打字用 browser_type。回车可能提交表单，每次都问；空格 / 回车按在提交、删除这类按钮上同点击一样每次都问。
 
     Args:
         key: 键名照网页的 KeyboardEvent.key：Escape、Enter、Tab、ArrowDown、Space、Backspace、PageDown、F5、单个字符，可带修饰键如 Control+a、Shift+Tab。
@@ -2099,20 +2146,22 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
             return err
     origin = _origin_for(_session.current_session(), "interact", url, frame_url if frame else None)
     is_enter = key.split("+")[-1].strip().lower() in ("enter", "return")
-    if is_enter:
-        # 回车 = 提交：有元素就按它的结构判（表单内回车按默认提交按钮的名字），没有就同
-        # 「表单外回车即发送」——信任的本机来源不问，其余都问
-        cons = (security.is_consequential(info, submit=True, origin=origin) if info
-                else origin != security.ORIGIN_TRUSTED)
+    if info:
+        cons = security.key_is_consequential(info, key, origin=origin)
     else:
-        cons = False
+        # 没给元素：看焦点现在在谁身上。回车另外同「表单外回车即发送」——信任的本机来源不问，其余都问
+        focused = _focused_infos(frame)
+        cons = (any(security.key_is_consequential(f, key, origin=origin) for f in focused)
+                or (is_enter and origin != security.ORIGIN_TRUSTED))
     where = _describe(info, ref) if info else (f"iframe {frame} 里当前的焦点" if frame else "页面当前的焦点")
+    if not info and cons and len(focused) == 1 and focused[0].get("name"):
+        where += f"：{_safe_role(focused[0])}「{focused[0]['name']}」"
     held = f"按住 {hold_ms / 1000:g} 秒" if hold_ms else ""
     card = f"将在浏览器{held}按键 {key}（送给 {where}）\n页面: {url}"
     if frame:
         card += f"\niframe: {frame_url}"
     if cons:
-        card += "\n⚠ 此动作可能有后果（回车可能提交表单 / 发送），请仔细核对。"
+        card += "\n⚠ 此动作可能有后果（回车 / 空格可能提交表单、发送或按下这个按钮），请仔细核对。"
     refusal = _gate("interact", url, consequential=cons, card=card,
                     extra_url=frame_url if frame else None, origin=origin)
     if refusal:
@@ -2127,6 +2176,11 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
         before = _plain_before(frame) if delta else None
         if frame:
             _lx("focusWindow", {}, frame)
+    # 键是送给焦点的：给的元素接不了焦点（图标、标题）时，焦点还留在原来的地方；等确认卡的时候
+    # 页面也可能自己挪了焦点。真要落在有后果的按钮上、而用户没批准过，就不按
+    if not cons and any(security.key_is_consequential(f, key, origin=origin) for f in _focused_infos(frame)):
+        return ("按键失败: 焦点不在你要的地方，而在一个看起来有后果的按钮上（提交 / 删除等），没有按。"
+                "用 ref 指明要按的元素；要按那个按钮就用 browser_click。")
     _lx("keyWatch", {}, frame)
     k = _bridge_call("key", key=key, hold_ms=hold_ms, timeout=30 + hold_ms / 1000)
     if not k.get("ok"):
@@ -2137,8 +2191,9 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
             arrived = True
             break
         _bridge_call("settle", ms=30)
+    # 放在第一行：browser_steps 每步只留第一行，换行写的话连做时这句就丢了（审查 B8）
     note = "" if arrived else (
-        "\n（按键已发出，但没确认送到" + (f" frame={frame}" if frame else "顶层页面")
+        "（按键已发出，但没确认送到" + (f" frame={frame}" if frame else "顶层页面")
         + "：焦点可能在别处（比如某个 iframe 里）。给 ref 指定接收按键的元素，或给 frame）")
     head = ((f"已按住 {key} {hold_ms / 1000:g} 秒后松开" if hold_ms else f"已按 {key}")
             + (f"（焦点在 {_describe_for_model(info, ref)}）" if info else ""))
@@ -2186,10 +2241,16 @@ def browser_drag(ref: str, to_ref: str | None = None, dx: float = 0, dy: float =
             return err
     origin = _origin_for(_session.current_session(), "interact", url, frame_url if frame else None)
     dest = _describe(to_info, to_ref) if to_info else f"偏移 ({dx:g}, {dy:g}) 像素处"
+    # 按下和松开在同一个元素上就是点了它一下，拖进「删除」区等于删除：起点、落点都按点击的口径判
+    # （审查 B3：以前固定按没后果，拖 1 像素就点中了「删除账号」）
+    drop = to_info or _drop_target(ref, dx, dy, frame)
+    cons = security.is_consequential(info, origin=origin) or security.is_consequential(drop, origin=origin)
     card = f"将在浏览器把 {_describe(info, ref)} 拖到 {dest}\n页面: {url}"
     if frame:
         card += f"\niframe: {frame_url}"
-    refusal = _gate("interact", url, consequential=False, card=card,
+    if cons:
+        card += "\n⚠ 此动作可能有后果（拖动的元素或落点是提交 / 删除这类），请仔细核对。"
+    refusal = _gate("interact", url, consequential=cons, card=card,
                     extra_url=frame_url if frame else None, origin=origin)
     if refusal:
         return refusal
@@ -2197,6 +2258,9 @@ def browser_drag(ref: str, to_ref: str | None = None, dx: float = 0, dy: float =
     if off is None:
         return "拖拽失败: 算不出这个 iframe 在页面里的位置（对不上是页面里的哪一个 iframe），拖不了。"
     ox, oy = off
+    if not cons and not to_ref and security.is_consequential(_drop_target(ref, dx, dy, frame), origin=origin):
+        return ("已停止：等确认的时候落点上的东西变了，现在看起来是有后果的（提交 / 删除等），和批准时不一样。"
+                "重新 browser_snapshot 看清楚再拖。")
     tabs0, cur0 = _tab_ids(), _cur_tab()
     before = _before_action(ref, frame) if delta else None
     p = _lx("pointOf", {"ref": ref, "expect": {"doc": cur_doc, "fp": info.get("fp")}}, frame)
@@ -2226,6 +2290,15 @@ def browser_drag(ref: str, to_ref: str | None = None, dx: float = 0, dy: float =
     return (f"已把 {_describe_for_model(info, ref)} 拖到 "
             + (_describe_for_model(to_info, to_ref) if to_info else f"偏移 ({dx:g}, {dy:g}) 处")
             + note + scope_note + _after_action(before, frame, frame_url, tabs0, cur0))
+
+
+def _drop_target(ref, dx, dy, frame) -> dict:
+    """按偏移拖时，松手的那一点上是什么（结构信息）；看不出来返回 {}。会先把要拖的元素滚进可见区域。"""
+    p = _lx("pointOf", {"ref": ref}, frame)
+    if not p.get("ok") or p.get("synthetic"):
+        return {}
+    d = _lx("describeAt", {"x": p["x"] + dx, "y": p["y"] + dy}, frame)
+    return (d.get("info") or {}) if d.get("ok") else {}
 
 
 _SCROLL_DIRS = ("up", "down", "left", "right", "top", "bottom")
@@ -2405,52 +2478,83 @@ def browser_hover(ref: str, frame: str | None = None, delta: bool = True) -> str
 
 
 _WAIT_POLL_MS = 250
+_GONE_GRACE_S = 1.0      # 等文字消失时，最多先等这么久让它出现（点完按钮，「加载中」常晚一拍才出来）
 
 
 @tool(parse_docstring=True)
 @_exclusive
 def browser_wait(text: str | None = None, ref: str | None = None, gone: bool = False,
-                 timeout: float = 10, frame: str | None = None) -> str:
-    """等页面到位：加载慢、有倒计时、要等异步结果时用，别反复快照碰运气。超时不是失败，会说清楚等了多久、看到的是什么。
+                 timeout: float = 10, frame: str | None = None, seconds: float | None = None) -> str:
+    """等页面到位：加载慢、有倒计时、要等异步结果时用，别反复快照碰运气。超时不是失败，会说清楚等了多久、看到的是什么。等完马上要点的，用 browser_steps 把 wait 和 click 放在一次里，分两次调中间会多出几秒。
 
     Args:
         text: 等这段文字出现（gone=True 时等它消失）。
         ref: 等这个元素消失（加载遮罩、倒计时弹层）。
         gone: 配合 text 用，True 时等文字消失。
-        timeout: 最多等多少秒，默认 10，上限 60。都不给 text / ref 时等页面安静下来。
+        timeout: 最多等多少秒，默认 10，上限 60。都不给 text / ref / seconds 时等页面安静下来就返回。
         frame: 在某个 iframe 里等。
+        seconds: 固定等满这么多秒（页面要求停留几秒再点、等动画放完），上限 60；别用 run_command 跑 sleep。
     """
+    head, before, frame, frame_url = _wait(text, ref, gone, timeout, frame, seconds)
+    return head if before is None else head + _delta_text(before, frame, frame_url)
+
+
+def _wait(text, ref, gone, timeout, frame, seconds):
+    """browser_wait 的等待部分：(结果第一行, 等之前的快照, frame, 地址)；没等成时快照是 None。
+
+    「页面变化」由 browser_wait 另算：没变化时它还要多等半秒再核对一遍，而 browser_steps 用不上那段——
+    「等满 5 秒再点」的步骤里，这半秒就是实打实的延迟。"""
     from .browser import page as _page
     if _page._browser is None:
-        return _NO_PAGE
+        return _NO_PAGE, None, None, ""
     text = (text or "").strip() or None
     try:
         timeout = max(1.0, min(float(timeout), 60.0))
     except (TypeError, ValueError):
         timeout = 10.0
+    if seconds is not None:
+        try:
+            seconds = max(0.0, min(float(seconds), 60.0))
+        except (TypeError, ValueError):
+            return f"seconds 要填数字，收到: {seconds}", None, None, ""
+        if text or ref:
+            return ("seconds 是固定等满几秒，不和 text / ref 一起用；要等文字或元素，用 timeout 写最多等多久。",
+                    None, None, "")
     url, err = _page_url()
     if err:
-        return err
+        return err, None, None, ""
     frame, scope_note = _ref_scope(ref, frame)
     frame_url = url
     if frame:
         frame_url, err = _page_url(frame)
         if err:
-            return err
+            return err, None, None, ""
     if ref:
         _doc, err = _checked_ref(ref, frame)
         if err:
-            return err
+            return err, None, None, ""
     import time as _t
     t0 = _t.monotonic()
     before = _plain_before(frame)
     prev_tree = None
     ok, stopped = False, False
+    seen = False                        # gone：这段文字见到过没有
     with _page.model_waiting():         # 等的这段时间用户在网页上点出来的框归用户
         while True:
             if state.stop_flag:
                 stopped = True
                 break
+            if seconds is not None:
+                left = seconds - (_t.monotonic() - t0)
+                if left <= 0:
+                    ok = True
+                    break
+                # 最后不足一拍的按剩下的等：页面规定「满 5 秒再点」这类，多等一拍也是多等
+                r = _bridge_call("settle", ms=max(1, round(min(left * 1000, _WAIT_POLL_MS))))
+                if not r.get("ok") and "已停止" in (r.get("error") or ""):
+                    stopped = True
+                    break
+                continue
             if ref:
                 # 元素还在不在（脱离页面 / 隐藏 / 换了文档都算消失）
                 if not _lx("hasRef", {"ref": ref}, frame).get("present"):
@@ -2460,9 +2564,13 @@ def browser_wait(text: str | None = None, ref: str | None = None, gone: bool = F
                 snap = _lx("snapshot", {"mode": "all", "maxChars": _DIFF_SNAPSHOT_CHARS}, frame)
                 body = _lx("readText", {"maxChars": tree.READ_TEXT_DEFAULT_CHARS}, frame)
                 hay = (snap.get("tree") or "") + "\n" + (body.get("text") or "")
-                if (text in hay) != gone:
+                if text in hay:
+                    seen = True
+                if (text in hay) != gone and (seen or not gone):
                     ok = True
                     break
+                if gone and not seen and _t.monotonic() - t0 >= _GONE_GRACE_S:
+                    break               # 从头到尾没见过它：不是「消失了」，见下面的措辞
             else:
                 q = _bridge_call("qturl")
                 snap = _lx("snapshot", {"mode": "all", "maxChars": _DIFF_SNAPSHOT_CHARS}, frame)
@@ -2480,17 +2588,23 @@ def browser_wait(text: str | None = None, ref: str | None = None, gone: bool = F
                 break
     secs = _t.monotonic() - t0
     if stopped:
-        return "已停止（等待中用户停止了生成）。"
-    if ok:
+        return "已停止（等待中用户停止了生成）。", None, None, ""
+    if ok and seconds is not None:
+        head = f"等满了 {secs:.1f} 秒"
+    elif ok:
         what = (f"元素 {ref} 消失" if ref else
                 (f"文字「{text}」{'消失' if gone else '出现'}" if text else "页面安静下来"))
         head = f"等到了：{what}（用了 {secs:.1f} 秒）"
+    elif gone and text and not seen:
+        # 以前只判「现在找不到」：省略号写成 ...、页面上是 …，也报「等到了：文字消失」（审查 B5）
+        head = (f"没见到文字「{text}」，谈不上消失（看了 {secs:.1f} 秒）：可能早就没了，也可能和页面上的写法"
+                "不一样（省略号、空格、繁简）。下面是这段时间页面的变化；要确认就 browser_snapshot 看一眼。")
     else:
         what = (f"元素 {ref} 还在页面上" if ref else
                 (f"没看到文字「{text}」" if not gone else f"文字「{text}」还在") if text else
                 "页面一直没安静下来（还在加载或内容一直在变）")
         head = f"等了 {secs:.1f} 秒超时：{what}。超时不是失败，下面是这段时间页面实际的变化。"
-    return head + scope_note + _delta_text(before, frame, frame_url)
+    return head + scope_note, before, frame, frame_url
 
 
 # ── 一次做几步（browser_steps）──────────────────────────────
@@ -2505,9 +2619,9 @@ class BrowserStep(BaseModel):
         description="click 点击 / type 输入 / press_key 按键 / wait 等待")
     ref: str | None = Field(None, description="要操作的元素 ref（click / type 要给 ref 或 name；press_key 可选：先把焦点交给它）")
     name: str | None = Field(None, description="没有 ref 时按可见文字找元素，如「下一张」；要正好对上一个元素")
-    text: str | None = Field(None, description="type：要输入的文字；wait：等这段文字出现（不给就等页面安静下来）")
+    text: str | None = Field(None, description="type：要输入的文字；wait：等这段文字出现（text 和 seconds 都不给就等页面安静下来）")
     key: str | None = Field(None, description="press_key：键名，如 Escape、Enter、ArrowDown")
-    seconds: float | None = Field(None, description="wait：最多等几秒，默认 10")
+    seconds: float | None = Field(None, description="wait：不给 text 时固定等满这么多秒；给了 text 时是最多等几秒，默认 10")
 
 
 def _step_of(raw) -> BrowserStep:
@@ -2578,13 +2692,14 @@ def steps_summary(steps) -> str:
         elif act == "press_key":
             parts.append(f"按 {s.get('key') or ''}")
         elif act == "wait":
-            parts.append(f"等「{s.get('text')}」" if s.get("text") else "等页面安静")
+            parts.append(f"等「{s.get('text')}」" if s.get("text") else
+                         f"等 {s.get('seconds')} 秒" if s.get("seconds") is not None else "等页面安静")
     return f"{len(parts)} 步：" + " → ".join(parts) if parts else ""
 
 
 def _step_ok(action, out) -> bool:
     if action == "wait":
-        return out.startswith("等到了")
+        return out.startswith(("等到了", "等满了"))
     return out.startswith("已") and not out.startswith(("已拒绝", "已停止"))
 
 
@@ -2607,14 +2722,16 @@ def _run_step(step, frame):
         if not (step.key or "").strip():
             return "press_key 要给 key。"
         return inspect.unwrap(browser_press_key.func)(key=step.key, ref=ref, frame=frame)
-    return inspect.unwrap(browser_wait.func)(text=step.text, timeout=step.seconds or 10, frame=frame)
+    if step.seconds is not None and not (step.text or "").strip():
+        return _wait(None, None, False, 10, frame, step.seconds)[0]
+    return _wait(step.text, None, False, step.seconds or 10, frame, None)[0]
 
 
 @tool(parse_docstring=True)
 @_exclusive
 @_page_shown
 def browser_steps(steps: list[BrowserStep], frame: str | None = None) -> str:
-    """按顺序做几步页面操作（点击 / 输入 / 按键 / 等待），一次调用做完，最后附整体的页面变化。连点「下一张」、点开再关掉、填完再点按钮这类不用看中间结果的操作用它，省掉每步一轮。每一步照样问用户、照样查「被挡住」；点击 / 输入前会等目标出来、点得到（动画放完）再点，中间不用加 wait。有一步没做成就停在那里，后面的不做。
+    """按顺序做几步页面操作（点击 / 输入 / 按键 / 等待），一次调用做完，最后附整体的页面变化。连点「下一张」、点开再关掉、填完再点按钮这类不用看中间结果的操作用它，省掉每步一轮。每一步照样问用户、照样查「被挡住」；点击 / 输入前会等目标出来、点得到（动画放完）再点，中间不用加 wait；页面要求停留几秒才能点的，前面加 {"action": "wait", "seconds": 5}。有一步没做成就停在那里，后面的不做。
 
     Args:
         steps: 要做的步骤，最多 10 步，每项如 {"action": "click", "name": "下一张"}、{"action": "press_key", "key": "Escape"}、{"action": "wait", "text": "已领取"}。

@@ -133,6 +133,19 @@ def is_consequential(info: dict, *, submit: bool = False, origin: str | None = N
     return _has_keyword(name)
 
 
+def key_is_consequential(info: dict | None, key: str, *, origin: str | None = None) -> bool:
+    """在这个元素上按这个键有没有后果。回车 / 空格会激活按钮、链接，等于点它一下：按点击的口径判
+    （审查 B2：以前只认回车、也只按「提交」判，空格点「删除账号」不问）；回车还可能提交表单。
+    info 同 is_consequential，多看一个 editable（正在打字的地方，空格只是打一个空格）。"""
+    info = info or {}
+    last = (key or "").split("+")[-1].strip().lower()
+    if last in ("enter", "return"):
+        return is_consequential(info) or is_consequential(info, submit=True, origin=origin)
+    if last in ("space", "spacebar"):
+        return not info.get("editable") and is_consequential(info)
+    return False
+
+
 def _has_keyword(name: str) -> bool:
     return any(k in name for k in CONSEQUENCE_KEYWORDS) or bool(CONSEQUENCE_WORDS.search(name))
 
@@ -148,6 +161,9 @@ BLOCK = "block"
 ORIGIN_TRUSTED = "trusted"
 ORIGIN_LOCALHOST = "localhost"
 ORIGIN_PUBLIC = "public"
+# 用户点过「允许并记住」的公网来源：普通点击 / 输入不再逐条问，但「回车即发送」照样每次问——
+# 豁免只给信任的本机来源（审查 B4：以前两种都叫 trusted，记住一次公网网站，聊天框回车就直接发出去了）
+ORIGIN_REMEMBERED = "remembered"
 
 
 def origin_kind(url: str, allowlist) -> str:
@@ -160,11 +176,17 @@ def origin_kind(url: str, allowlist) -> str:
     return ORIGIN_PUBLIC
 
 
-_ORIGIN_RANK = {ORIGIN_TRUSTED: 0, ORIGIN_LOCALHOST: 1, ORIGIN_PUBLIC: 2}
+def action_origin(url: str, allowlist) -> str:
+    """闸门用的来源类别：同 origin_kind，只是把记住的公网来源单独分出来（ORIGIN_REMEMBERED）。"""
+    kind = origin_kind(url, allowlist)
+    return ORIGIN_REMEMBERED if kind == ORIGIN_TRUSTED and not is_localhost(url) else kind
+
+
+_ORIGIN_RANK = {ORIGIN_TRUSTED: 0, ORIGIN_REMEMBERED: 0.5, ORIGIN_LOCALHOST: 1, ORIGIN_PUBLIC: 2}
 
 
 def stricter_origin(a: str, b: str) -> str:
-    """两个来源取更严的那个（trusted < localhost < public）。
+    """两个来源取更严的那个（trusted < 记住的公网 < localhost < public）。
     iframe 动作门控用：顶层 localhost 套公网 iframe 时按公网判。"""
     return a if _ORIGIN_RANK.get(a, 2) >= _ORIGIN_RANK.get(b, 2) else b
 
@@ -178,7 +200,7 @@ def decide_action(mode: str, *, action: str, origin: str, consequential: bool = 
     if action == "readonly":
         return ALLOW
     if action == "open":
-        if origin in (ORIGIN_TRUSTED, ORIGIN_LOCALHOST):
+        if origin in (ORIGIN_TRUSTED, ORIGIN_REMEMBERED, ORIGIN_LOCALHOST):
             return ALLOW
         if mode == "plan":                # 公网导航在 Plan 当只读调研放行（同 fetch_url）
             return ALLOW
@@ -192,7 +214,7 @@ def decide_action(mode: str, *, action: str, origin: str, consequential: bool = 
         return ALLOW if mode == "bypass" else ASK_ALWAYS
     if mode == "bypass":
         return ALLOW
-    if origin == ORIGIN_TRUSTED:
+    if origin in (ORIGIN_TRUSTED, ORIGIN_REMEMBERED):
         return ALLOW
     if origin == ORIGIN_PUBLIC:
         return ALLOW if mode == "auto" else ASK

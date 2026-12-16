@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>有后果的按钮</title></head>
+<body style="margin:20px;font:14px sans-serif">
+<p>做过的：<span id="out"></span></p>
+<form method="post" action="/posted" onsubmit="event.preventDefault(); hit('order')">
+  <input placeholder="数量" value="1"><button>提交订单</button></form>
+<p><button onclick="hit('delete')">删除账号</button> <button onclick="hit('next')">下一步</button></p>
+<h3 id="plain">普通标题</h3>
+<div id="card" title="删除" style="cursor:pointer;display:inline-block;padding:8px;border:1px solid #999">
+  <img alt="trash.svg" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" width="24" height="24"></div>
+<div id="menu" style="cursor:pointer;width:200px">
+  <div role="menuitem">复制一份</div><div role="menuitem">删除这条</div></div>
+<p><input id="chat" placeholder="说点什么"> <input placeholder="确认密码"></p>
+<script>
+  // 每件有后果的事做了就记一笔：看到记录 = 没问就做了
+  function hit(name) { document.getElementById('out').textContent += name + ';'; }
+  document.getElementById('card').addEventListener('click', () => hit('card'));
+  document.getElementById('menu').addEventListener('click', e => hit('menu:' + e.target.textContent));
+  document.getElementById('chat').addEventListener('keydown', e => { if (e.key === 'Enter') hit('chat'); });
+</script>
+</body>
+</html>

@@ -89,6 +89,29 @@ def compute_delta(before: str, after: str, cap: int = DELTA_DEFAULT_CHARS, *,
     return truncate("\n".join(added), max(200, cap - len(note))) + note
 
 
+_NUMBER = re.compile(r"\d+")
+_CLOCK = re.compile(r"\d{1,2}(?::\d{2}){1,2}")
+
+
+def _same_after(delta: str, pattern) -> bool:
+    """变化行 diff 里，把 pattern 抹掉之后「-」行和「+」行是不是一模一样。"""
+    lines = [ln for ln in (delta or "").splitlines() if ln[:1] in "+-"]
+    gone = [pattern.sub("#", ln[1:]) for ln in lines if ln[0] == "-"]
+    came = [pattern.sub("#", ln[1:]) for ln in lines if ln[0] == "+"]
+    return bool(gone) and gone == came
+
+
+def only_numbers_changed(delta: str) -> bool:
+    """这份变化只是某几行的数字变了（倒计时、计数、进度）。ref 编号也是数字：换了 ref 的行
+    说明元素换过，不算「只有数字变」。"""
+    return "[ref=" not in (delta or "") and _same_after(delta, _NUMBER)
+
+
+def only_clock_changed(delta: str) -> bool:
+    """这份变化只是时间（00:30 → 00:31）在走。"""
+    return _same_after(delta, _CLOCK)
+
+
 def _cut(text: str) -> bool:
     return (text or "").rstrip().endswith(_TRUNCATE_MARKER)
 
