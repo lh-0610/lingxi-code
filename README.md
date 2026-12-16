@@ -1,6 +1,6 @@
 # 灵犀 Code
 
-> **Windows 原生 AI 编码助手** —— Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG 知识库 · MCP · worktree 隔离的并行子 Agent。任意模型，1 秒启动，不带 Chromium。
+> **Windows 原生 AI 编码助手** —— Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG 知识库 · MCP · worktree 隔离的并行子 Agent · 侧栏浏览器 · Word / Excel / PPT / PDF 读写。任意模型可切。
 
 <!-- 演示 GIF / 截图位 —— 用 ScreenToGif 录一段 20s 的"发消息 → AI 规划 → 工具调用确认卡 → 改代码 → 自动校验" 放这里，效果比文字强 10 倍 -->
 
@@ -12,8 +12,8 @@
 
 | 同类项目 | 灵犀 Code 的不同 |
 |---|---|
-| 多模型 chat（Electron / Web） | **Windows 原生 PySide6**，启动 1 秒，不带 Chromium 内核 |
-| 纯聊天 App | **完整 Agent 工具调用**（文件 / 命令 / 代码导航 / 跑测试）；写盘/命令执行前**输入框上方弹内联确认卡** + 危险命令检测 |
+| 多模型 chat（Electron / Web） | **Windows 原生 PySide6** 界面；只有侧栏浏览器用到 Chromium（Qt WebEngine），第一次打开网页时才加载 |
+| 纯聊天 App | **完整 Agent 工具调用**（文件 / 命令 / 代码导航 / 跑测试）；写盘/命令执行前**输入框上方弹内联确认卡**，松紧由五种权限模式决定 |
 | Cursor / Cline（绑定某家模型） | **模型无关**：MiMo / Qwen / DeepSeek-V4 / Claude / 自定义 OpenAI·Anthropic 协议任意切；含改完自检的**验证闭环** + LSP 代码导航 |
 | OpenAI / Claude 海外模型 | MiMo / Qwen / DeepSeek-V4 思考块解析 / 本地 **Claude Code CLI** 子进程模式 |
 
@@ -41,11 +41,32 @@
 - **LSP 代码导航**：`find_definition` 跳转定义、`find_references` 找全部引用，优先用语言服务器（pyright/pylsp，懂作用域/import/继承）→ 自动降级 jedi → 退回正则搜，比纯文本搜索准
 - **自我校验闭环**：`edit_file` / `write_file` 成功后自动跑 ruff（正确性）/ mypy（类型，抓臆造 API/参数错）/ 语法检查，把发现的问题**追加进同一条工具返回**，模型当轮就去修（不用你提醒）；长任务还有**上下文管理**（任务台账 + 按模型预算 + 大工具结果回收，长对话不丢"改过哪些文件/跑过什么测试"）
 - **更多编码工具**：`run_tests`（pytest）/ `check_code`（静态检查）/ `apply_patch`（多文件补丁，写入失败回滚）/ `git_diff`·`git_log`·`git_status`（只读）+ `git_stage`·`git_commit`（git 写，**执行前强制弹确认卡、无 push**）/ `fetch_url`·`web_search`（联网查资料）
-- **Plan / Act 双模式**：Plan 模式 AI 只调研给方案、不动手（只读工具白名单 + 强制提示双保护）
+- **五种权限模式**（底栏切换，每个会话各自记着）：
+
+  | 模式 | 改文件 | 跑命令 |
+  |---|---|---|
+  | 计划 | 不能 | 不能（只调研、给方案，批准后接着做） |
+  | 手动（默认） | 问 | 问 |
+  | 接受编辑 | 放行 | 问 |
+  | 自动 | 放行 | 按规则判断，危险命令、Git 写操作、MCP 工具仍会问 |
+  | 跳过权限确认 | 放行 | 放行 |
+
+- **钩子**：改完文件后、执行命令前、一轮结束后等时机自动跑你写的脚本，事件名和 Claude Code / Codex 一致；项目自带的钩子第一次要你点头才运行
+- **斜杠命令**：输入框开头打 `/` 弹列表，可以把常用提示存成自己的或项目的命令（`.lingxi/commands`）
 - ↶ **撤销**：edit/write/append 写盘前自动备份原始内容（file_history），顶栏一键撤销 AI 最近一次文件修改；文件之后又被改过则拒绝覆盖，不碰 Git 暂存区和 stash
 - **隔离模式（Git worktree）**：顶栏一键把 AI 的改动关进独立 worktree，主项目零影响；满意点「恢复」把改动合并回主项目（AI 在隔离区里 commit 过的也算），冲突时保留 worktree 不污染主项目。需 git 项目
 - **并行子 Agent**：任务能拆成 3 个以上【相互独立、改不同文件】的子任务时，`spawn_agents` 派生多个子 Agent，各自在独立 worktree 并行写代码，仅成功完成且未取消的子任务自动合并；失败或未验证时保留隔离区（有依赖 / 改同一文件的不并行，退回顺序执行）
 - **`.lingxirules` 项目级指令**：项目根放一个文件写项目约定，自动注入、优先级最高
+
+### 侧栏浏览器
+- 模型和你看同一个页面：它能打开网址、读页面、点击、输入、拖拽、截图、看控制台报错，改完前端自己看效果；登录、验证码这类由你在同一个面板里接手
+- 点「删除」「提交订单」这类有后果的操作每次都问；本机 dev server 默认放行，公网网站第一次要你同意
+
+### 办公文档
+- `read_file` 直接读 Excel / Word / PPT / PDF；Markdown 一步生成 Word、PPT、PDF，也能改已有的 Excel / Word / PPT（保留原来的格式）
+
+### 命令行（不开窗口）
+- `python main.py -p "修好失败的测试" --project D:\repo --mode accept_edits --output json`：跑完就退出，退出码说明结果，适合放进脚本
 
 ### MCP 客户端（可选）
 - **连外部 MCP server**（filesystem / fetch / context7 文档 / memory 等），远程工具自动注入、跟内置工具一样被 AI 调用，**不改一行代码就能扩展能力**
@@ -125,10 +146,10 @@ pip install jedi python-lsp-server   # 或 pip install pyright（需 Node）
 ### 2. 填一个模型的 API Key
 
 **最省事的方式**：先直接启动（见第 5 步）。没填 key 时主界面会提示「还没有可用模型」并给一个
-**「打开设置」按钮** → 在设置面板里填你手头某个模型的 key → 保存 → 点「立即重启」即可开始。
+**「打开设置」按钮** → 在设置面板里填你手头某个模型的 key → 保存，立即生效，不用重启。
 **不必填全**，只填你有的那一个就够用（没填的模型切过去才会提示，不影响别的）。
 
-> 嫌点界面麻烦也可以手动：`cp config.example.json config.json`，在 `config.json` 里填 key（密钥改动重启生效）。
+> 嫌点界面麻烦也可以手动：`cp config.example.json config.json`，在 `config.json` 里填 key（运行中改了也会自动重新读取）。
 
 ### 3. （可选）启动 Ollama
 
@@ -143,7 +164,7 @@ ollama pull qwen3.5:latest
 python main.py
 ```
 
-预期：弹出主聊天窗口。**首次没填 key 时**会显示「填个 API key 就能开始」引导 + 「打开设置」按钮，照着填完重启即可。关闭窗口会收进系统托盘（点托盘图标可再唤起，右键 → 退出才真正关闭）。
+预期：弹出主聊天窗口。**首次没填 key 时**会显示「填个 API key 就能开始」引导 + 「打开设置」按钮，照着填完就能用。关闭窗口会收进系统托盘（点托盘图标可再唤起，右键 → 退出才真正关闭）。
 
 ### 5.（可选）配置 MCP 工具扩展
 
@@ -183,7 +204,7 @@ MCP（Model Context Protocol）让灵犀连接**外部工具服务器**，把它
    }
    ```
 
-4. **重启灵犀**。日志（`%APPDATA%\灵犀\logs\` 或项目 `logs/`）里搜 `[MCP]`，看到这个就是连上了：
+4. **保存后自动连接**，不用重启。日志（`%APPDATA%\灵犀\logs\` 或项目 `logs/`）里搜 `[MCP]`，看到这个就是连上了：
    ```
    [MCP] filesystem: 已连接，N 个工具: [...]
    [MCP] 共注册 N 个远程工具: [mcp_filesystem_xxx, ...]
@@ -198,73 +219,28 @@ MCP（Model Context Protocol）让灵犀连接**外部工具服务器**，把它
 | `[MCP] xxx: Connection closed` + 手动跑报 `Cannot find module 'ajv'` | npx 缓存损坏（npm 通病）。删 `%LOCALAPPDATA%\npm-cache\_npx` 后重试 |
 | `[MCP] xxx: 启动失败` | 先**手动**在终端跑那条 `npx ...` 命令看真实报错（路径不存在 / 缺 token / 没装 Node） |
 | stdio server 路径无效 | filesystem 的目录参数必须是**真实存在**的路径 |
-| 想临时关掉 MCP | 设置里取消勾选「启用 MCP」（或 config.json 设 `"mcp_enabled": false`），重启 |
-| 只关某一个 server | config.json 里该 server 设 `"enabled": false`（或 `"disabled": true`），重启；日志会写「已在配置里关掉，不启动」 |
+| 想临时关掉 MCP | 设置里取消勾选「启用 MCP」（或 config.json 设 `"mcp_enabled": false`） |
+| 只关某一个 server | config.json 里该 server 设 `"enabled": false`（或 `"disabled": true`）；日志会写「已在配置里关掉，不启动」 |
 
 > stdio server 第一次 `npx -y` 会联网下载包，慢一点正常；之后走缓存就快了。
 
 ## 文件结构
 
 ```
-.
-├── main.py                 # 主入口（高 DPI 配置 + 启动 Qt App + 系统托盘）
-├── icon.ico                # 应用图标
-├── config.json             # 配置（已 .gitignore）
-├── config.example.json     # 配置模板
-├── lingxi.spec             # PyInstaller 打包配置（产物 exe 名：灵犀Code）
-├── installer/              # 安装程序：lingxi.iss（Inno Setup 脚本）、build.py（打包 + 出安装程序）、简体中文语言文件
-│
-├── src/                    # 主代码
-│   ├── agent.py            # Agent 主循环 + 模块 facade + 启动拉起 MCP
-│   ├── streaming.py        # 全流式调用（拆成 prepare/handle_chunk/stream）+ 重试退避 + 工具执行
-│   ├── tools.py            # @tool 工具函数（项目根路径解析 + 写盘 diff 确认 + build_all_tools/get_tool_map）
-│   ├── models.py           # 内置 + 自定义模型合并 → MODEL_LIST；LLM 工厂（带缓存）
-│   ├── limits.py           # 集中的魔法数字常量
-│   ├── state.py            # 全局可变状态（含 ui_ref / agent_mode）
-│   ├── mcp_client.py       # MCP 客户端（常驻 asyncio loop 连外部 server）
-│   ├── memory_store.py     # 长期记忆持久化（原子写 + RLock）
-│   ├── memory.py           # 对话历史持久化（RLock 串行化所有读写）
-│   ├── file_history.py     # 写前备份 + 撤销（预检、冲突拒绝）
-│   ├── projects.py         # 项目（工作区）管理
-│   ├── roles.py            # 角色卡加载 + get_system_prompt（拼角色/项目/记忆）
-│   ├── images.py           # 图片输入格式归一化（视觉/多模态）
-│   ├── debug_log.py        # F12 调试 record 缓冲
-│   ├── claude_code.py      # Claude Code CLI 调用
-│   ├── config.py           # config.json 解析
-│   ├── paths.py            # 路径常量 + logger
-│   ├── floating.py         # 系统托盘（关窗维持后台 + 双击唤起 + 保留最大化）
-│   │
-│   └── ui/                 # UI 包（chat_window 用 mixin 拆分）
-│       ├── __init__.py     # 导出 ChatUI / SettingsDialog
-│       ├── chat_window.py  # ChatUI 主窗口（生命周期/事件/agent 集成/渲染原语）
-│       ├── confirm_bars.py # 命令确认卡 + edit diff 预览卡 mixin
-│       ├── markdown_render.py # Markdown 渲染 + 思考块 mixin
-│       ├── search_overlay.py  # Ctrl+F 搜索浮窗 mixin
-│       ├── sidebar.py      # 侧栏 + 会话列表 + 项目管理 mixin
-│       ├── header.py       # 顶栏 + 按钮样式 + 角色卡 mixin
-│       ├── debug_inspector.py # F12 调试弹窗
-│       ├── theme.py        # THEMES 字典 + build_stylesheet + 主题持久化
-│       ├── widgets.py      # SignalBridge / DragDrop / HistoryRow / CloseConfirmDialog
-│       ├── settings_dialog.py  # 设置弹窗（provider 卡片 API key + 自定义模型增删改）
-│       ├── helpers.py      # 图标生成 / 图片协议块 / Markdown 处理
-│       ├── prefs.py        # UI 偏好持久化（关闭按钮选择等）
-│       └── _base.py        # 共享 BASE_DIR / CONFIG_PATH 常量
-│
-├── scripts/                # pytest 测试套件 + conftest fixtures
-│
-├── roles/                  # 角色卡 .md
-│   └── example.md          # 角色卡模板（照着填）
-│
-├── icons/                  # SVG 图标（Lucide 风格）
-│   ├── upload_lucide.svg
-│   ├── settings_lucide.svg
-│   └── ...
-│
-├── chat_memory/            # 会话 JSON + long_term_memory.json + projects.json + role_config.json + ui_prefs.json + theme_config.json
-├── logs/                   # 按日期分文件的日志
-├── docs/                   # 项目文档（含 TODO.md）
-└── README.md               # 本文件
+main.py               主入口（高 DPI、Qt 应用、托盘；-p 走命令行）
+src/                  主代码：对话主循环、工具、模型、会话、权限、验证、MCP、子 Agent ……
+src/ui/               界面（PySide6）
+src/browser/          侧栏浏览器
+src/rag/              知识库
+scripts/              测试、评测和维护脚本
+roles/                角色卡（example.md 是模板）
+docs/architecture/    架构文档
+installer/            安装程序（Inno Setup）和打包脚本
+config.example.json   配置模板，复制成 config.json 使用
+chat_memory/  logs/   运行时生成：会话、记忆、设置；日志
 ```
+
+每个模块做什么见 [docs/architecture/overview.md](docs/architecture/overview.md)。
 
 ## 使用说明
 
@@ -324,28 +300,24 @@ MCP（Model Context Protocol）让灵犀连接**外部工具服务器**，把它
 
 ## 内置工具
 
-| 工具 | 功能 |
+| 用途 | 工具 |
 |------|------|
-| `read_file` | 读取文件内容（offset/limit 行号分页） |
-| `write_file` | 创建/覆盖文件（**写盘前弹 diff 确认卡**） |
-| `append_file` | 追加内容到文件末尾（**弹 diff 确认卡**） |
-| `edit_file` | **智能容错替换**：分层匹配 L1-L4(精确→行尾空白→缩进重对齐→模糊)，配 47 项回归测试；失败返回最接近片段让模型自纠（**弹 diff 预览卡** + 路径白名单，比 write_file 安全） |
-| `list_directory` | 列出目录内容 |
-| `run_command` | 执行系统命令（默认 **5 分钟**超时、可传 `timeout` 覆盖，**执行前弹确认卡**，流式输出；**`background=True` 转后台**跑 dev server / watch / 长服务，立即返回 bg_id） |
-| `read_background_output` / `list_background_commands` / `stop_background_command` | 管理后台命令：读输出 / 列出 / 停止（read·list 只读，Plan 模式放行；退出时自动清理防端口残留） |
-| `search_in_file` | 单文件关键词搜索（offset/limit 分页） |
-| `search_files` | 跨文件正则搜索（ripgrep 风格） |
-| `find_definition` / `find_references` | 代码导航：跳转符号定义 / 找全部引用（LSP 优先 → jedi 降级 → 退回 search_files） |
-| `code_map` | 代码库符号地图（提取函数 / 类） |
-| `apply_patch` | 多文件原子补丁（Codex 风格 `*** Begin Patch`）：一次建/改/删多文件，全校验通过才落盘 |
-| `run_tests` | 跑 pytest（精炼失败定位 + 总耗时） |
-| `check_code` | 静态检查单文件（Python 用 ruff，其它走 config 的 `check_command`） |
-| `git_diff` / `git_log` / `git_status` | 只读看 git 改动 / 历史 / 状态 |
-| `git_stage` / `git_unstage` / `git_commit` | git 写操作（暂存 / 取消暂存 / 本地提交，**无 push**）；**执行前强制弹确认卡**，路径白名单防注入 |
-| `update_plan` | 维护任务计划清单（右上角浮层实时显示进度） |
-| `fetch_url` / `web_search` | 抓网页正文 / Tavily 联网搜索 |
-| `remember` / `forget` | 长期记忆存取（本地安全操作，不弹确认） |
-| `notify_user` | 推送通知到 Telegram（分级 / 节流，可选） |
+| 读和搜 | `read_file` `read_files` `read_image` `list_directory` `search_in_file` `search_files` |
+| 代码导航 | `code_map` `find_definition` `find_references` `related_files` `find_tests`（语言服务器优先，没有就退 jedi，再退文本搜索） |
+| 省上下文 | `explore`（派只读子代理去查一个问题）`run_code`（一轮里连着读、搜，只交回结果） |
+| 改文件 | `edit_file`（分层容错匹配）`apply_patch`（多文件，失败回滚）`write_file` `append_file` `notebook_edit` |
+| 文件操作 | `delete_path` `move_path` `copy_path` `make_directory` |
+| 办公文档 | `write_excel` `edit_excel` `write_document` `edit_document` |
+| 命令 | `run_command`（默认 5 分钟超时，`background=True` 转后台）`read_background_output` `list_background_commands` `stop_background_command` |
+| 检查 | `run_tests`（自动认 pytest / npm / Maven / Gradle / go / cargo / dotnet）`check_code` |
+| Git | `git_diff` `git_log` `git_status` `git_stage` `git_unstage` `git_commit`（**没有 push**） |
+| 子 Agent | `spawn_agents` `agent_status` `message_agent` `stop_agent` |
+| 计划和沟通 | `update_plan` `set_step_status` `propose_plan` `ask_user` `notify_user` |
+| 联网 | `web_search` `fetch_url` |
+| 侧栏浏览器 | `browser_open` `browser_snapshot` `browser_find` `browser_read_text` `browser_click` `browser_type` `browser_fill_form` `browser_steps` `browser_press_key` `browser_scroll` `browser_screenshot` `browser_console` 等 |
+| 记忆和知识 | `remember` `forget` `search_knowledge` `get_project_instructions` |
+
+改文件和跑命令要不要先问，由当前的权限模式决定；写盘前都会备份，可以在顶栏撤销。
 
 > 另外接外部 MCP server 后，远程工具以 `mcp_{server}_{tool}` 形式自动加入（调用前弹确认卡）。
 

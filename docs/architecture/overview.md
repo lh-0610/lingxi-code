@@ -24,14 +24,29 @@ src/                     # 主代码
   tool_images.py         # 工具结果带图：主模型能看图时截图 / 读图直接给原图（WithImages、发送副本里剥图、只取文字）；图另存一份给界面画缩略图（tool_images/）
   responses_reasoning.py # 补上 langchain 丢掉的 Responses 思考原文增量（reasoning_text.delta），让思考能原文回传
   agent.py               # facade（__getattr__ 代理 state）+ agent_loop 主循环 + resolve_bound_llm（按会话 model 分发/bind_tools 缓存）+ 启动拉起 MCP
+  agent_result.py        # 一次运行的明确结局（主循环和调用方共用的枚举）
+  headless.py            # 无界面跑 agent_loop 的公共部分（cli 和评测共用）
+  cli.py                 # 命令行入口 `main.py -p`：参数、输出格式、退出码、Ctrl+C
+  content_blocks.py      # 不同协议的内容块类型统一识别
+  input_queue.py         # 运行中输入队列的状态与落盘形状（B09b）
+  slash_commands.py      # 斜杠命令：内置的、「我的」和项目 .lingxi/commands 的
+  hooks.py               # 钩子：到了时机自动跑脚本，项目钩子的信任与指纹
+  secret_mask.py         # 工具结果里的密钥打码
   streaming.py           # 全流式：_prepare_stream_history / _handle_stream_chunk / _stream_with_tools + 重试退避 + _execute_tool + 历史管理（水位线式回收 → 单条截头尾 → LLM 压缩）
   permission_modes.py    # 五种权限模式（自动/手动/接受编辑/计划/跳过权限确认）各放行什么 + 模式名 + 脚本写文件识别；判定在 confirm_bars 开头
+  permission_rules.py    # 「允许并记住」的落盘规则
   static_checks.py       # 非 Python 的静态检查：编辑后 tree-sitter 语法提示（不拦闸门）+ check_code 跑 tsc / go vet / cargo check / Maven / Gradle / dotnet
   test_runners.py        # 认项目的测试工具（pytest / npm·pnpm·yarn / Maven / Gradle / go / cargo / dotnet）+ 认出 run_command 里跑的测试命令（退出码算测试结果）
   verification.py        # 编码任务**完成闸门** + 自动修复循环（标记 dirty/check/test 状态；check_repair_allowed 封顶修复轮次）
   tools.py               # 工具注册表：ALL_TOOLS / TOOL_DISPLAY_NAMES + build_all_tools/get_tool_map（含 MCP）；各领域实现在下面的 tools_*.py，这里原样转出其名字
   tools_read.py          # read_file / read_files（分页、按需读）/ list_directory / search_files / search_in_file
   tools_edit.py          # write_file / append_file / edit_file / apply_patch + 写盘共用路（_confirm_file_write 确认卡 → _read_pre_raw 快照 → _locked_write 锁内写盘留撤销）
+  tools_fs.py            # delete_path / move_path / copy_path / make_directory
+  file_transaction.py    # 多文件写入的预备与失败回滚
+  tools_image.py         # read_image：主模型能看图就直接给，看不了就转文字
+  tools_code.py          # run_code：模型写一小段 Python 连着调读 / 搜工具
+  tools_explore.py       # explore：只读探索子代理
+  tools_ask.py           # ask_user / propose_plan：要用户拍板时弹卡
   tools_exec.py          # run_command（前台 / 后台、环境变量清理、执行前后文件变化）+ 后台命令读输出 / 列表 / 停止
   tools_check.py         # run_tests / check_code + 改完文件后的自动检查 _auto_check_suffix；结果记成验证证据
   tools_nav.py           # find_definition / find_references（LSP → jedi → 退回 search_files）
@@ -47,6 +62,7 @@ src/                     # 主代码
     bridge.py            # worker ↔ 主线程的非阻塞桥（Signal 投递 + Event 分片等待、响应停止）；open 前清渲染进程内存缓存；ref 编号种子跨文档单调递增
     security.py          # 纯逻辑：网址规则（只许 http/https）、来源授权与动作分级、有后果动作判定（提交/POST/回车）
     tree.py              # 纯逻辑：变化行 diff、untrusted 围栏（转义伪造的结束标签）、字符上限
+    media.py             # H.264 / AAC 视频转成 WebM 再交给页面
     tree.js              # 注入到隔离世界的可访问性文字树：snapshot/find/click/type/readText/console/state/info + 动作前后的样式核对 watchPrepare/watchBaseline/watchReport，每文档一个 docId
   tools_codemap.py       # code_map（符号地图）/ find_tests / related_files
   llm_errors.py          # 模型请求错误分类（限流/上下文溢出/鉴权/瞬时）+ Retry-After 解析 + 重试策略
@@ -72,6 +88,7 @@ src/                     # 主代码
     rerank.py            # 可选 cross-encoder 重排（gte-rerank-v2），失败回退向量顺序
   codeintel.py           # 代码智能（tree-sitter 符号提取 / 导入追踪；各语言通用，没语法库的退回正则）
   code_graph.py          # 文件之间的引用图（A 用到 B 定义的名字）+ PageRank，供代码地图 / related_files
+  repo_map.py            # 开工前按任务挑出相关文件的代码地图
   lsp_client.py          # find_definition/find_references 的后端：LSP → jedi → 降级链
   subagent.py            # 并行子 Agent（spawn_agents 实现：各自在隔离 worktree 跑、合并改动；HeadlessUI 内部协议）
   worktree.py            # git worktree 隔离区（创建/完成/清理；子 Agent 沙箱根）
@@ -82,11 +99,13 @@ src/                     # 主代码
   memory_store.py        # 长期记忆持久化（原子写 + RLock；remember/forget 存取，注入 system prompt）
   memory.py              # 会话历史 JSON 持久化（RLock 串行化所有读写）+ _build_ai_message + move_sessions_to_no_project（同步磁盘 + 内存锚点）
   file_history.py        # 文件改动的安全撤销底层（B11a）：写前逐文件备份 + 归属记录 + 预检/执行；edit/write/append 接入
+  workspace_changes.py   # 命令 / MCP 运行期间项目里变了哪些文件
   projects.py            # 项目（工作区）管理：chat_memory/projects.json 读写（RLock + 原子写 + 损坏备份）
   roles.py               # 角色卡加载 + get_system_prompt（**只拼跨轮稳定的**：角色卡/项目上下文/项目规则/记忆）+ get_volatile_context（每轮都变的：Plan 提示/计划/台账，由 streaming 追到历史尾部）+ get_external_agent_context
   images.py              # 图片输入格式归一化（视觉/多模态，Anthropic/OpenAI/Gemini 协议差异）
   debug_log.py           # F12 调试：请求/响应 record 环形缓冲 + Qt Signal
-  claude_code.py         # 通过 subprocess 调本地 Claude Code CLI（permission-mode 映射 Plan/Act；--append-system-prompt-file + stdin 避 32K 命令行）
+  crash_log.py           # 进程崩溃时把各线程堆栈写进 logs/crash_*.log
+  claude_code.py         # 通过 subprocess 调本地 Claude Code CLI（五种权限模式映射到 claude 的 --permission-mode；--append-system-prompt-file + stdin 避 32K 命令行）
   floating.py            # 系统托盘 create_tray（关窗收进托盘 + 单击唤起 + 退出前确认 + _restore_window 保留最大化）；show_window 托盘和单实例共用
   single_instance.py     # 只开一个：临时目录锁文件（QLockFile）定谁是那一个，本地服务传「把窗口拿出来」；名字按数据目录区分，源码版和安装版可同时开；设置里重启前先 release()
   win_subprocess.py      # 没有控制台时（pythonw / 打包版）启动即给 subprocess.Popen 默认补 CREATE_NO_WINDOW：起 git、命令、测试等控制台程序不再闪黑框；有控制台（终端运行、-p）不装；调用方要新控制台 / DETACHED 的不动
@@ -117,6 +136,16 @@ src/                     # 主代码
     fonts.py             # 字体族与字号（界面 / 等宽），全界面唯一来源
     result_card.py       # 运行结果卡控件（只画 result_view 算好的结论；判断在那边、画在这边）
     queue_panel.py       # 输入队列面板（B09b）：排队 N 条 / 暂停横幅 / 编号列表 / 已发送折叠，只画不判
+    background_panel.py  # 后台任务面板（B10b）
+    ask_card.py          # 选择卡（ask_user）
+    plan_card.py         # 「方案好了」卡（propose_plan）
+    hook_trust_card.py   # 「这个项目带了钩子，要运行吗？」卡
+    hook_dialog.py       # 新建 / 编辑钩子的对话框
+    slash_menu.py        # 斜杠命令的列表与参数提示
+    quotes.py            # 消息区的引用（选中文字引用、气泡里的引用样式）
+    quote_input.py       # 输入框里的引用卡
+    desktop_notify.py    # 窗口不在最前时的桌面通知
+    rag_sidebar.py       # 侧栏「编码 / 知识库」入口与知识库管理
     task_panel.py        # 停靠在窗口右侧的任务面板与限制编辑对话框（B05）：要求/计划/执行状态/验证证据，可撤销横幅，硬预算校验
     browser_panel.py     # 文件面板里的浏览器标签（设计稿「浏览器面板 · 三种状态」）：工具栏（后退/前进/刷新、地址胶囊带来源标签、F12、更多）+ 加载条 + 空白页（后台任务里的本机服务、最近打开）/ 嵌入 page.get_browser().view（和模型操作同一个页面；模型操作时描边 + 底部状态卡带「停止」）/ 自己的连不上页；开发者工具停靠在页面下方
     file_panel.py        # 停靠在对话区右侧的文件面板（也是浏览器 / 后台 / 调试标签的停靠栏，后两者走 open_widget_tab：控件常驻复用，关标签只摘下隐藏）：点改动的文件 / 点正文里的文件路径开标签页（同一个文件不重复开），顶部路径、正文带行号、新增绿/删除红，带行号打开时滚到那一行，只画不判（差异由 ChatUI 用 tools_git.file_diff_lines 取好交进来）
