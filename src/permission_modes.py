@@ -174,7 +174,52 @@ def is_destructive_command(command: str) -> bool:
     return (
         any(re.search(p, c) for p in patterns)
         or any(re.search(p, c_no_sql_comments) for p in sql_patterns)
+        or any(_destructive_words(line, patterns) for line in command.splitlines())
     )
+
+
+# git 的全局选项里后面单独跟一个值的：`git -C 目录 reset --hard`，判子命令前要连值一起剥掉
+_GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
+                      "--config-env", "--attr-source"}
+_CMD_SWITCHES = re.compile(r"(?:/[a-z](?::[^/\s]*)?)+", re.I)     # cmd 的开关，可以粘在一起：/s/q
+# 这些开关出现在哪个位置都一样危险（rmdir build /s /q、del *.pyc /s /q）
+_DESTRUCTIVE_SWITCHES = {"del": "sfqa", "erase": "sfq", "rmdir": "sq", "rd": "sq"}
+
+
+def _destructive_words(line: str, patterns, _depth: int = 0) -> bool:
+    """按词判一行命令里有没有危险操作。上面的正则要求开关紧跟在命令后面、git 后面紧跟子命令，
+    换个写法就漏：`rmdir build /s /q`、`rd/s/q dist`、`git -C . reset --hard`。"""
+    if _depth > _MAX_NESTING:
+        return False
+    for words, _infile, _piped in _split_segments(line, quotes='"') or _split_segments(line, quotes=""):
+        # 命令可以在任何位置（for … do del、call git …、sudo …），不只看第一个词
+        for i, word in enumerate(words):
+            head = os.path.basename(word.strip("'()@")).lower()
+            glued = re.match(r"(del|erase|rmdir|rd)(/.+)", word.strip("'()@"), re.I)
+            rest = words[i + 1:]
+            if glued:                                # rd/s/q：basename 会把它拆坏
+                head, rest = glued.group(1).lower(), [glued.group(2), *rest]
+            if head.endswith(".exe"):
+                head = head[:-4]
+            if head in _DESTRUCTIVE_SWITCHES:
+                given = {m for a in rest if _CMD_SWITCHES.fullmatch(a)
+                         for m in re.findall(r"/([a-z])", a.lower())}
+                if given & set(_DESTRUCTIVE_SWITCHES[head]):
+                    return True
+            elif head == "format" and any(re.fullmatch(r"[a-z]:", a, re.I) for a in rest):
+                return True
+            elif head == "git":
+                args = list(rest)
+                while args and args[0].startswith("-"):
+                    args = args[2:] if args[0] in _GIT_VALUE_OPTIONS else args[1:]
+                text = " ".join(["git", *args]).lower()
+                if args != rest and any(re.search(p, text) for p in patterns):
+                    return True
+            elif head in ("cmd", "bash", "sh", "powershell", "pwsh"):
+                # cmd /c "rmdir build /s /q"：引号里又是一整条命令行
+                if any(" " in a and _destructive_words(a, patterns, _depth + 1) for a in rest):
+                    return True
+    return False
 
 
 def normalize_command(command: str) -> str:
@@ -186,14 +231,86 @@ def base_command(command: str) -> str:
     """从命令字符串里抽出 base（第一个 token），用作前缀白名单的 key。
 
     例："git status --short" → "git"；"  python  -m pytest" → "python"；"" → ""。
-    `cd foo && git status` 返回 "cd"——有意为之：用户**不能**通过"信任 cd"绕过后面接的危险
-    操作（destructive 判定会先把整个字符串扫一遍，命中就拒绝白名单短路）。
+    `cd foo && git status` 返回 "cd"：这里只取字面上的第一个词；整条链能不能沿用「记住」、
+    「记住」该记哪个词，由 command_trust 逐段判。
     带路径前缀的（/usr/bin/git、C:\\Tools\\python.exe）取 basename，不同安装路径的同一工具算一个。
     """
     s = (command or "").strip()
     if not s:
         return ""
     return os.path.basename(s.split(None, 1)[0]).lower()
+
+
+# 只看不改的命令：记住过 git 之后，`cd sub && git status`、`git diff | head` 里的这些段不用另外记住。
+# 有输出重定向时不算（_redirects_to_file 另判）。set 不在内：改 PATH / GIT_* 能换掉后面真正跑的程序
+_READONLY_BASES = frozenset((
+    "cd", "chdir", "pushd", "popd", "echo", "echo.", "rem", "cls", "exit", "ver", "chcp",
+    "dir", "type", "tree", "where", "whoami", "hostname", "findstr",
+    "pwd", "ls", "cat", "head", "tail", "wc", "grep", "true", "false",
+))
+# 后面跟的才是真正要跑的东西、又拆不准的：不能沿用「记住」，也不给记
+_UNTRUSTABLE_BASES = frozenset(("if", "for", "cmd", "call", "start"))
+
+
+def _redirects_to_file(command: str) -> bool:
+    """引号外有没有把输出写进文件的重定向。> nul、2>&1 不算。"""
+    quoted = False
+    for i, c in enumerate(command):
+        if c == '"':
+            quoted = not quoted
+        elif c == ">" and not quoted and command[i + 1:i + 2] != ">":
+            if not re.match(r'\s*(?:&\s*\d|"?(?:nul|/dev/null)"?(?=[\s&|;)]|$))', command[i + 1:], re.I):
+                return True
+    return False
+
+
+def _chain_bases(command: str, _depth: int = 0):
+    """命令链每一段真正跑的是什么：([(base, 是不是只读), …], 有没有往文件里写输出)。
+
+    按 cmd 的规矩切：只有双引号是引号（单引号里的 & 照样分隔命令），换行也算分隔；
+    引号没配对，cmd 当它一直引到行尾。拆不清楚的段 base 记 ""。"""
+    if _depth > _MAX_NESTING or '^"' in command:      # ^" 在 cmd 里不开关引号，我们分不清后面的 &
+        return [("", False)], False
+    text = "&".join(command.splitlines())
+    writes = _redirects_to_file(text)
+    bases = []
+    for words, _infile, _piped in _split_segments(text, quotes='"') or _split_segments(text + '"', quotes='"'):
+        if not words:
+            continue
+        if os.path.basename(words[0]).lower() in ("start", "start.exe"):
+            bases.append(("", False))                # start "标题" 程序：分不出哪个是标题
+            continue
+        inner, _cwd, nested = _unwrap(words, "")
+        if nested:                                   # cmd /c "一整条命令行"
+            more, more_writes = _chain_bases(nested, _depth + 1)
+            bases.extend(more)
+            writes = writes or more_writes
+            continue
+        base = os.path.basename(inner[0]).lower() if inner else ""
+        if base.endswith(".exe"):
+            base = base[:-4]
+        if base in _UNTRUSTABLE_BASES:
+            base = ""
+        # 网络路径一碰就会连出去，不算只看
+        local = not any(a.startswith(("\\\\", "//")) for a in inner[1:])
+        bases.append((base, base in _READONLY_BASES and local))
+    return bases, writes
+
+
+def command_trust(command: str, trusted) -> tuple:
+    """整条命令能不能沿用「记住」过的同类命令 → (能不能, 「记住」该记哪个 base；"" = 不给记)。
+
+    trusted(base) 说这个 base 记住过没有。每一段都得记住过或只看不改、而且没有往文件里写输出——
+    以前只看第一个词，记住 git 之后 `git status && 任意命令` 都不再问（实测覆盖了项目里的文件）。
+    要记的是第一个还没记住的：`cd sub && pytest` 记 pytest，不是 cd，不然记了下次照样问。"""
+    bases, writes = _chain_bases(command)
+    missing = [b for b, readonly in bases if not readonly and not trusted(b)]
+    if missing:
+        return False, "" if "" in missing else missing[0]
+    known = [b for b, _readonly in bases if trusted(b)]
+    if not known:                                    # 全是只看的（dir、cd sub && dir）：也要记住过才不问
+        return False, bases[0][0] if bases else ""
+    return (False, "") if writes else (True, known[0])
 
 
 def remember_key(command: str, kind: str, tool: str = "") -> str:
@@ -240,8 +357,8 @@ def check_command(sess, command: str, *, kind: str = KIND_COMMAND, tool: str = "
       2. 权限模式：自动放行普通命令，跳过权限确认全部放行。browser 和 MCP 一样判到要问就必问：
          问不问已由 tools_browser 按模式×动作×来源先判过（security.decide_action），这里再按
          模式放行会把"localhost 首次点击要问"绕掉
-      3. 记住过的同类操作 → 放行（shell 命令按 base 命令，MCP 按工具名）。先查本会话内存
-         白名单，再查落盘的持久规则（设置 → 权限 可撤销）
+      3. 记住过的同类操作 → 放行（shell 命令每一段的 base 命令都要记住过，见 command_trust；
+         MCP 按工具名）。先查本会话内存白名单，再查落盘的持久规则（设置 → 权限 可撤销）
       4. 精确字符串命中旧版白名单 → 放行（向后兼容，仅 shell 命令、不带 stdin）
     """
     from . import permission_rules as _rules
@@ -264,14 +381,22 @@ def check_command(sess, command: str, *, kind: str = KIND_COMMAND, tool: str = "
             cwd = _shell_cwd()
         reason = script_write_reason(command, stdin, cwd)
     risky = destructive or bool(reason)
-    key = "" if risky or kind == KIND_BROWSER else remember_key(command, kind, tool)
+    def trusted(base: str) -> bool:
+        # 持久规则的空 key 恒不放行：risky 时 key 为空，落盘规则同样绕不过危险判定
+        return bool(base) and (base in getattr(sess, "command_prefix_allowlist", ())
+                               or _rules.allows_command(base, _session.project_of(sess)))
+
+    if risky or kind == KIND_BROWSER:
+        remembered, key = False, ""
+    elif kind == KIND_COMMAND:
+        remembered, key = command_trust(command, trusted)
+    else:
+        key = remember_key(command, kind, tool)
+        remembered = trusted(key)
     result = CommandCheck(False, destructive, bool(reason), reason, key)
     if allows_command(current(sess), risky=risky or kind in (KIND_MCP, KIND_BROWSER)):
         result.allowed = True
-    elif key and key in getattr(sess, "command_prefix_allowlist", ()):
-        result.allowed = True
-    # 持久规则：risky 时 key 为空，所以落盘规则同样绕不过危险判定
-    elif key and _rules.allows_command(key, _session.project_of(sess)):
+    elif remembered:
         result.allowed = True
     # 旧版精确白名单只认整条命令串：带 stdin 时同一条 "python -" 后面跟的是别的代码，不算
     elif (not risky and kind == KIND_COMMAND and not stdin

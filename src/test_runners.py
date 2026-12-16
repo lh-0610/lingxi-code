@@ -241,11 +241,42 @@ _CD = re.compile(r'^(?:cd|chdir|pushd)(?:\s+/d)?\s+"?([^"]+?)"?\s*$', re.IGNOREC
 _SET = re.compile(r"^set\s+", re.IGNORECASE)
 
 
+# 带上这些选项，测试命令就不执行用例了（只列用例、只编译、打印版本 / 帮助、跳过测试），
+# 退出码 0 说明不了代码是好的。区分大小写：pytest 的 -V 是版本、-v 是详细输出
+_HELP = {"--help", "-h", "--version"}
+_NO_RUN_OPTIONS = {
+    "pytest": _HELP | {"--collect-only", "--co", "-V", "--fixtures", "--fixtures-per-test", "--markers",
+                       "--setup-plan", "--setup-only", "--cache-show"},
+    "node": _HELP | {"--listTests", "--showConfig", "--init", "--clearCache", "list"},
+    "maven": _HELP | {"-v", "-DskipTests", "-DskipTests=true", "-Dmaven.test.skip", "-Dmaven.test.skip=true"},
+    "gradle": _HELP | {"-v", "-?", "-m", "--dry-run"},
+    "go": {"-h", "-help", "--help", "-c", "-n", "-list", "--list"},
+    "cargo": _HELP | {"--no-run", "--list"},
+    "dotnet": _HELP | {"-?", "-t", "--list-tests"},
+    "ctest": _HELP | {"-N", "--show-only"},
+}
+_WORD = re.compile(r'(?:"[^"]*"|[^\s"])+')
+
+
+def _runs_tests(name: str, command: str) -> bool:
+    """这条测试命令真的会执行用例吗（看选项）。"""
+    words = [w.replace('"', "") for w in _WORD.findall(command)]
+    options = _NO_RUN_OPTIONS[name]
+    for i, w in enumerate(words):
+        if w in options or (w.startswith(("-list=", "--list=", "--show-only=")) and name in ("go", "ctest")):
+            return False
+        if name == "gradle" and w in ("-x", "--exclude-task") and words[i + 1:i + 2] \
+                and words[i + 1].split(":")[-1] == "test":
+            return False
+    return True
+
+
 def recognize(command: str, cwd: str):
     """这条命令是不是"跑一次测试"。是就返回 (工具名, 实际运行目录)，否则 None。
 
     只认"cd / set 前缀 + 一条测试命令"：管道（|）和 || 会改掉退出码的含义，
-    测试后面再接别的命令时退出码也不再是测试的结果——这些都不算。
+    测试后面再接别的命令时退出码也不再是测试的结果——这些都不算。只列用例、只编译、跳过测试
+    的写法（pytest --collect-only、mvn test -DskipTests）也不算，见 _runs_tests。
     """
     text = (command or "").strip()
     if not text or "||" in text or re.search(r"(?<![|])\|(?![|])", text):
@@ -262,8 +293,67 @@ def recognize(command: str, cwd: str):
     last = re.sub(r"\s+\d?>\s*&?\s*\S+\s*$", "", last)     # 去掉末尾 2>&1 / >log 这类重定向
     for name, rx in _TEST_RES:
         if rx.match(last):
-            return name, where
+            return (name, where) if _runs_tests(name, last) else None
     return None
+
+
+# ── 退出码 0，但一个用例都没执行 ─────────────────────────────
+
+NO_TESTS = "没有找到任何测试用例"
+ALL_SKIPPED = "用例全部跳过，一个都没执行"
+
+
+def nothing_ran(name: str, output: str) -> str:
+    """退出码 0 的一次测试是不是其实一个用例都没执行；是就返回原因，否则 ""。
+
+    各家没有用例时照样退出码 0，只认退出码会把「没测」当成「通过」。pytest 没有用例时退出码是 5，
+    但全部跳过、addopts 里带了 --collect-only 时是 0，所以要在输出里看到通过的个数才算。
+    其余的只在输出明说没跑时才算没跑：-q 之类的安静输出里什么都没有，不能反过来当成没跑。"""
+    text = output or ""
+    if name == "pytest":
+        if re.search(r"\b\d+ (?:passed|xfailed|xpassed)\b", text):
+            return ""
+        return ALL_SKIPPED if re.search(r"\b\d+ skipped\b", text) else "输出里没有通过的用例数，没法确认真的跑了用例"
+    if name in ("npm", "pnpm", "yarn", "node"):
+        # jest / vitest：「Tests: 3 passed, 3 total」「Tests  3 skipped (3)」；mocha：「0 passing」；node --test：「tests 0」
+        counts = re.findall(r"^\s*Tests:?\s+(.*\d.*)$", text, re.M) + re.findall(
+            r"^\s*(\d+ (?:passing|failing))\b", text, re.M)
+        if any(re.search(r"\b[1-9]\d* (?:passed|failed|passing|failing)\b", c) for c in counts):
+            return ""
+        if re.search(r"No tests? (?:files? )?found|^\s*(?:#|ℹ) tests 0\s*$|^\s*0 passing\b", text, re.M | re.I):
+            return NO_TESTS
+        return ALL_SKIPPED if any("skipped" in c or "todo" in c for c in counts) else ""
+    if name == "maven":
+        ran = [(int(a), int(b or 0)) for a, b in
+               re.findall(r"Tests run:\s*(\d+)(?:.*?Skipped:\s*(\d+))?", text)]
+        if any(total > skipped for total, skipped in ran):
+            return ""
+        if any(total for total, _ in ran) or "Tests are skipped" in text:
+            return ALL_SKIPPED
+        return NO_TESTS if ran or "No tests to run" in text else ""
+    if name == "gradle":
+        tasks = re.findall(r"^> Task (?:\S*:)?test\b[ \t]*(\S*)", text, re.M | re.I)
+        if not tasks or any(t not in ("NO-SOURCE", "SKIPPED") for t in tasks):
+            return ""                                # UP-TO-DATE：同样的代码之前跑过，算数
+        return NO_TESTS if "NO-SOURCE" in tasks else ALL_SKIPPED
+    if name == "go":
+        empty = ("[no test files]", "[no tests to run]")
+        if any(ln.startswith("ok") and not any(m in ln for m in empty) for ln in text.splitlines()):
+            return ""
+        return NO_TESTS if any(m in text for m in empty) else ""
+    if name == "cargo":
+        results = re.findall(r"^test result: .*?(\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured", text, re.M)
+        if not results or any(int(p) or int(f) or int(m) for p, f, _i, m in results):
+            return ""
+        return ALL_SKIPPED if any(int(i) for _p, _f, i, _m in results) else NO_TESTS
+    if name == "dotnet":
+        if re.search(r"Passed:\s*[1-9]", text):
+            return ""
+        return NO_TESTS if re.search(r"No test (?:is available|matches)", text) else (
+            ALL_SKIPPED if re.search(r"Skipped:\s*[1-9]", text) else "")
+    if name == "ctest":
+        return NO_TESTS if "No tests were found" in text else ""
+    return ""
 
 
 # ── 非 pytest 工具的结果摘要 ───────────────────────────────────
@@ -276,11 +366,14 @@ _SUMMARY_LINES = re.compile(
 _TAIL_LINES = 40
 
 
-def summarize(name: str, output: str, returncode: int, elapsed: float) -> str:
+def summarize(name: str, output: str, returncode: int, elapsed: float, not_run: str = "") -> str:
+    """not_run：退出码 0 但一个用例都没执行的原因（nothing_ran）。"""
     lines = (output or "").splitlines()
     picked = [ln.strip() for ln in lines if _SUMMARY_LINES.match(ln)][-12:]
     head = (f"✅ {name} 测试通过（{elapsed:.1f}s，退出码 0）" if returncode == 0
             else f"❌ {name} 测试没通过（{elapsed:.1f}s，退出码 {returncode}）")
+    if not_run:
+        head = f"没有测到代码：{not_run}（{name}，{elapsed:.1f}s，退出码 {returncode}）"
     parts = [head]
     if picked:
         parts.append("结果摘要：\n" + "\n".join(picked))

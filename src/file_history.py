@@ -49,6 +49,7 @@ session_id / run_id / task_id（可为空）/ operation_id / 工具名，**不�
 - 容量上限 MAX_RECORDS，超出淘汰最旧的；`prepared`（在途）与各 (session, workspace)
   最新的可撤销记录受保护，绝不淘汰。
 """
+import difflib
 import hashlib
 import json
 import os
@@ -117,13 +118,49 @@ def write_lock():
         yield
 
 
-def encode_text_bytes(text: str) -> bytes:
+_EOL = re.compile(rb"\r\n|\r|\n")
+_EOL_ALIGN_MAX_LINES = 5000        # 混合换行的文件：改动夹在中间的部分超过这么多行就不逐行对了
+
+
+def encode_text_bytes(text: str, like: bytes | None = None, *, append: bool = False) -> bytes:
     """把工具的文本内容编码成**本次实际写出的字节**。
 
-    与原文本模式写盘逐字节一致（`\\n` → os.linesep，已用样例矩阵核对）：
+    like 是这个文件写之前的原始字节：换行照它的来，LF 文件改一行还是 LF 文件——以前一律换成
+    os.linesep，改一行就把整个 LF 文件变成 CRLF，git 里是整文件改动。原文件里两种换行混着时，
+    没改的行各用各的，新行用多的那种；append=True 时 text 只是接在后面的一段，全用多的那种。
+    没有 like（新文件）或原文件一个换行都没有：`\\n` → os.linesep，与文本模式写盘一致。
     写后指纹取自这份字节——读回磁盘只用于核对，不能用来认领外部修改。
     """
-    return text.replace("\n", os.linesep).encode("utf-8")
+    found = _EOL.findall(like) if like else []
+    if not found:
+        return text.replace("\n", os.linesep).encode("utf-8")
+    kinds = sorted(set(found), key=lambda e: (-found.count(e), e != os.linesep.encode()))
+    main = kinds[0]
+    data = _EOL.sub(b"\n", text.encode("utf-8"))
+    if len(kinds) == 1 or append:
+        return data.replace(b"\n", main)
+    old, new = _EOL.split(like), data.split(b"\n")
+    ends = [main] * (len(new) - 1)
+    # 前后没变的行直接对上，中间那段再逐行比
+    lo, limit = 0, min(len(old), len(new)) - 1
+    while lo < limit and old[lo] == new[lo]:
+        ends[lo] = found[lo]
+        lo += 1
+    hi = 0
+    while hi < limit - lo and old[-1 - hi] == new[-1 - hi]:
+        if hi:                          # 最后一段后面没有换行
+            ends[-hi] = found[-hi]
+        hi += 1
+    mid_old, mid_new = old[lo:len(old) - hi], new[lo:len(new) - hi]
+    if max(len(mid_old), len(mid_new)) <= _EOL_ALIGN_MAX_LINES:
+        blocks = difflib.SequenceMatcher(None, mid_old, mid_new, autojunk=False).get_matching_blocks()
+        for a, b, size in blocks:
+            for k in range(size):
+                if lo + a + k < len(found) and lo + b + k < len(ends):
+                    ends[lo + b + k] = found[lo + a + k]
+    out = b"".join(line + end for line, end in zip(new, [*ends, b""]))
+    # 单独的 \r 后面紧跟着 \n 会并成一个换行，这种就统一成一种，不能丢行
+    return out if _EOL.sub(b"\n", out) == data else data.replace(b"\n", main)
 
 
 class PrepareResult:

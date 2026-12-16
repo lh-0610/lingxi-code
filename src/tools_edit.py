@@ -5,6 +5,7 @@ tools_fs / tools_notebook 写盘也走这里。
 从 tools.py 按领域拆出（2026-12-14）；tools.py 现在只做注册表，并转出这里的名字。
 """
 import os
+import math
 import difflib
 from langchain_core.tools import tool
 
@@ -20,13 +21,13 @@ from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agen
 
 
 def _confirm_file_write(full: str, old_content: str, new_content: str,
-                        op: str = "edit", preview: str = ""):
+                        op: str = "edit", preview: str = "", warning: str = ""):
     """写盘前的 diff 确认（写盘类与路径类工具共用）。
 
     worker 线程算 unified diff → 通过 SignalBridge 投到 UI 主线程弹 diff 卡 →
     阻塞等用户点完。op 说明是哪类操作（edit/copy/delete/move），卡片标题与能否
     "记住"按它来；preview 非空时直接用它当预览（移动文件没有内容 diff，
-    要展示的是"从哪挪到哪"）。
+    要展示的是"从哪挪到哪"）；warning 是写在 diff 最上面的一句提醒。
 
     返回 (allowed, reject_message)：allowed=True 时 reject_message 为 None；
     allowed=False 时 reject_message 是给 AI 的拒绝文案。
@@ -71,6 +72,8 @@ def _confirm_file_write(full: str, old_content: str, new_content: str,
         ))
     if not diff_text:
         diff_text = f"--- a/{base}\n+++ b/{base}\n(无 diff，可能是看不见的空白差异)\n"
+    if warning:
+        diff_text = f"⚠️ {warning}\n{diff_text}"
     try:
         allowed, user_feedback = ui.confirm_edit(full, diff_text, op)
     except Exception as e:
@@ -101,6 +104,28 @@ def _read_pre_raw(full):
             return f.read()
     except OSError:
         return None
+
+
+def _decode_existing(pre_raw):
+    """写前快照按文本看：(内容, 编码说明)。能按 UTF-8 读的编码说明是 ""。
+
+    不是 UTF-8 的不能当成空文件：以前覆盖 GBK 文件时确认卡上没有一行减号，像在新建文件，
+    用户看不出原内容会被整份换掉。"""
+    if pre_raw is _file_history.NO_FILE:
+        return "", ""
+    if pre_raw is None:
+        return "", "读不了"
+    text, why = "", ""
+    try:
+        text = pre_raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            if b"\0" in pre_raw:
+                raise ValueError("二进制")
+            text, why = pre_raw.decode("gb18030"), "不是 UTF-8（按 GBK 读得通）"
+        except ValueError:
+            why = "不是文本"
+    return text.replace("\r\n", "\n").replace("\r", "\n"), why
 
 
 def _undo_note(prep, expected_bytes) -> str:
@@ -152,7 +177,8 @@ def _locked_write(tool_name: str, full: str, pre_raw, new_text, action: str,
         prep = _file_history.prepare_write(tool_name, full, expected_raw=pre_raw)
         if prep.abort:
             return False, prep.reason
-        tail = new_bytes if new_bytes is not None else _file_history.encode_text_bytes(new_text)
+        tail = new_bytes if new_bytes is not None else _file_history.encode_text_bytes(
+            new_text, like=pre_raw if isinstance(pre_raw, bytes) else None, append=append_mode)
         if not append_mode:
             expected = tail
         else:
@@ -187,16 +213,12 @@ def write_file(path: str, content: str) -> str:
             return reject
         # 写前原始字节快照：供"允许写入之后、实际写入之前"核对目标是否被外部改动
         pre_raw = _read_pre_raw(full)
-        # 读旧内容算 diff（文件不存在视为空）
-        old_content = ""
-        if os.path.exists(full):
-            try:
-                with open(full, "r", encoding="utf-8") as f:
-                    old_content = f.read()
-            except Exception:
-                old_content = ""
+        # 旧内容算 diff（文件不存在视为空）
+        old_content, odd = _decode_existing(pre_raw)
         # 写盘前确认（全量覆盖比 edit_file 更危险，必须让用户审 diff）
-        allowed, reject = _confirm_file_write(full, old_content, content)
+        allowed, reject = _confirm_file_write(
+            full, old_content, content,
+            warning=f"原文件{odd}，将被整份替换成 UTF-8 文本" if odd else "")
         if not allowed:
             return reject
         os.makedirs(os.path.dirname(os.path.abspath(full)), exist_ok=True)
@@ -204,6 +226,8 @@ def write_file(path: str, content: str) -> str:
         if not ok:
             return note
         _mark_current_dirty(full)
+        if odd:
+            note = f"\n⚠️ 原文件{odd}，现在整份换成了 UTF-8 文本" + note
         return f"成功写入文件: {full}{note}" + _check._auto_check_suffix(full, old_content or None)
     except Exception as e:
         return f"写入失败: {e}"
@@ -224,14 +248,11 @@ def append_file(path: str, content: str) -> str:
             return reject
         # 写前原始字节快照（B11a 写前核对用）
         pre_raw = _read_pre_raw(full)
-        # 读旧内容算 diff（追加 = 旧内容 + 新内容）
-        old_content = ""
-        if os.path.exists(full):
-            try:
-                with open(full, "r", encoding="utf-8") as f:
-                    old_content = f.read()
-            except Exception:
-                old_content = ""
+        # 旧内容算 diff（追加 = 旧内容 + 新内容）
+        old_content, odd = _decode_existing(pre_raw)
+        if odd:
+            return (f"没追加：{full} {odd}，接上 UTF-8 文本会变成两种编码混在一起、哪种都读不对。"
+                    "要改就读出全文、用 write_file 整份重写成 UTF-8。")
         allowed, reject = _confirm_file_write(full, old_content, old_content + content)
         if not allowed:
             return reject
@@ -247,27 +268,6 @@ def append_file(path: str, content: str) -> str:
 
 def _get_indent(line):
     return line[:len(line) - len(line.lstrip())]
-
-
-def _detect_indent_unit(lines):
-    """从一组行里推断"一级缩进"。
-
-    取最短的非空前导空白当一级单元。整段顶格则返回 ""（无依据）。
-    例:
-      ['class Foo:', '    def bar():', '        return 1']  → '    '
-      ['class Foo:', '\tdef bar():',   '\t\treturn 1']      → '\t'
-      ['x = 1', 'y = 2']                                     → ''  （整段顶格）
-    """
-    units = []
-    for ln in lines:
-        if not ln.strip():
-            continue  # 跳过空行
-        leading = ln[:len(ln) - len(ln.lstrip())]
-        if leading:
-            units.append(leading)
-    if not units:
-        return ""
-    return min(units, key=len)
 
 
 def _realign_indent(new_string, file_indent_unit, model_indent_unit):
@@ -290,6 +290,65 @@ def _realign_indent(new_string, file_indent_unit, model_indent_unit):
         level = len(leading) // mu_len
         result.append(file_indent_unit * level + line.lstrip())
     return "".join(result)
+
+
+def _shift_indent(new_string, pairs):
+    """按 old_string 和文件里那几行的缩进差，把 new_string 换成文件的缩进；算不准返回 None。
+
+    pairs：逐行对上的 (old_string 那行的缩进, 文件里那行的缩进)，不含空行。以前拿两边各自最短的
+    缩进当一级去换算层数，片段整体少带外层缩进时（照着函数体写）首行被写到顶格、后面的行也错位，
+    还报成功——YAML 的 resources 变成了顶层键。认三种差法，别的不猜：
+    1. 只有首行少带了缩进；2. 整体多 / 少同一段前缀；3. 缩进单位不同（tab ↔ 空格、2 ↔ 4 空格），
+    可以同时整体多缩进几级。"""
+    if not pairs or all(o == f for o, f in pairs):
+        return new_string
+    lines = new_string.splitlines(keepends=True)
+    leads = [_get_indent(ln) for ln in lines if ln.strip()]
+
+    def rebuild(new_leads):
+        it = iter(new_leads)
+        return "".join(next(it) + ln.lstrip() if ln.strip() else ln for ln in lines)
+
+    (o0, f0), rest = pairs[0], pairs[1:]
+    if rest and all(o == f for o, f in rest):
+        return rebuild([f0, *leads[1:]]) if leads[:1] == [o0] else (new_string if not leads else None)
+    extra = f0[:len(f0) - len(o0)]
+    if f0.endswith(o0) and all(f == extra + o for o, f in pairs):
+        # old_string 全部顶格、new_string 却用另一种字符缩进：接上去会 tab 空格混用
+        if any(o for o, _f in pairs) or all(set(ld) <= set(extra) for ld in leads):
+            return rebuild([extra + ld for ld in leads])
+        return None
+    extra = o0[:len(o0) - len(f0)]
+    if o0.endswith(f0) and all(o == extra + f for o, f in pairs):
+        return rebuild([ld[len(extra):] for ld in leads]) if all(ld.startswith(extra) for ld in leads) else None
+    model, file = {c for o, _f in pairs for c in o}, {c for _o, f in pairs for c in f}
+    if len(model) != 1 or len(file) != 1 or any(set(ld) - model for ld in leads):
+        return None
+    sizes = sorted({(len(o), len(f)) for o, f in pairs})
+    (a1, b1), (a2, b2) = sizes[0], sizes[-1]
+    if a2 and b2 and all(a * b2 == b * a2 for a, b in sizes):
+        num, den = b2, a2                            # 成比例：只是单位不同
+    else:
+        num, den = b2 - b1, a2 - a1
+    if num <= 0 or den <= 0:
+        return None
+    g = math.gcd(num, den)
+    num, den = num // g, den // g
+    base, odd = divmod(b1 * den - a1 * num, den)     # 文件里整体多缩进了多少
+    if 1 not in (num, den) or max(num, den) > 8 or odd or base < 0 \
+            or any((b - base) * den != a * num for a, b in sizes) or any(len(ld) % den for ld in leads):
+        return None
+    file_char, model_char = file.pop(), model.pop()
+    moved = _realign_indent(new_string, file_char * num, model_char * den)
+    return "".join(file_char * base + ln if ln.strip() else ln for ln in moved.splitlines(keepends=True))
+
+
+def _indent_unclear(file_lines, start_line, count) -> str:
+    """内容对得上、缩进换算不了时的自纠提示：给出文件里真实的那几行。"""
+    shown = "\n".join(f"  第 {i + 1} 行: {file_lines[i].rstrip()}" for i in range(start_line, start_line + count))
+    return (f"失败：第 {start_line + 1}–{start_line + count} 行内容对得上，但缩进和 old_string 差得没有规律，"
+            f"不能替你换算：\n{shown}\n请直接复制上面的真实内容作为 old_string 重试，"
+            "new_string 也按这里的缩进写。")
 
 
 def _matched_span_end(file_lines, start_line, line_count, old):
@@ -384,9 +443,11 @@ def _locate_edit(content: str, old: str, new_string: str, replace_all: bool):
         spans = []
         new_texts = []
         for start_line in l3_hits:
-            file_indent_unit = _detect_indent_unit(file_lines[start_line:start_line + old_line_count])
-            model_indent_unit = _detect_indent_unit(old_lines)
-            realigned = _realign_indent(new_string, file_indent_unit, model_indent_unit)
+            realigned = _shift_indent(new_string, [
+                (_get_indent(o), _get_indent(f))
+                for o, f in zip(old_lines, file_lines[start_line:start_line + old_line_count]) if o.strip()])
+            if realigned is None:
+                return "none", [], [], (_indent_unclear(file_lines, start_line, old_line_count), None)
             char_start = sum(len(file_lines[j]) for j in range(start_line))
             char_end = _matched_span_end(file_lines, start_line, old_line_count, old)
             spans.append((char_start, char_end))
@@ -429,13 +490,17 @@ def _locate_edit(content: str, old: str, new_string: str, replace_all: bool):
             line_nos = [s + 1 for s, _, _ in top_hits]
             return "multi", [], [], (f"L4 模糊匹配到 {len(top_hits)} 个相似位置", line_nos)
 
-        # 缩进重对齐（使用模块级 _realign_indent）
+        # 缩进重对齐：只拿内容一样的行比缩进
         spans = []
         new_texts = []
         for start_line, ratio, window_size in top_hits:
-            file_indent_unit = _detect_indent_unit(file_lines[start_line:start_line + window_size])
-            model_indent_unit = _detect_indent_unit(old_lines)
-            realigned = _realign_indent(new_string, file_indent_unit, model_indent_unit)
+            blocks = difflib.SequenceMatcher(
+                None, old_stripped, file_stripped[start_line:start_line + window_size]).get_matching_blocks()
+            realigned = _shift_indent(new_string, [
+                (_get_indent(old_lines[a + k]), _get_indent(file_lines[start_line + b + k]))
+                for a, b, size in blocks for k in range(size) if old_stripped[a + k]])
+            if realigned is None:
+                return "none", [], [], (_indent_unclear(file_lines, start_line, window_size), None)
             char_start = sum(len(file_lines[j]) for j in range(start_line))
             char_end = _matched_span_end(file_lines, start_line, window_size, old)
             spans.append((char_start, char_end))
@@ -819,7 +884,7 @@ def apply_patch(patch: str) -> str:
             ))
             all_diffs.append(diff_text)
         elif action == "delete":
-            with open(resolved, "r", encoding="utf-8") as f:
+            with open(resolved, "r", encoding="utf-8", errors="replace") as f:
                 old_content = f.read()
             diff_text = "".join(difflib.unified_diff(
                 old_content.splitlines(keepends=True),
@@ -834,7 +899,10 @@ def apply_patch(patch: str) -> str:
     combined_diff = "\n".join(all_diffs)
 
     # ── Phase 4: 用户确认 ──
-    allowed, reject = _confirm_file_write("(patch)", "", combined_diff)
+    # 补丁里有删除就按删除问：和 delete_path 一样每次必问，接受编辑 / 自动模式也不放行
+    deletes = any(action == "delete" for action, *_ in resolved_ops)
+    allowed, reject = _confirm_file_write(
+        "(patch)", "", combined_diff, "delete" if deletes else "edit", combined_diff)
     if not allowed:
         return reject
 
@@ -878,7 +946,8 @@ def apply_patch(patch: str) -> str:
                     check_warnings.append(f"{path}:{hint.strip()}")
 
     # ── 组装结果 ──
-    parts = [f"Patch 已应用: {added_files} 个新增, {modified_files} 个修改, {deleted_files} 个删除"]
+    parts = [f"Patch 已应用: {added_files} 个新增, {modified_files} 个修改, {deleted_files} 个删除"
+             "\n⚠️ 本次改动不可撤销（补丁不留撤销记录）"]
     if check_warnings:
         parts.append("\n⚠️ 自动校验发现问题:\n" + "\n".join(check_warnings))
     return "\n".join(parts)

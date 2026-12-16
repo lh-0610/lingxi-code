@@ -3,6 +3,8 @@ import os
 import stat
 import tempfile
 
+from .file_history import encode_text_bytes
+
 
 class PatchApplyError(OSError):
     def __init__(self, message, *, rollback_failed=False):
@@ -59,10 +61,10 @@ def apply_file_changes(changes):
                     continue
                 fd, temporary = tempfile.mkstemp(prefix=".lingxi-patch-", dir=os.path.dirname(path))
                 entry[key] = temporary
-                mode = "wb" if isinstance(data, bytes) else "w"
-                kwargs = {} if isinstance(data, bytes) else {"encoding": "utf-8"}
-                with os.fdopen(fd, mode, **kwargs) as stream:
-                    stream.write(data)
+                # 文本按原文件的换行写（LF 文件打完补丁还是 LF）
+                raw = data if isinstance(data, bytes) else encode_text_bytes(data, like=expected)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(raw)
                 # mkstemp 建的文件是 0600。改已有文件要沿用它原来的权限位，否则
                 # 一次补丁就把可执行脚本改成不可执行、把共享文件改成 owner-only；
                 # 新建文件没有"原权限"可沿用，按 umask 走（与 write_file 一致），

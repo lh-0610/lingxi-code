@@ -160,7 +160,8 @@ def mark_dirty(v: dict, rel_path: str, *, abs_path: str | None = None, outside: 
     if not rel_path:
         return
     code = _is_code_file(rel_path) and not outside
-    bump_change_revision(v, affects_checks=not _is_prose_file(rel_path))
+    # 项目外的文件不属于这个项目的测试：改了它，项目里刚跑绿的证据照样成立
+    bump_change_revision(v, affects_checks=not outside and not _is_prose_file(rel_path))
     # 去重
     if rel_path not in v["dirty_files"]:
         v["dirty_files"].append(rel_path)
@@ -765,17 +766,27 @@ _REPAIR_TOOLS = {"run_tests", "check_code"}
 def _is_failure_result(content: str, tool_name: str) -> bool:
     """根据工具返回内容判断是否为失败结果（纯函数，不读全局状态）。"""
     if tool_name == "run_tests":
-        # 可靠失败标记：pytest 的 FAILED/ERROR(段)、解析器的 ❌/失败。
-        # 不用裸 "error"/"Error" 子串——通过的运行里 warning 文本或名字含 error 的用例
-        # 会被误判成失败，白触发一轮修复。
-        return any(marker in content for marker in (
-            "❌", "FAILED", "ERROR", "失败",
-        ))
+        # 只在找不到这次的证据时才走到这（见 _tests_status）。认行首的标记，不认裸的「失败」
+        # "error" 子串：我们自己的提示语、通过的运行里的 warning、名字含 error 的用例都会撞上，
+        # 白触发一轮修复。
+        return any(line.startswith(("❌", "FAILED ", "ERROR ")) for line in content.splitlines())
     if tool_name == "check_code":
         # 有检查问题（不是"✅"开头，也不是"未知"降级）
         return (any(line.startswith("status=failed|checker=") for line in content.splitlines())
                 or "⚠️" in content or "❌" in content)
     return False
+
+
+def _tests_status(v: dict, content: str) -> str:
+    """这次 run_tests 的证据里记的 status；这次没留证据（参数不对没跑、旧调用）→ ""。
+
+    失败与否以证据为准，不扫展示文字：没收集到用例、全部跳过时的说明文字里出现「失败」二字，
+    曾让修复循环注入「刚才的 run_tests 失败了」。"""
+    for ev in reversed(v.get("evidence") or []):
+        if isinstance(ev, dict) and ev.get("kind") == "tests":
+            head = (ev.get("summary") or "").splitlines()[:1]
+            return str(ev.get("status") or "") if head and head[0] and head[0] in content else ""
+    return ""
 
 
 def check_repair_allowed(
@@ -799,7 +810,10 @@ def check_repair_allowed(
     if not v.get("code_dirty_files"):
         return False, None
 
-    if not _is_failure_result(result_content, tool_name):
+    status = _tests_status(v, result_content) if tool_name == "run_tests" else ""
+    if status and status not in ("passed", "failed"):
+        return False, None          # 没跑成（没有用例、超时、被停）：不是代码错了，也不算修好了，次数不动
+    if status != "failed" and (status == "passed" or not _is_failure_result(result_content, tool_name)):
         # 成功：归零诊断状态（修复后测试通过）
         v["failure_diagnosis"]["tool"] = ""
         v["failure_diagnosis"]["attempt"] = 0

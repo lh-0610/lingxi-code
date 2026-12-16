@@ -246,6 +246,7 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
     output_chunks: list[str] = []
     chunks_lock = _thr_local.Lock()
     reader_done = _thr_local.Event()
+    abandoned = _thr_local.Event()      # 主进程退了、输出管道还被别的进程占着：不等了
 
     def _reader():
         """子线程：从 proc.stdout 读字节，按 utf-8/gbk 解码，行边界 push 到 UI。
@@ -272,8 +273,12 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
             buf = b""
             while True:
                 raw = proc.stdout.read(4096)
+                if raw and abandoned.is_set():
+                    # 命令早就回完结果了：后面的输出不往界面上推。照样读走扔掉，不关管道——
+                    # 关了的话那个后台进程一打印就会出错退出
+                    continue
                 if not raw:
-                    if buf:
+                    if buf and not abandoned.is_set():
                         _emit(_decode_chunk(buf))
                     break
                 buf += raw
@@ -283,6 +288,8 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
                     _emit(_decode_chunk(line + b"\n"))
         finally:
             reader_done.set()
+            with contextlib.suppress(Exception):
+                proc.stdout.close()
 
     rt = _thr_local.Thread(target=_reader, daemon=True)
     rt.start()
@@ -319,12 +326,14 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
             break
         time.sleep(0.05)
 
-    # 让 reader 把剩余 buf flush 完
-    reader_done.wait(timeout=2)
-    try:
-        proc.stdout.close()
-    except Exception:
-        pass
+    # 让 reader 把剩余 buf flush 完。命令用 start /b 之类起了不在进程树里的后台进程时，那个进程
+    # 接着占着输出管道，读不到结尾：等 2 秒就走，别去关管道——Windows 上关一个正被阻塞读的管道
+    # 要等那次读结束，以前会一直卡到后台进程退出，超时和停止都管不了。管道由 reader 自己关。
+    leftover = ""
+    if not reader_done.wait(timeout=2):
+        abandoned.set()
+        leftover = ("\n（命令起的后台进程还在运行，它之后的输出收不到了，也不归这条命令管。"
+                    "要长期跑的服务用 background=True 启动，才能看输出、能停。）")
 
     # 「超时 / 被中断 / 退出码 / 已产生的输出」是四个**互相独立**的事实，必须各报各的：
     # 早先版本把输出的读取放在超时分支之后，于是超时/中断时模型一个字都拿不到——而跑
@@ -375,7 +384,7 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
     with contextlib.suppress(Exception):
         _check._record_command_test_result(command, run_cwd, proc.returncode, output, start)
 
-    return f"退出码: {proc.returncode}\n{output}"
+    return f"退出码: {proc.returncode}\n{output}{leftover}"
 
 
 # 模型调用 run_command 时看的是工具说明，不是系统提示词：shell 是哪种、在哪个目录跑，要写在这里

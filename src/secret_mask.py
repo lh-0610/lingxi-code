@@ -14,7 +14,8 @@
   - 按空白切开取片段（"Bearer xxx" 只收 xxx），路径、URL 不收（装路径的 *_CREDENTIALS 变量）。
 
 匹配规则：完整值打码；字母、数字都有的随机样式值，只出现开头一段（>= `MIN_PARTIAL_LEN` 个
-字符，如 `key[:10]`）也打码——足够长的前缀已经能定位到具体 key。纯字母的值只认完整出现。
+字符，如 `key[:10]`；厂商固定的开头 `github_pat_` / `sk-proj-` 不算在内）也打码——足够长的前缀
+已经能定位到具体 key。纯字母的值只认完整出现。
 
 刷新时机：进程内首次用到时构建一次；设置页保存配置后调 `refresh()` 重建
 （`src/ui/settings_dialog.py` 已接）。**不改变 config.json 的存储方式，也不禁止读它**——
@@ -32,6 +33,15 @@ from . import paths
 MIN_SECRET_LEN = 12
 # 只露出开头一段时，这一段至少这么长才打码
 MIN_PARTIAL_LEN = 8
+
+# 各家密钥固定的开头：谁的 key 都一样，定位不到具体哪把，不算"露出了一段"。长的排前面
+_VENDOR_PREFIXES = (
+    "sk-ant-api03-", "sk-ant-", "sk-proj-", "sk-svcacct-", "sk-admin-", "sk-or-v1-", "sk-lf-", "sk-",
+    "github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "glpat-", "xoxb-", "xoxp-", "xapp-",
+    "pypi-", "npm_", "hf_", "gsk_", "tvly-", "AIzaSy", "AKIA", "ASIA", "sk_live_", "sk_test_", "pk_live_",
+)
+# 固定开头之后至少还要露出这么多个字符才打码
+MIN_RANDOM_LEN = 5
 
 # config.json / MCP 配置里"字段名像密钥"的模式（小写子串匹配）。authorization：MCP / 自定义
 # 接口的请求头里常是 "Bearer xxx"
@@ -155,6 +165,13 @@ def refresh(config=None) -> None:
     _rebuild(config)
 
 
+def _partial_len(value: str) -> int:
+    """这把 key 露出开头多少个字符就该打码：厂商固定的那截不算——环境里有 github_pat_… 时，
+    只数 8 个字符会把文件里的 github_pages_url、github_project 都换成「‹已隐藏›」。"""
+    fixed = next((len(p) for p in _VENDOR_PREFIXES if value.startswith(p)), 0)
+    return max(MIN_PARTIAL_LEN, fixed + MIN_RANDOM_LEN)
+
+
 def _common_prefix_len(value: str, text: str, pos: int, limit: int) -> int:
     """text[pos:] 与 value 的最长公共前缀长度（只比 limit 个字符，不复制字符串）。"""
     n = min(len(value), limit, len(text) - pos)
@@ -177,7 +194,7 @@ def mask(text):
     try:
         spans = []      # (起始位置, 结束位置, 字段名)
         for value, (name, prefix_ok) in secrets.items():
-            need = MIN_PARTIAL_LEN if prefix_ok else len(value)
+            need = min(_partial_len(value), len(value)) if prefix_ok else len(value)
             head = value[:need]
             pos = text.find(head)
             while pos != -1:

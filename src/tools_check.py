@@ -101,7 +101,8 @@ def _parse_pytest_output(stdout: str, elapsed: float = 0.0) -> str:
     # ── 无法解析：退回 stdout 末尾 ~2000 字 ──
     if not has_counts and not failed_lines:
         tail = stdout[-2000:] if len(stdout) > 2000 else stdout
-        return f"（pytest 输出解析未命中计数/失败行，以下为原始输出尾部）\n{tail}"
+        # 这句里别出现「失败」：自动修复循环曾经扫到它，把没有测试的项目当成测试挂了
+        return f"（没能从 pytest 输出里数出用例个数，以下为原始输出尾部）\n{tail}"
 
     # ── 拼精炼摘要 ──
     time_str = f"（{elapsed:.2f}s）" if elapsed > 0 else ""
@@ -340,7 +341,7 @@ def run_tests(path: str = "", k: str = "", timeout: int = 300) -> str:
             _v_mark_tests(_session.get_verification(), None, why)
         return f"没有跑测试：{why}。"
     if runner.name != "pytest":
-        return _run_other_tests(runner, timeout)
+        return _run_other_tests(runner, timeout, filtered=bool(paths or k))
     cmd = runner.argv
 
     # ── 执行 ──
@@ -413,7 +414,11 @@ def run_tests(path: str = "", k: str = "", timeout: int = 300) -> str:
     # pytest 退出码 5 = "没收集到任何用例"。它既不是通过也不是失败：一个测试都没跑，
     # 说 "已执行检查通过" 会让用户以为代码被测过了。
     # 退出码 4 = pytest 用法错误（参数 / 路径不对）：同样一个测试都没跑，不能记成"测试失败"。
-    if result.returncode == 0:
+    _skipped = _tr.nothing_ran("pytest", stdout) if result.returncode == 0 else ""
+    if _skipped:
+        _status, _reason = "not_run", _skipped
+        summary = f"没有测到代码：{_skipped}（退出码 0）。\n\n" + summary
+    elif result.returncode == 0:
         _status, _reason = "passed", ""
     elif result.returncode == 5:
         _status, _reason = "not_run", "没有收集到任何测试用例"
@@ -441,11 +446,13 @@ def run_tests(path: str = "", k: str = "", timeout: int = 300) -> str:
     return summary
 
 
-def _run_other_tests(runner, timeout: int) -> str:
+def _run_other_tests(runner, timeout: int, filtered: bool = False) -> str:
     """跑 pytest 以外的测试工具（npm / maven / gradle / go / cargo / dotnet）。
 
-    结论只看退出码：0 = 通过，其余 = 没通过。各家的输出格式五花八门，这里不逐家解析计数，
-    只把"一共几个、挂了几个"那几行摘到前面，再附上输出末尾——失败在哪模型自己看得懂。
+    结论看退出码：0 = 通过，其余 = 没通过；退出码 0 但输出里明说一个用例都没执行的不算通过
+    （test_runners.nothing_ran）。各家的输出格式五花八门，这里不逐家解析失败在哪，
+    只把"一共几个、挂了几个"那几行摘到前面，再附上输出末尾——模型自己看得懂。
+    filtered：这次带了 path / k，没选中用例不等于项目里没有测试。
     """
     from . import test_runners as _tr
     started = _evidence_now()
@@ -482,15 +489,21 @@ def _run_other_tests(runner, timeout: int) -> str:
         return f"运行 {runner.name} 失败: {e}"
 
     output = (result.stdout or "") + ("\n" + result.stderr if result.stderr else "")
-    summary = _tr.summarize(runner.name, output, result.returncode, time.time() - t0)
+    not_run = _tr.nothing_ran(runner.name, output) if result.returncode == 0 else ""
+    summary = _tr.summarize(runner.name, output, result.returncode, time.time() - t0, not_run)
     if len(summary) > 6000:
         summary = summary[:6000] + "\n... [输出已截断，超过 6000 字]"
     passed = result.returncode == 0
+    no_tests = not_run == _tr.NO_TESTS and not filtered
     _record_run_evidence(kind="tests", checker=runner.name, argv=runner.argv, cwd=runner.cwd,
                          started_at=started, t0=t0, exit_code=result.returncode,
-                         status="passed" if passed else "failed", summary=_first_lines(summary))
+                         status="not_run" if not_run else "passed" if passed else "failed",
+                         summary=_first_lines(summary), reason=not_run, no_tests=no_tests)
     with contextlib.suppress(Exception):
-        _v_mark_tests(_session.get_verification(), passed, root=runner.cwd)
+        if not_run:
+            _v_mark_tests(_session.get_verification(), None, not_run, no_tests=no_tests)
+        else:
+            _v_mark_tests(_session.get_verification(), passed, root=runner.cwd)
     return summary
 
 
@@ -503,14 +516,17 @@ def _record_command_test_result(command: str, cwd: str, returncode: int, output:
     if hit is None:
         return
     name, where = hit
-    if name == "pytest" and returncode in (4, 5):
+    not_run = _tr.nothing_ran(name, output) if returncode == 0 else ""
+    if not_run:
+        status, passed, reason = "not_run", None, not_run
+    elif name == "pytest" and returncode in (4, 5):
         status, passed = "not_run", None
         reason = "没有收集到任何测试用例" if returncode == 5 else "pytest 用法错误（参数或路径不对），测试没有跑"
     else:
         status, passed, reason = ("passed" if returncode == 0 else "failed"), returncode == 0, ""
     _record_run_evidence(kind="tests", checker=name, argv=None, command=command, cwd=where,
                          started_at=_evidence_now(), t0=t0, exit_code=returncode, status=status,
-                         summary=_first_lines(_tr.summarize(name, output, returncode, time.time() - t0)),
+                         summary=_first_lines(_tr.summarize(name, output, returncode, time.time() - t0, not_run)),
                          reason=reason)
     with contextlib.suppress(Exception):
         if passed is None:

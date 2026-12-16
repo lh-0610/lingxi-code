@@ -19,7 +19,7 @@ from .tools_read import (  # noqa: F401  转出给外部 / 测试用
 )
 from .tools_edit import (  # noqa: F401  转出给外部 / 测试用
     _confirm_file_write, _read_pre_raw, _undo_note, _write_failure_result, _locked_write,
-    write_file, append_file, _get_indent, _detect_indent_unit, _realign_indent, _matched_span_end,
+    write_file, append_file, _get_indent, _realign_indent, _matched_span_end,
     _locate_edit, edit_file, _EDIT_ECHO_CONTEXT, _EDIT_ECHO_MAX_LINES, _edit_echo, _parse_patch,
     apply_patch,
 )
