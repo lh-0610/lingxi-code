@@ -222,7 +222,7 @@ def read_xlsx(path: str):
         for n, ws in enumerate(values.worksheets, 1):
             fws = formulas[ws.title] if formulas is not None else None
             hidden = "，隐藏" if getattr(ws, "sheet_state", "visible") != "visible" else ""
-            rows, width, more = [], 0, 0
+            rows, width, more, widest = [], 0, 0, 0
             budget = min(MAX_SHEET_ROWS, MAX_TOTAL_ROWS - total)
             for r_idx, row in enumerate(ws.iter_rows(), 1):
                 cells = []
@@ -237,24 +237,27 @@ def read_xlsx(path: str):
                     cells.pop()
                 if not cells:
                     continue                                 # 整行空着不列，行号照实保留
+                widest = max(widest, len(cells))             # 没列出来的行也算，列数才是真的
                 if len(rows) >= budget:
                     more += 1
                     continue
                 rows.append((r_idx, cells))
                 width = max(width, len(cells))
             total += len(rows)
-            lines.append(f"### 工作表 {n}「{ws.title}」（{len(rows) + more} 行有内容 × {width} 列{hidden}）")
+            lines.append(f"### 工作表 {n}「{ws.title}」（{len(rows) + more} 行有内容 × {widest} 列{hidden}）")
             merged = [] if read_only else [str(r) for r in ws.merged_cells.ranges]
             if merged:
                 lines.append("合并单元格：" + "、".join(merged[:30]) + (f" 等 {len(merged)} 处" if len(merged) > 30 else ""))
-            if not rows:
+            if not rows and not more:
                 lines.append("（空工作表）")
-            else:
+            elif rows:
                 lines.append(_table_line(["行"] + [get_column_letter(i) for i in range(1, width + 1)]))
                 for r_idx, cells in rows:
                     lines.append(_table_line([str(r_idx)] + cells + [""] * (width - len(cells))))
             if more:
-                lines.append(f"（这个工作表还有 {more} 行有内容没列出来；完整处理请用 run_code / run_command 写个"
+                what = (f"这个工作表还有 {more} 行有内容没列出来" if rows else
+                        f"一次最多列 {MAX_TOTAL_ROWS} 行，已被前面的工作表用完：这个工作表的 {more} 行内容一行都没列")
+                lines.append(f"（{what}；完整处理请用 run_code / run_command 写个"
                              " pandas 或 openpyxl 脚本）")
             lines.append("")
     finally:

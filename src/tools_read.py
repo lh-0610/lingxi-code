@@ -86,16 +86,56 @@ def _read_one(path, offset, limit, max_chars=READ_FILE_MAX_CHARS):
         if ext in _IMAGE_EXTS:
             return (f"这是图片文件（{ext}），read_file 只读文本。"
                     f'用 read_image(path="{path}") 让视觉模型识别成文字。')
-        # 二进制嗅探：前 8KB 里有 NUL 就当二进制，给清晰说明，而不是 utf-8 硬解出乱码 / 抛 codec 错
-        with open(full, "rb") as f:
-            head = f.read(8192)
-        if b"\x00" in head:
+        encoding, enc_note = _text_encoding(full)
+        if encoding is None:
             return _binary_note(ext)
-        with open(full, "r", encoding="utf-8") as f:
+        with open(full, "r", encoding=encoding, errors="replace") as f:
             window = _read_window(f, offset, limit, max_chars)
     except Exception as e:
         return f"读取失败: {e}"
-    return _noted(full, _paginate_lines(window, offset, limit, max_chars))
+    rendered = _noted(full, _paginate_lines(window, offset, limit, max_chars))
+    return f"{rendered}\n{enc_note}" if enc_note else rendered
+
+
+_BOMS = ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
+         (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16"))
+
+
+def _text_encoding(full):
+    """这个文件按什么编码读。返回 (编码, 给模型的说明)；像二进制时编码是 None。
+
+    - 有 UTF-16 / UTF-32 BOM：PowerShell 5.1 的 `命令 > out.txt` 就是 UTF-16，满篇 NUL 但不是二进制。
+    - 前 8KB 里有 NUL：二进制，不硬解出乱码。
+    - 能完整按 UTF-8 解开就是 UTF-8。解不开时一行一行数：带非 ASCII 字符的行里，能按 UTF-8 解开的
+      不比解不开的少，就还是 UTF-8 文件里混了几个坏字节（日志里混进子进程按 GBK 写的一行），坏的地方
+      显示成 �；否则是中文 Windows 上的 GBK / GB18030（.bat、Excel 导出的 CSV）。"""
+    with open(full, "rb") as f:
+        head = f.read(8192)
+    for bom, name in _BOMS:
+        if head.startswith(bom):
+            return name, f"[编码 {name.upper()}，已转成文字显示]"
+    if b"\x00" in head:
+        return None, ""
+    try:
+        with open(full, "r", encoding="utf-8") as f:
+            while f.read(_COUNT_CHUNK_CHARS):
+                pass
+        return "utf-8", ""
+    except UnicodeDecodeError:
+        pass
+    good = bad = 0
+    with open(full, "rb") as f:
+        for line in f:
+            if line.isascii():
+                continue
+            try:
+                line.decode("utf-8")
+                good += 1
+            except UnicodeDecodeError:
+                bad += 1
+    if good >= bad:
+        return "utf-8", f"[UTF-8 文件，其中 {bad} 行有不是 UTF-8 的字节，显示成 �]"
+    return "gb18030", "[这个文件不是 UTF-8，按 GB18030（GBK）解码显示]"
 
 
 def _noted(full, rendered: str) -> str:
@@ -256,6 +296,30 @@ def list_directory(path: str = ".") -> str:
         return f"列目录失败: {e}"
 
 
+def _decode_for_search(raw: bytes) -> str:
+    """search_files 看到的文字和 read_file 一致：GBK、UTF-16 的文件也搜得到里面的中文。"""
+    for bom, name in _BOMS:
+        if raw.startswith(bom):
+            return raw.decode(name, errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    if b"\x00" not in raw[:8192]:
+        rows = [ln for ln in raw.split(b"\n") if not ln.isascii()]
+        if 2 * sum(_is_utf8(ln) for ln in rows) < len(rows):
+            return raw.decode("gb18030", errors="replace")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _is_utf8(raw: bytes) -> bool:
+    try:
+        raw.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 def _clip_search_line(line: str, at: int = 0) -> str:
     """搜索结果里的一行：太长就只留匹配位置（at）附近的一段，并说明这一行原本多长。
 
@@ -293,7 +357,8 @@ def search_in_file(path: str, keyword: str, offset: int = 0, limit: int = SEARCH
         # 一行一行扫，只留这一页要显示的匹配、其余只计数：以前 readlines() 整个文件读进内存
         needle = keyword.lower()
         shown, found = [], 0
-        with open(full, "r", encoding="utf-8") as f:
+        encoding, _note = _text_encoding(full)
+        with open(full, "r", encoding=encoding or "utf-8", errors="replace") as f:
             for i, line in enumerate(f, 1):
                 at = line.lower().find(needle)
                 if at >= 0:
@@ -331,7 +396,7 @@ def search_files(regex: str, path: str = ".", file_pattern: str = "*", max_resul
         regex: Python 正则，如 `def\\s+\\w+\\(`、`TODO|FIXME`。
         path: 搜索的目录或单个文件，默认项目根。点名单个文件时不受忽略规则限制。
         file_pattern: 文件名 glob，如 `*.py`、`*.{ts,tsx}`、`test_*.py`。
-        max_results: 最多列多少处，默认 50。
+        max_results: 最多列多少处，默认 50（0 或负数按默认）。
         context: 每处匹配前后带几行，默认 2；匹配超过 20 处时只给匹配行。
         include_ignored: True 时连被 .gitignore 忽略的文件（日志、会话、生成文件）一起搜，仍跳过 node_modules 等。
     """
@@ -341,6 +406,8 @@ def search_files(regex: str, path: str = ".", file_pattern: str = "*", max_resul
 
     if not regex:
         return "失败：regex 不能为空"
+    if max_results <= 0:
+        max_results = SEARCH_FILES_MAX_RESULTS      # 0 会一处都不列，有匹配也说成「未找到」
     try:
         pat = _re.compile(regex)
     except _re.error as e:
@@ -387,8 +454,8 @@ def search_files(regex: str, path: str = ".", file_pattern: str = "*", max_resul
 
     for fpath in _candidates():
         try:
-            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
-                lines = f.read().splitlines()
+            with open(fpath, "rb") as f:
+                lines = _decode_for_search(f.read()).splitlines()
         except (OSError, UnicodeDecodeError):
             continue
         hit_lines = []

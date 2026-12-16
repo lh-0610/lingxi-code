@@ -185,7 +185,7 @@ class TestEditXlsx:
         assert ws["B2"].value == 1300 and ws["F2"].value == "好" and ws["B5"].value == 1700
         assert wb.sheetnames == ["销售", "新表"] and wb["新表"]["A1"].font.bold
         assert ws["D2"].value == "=(B2-C2)/B2" and len(ws._charts) == 1, "没改的格子和图表都在"
-        assert len(summary) == 6
+        assert len(summary) == 7 and "公式" in summary[6], "每个改动一行，再加一行说公式结果没存"
 
     def test_rename_updates_formula_references(self):
         data, _ = W.build_xlsx([{"name": "数据", "rows": [["a"], [5]]},
@@ -193,7 +193,7 @@ class TestEditXlsx:
         new, summary = W.edit_xlsx(data, [{"op": "rename_sheet", "sheet": "数据", "new_name": "原始 数据"}])
         ws = openpyxl.load_workbook(io.BytesIO(new))["汇总"]
         assert ws["A2"].value == "='原始 数据'!A2*2" and ws["A3"].value == "=SUM('原始 数据'!A1:A2)"
-        assert "2 处公式引用" in summary[0]
+        assert "顺带改了 2 处" in summary[0]
 
     def test_single_sheet_may_omit_sheet_name(self):
         data, _ = W.build_xlsx([{"name": "only", "rows": [["a"]]}])

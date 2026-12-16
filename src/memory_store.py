@@ -8,7 +8,6 @@
 import os
 import json
 import uuid
-import contextlib
 import threading
 from datetime import datetime
 
@@ -32,7 +31,11 @@ def _ensure_file():
                 json.dump({"memories": []}, f, ensure_ascii=False, indent=2)
 
 
-class _MemoryLoadError(Exception):
+class MemoryStoreError(Exception):
+    """这次没读成 / 没写成磁盘。调用方要如实告诉模型，不能当成「已记住」「已删除」。"""
+
+
+class _MemoryLoadError(MemoryStoreError):
     """读取记忆文件时的非"损坏"错误（如文件被占用 / 临时 IO 错）。
 
     区别于 JSON 损坏：这类错误**不能**当成空结构返回，否则后续 _save 会把空写回去、
@@ -59,7 +62,7 @@ def _load() -> dict:
         except OSError as e:
             # IO / 权限 / 文件被占用 = 瞬时错误，绝不当空返回（否则后续 _save 会写空丢数据）
             logger.warning(f"读取长期记忆失败（瞬时，跳过本次操作）: {e}")
-            raise _MemoryLoadError(str(e)) from e
+            raise _MemoryLoadError(getattr(e, "strerror", None) or str(e)) from e
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as e:
@@ -72,22 +75,19 @@ def _load() -> dict:
 
 
 def _save(data: dict):
-    """原子保存：先写临时文件再 os.replace 替换。
+    """原子保存（和会话文件同一个出口：临时文件 → os.replace，被占用时短暂重试）。
 
     崩溃 / 断电时要么是旧文件、要么是新文件，不会留下半截损坏的 JSON——
-    对"珍贵且不可重建"的长期记忆很重要。
+    对"珍贵且不可重建"的长期记忆很重要。写不进去抛 MemoryStoreError：以前只记一条日志，
+    remember 照样回「已记住」，磁盘上什么都没变（审查 D8）。
     """
+    from .memory import _atomic_write_json
     with _LOCK:
-        tmp = long_term_memory_file() + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, long_term_memory_file())  # 原子替换
+            _atomic_write_json(long_term_memory_file(), data)
         except Exception as e:
             logger.error(f"保存长期记忆失败: {e}")
-            with contextlib.suppress(Exception):
-                if os.path.exists(tmp):
-                    os.remove(tmp)
+            raise MemoryStoreError(getattr(e, "strerror", None) or str(e)) from e
 
 
 def _normalize_text(text: str) -> str:
@@ -103,7 +103,7 @@ def add_memory(text: str, scope: str = "global") -> dict:
         scope: 记忆范围，默认 "global"
     
     Returns:
-        添加的记忆条目，如果已存在则返回 None
+        添加的记忆条目，如果已存在（或内容为空）则返回 None；读写磁盘失败抛 MemoryStoreError
     """
     # 截断过长文本
     if len(text) > MEMORY_FACT_MAX_LENGTH:
@@ -113,30 +113,27 @@ def add_memory(text: str, scope: str = "global") -> dict:
     if not text:
         return None
 
-    try:
-        data = _load()
-    except _MemoryLoadError:
-        # 读失败（瞬时）：中止本次添加，绝不写盘（否则可能把空结构覆盖真实记忆）
-        return None
-    normalized = _normalize_text(text)
+    with _LOCK:                # 读 - 改 - 写整段持锁：两个会话同时记，后写的不能盖掉先写的
+        data = _load()         # 读失败（瞬时）直接抛出去：绝不写盘，否则可能把空结构覆盖真实记忆
+        normalized = _normalize_text(text)
 
-    # 去重检查
-    for mem in data["memories"]:
-        if _normalize_text(mem.get("text", "")) == normalized:
-            logger.info(f"记忆已存在，跳过: {text}")
-            return None
+        # 去重检查
+        for mem in data["memories"]:
+            if _normalize_text(mem.get("text", "")) == normalized:
+                logger.info(f"记忆已存在，跳过: {text}")
+                return None
 
-    # 生成新条目
-    mem_id = uuid.uuid4().hex[:8]  # 随机 id，避免同毫秒撞 ID
-    new_mem = {
-        "id": mem_id,
-        "text": text,
-        "created": datetime.now().isoformat(),
-        "scope": scope,
-    }
-    
-    data["memories"].append(new_mem)
-    _save(data)
+        # 生成新条目
+        mem_id = uuid.uuid4().hex[:8]  # 随机 id，避免同毫秒撞 ID
+        new_mem = {
+            "id": mem_id,
+            "text": text,
+            "created": datetime.now().isoformat(),
+            "scope": scope,
+        }
+
+        data["memories"].append(new_mem)
+        _save(data)
     logger.info(f"添加长期记忆: {text}")
     return new_mem
 
@@ -164,19 +161,17 @@ def delete_memory(mem_id: str) -> bool:
         mem_id: 记忆 ID
     
     Returns:
-        是否删除成功
+        有没有这条（有就删了）；读写磁盘失败抛 MemoryStoreError
     """
-    try:
+    with _LOCK:
         data = _load()
-    except _MemoryLoadError:
-        return False  # 读失败：中止，绝不写盘
-    original_len = len(data["memories"])
-    data["memories"] = [m for m in data["memories"] if m.get("id") != mem_id]
-    
-    if len(data["memories"]) < original_len:
-        _save(data)
-        logger.info(f"删除长期记忆: {mem_id}")
-        return True
+        original_len = len(data["memories"])
+        data["memories"] = [m for m in data["memories"] if m.get("id") != mem_id]
+
+        if len(data["memories"]) < original_len:
+            _save(data)
+            logger.info(f"删除长期记忆: {mem_id}")
+            return True
     return False
 
 
@@ -188,16 +183,13 @@ def search_memories(query: str, scope: str = "global") -> list:
         scope: 记忆范围，默认 "global"
     
     Returns:
-        匹配的记忆条目列表
+        匹配的记忆条目列表；读不了文件抛 MemoryStoreError（不能当成「没有匹配」）
     """
     query_lower = query.strip().lower()
     if not query_lower:
         return []
-    try:
-        data = _load()
-    except _MemoryLoadError:
-        return []
-    
+    data = _load()
+
     results = []
     for mem in data["memories"]:
         if mem.get("scope") != scope:

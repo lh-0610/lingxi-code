@@ -127,7 +127,7 @@ def write_excel(path: str, sheets: list[dict]) -> str:
 
 @tool(parse_docstring=True)
 def edit_excel(path: str, changes: list[dict]) -> str:
-    """修改已有的 Excel 文件（.xlsx / .xlsm）：改格子、追加行、增删改名工作表，其余内容和格式不动。改之前先 read_file 看清行号和列字母。
+    """修改已有的 Excel 文件（.xlsx / .xlsm）：改格子、追加行、增删改名工作表，其余内容和格式不动；公式的计算结果要在 Excel / WPS 里打开后才有。改之前先 read_file 看清行号和列字母。
 
     Args:
         path: 文件路径。

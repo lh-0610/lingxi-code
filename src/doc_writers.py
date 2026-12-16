@@ -513,7 +513,8 @@ def _load_xlsx(data: bytes, ext: str):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return openpyxl.load_workbook(io.BytesIO(data), keep_vba=(ext == ".xlsm"))
+            # rich_text：一格里只有几个字加粗 / 变色的，照原样读写；默认会压成纯文字，局部格式全没了
+            return openpyxl.load_workbook(io.BytesIO(data), keep_vba=(ext == ".xlsm"), rich_text=True)
     except Exception as e:
         raise DocError(f"打不开这个 Excel 文件（{type(e).__name__}: {e}）")
 
@@ -536,29 +537,103 @@ def _find_sheet(wb, name):
     raise DocError(f"没有叫「{name}」的工作表。现有：{'、'.join(wb.sheetnames)}")
 
 
+def _sheet_ref_pattern(name):
+    """公式里对这个工作表的引用：数据!B2、'月度 数据'!B2（大小写不分，和 Excel 一样）。"""
+    return re.compile(r"(?<![A-Za-z0-9_一-鿿'])(?:'" + re.escape(name.replace("'", "''")) + r"'|"
+                      + re.escape(name) + r")!", re.IGNORECASE)
+
+
+def _formula_holders(node, seen):
+    """一个图表对象里所有带引用公式的小对象（NumRef / StrRef 的 f）：系列的值、分类、名字、误差线、
+    从单元格取的标题……逐个字段列总会漏，按结构整棵走一遍。"""
+    from openpyxl.descriptors.serialisable import Serialisable
+    if id(node) in seen:
+        return
+    seen.add(id(node))
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _formula_holders(item, seen)
+        return
+    if not isinstance(node, Serialisable):
+        return
+    if isinstance(getattr(node, "f", None), str):
+        yield node
+    for value in list(vars(node).values()):
+        yield from _formula_holders(value, seen)
+
+
 def _rename_refs(wb, old, new) -> int:
-    """改名后把公式和定义名称里对旧表名的引用一起改掉（openpyxl 自己不改）。"""
+    """改名后把对旧表名的引用一起改掉（openpyxl 自己不改）：公式、定义的名称、图表、数据验证、条件格式、
+    文档内的超链接、数据透视表的来源。"""
     def ref(name):
-        return f"'{name}'!" if re.search(r"[^A-Za-z0-9_一-鿿]", name) else f"{name}!"
-    pattern = re.compile(r"(?<![A-Za-z0-9_一-鿿'])(?:'" + re.escape(old.replace("'", "''")) + r"'|"
-                         + re.escape(old) + r")!")
+        plain = re.fullmatch(r"[A-Za-z_一-鿿][A-Za-z0-9_一-鿿]*", name)
+        # Q1、R2C3 这样的表名不加引号会被当成单元格地址
+        looks_like_cell = re.fullmatch(r"[A-Za-z]{1,3}\d+|[Rr]\d*[Cc]\d*", name)
+        return f"{name}!" if plain and not looks_like_cell else "'" + name.replace("'", "''") + "'!"
+    pattern = _sheet_ref_pattern(old)
     changed = 0
+
+    def swap(text):
+        nonlocal changed
+        if not isinstance(text, str):
+            return text
+        new_text = pattern.sub(lambda _m: ref(new), text)
+        changed += new_text != text
+        return new_text
+
+    names = list(wb.defined_names.values())
     for ws in wb.worksheets:
+        names += list(ws.defined_names.values())
         for row in ws.iter_rows():
             for cell in row:
-                if isinstance(cell.value, str) and cell.value.startswith("=") and old in cell.value:
-                    new_value = pattern.sub(ref(new), cell.value)
-                    if new_value != cell.value:
+                value = cell.value
+                if isinstance(value, str) and value.startswith("="):
+                    new_value = swap(value)
+                    if new_value != value:
                         cell.value = new_value
-                        changed += 1
-    try:
-        for dn in list(wb.defined_names.values()):
-            if dn.attr_text and old in dn.attr_text:
-                dn.attr_text = pattern.sub(ref(new), dn.attr_text)
+                elif isinstance(getattr(value, "text", None), str) and hasattr(value, "ref"):
+                    value.text = swap(value.text)            # 数组公式
+                link = cell.hyperlink
+                if link is not None and link.location:
+                    link.location = swap(link.location)
+        for holder in _formula_holders([c for c in ws._charts], set()):
+            holder.f = swap(holder.f)
+        for rule in ws.data_validations.dataValidation:
+            rule.formula1, rule.formula2 = swap(rule.formula1), swap(rule.formula2)
+        for block in ws.conditional_formatting:
+            for rule in block.rules:
+                rule.formula = [swap(f) for f in rule.formula]
+        for pivot in ws._pivots:
+            source = getattr(getattr(pivot.cache, "cacheSource", None), "worksheetSource", None)
+            if source is not None and (source.sheet or "").lower() == old.lower():
+                source.sheet = new
                 changed += 1
-    except Exception:
-        pass
+    for dn in names:
+        dn.attr_text = swap(dn.attr_text)
     return changed
+
+
+_REF_TEXT = re.compile(rb"<(?:\w+:)?(?:f|formula|formula1|formula2|definedName)(?: [^>]*)?>([^<]+)<")
+
+
+def _stale_sheet_refs(data: bytes, names) -> list:
+    """成品里还指着这些（已经不存在的）表名的公式引用：[(部件, 几处)]。"""
+    from html import unescape                # openpyxl 可能把中文写成 &#25968; 这样的字符引用
+    patterns = [_sheet_ref_pattern(n) for n in names]
+    out = []
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for part in z.namelist():
+            if not part.endswith(".xml"):
+                continue
+            texts = [unescape(m.decode("utf-8", "replace")) for m in _REF_TEXT.findall(z.read(part))]
+            n = sum(1 for t in texts if any(p.search(t) for p in patterns))
+            if n:
+                out.append((part, n))
+    return out
+
+
+def _formula_count(wb) -> int:
+    return sum(1 for ws in wb.worksheets for row in ws.iter_rows() for cell in row if cell.data_type == "f")
 
 
 def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
@@ -574,7 +649,7 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
             f"没有修改：这个文件里有 openpyxl 保存时保不住的东西，改完保存会丢掉——{lost}。"
             "可以用 write_excel 另存一份新文件（原文件不动），或者请用户在 Excel / WPS 里手动改。")
     wb = _load_xlsx(data, ext)
-    summary = []
+    summary, renamed = [], set()
     for i, ch in enumerate(changes, 1):
         if not isinstance(ch, dict):
             raise DocError(f"第 {i} 个改动要写成对象，例：{{\"op\": \"set\", \"cell\": \"B3\", \"value\": 42}}")
@@ -605,7 +680,9 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
         elif op == "append_rows":
             ws = _find_sheet(wb, ch.get("sheet"))
             rows = ch.get("rows") or []
-            start = ws.max_row + 1 if (ws.max_row > 1 or ws.cell(1, 1).value is not None) else 1
+            # 空表的 max_row 也是 1：看第 1 行有没有任何内容，只看 A1 会把 A1 空着的表头盖掉
+            first_used = any(cell.value is not None for cell in ws[1])
+            start = ws.max_row + 1 if (ws.max_row > 1 or first_used) else 1
             _write_rows(ws, rows, start_row=start)
             summary.append(f"{ws.title} 追加 {len(rows)} 行（第 {start}–{start + len(rows) - 1} 行）")
         elif op == "clear":
@@ -637,10 +714,22 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
             taken = {n.lower() for n in wb.sheetnames if n != old}
             ws.title = _sheet_name(ch.get("new_name"), 0, taken)
             n = _rename_refs(wb, old, ws.title)
-            summary.append(f"工作表 {old} 改名为 {ws.title}" + (f"（顺带改了 {n} 处公式引用）" if n else ""))
+            renamed.add(old)
+            summary.append(f"工作表 {old} 改名为 {ws.title}" + (f"（顺带改了 {n} 处公式 / 图表等的引用）" if n else ""))
         else:
             raise DocError(f"第 {i} 个改动的 op 不认识：{op}。可以用 set、append_rows、clear、add_sheet、delete_sheet、rename_sheet")
-    return _xlsx_bytes(wb), summary
+    out = _xlsx_bytes(wb)
+    gone = [n for n in renamed if n.lower() not in {t.lower() for t in wb.sheetnames}]
+    stale = _stale_sheet_refs(out, gone) if gone else []
+    if stale:
+        summary.append("还有引用指着改名前的表名，没能改到，要在 Excel 里手动改："
+                       + "、".join(f"{part}（{n} 处）" for part, n in stale))
+    formulas = _formula_count(wb)
+    if formulas:
+        # openpyxl 只存公式、不存算好的结果：连没碰过的公式格，原来存着的结果也没了（审查 D2）
+        summary.append(f"{formulas} 个公式（含没改的）的计算结果没存下来：在 Excel / WPS 里打开会自动重算，"
+                       "在那之前 read_file 只看得到公式")
+    return out, summary
 
 
 # ══════════════════════════════════════

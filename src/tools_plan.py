@@ -23,8 +23,13 @@ def remember(fact: str) -> str:
     Args:
         fact: 一句话写清一个事实，如「用户用 pytest 做测试」。
     """
-    from .memory_store import add_memory
-    result = add_memory(fact)
+    from .memory_store import MemoryStoreError, add_memory
+    if not fact.strip():
+        return "没有记：fact 是空的"
+    try:
+        result = add_memory(fact)
+    except MemoryStoreError as e:
+        return f"没记住：长期记忆文件读写失败（{e}），稍后再试"
     if result:
         return f"已记住: {result['text']}"
     return "该记忆已存在，无需重复保存"
@@ -37,19 +42,22 @@ def forget(query: str) -> str:
     Args:
         query: 关键词，删除包含它的记忆。
     """
-    from .memory_store import search_memories, delete_memory
-    matches = search_memories(query)
-    if not matches:
-        return f"未找到包含 '{query}' 的记忆"
-    
-    deleted = []
-    for mem in matches:
-        if delete_memory(mem["id"]):
-            deleted.append(mem["text"])
-    
-    if deleted:
-        return f"已删除 {len(deleted)} 条记忆:\n" + "\n".join(f"- {t}" for t in deleted)
-    return "删除失败，请稍后重试"
+    from .memory_store import MemoryStoreError, search_memories, delete_memory
+    deleted, failed = [], ""
+    try:
+        matches = search_memories(query)
+        if not matches:
+            return f"未找到包含 '{query}' 的记忆"
+        for mem in matches:
+            if delete_memory(mem["id"]):
+                deleted.append(mem["text"])
+    except MemoryStoreError as e:
+        failed = f"长期记忆文件读写失败（{e}），稍后再试"
+
+    if not deleted:
+        return f"没有删除：{failed}" if failed else "没有删除：匹配的记忆刚刚已经被删掉了"
+    out = f"已删除 {len(deleted)} 条记忆:\n" + "\n".join(f"- {t}" for t in deleted)
+    return out + (f"\n其余匹配的没删成：{failed}" if failed else "")
 
 
 @tool(parse_docstring=True)

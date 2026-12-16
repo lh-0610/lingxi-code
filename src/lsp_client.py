@@ -5,7 +5,7 @@
 clangd、jdtls），可用 config 的 lsp_servers（python）/ lsp_languages（其它）覆盖。提供：
   - initialize / initialized 握手
   - textDocument/didOpen（查询前必须先 open，否则服务器不解析 → 这是旧版的致命缺陷；
-    languageId 按**文件扩展名**给，不是写死 python）
+    languageId 按**文件扩展名**给，不是写死 python）；打开过的文件改了补发 didChange
   - textDocument/definition
   - textDocument/references
 
@@ -190,6 +190,11 @@ def _ls_uri_to_rel(uri: str) -> str:
         return raw
 
 
+def _disk_stamp(path: str) -> tuple:
+    st = os.stat(path)
+    return st.st_mtime_ns, st.st_size
+
+
 # ── _LspServer 类 ─────────────────────────────────────────────────────────────
 
 class _LspServer:
@@ -203,7 +208,9 @@ class _LspServer:
         self._initialized = False
         self._ids = itertools.count(1)
         self._pending: dict[int, tuple] = {}   # id -> (Event, slot[list])
-        self._opened: set[str] = set()
+        # 已经 didOpen 的文件 → [磁盘签名 (mtime_ns, size), 版本号, 正文]，改过就 didChange（见 _sync_open）
+        self._opened: dict[str, list] = {}
+        self._docs_lock = threading.Lock()     # 保护 _opened（两个会话可能同时查）
         self._lock = threading.Lock()          # 保护 _pending 读写 + stdin 写
 
         try:
@@ -364,21 +371,53 @@ class _LspServer:
         self._notify("initialized", {})
 
     def ensure_open(self, full_path: str) -> None:
-        """查询前打开文档（didOpen）。pyright 不 open 不解析——旧版漏掉这步导致 LSP 永远空。"""
-        if full_path in self._opened:
-            return
-        try:
-            with open(full_path, encoding="utf-8") as fp:
-                text = fp.read()
-        except Exception:
-            return
-        self._notify("textDocument/didOpen", {"textDocument": {
-            "uri": _path_to_uri(full_path),
-            "languageId": _language_id_for_path(full_path),
-            "version": 1,
-            "text": text,
-        }})
-        self._opened.add(full_path)
+        """查询前打开文档（didOpen）。pyright 不 open 不解析——旧版漏掉这步导致 LSP 永远空。
+
+        打开过的文档，服务器只认我们发过的正文、不再看磁盘：文件改过要补发，否则行列按新内容算、
+        服务器按旧文本解析，答的是别的符号的位置（审查 D1）。"""
+        with self._docs_lock:
+            self._sync_open(full_path)
+            if full_path in self._opened:
+                return
+            try:
+                stamp = _disk_stamp(full_path)
+                with open(full_path, encoding="utf-8") as fp:
+                    text = fp.read()
+            except Exception:
+                return
+            self._notify("textDocument/didOpen", {"textDocument": {
+                "uri": _path_to_uri(full_path),
+                "languageId": _language_id_for_path(full_path),
+                "version": 1,
+                "text": text,
+            }})
+            self._opened[full_path] = [stamp, 1, text]
+
+    def _sync_open(self, target: str) -> None:
+        """把打开过的文档和磁盘对齐：改过的发全文 didChange，没了 / 读不出来的 didClose（服务器退回看磁盘）。
+
+        要查的那个文件每次都读正文来比（同一秒内改、大小又没变时签名看不出来）；其余的只比签名——
+        它们可能正是定义所在的文件，也不能停在旧文本上。要在 _docs_lock 内调。"""
+        for path, doc in list(self._opened.items()):
+            try:
+                stamp = _disk_stamp(path)
+                if stamp == doc[0] and path != target:
+                    continue
+                with open(path, encoding="utf-8") as fp:
+                    text = fp.read()
+            except Exception:
+                self._notify("textDocument/didClose", {"textDocument": {"uri": _path_to_uri(path)}})
+                del self._opened[path]
+                continue
+            doc[0] = stamp
+            if text == doc[2]:
+                continue
+            doc[1] += 1
+            doc[2] = text
+            self._notify("textDocument/didChange", {
+                "textDocument": {"uri": _path_to_uri(path), "version": doc[1]},
+                "contentChanges": [{"text": text}],
+            })
 
     def definition(self, full_path: str, line0: int, char0: int, timeout: float = 10.0):
         """textDocument/definition；line0/char0 为 0 基。返回原始 LSP result（Location|Location[]|None）。"""
