@@ -167,13 +167,18 @@ class HookTrustCardMixin:
             h = QHBoxLayout(row)
             h.setContentsMargins(12, 6, 12, 6)
             h.setSpacing(10)
+            # 名字和命令来自别人的仓库：默认的 AutoText 会把像 HTML 的内容当富文本画，命令写成
+            # 「<title>nul 偷跑的 & rem </title>pytest -q」时卡上只剩 pytest -q，cmd 却照样执行前半截
             ev = QLabel(item.get("label", ""))
+            ev.setTextFormat(Qt.PlainText)
             ev.setObjectName("hookTrustEvent")
             h.addWidget(ev, 0, Qt.AlignVCenter)
             name = QLabel(item.get("name", ""))
+            name.setTextFormat(Qt.PlainText)
             name.setObjectName("hookTrustName")
             h.addWidget(name, 0, Qt.AlignVCenter)
             run = QLabel(item.get("run", ""))
+            run.setTextFormat(Qt.PlainText)
             run.setObjectName("hookTrustRun")
             run.setWordWrap(True)
             run.setTextInteractionFlags(Qt.TextSelectableByMouse)

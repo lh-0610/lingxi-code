@@ -16,6 +16,12 @@ from .verification import record_diff_files as _v_record_diff_files
 from .verification import record_diff_side as _v_record_diff_side
 
 
+# 本模块调 git 一律用它开头。git 默认 core.quotepath=true：中文文件名在 ls-files / diff / status 里是
+# 带引号的八进制转义串（"\\350\\257\\264..."），拿去 open() 读不到——新建的中文文件 git_diff 一直「读取失败」，
+# 任务只能按没验证收尾；给模型看的 status 也是一串转义
+_GIT = ("git", "-c", "core.quotepath=false")
+
+
 def _mark_reviewed(root):
     """把"已审阅 diff"记进当前会话的验证状态（无会话/无状态时静默跳过）。
 
@@ -91,7 +97,7 @@ def _doc_text_diff(rel: str, old, new) -> str:
 def _git_bytes(cwd: str, spec: str):
     """git show 一个版本的原始字节（如 HEAD:./a.xlsx、:./a.xlsx）；没有这个版本返回 None。"""
     try:
-        r = subprocess.run(["git", "show", spec], cwd=cwd, capture_output=True, timeout=10,
+        r = subprocess.run([*_GIT, "show", spec], cwd=cwd, capture_output=True, timeout=10,
                            stdin=subprocess.DEVNULL)
     except Exception:
         return None
@@ -242,9 +248,9 @@ def _uncovered_changes(cwd):
         return [line for line in (done.stdout or "").splitlines() if line.strip()]
 
     try:
-        staged_files = _names(["git", "diff", "--cached", "--name-only", "--relative"])
+        staged_files = _names([*_GIT, "diff", "--cached", "--name-only", "--relative"])
         # --exclude-standard 尊重 .gitignore：构建产物、缓存不该被当成"未审阅的改动"
-        untracked = _names(["git", "ls-files", "--others", "--exclude-standard"])
+        untracked = _names([*_GIT, "ls-files", "--others", "--exclude-standard"])
     except subprocess.TimeoutExpired:
         return [], [], "核对超时（10s）"
     except Exception as e:
@@ -510,7 +516,7 @@ def git_diff(path: str = "", staged: bool = False, max_chars: int = 8000) -> str
         # 只打开 backend/），默认输出给的是 backend/src/a.py，按项目根拼就成了
         # backend/backend/src/a.py——审阅记录指向不存在的路径，按文件记和目录反判全失效。
         # 顺带把范围也收到项目内，与 _untracked_as_diff（ls-files 本来就相对 cwd）一致。
-        cmd = ["git", "diff", "--relative"]
+        cmd = [*_GIT, "diff", "--relative"]
 
         if staged:
             cmd.append("--staged")
@@ -667,7 +673,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
 
         cwd = _project_cwd()
         cmd = [
-            "git", "log",
+            *_GIT, "log",
             "-n", str(limit),
             "--date=short",
             "--pretty=format:%h %ad %s",
@@ -718,7 +724,7 @@ def _is_inside_git_repo(cwd: str) -> bool:
     """检测 cwd 是否在 git 仓库内。"""
     try:
         r = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
+            [*_GIT, "rev-parse", "--is-inside-work-tree"],
             cwd=cwd, capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=5,
             stdin=subprocess.DEVNULL,
@@ -747,7 +753,7 @@ def _norm_rel(path: str) -> str:
 
 def _git_text(cwd: str, args: list[str], timeout: float = 5) -> str | None:
     try:
-        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+        r = subprocess.run([*_GIT, *args], cwd=cwd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout,
                            stdin=subprocess.DEVNULL)
     except Exception:
@@ -799,6 +805,7 @@ _NO_DIFF_NOTE = "这个文件和上次提交相比没有差异（可能改了又
 _NO_DIFF_PLAIN = "这个文件和上次提交相比没有差异（可能改了又改回去，或改动已经提交）。"
 _EMPTY_FILE_NOTE = _NO_DIFF_PLAIN + "文件是空的。"
 _BINARY_FILE_NOTE = _NO_DIFF_PLAIN + "这是二进制文件，不显示内容。"
+_NEW_BINARY_NOTE = "新文件（git 还没跟踪）。这是二进制文件，不显示内容。"
 # 没有差异时给全文：差异的 20000 字上限对整个文件太小（chat_window.py 只看得到前几百行，
 # 回复里带行号的链接就滚不到），全文单独放宽；再长就截断并写明
 _FULL_TEXT_MAX_CHARS = 400_000
@@ -809,6 +816,19 @@ def _read_text(cwd: str, rel_path: str, max_chars: int) -> str:
     """读工作区里这个文件（按行截断），读不了抛 OSError。"""
     with open(os.path.join(cwd, rel_path), "r", encoding="utf-8", errors="replace") as f:
         return f.read(max_chars)
+
+
+def _whole_text(cwd: str, rel_path: str, max_chars: int) -> str | None:
+    """整份当前内容给面板看：太长就截在行尾并写明；二进制返回 None（别把乱码当正文）。"""
+    cap = max(max_chars, _FULL_TEXT_MAX_CHARS)
+    content = _read_text(cwd, rel_path, cap + 1)
+    if "\x00" in content:
+        return None
+    if len(content) > cap:
+        head = content[:cap]
+        cut = head.rfind("\n") + 1 or cap          # 不留半行：半行看着像文件就写到这儿
+        content = head[:cut].rstrip("\n") + f"\n{_TRUNCATED_PREFIX}{cut} 字符]"
+    return content
 
 
 def _file_diff_raw(cwd: str, rel_path: str, max_chars: int = 20000) -> str:
@@ -824,22 +844,19 @@ def _file_diff_raw(cwd: str, rel_path: str, max_chars: int = 20000) -> str:
         untracked = _git_text(cwd, ["ls-files", "--others", "--exclude-standard", "--", rel_path]) or ""
         if untracked.strip():
             try:
-                content = _read_text(cwd, rel_path, max_chars)
+                content = _whole_text(cwd, rel_path, max_chars)
             except OSError as e:
                 return f"新文件（git 还没跟踪），读取失败：{e}"
-            return _NEW_FILE_NOTE + "\n\n" + content
+            return _NEW_BINARY_NOTE if content is None else _NEW_FILE_NOTE + "\n\n" + content
         # 没有差异：点回复里的文件多半是这种情况，给出当前全文而不是只说一句"没有差异"
-        cap = max(max_chars, _FULL_TEXT_MAX_CHARS)
         try:
-            content = _read_text(cwd, rel_path, cap + 1)
+            content = _whole_text(cwd, rel_path, max_chars)
         except OSError as e:
             return f"{_NO_DIFF_PLAIN}读取当前内容失败：{e}"
-        if "\x00" in content:
-            return _BINARY_FILE_NOTE      # 别把乱码当正文
+        if content is None:
+            return _BINARY_FILE_NOTE
         if not content.strip():
             return _EMPTY_FILE_NOTE
-        if len(content) > cap:
-            content = content[:cap] + f"\n{_TRUNCATED_PREFIX}{cap} 字符]"
         return _NO_DIFF_NOTE + "\n\n" + content
     if len(text) > max_chars:
         text = text[:max_chars] + f"\n... [差异太长，只显示前 {max_chars} 字符]"
@@ -859,7 +876,11 @@ _HUNK_PREFIXES = ("diff ", "index ", "--- ", "+++ ", "new file", "deleted file "
                   "\\ No newline")
 
 
-def _classify_diff_line(line: str) -> str:
+def _classify_diff_line(line: str, in_hunk: bool = False) -> str:
+    """in_hunk：已经在某个 @@ 段里。段里行首的 + / - 一定是增删标记，后面是什么都算正文——删掉的
+    「-- 注释」是「--- 注释」、新增的「++i;」是「+++i;」，按文件头认的话它后面的行号全少 1。"""
+    if in_hunk and line[:1] in ("+", "-", " "):
+        return {"+": "add", "-": "del", " ": "ctx"}[line[0]]
     if line.startswith("@@"):
         return "hunk"
     if line.startswith("+") and not line.startswith("+++"):
@@ -894,13 +915,13 @@ def file_diff_lines(cwd: str, rel_path: str, max_chars: int = 20000) -> list[tup
     text = _file_diff_raw(cwd, rel_path, max_chars)
     if text.startswith(_NEW_FILE_NOTE):
         rows = [(None, "note", _NEW_FILE_NOTE)]
-        body = text[len(_NEW_FILE_NOTE):].lstrip("\n").splitlines()
+        body = text[len(_NEW_FILE_NOTE) + 2:].splitlines()     # 只去掉分隔的空行，文件自己开头的空行要算行号
         for no, line in enumerate(body, 1):
-            rows.append((no, "add", line))
+            rows.append((None, "note", line) if line.startswith(_TRUNCATED_PREFIX) else (no, "add", line))
         return rows
     if text.startswith(_NO_DIFF_NOTE):
         rows = [(None, "note", _NO_DIFF_NOTE)]
-        body = text[len(_NO_DIFF_NOTE):].lstrip("\n").splitlines()
+        body = text[len(_NO_DIFF_NOTE) + 2:].splitlines()
         for no, line in enumerate(body, 1):
             rows.append((None, "note", line) if line.startswith(_TRUNCATED_PREFIX) else (no, "ctx", line))
         return rows
@@ -912,7 +933,9 @@ def file_diff_lines(cwd: str, rel_path: str, max_chars: int = 20000) -> list[tup
         if ln.startswith("... [差异太长"):
             rows.append((None, "note", ln))
             continue
-        kind = _classify_diff_line(ln)
+        if ln.startswith("diff --git "):
+            new_no = None                 # 下一个文件的头：不在段里了
+        kind = _classify_diff_line(ln, in_hunk=new_no is not None)
         if kind == "hunk":
             new_no = _hunk_numbers(ln)
             rows.append((None, "hunk", ln))
@@ -942,7 +965,7 @@ def build_git_write_confirmation(name: str, args: dict | None = None) -> str:
         if _git_available() and _is_inside_git_repo(cwd):
             try:
                 result = subprocess.run(
-                    ["git", "diff", "--cached", "--name-status"],
+                    [*_GIT, "diff", "--cached", "--name-status"],
                     cwd=cwd, capture_output=True, text=True,
                     encoding="utf-8", errors="replace", timeout=10,
                     stdin=subprocess.DEVNULL,
@@ -993,9 +1016,10 @@ def _validate_git_paths(paths, root: str) -> tuple[list[str] | None, str]:
         if not isinstance(p, str) or not p.strip():
             return None, f"失败：路径无效（非空字符串）：{p!r}"
         p_clean = p.strip()
-        # 拒绝通配符 / shell 危险字符
-        if p_clean in (".", "*", "./"):
-            return None, f"失败：不允许暂存 '{p_clean}'（只允许具体路径）。"
+        # 拒绝通配符 / shell 危险字符。[ ] 是合法文件名（Next.js 的 [id].tsx），不拦：
+        # git 那边用 --literal-pathspecs，不会当通配展开
+        if "*" in p_clean or "?" in p_clean:
+            return None, f"失败：不允许通配符 '{p_clean}'（只允许具体路径）。"
         if any(c in p_clean for c in ("&", "|", ";", "$", "`", "\n", "\r")):
             return None, f"失败：路径包含非法字符：{p_clean!r}"
         # 解析并检查越界
@@ -1008,6 +1032,8 @@ def _validate_git_paths(paths, root: str) -> tuple[list[str] | None, str]:
             return None, f"失败：路径超出项目范围：{p_clean}"
         # 转成相对路径传给 git
         rel = os.path.relpath(abs_real, root_real).replace("\\", "/")
+        if rel == ".":          # "."、"./"、"sub/.." 解析后都是整个项目：会把 .env 这类没打算提交的一起带上
+            return None, f"失败：不允许 '{p_clean}'，它指的是整个项目（只允许具体路径）。"
         rel_paths.append(rel)
     return rel_paths, ""
 
@@ -1027,7 +1053,7 @@ def git_status(max_chars: int = 12000) -> str:
             return "当前项目不是 git 仓库。"
 
         result = subprocess.run(
-            ["git", "status", "--short", "--branch"],
+            [*_GIT, "status", "--short", "--branch"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -1099,7 +1125,7 @@ def git_stage(paths: list[str]) -> str:
         if err:
             return err
 
-        cmd = ["git", "add", "--"] + rel_paths
+        cmd = [*_GIT, "--literal-pathspecs", "add", "--"] + rel_paths
         result = subprocess.run(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
@@ -1111,7 +1137,7 @@ def git_stage(paths: list[str]) -> str:
 
         # 获取暂存区摘要
         cached = subprocess.run(
-            ["git", "diff", "--cached", "--name-status"],
+            [*_GIT, "diff", "--cached", "--name-status"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -1151,7 +1177,7 @@ def git_unstage(paths: list[str]) -> str:
             return err
 
         # 优先用 git restore --staged（Git 2.23+），不支持则降级到 git reset --
-        cmd = ["git", "restore", "--staged", "--"] + rel_paths
+        cmd = [*_GIT, "--literal-pathspecs", "restore", "--staged", "--"] + rel_paths
         result = subprocess.run(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
@@ -1159,7 +1185,7 @@ def git_unstage(paths: list[str]) -> str:
         )
         if result.returncode != 0:
             # 降级
-            cmd = ["git", "reset", "--"] + rel_paths
+            cmd = [*_GIT, "--literal-pathspecs", "reset", "--"] + rel_paths
             result = subprocess.run(
                 cmd, cwd=cwd, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=30,
@@ -1171,7 +1197,7 @@ def git_unstage(paths: list[str]) -> str:
 
         # 获取暂存区摘要
         cached = subprocess.run(
-            ["git", "diff", "--cached", "--name-status"],
+            [*_GIT, "diff", "--cached", "--name-status"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -1214,7 +1240,7 @@ def git_commit(message: str) -> str:
 
         # 检查暂存区是否为空
         diff_cached = subprocess.run(
-            ["git", "diff", "--cached", "--quiet"],
+            [*_GIT, "diff", "--cached", "--quiet"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -1226,7 +1252,7 @@ def git_commit(message: str) -> str:
         # 检查工作区未暂存改动 / 未跟踪文件（仅提示，不阻止）
         warnings = []
         status_result = subprocess.run(
-            ["git", "status", "--short"],
+            [*_GIT, "status", "--short"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -1252,7 +1278,7 @@ def git_commit(message: str) -> str:
 
         # 获取暂存文件列表（给提交后的摘要用）
         staged_names = subprocess.run(
-            ["git", "diff", "--cached", "--name-only"],
+            [*_GIT, "diff", "--cached", "--name-only"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -1260,7 +1286,7 @@ def git_commit(message: str) -> str:
         staged_files = [f for f in (staged_names.stdout or "").strip().splitlines() if f.strip()]
 
         # 执行提交
-        cmd = ["git", "commit", "-m", message.strip()]
+        cmd = [*_GIT, "commit", "-m", message.strip()]
         result = subprocess.run(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
@@ -1279,7 +1305,7 @@ def git_commit(message: str) -> str:
 
         # 解析 commit hash
         hash_result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            [*_GIT, "rev-parse", "--short", "HEAD"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=5,
             stdin=subprocess.DEVNULL,

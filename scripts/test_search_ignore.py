@@ -377,7 +377,9 @@ class TestSharedFileList:
 
 class TestNestedRepo:
     @pytest.mark.parametrize("gitlink", [False, True])
-    def test_does_not_recurse_from_parent_but_named_path_works(self, ignored_repo, gitlink):
+    def test_submodule_is_searched_from_parent_untracked_repo_is_not(self, ignored_repo, gitlink):
+        """登记成子模块的是项目的一部分，从项目根搜得到（2026-12-15 审查 D6）；没跟踪的嵌套仓库
+        是另一个项目，要点名目录才搜。"""
         nested = ignored_repo / "nested"
         nested.mkdir()
         _git(nested, "init")
@@ -391,6 +393,6 @@ class TestNestedRepo:
         out = search_files.func("NEEDLE")
 
         assert "src/app.py（1 处）" in out
-        assert "inner.py" not in out
+        assert ("nested/inner.py（1 处）" in out) is gitlink
         assert "inner.py（1 处）" in search_files.func("NEEDLE", path="nested")
         assert "nested/inner.py（1 处）" in search_files.func("NEEDLE", include_ignored=True)

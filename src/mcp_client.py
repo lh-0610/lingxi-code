@@ -51,6 +51,9 @@ _shutdown_event: Optional[asyncio.Event] = None
 # 本轮 init_mcp 读到、要去连的 server 配置（按需目录从这里出：只看配置，连没连上都不变）
 _configured: dict[str, dict] = {}
 
+# 第一批工具表建好了没有。没在启动时是 True（没有要等的）
+_tools_built = True
+
 # 连不上的 server → 原因（查说明 / 转发调用时回给模型，不然它只知道"没有"）
 _server_errors: dict[str, str] = {}
 
@@ -215,6 +218,7 @@ async def _server_loop(name: str, cfg: dict):
             # 通知就绪
             if name in _server_ready_events:
                 _server_ready_events[name].set()
+            _add_late_tools(name)
 
             await _shutdown_event.wait()
 
@@ -289,6 +293,7 @@ async def _server_loop(name: str, cfg: dict):
         # 通知就绪
         if name in _server_ready_events:
             _server_ready_events[name].set()
+        _add_late_tools(name)
 
         # 持续运行，直到应用退出
         await _shutdown_event.wait()
@@ -315,6 +320,23 @@ async def _server_loop(name: str, cfg: dict):
 # JSON Schema → Pydantic Model 转换
 # ═══════════════════════════════════════════════════════
 
+def _json_type(pschema: dict, type_map: dict):
+    """一个参数的 Python 类型。认不出的一律 Any：参数结构已经原样给模型看了，真正的校验由 server 做，
+    本地猜错会把对的参数拒掉——可选整数常写成 anyOf: [integer, null]，以前没有 "type" 就当字符串，
+    模型按说明传 5 被说「参数不对」，传 "5" 反而放行。"""
+    from typing import Any, Union
+    declared = pschema.get("type")
+    options = pschema.get("anyOf") or pschema.get("oneOf")
+    if declared is None and isinstance(options, list) and options:
+        kinds = [_json_type(o, type_map) if isinstance(o, dict) else Any for o in options]
+    else:
+        # 类型也可以写成列表（如 sequential-thinking 的 ["integer", "null"]）
+        declared = declared if isinstance(declared, list) else [declared]
+        kinds = [type(None) if t == "null" else type_map.get(t, Any) if isinstance(t, str) else Any
+                 for t in declared]
+    return Any if not kinds or Any in kinds else Union[tuple(kinds)]
+
+
 def _schema_to_model(name: str, schema: dict):
     """把 MCP inputSchema（JSON Schema dict）转成 pydantic model。
 
@@ -334,18 +356,11 @@ def _schema_to_model(name: str, schema: dict):
     }
     field_defs = {}
     for pname, pschema in props.items():
-        declared = pschema.get("type", "string")
-        nullable = False
-        if isinstance(declared, list):
-            # JSON Schema 允许类型写成列表（如 sequential-thinking 的 ["integer", "null"]）：
-            # 取第一个非 null 的；直接拿列表去查表会抛 unhashable，整个工具就注册不上
-            nullable = "null" in declared
-            declared = next((t for t in declared if t != "null"), "string")
-        py_type = type_map.get(declared, str)
-        if nullable:
-            py_type = py_type | None
+        if not isinstance(pschema, dict):
+            pschema = {}                       # JSON Schema 允许写 true（什么都行）
+        py_type = _json_type(pschema, type_map)
         if pname not in required:
-            py_type = (py_type | None)  # Optional
+            py_type = Optional[py_type]
             field_defs[pname] = (py_type, Field(default=None, description=pschema.get("description", "")))
         else:
             field_defs[pname] = (py_type, Field(description=pschema.get("description", "")))
@@ -357,17 +372,21 @@ def _schema_to_model(name: str, schema: dict):
 # LangChain Tool 包装器（纯同步，不调 run_coroutine_threadsafe）
 # ═══════════════════════════════════════════════════════
 
-def _build_mcp_tools() -> list:
+def _build_mcp_tools(only: str | None = None) -> list:
     """遍历 _server_tools（已在 _server_loop 里填充），把每个远程 Tool 包装成 LangChain Tool。
+    only 给了就只包这一个 server 的（晚连上的），名字避开已经注册过的。
 
     **纯同步**——不调 asyncio.run_coroutine_threadsafe，可安全在 _mcp_loop 线程调用。
     """
     from langchain_core.tools import StructuredTool
 
     all_tools = []
-    _seen_names = set()   # 防同 server 内不同原名清洗后撞名（如 search-web / search_web）互相覆盖
+    # 防同 server 内不同原名清洗后撞名（如 search-web / search_web）互相覆盖
+    _seen_names = {t.name for t in MCP_TOOLS} if only else set()
 
     for server_name, tools_list in _server_tools.items():
+        if only and server_name != only:
+            continue
         for mcp_tool in tools_list:
             # 包一个出错就跳过它：异常冒到守护线程会让整个事件循环退出，连已连上的 server 一起断
             try:
@@ -377,6 +396,33 @@ def _build_mcp_tools() -> list:
                              f"包装失败，已跳过: {e}", exc_info=True)
 
     return all_tools
+
+
+def _add_late_tools(name: str) -> None:
+    """server 在工具表建好之后才连上（npx 第一次要先下载包，常常超过 15 秒）：把它的工具补进去。
+    以前表只建一次，晚到的 server 显示已连接，describe 却一直说「没有提供工具」。
+
+    在事件循环线程里调，和 _main 里建表的那一段不会交错。"""
+    global MCP_TOOLS
+    if not _tools_built or any(_meta(t).get("mcp_server") == name for t in MCP_TOOLS):
+        return
+    late = _build_mcp_tools(only=name)
+    if not late:
+        return
+    MCP_TOOLS = MCP_TOOLS + late           # 换一个新列表：别的线程可能正在遍历旧的
+    logger.info(f"[MCP] {name} 晚连上，补注册 {len(late)} 个工具: {[t.name for t in late]}")
+    if not _loads_on_demand(_configured.get(name)):
+        # 常驻的工具要进模型的工具表：重新绑定。建客户端可能要一会儿，别占着事件循环
+        threading.Thread(target=_rebind_models, name="mcp-rebind", daemon=True).start()
+
+
+def _rebind_models() -> None:
+    try:
+        from . import agent
+        agent._BOUND_LLM_CACHE.clear()
+        agent._activate_llm()
+    except Exception as e:
+        logger.warning(f"[MCP] 晚连上的工具没能绑定到模型: {e}")
 
 
 def _field(obj, snake, camel, default=None):
@@ -488,16 +534,17 @@ def _declares_read_only(mcp_tool) -> bool:
 
 def _background_thread(servers: dict):
     """守护线程：运行 asyncio loop，管理所有 MCP 连接。"""
-    global _mcp_loop, _shutdown_event, MCP_TOOLS
+    global _mcp_loop, _shutdown_event, _tools_built
 
     _fix_windows_asyncio()
+    _tools_built = False
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     _mcp_loop = loop
     _shutdown_event = asyncio.Event()
 
     async def _main():
-        global MCP_TOOLS
+        global MCP_TOOLS, _tools_built
 
         # 为每个 server 创建就绪信号
         for name in servers:
@@ -526,6 +573,7 @@ def _background_thread(servers: dict):
 
         # 纯同步遍历 _server_tools 构建 LangChain Tool 列表（无死锁风险）
         MCP_TOOLS = _build_mcp_tools()
+        _tools_built = True                # 之后才连上的由 _add_late_tools 补
         if MCP_TOOLS:
             logger.info(f"[MCP] 共注册 {len(MCP_TOOLS)} 个远程工具: "
                         f"{[t.name for t in MCP_TOOLS]}")
@@ -692,7 +740,7 @@ def _server_problem(server: str) -> str:
         return f"没有叫 {server} 的 MCP 服务。配置了的有：{'、'.join(_configured) or '（没有）'}"
     if server in _server_errors:
         return f"MCP 服务 {server} 没连上：{_server_errors[server]}"
-    if server not in _sessions:
+    if server not in _sessions or not _tools_built:      # 连上了但工具表还没建好（在等别的 server）也算
         return f"MCP 服务 {server} 还没连上（可能还在启动），过一会儿再试。"
     return ""
 

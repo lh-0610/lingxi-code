@@ -356,6 +356,12 @@ class CliUI:
             "已自动拒绝。不要重试同样的操作：换一个不需要确认的做法；做不到就在最终回复里写明需要用户做什么"
             "（用户可以换 --mode 重新运行）。")
 
+    def note_denial(self, what: str, target: str, mode: str) -> None:
+        """外部程序（Claude Code CLI）自己拒绝的操作：和这里拒绝的记在一起，结果的 denied 里看得到。"""
+        record = {"what": what, "target": _short(target, 300), "mode": mode, "detail": "Claude Code 自己拒绝"}
+        self.denials.append(record)
+        self.emit({"type": "permission_denied", **record})
+
     def confirm_command(self, command: str, kind: str = "command", tool: str = "",
                         stdin: str = "", browser_origin: str = "",
                         browser_consequential: bool = False,

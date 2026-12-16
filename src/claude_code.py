@@ -47,13 +47,22 @@ def _kill_proc_tree(proc):
         pass
 
 
-def _build_claude_cmd(*, agent_mode, skip_permissions, model, system_prompt_file):
+# 灵犀的权限模式 → claude 的 --permission-mode。claude -p 没有人可问，「要问」的操作它一律拒绝。
+# 手动用 default 不用新版改的名字 manual：新旧 CLI 都认 default（2.1.273 实测两个都收）
+_CLI_MODES = {"plan": "plan", "manual": "default", "accept_edits": "acceptEdits", "auto": "auto"}
+
+
+def _build_claude_cmd(*, mode, skip_permissions, model, system_prompt_file):
     """构造 claude CLI 参数列表（纯函数，便于测权限映射）。
 
-    权限模式（三者互斥，分支只给其一；claude -p 非交互必须显式给，否则遇写操作会挂起）：
-      灵犀 Plan        → --permission-mode plan：claude 只读探索、不改源文件（内核级强制）
-      灵犀 Act + skip开 → --dangerously-skip-permissions：绕过全部检查、全自动
-      灵犀 Act + skip关 → --permission-mode acceptEdits：自动批准编辑+常见文件命令、不挂起
+    mode 是会话现在的权限模式（permission_modes.current）。以前除了计划一律给 acceptEdits：手动模式
+    写着「改文件前先问你」，claude 却直接改了；跳过权限确认也没真的放开命令。
+      计划         → plan：只读探索、不改源文件（内核级强制）
+      手动         → default：改文件、跑命令都要问 → 没人能答，claude 自己拒绝
+      接受编辑     → acceptEdits：自动批准编辑和常见文件命令，其它命令拒绝
+      自动         → auto：由 claude 自己的规则判断；配置开了 claude_code_skip_permissions 就全部放行
+      跳过权限确认 → --dangerously-skip-permissions
+    那个配置只管「自动」：它是全局的，不能把手动 / 接受编辑的会话也悄悄放开。
 
     **prompt 一律走 stdin、system prompt 走 --append-system-prompt-file**，命令行只留 flag +
     文件路径——避开 Windows CreateProcess ~32K 命令行长度限制（项目规则可达 40K + 记忆 +
@@ -61,18 +70,47 @@ def _build_claude_cmd(*, agent_mode, skip_permissions, model, system_prompt_file
     是【追加】（保留 claude 自带编码提示），不像 --system-prompt 整个替换。
     """
     cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
-    if agent_mode == "plan":
-        cmd += ["--permission-mode", "plan"]
-    elif skip_permissions:
+    if mode == "bypass" or (mode == "auto" and skip_permissions):
         cmd += ["--dangerously-skip-permissions"]
     else:
-        cmd += ["--permission-mode", "acceptEdits"]
+        cmd += ["--permission-mode", _CLI_MODES.get(mode, "default")]
     if model:
         cmd += ["--model", model]
     if system_prompt_file:
         cmd += ["--append-system-prompt-file", system_prompt_file]
     # 用户 prompt 不作位置参数，由调用方写进 stdin（claude -p 默认从 stdin 读文本 prompt）。
     return cmd
+
+
+def _report_denials(ui, denials, mode) -> None:
+    """claude 因为没人确认而拒绝的操作（result 事件的 permission_denials）：如实告诉用户。
+
+    灵犀的确认卡管不到 claude 里面的工具，不说的话用户只看到「没改成」，不知道是权限模式拦的。"""
+    items = [d for d in denials if isinstance(d, dict)] if isinstance(denials, list) else []
+    if not items:
+        return
+    from . import permission_modes as _pm
+    shown = []
+    for d in items:
+        args = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+        target = str(args.get("file_path") or args.get("command") or args.get("path") or "")
+        tool = str(d.get("tool_name") or "?")
+        shown.append(f"{tool} {target[:80]}".strip())
+        if hasattr(ui, "note_denial"):            # 命令行 -p：记进结果的 denied
+            ui.note_denial(f"Claude Code 的 {tool}", target, mode)
+    more = f" 等 {len(shown)} 个" if len(shown) > 3 else ""
+    ui.show_message(
+        f"\n（{_pm.label(mode)}下 Claude Code 没法停下来问你，需要确认的操作被它直接拒绝了："
+        f"{'；'.join(shown[:3])}{more}。要放行，把权限模式换成「接受编辑」或「自动」再发一次。）\n", "ai_msg")
+
+
+def _mode_unsupported(text: str, mode: str) -> str:
+    """装的 claude 太旧、不认这个权限模式：说清楚怎么办。不是这种错返回空串。"""
+    if "--permission-mode" not in text or "invalid" not in text.lower():
+        return ""
+    from . import permission_modes as _pm
+    return (f"装的 Claude Code CLI 不支持{_pm.label(mode)}（--permission-mode {_CLI_MODES.get(mode, 'default')}），"
+            "这次没有运行。升级 claude，或换一个权限模式。")
 
 
 def claude_code_loop(ui) -> AgentResult:
@@ -150,8 +188,11 @@ def claude_code_loop(ui) -> AgentResult:
             _tf.write(system_prompt)
             _tf.close()
             sys_prompt_file = _tf.name
+        from . import permission_modes as _pm
+        from . import session as _session
+        mode = _pm.current(_session.current_session())
         cmd = _build_claude_cmd(
-            agent_mode=getattr(state, "agent_mode", "act"),
+            mode=mode,
             skip_permissions=config.CLAUDE_CODE_SKIP_PERMISSIONS,
             model=config.CLAUDE_CODE_MODEL,
             system_prompt_file=sys_prompt_file,
@@ -173,9 +214,12 @@ def claude_code_loop(ui) -> AgentResult:
             cwd=run_cwd,
             start_new_session=(os.name != "nt"),
         )
-        if stdin_data:
-            proc.stdin.write(stdin_data)
-        proc.stdin.close()
+        try:
+            if stdin_data:
+                proc.stdin.write(stdin_data)
+            proc.stdin.close()
+        except OSError:
+            pass        # 它一起来就退出了（比如不认某个参数）：原因在它的输出里，往下照常读
 
         stream_start = time.time()
 
@@ -196,7 +240,6 @@ def claude_code_loop(ui) -> AgentResult:
         outcome = AgentResult("failed", "Claude Code 未返回最终 result 事件。")
         indicator_removed = False
         # 运行账本：CLI 自己拼提示词、自己跑工具，这里只能从事件流里如实记账。
-        from . import session as _session
         _ledger = getattr(_session.current_session(), "run_ledger", None)
         _cli_tools = {}      # tool_use_id → 工具名：结果事件只带 id，不带名字
         for line in proc.stdout:
@@ -275,6 +318,7 @@ def claude_code_loop(ui) -> AgentResult:
                             _ledger.record_tool(_name, len(str(result)), calls=0)
             elif etype == "result":
                 subtype = event.get("subtype", "")
+                _report_denials(ui, event.get("permission_denials"), mode)
                 if subtype == "success" and event.get("is_error") is False:
                     outcome = AgentResult("unverified", "Claude Code 已结束，但外部工具的验证结果无法核实。")
                 elif subtype in {"error_max_turns", "error_max_budget_usd"}:
@@ -317,6 +361,7 @@ def claude_code_loop(ui) -> AgentResult:
             err = "\n".join(diagnostic_lines).strip()
             if not err:
                 err = f"Claude Code exited with code {proc.returncode}"
+            err = _mode_unsupported(err, mode) or err
             logger.error(f"Claude Code 错误: {err}")
             ui.show_message(f"\n{err}\n", "ai_msg")
             outcome = AgentResult("failed", err)

@@ -707,6 +707,58 @@ def _rel(path: str, root: str) -> str:
     return path
 
 
+# 双引号里仍然有特殊含义、引号挡不住的：% 照样展开环境变量，" 会提前结束引号
+_UNQUOTABLE = re.compile(r'["%\r\n]' if os.name == "nt" else r"[\r\n]")
+# {file} 写在一段更长的引号里（powershell -Command "fmt '{file}'"）时不能再套一层引号，里面那层
+# 程序会再解析一遍：只放行不会被任何一层当成语法的字符
+_PLAIN_PATH = re.compile(r"[\w .\\/:+=@-]*")
+
+
+def _fill_file(template: str, path: str) -> str:
+    """把钩子命令里的 {file} 换成路径，保证文件名不会被 shell 当成命令的一部分。
+
+    文件名是模型定的：不加引号时 `a&sub\\pwn&.txt` 会让 cmd 在 & 处断开，接着执行项目里的 pwn.bat——
+    「接受编辑」模式下命令本来一律要问，写个文件就绕过去了。引号挡不住的抛 ValueError，钩子不跑。"""
+    if "{file}" not in template:
+        return template
+    if not path:
+        return template.replace("{file}", "")
+    if _UNQUOTABLE.search(path):
+        raise ValueError(f"文件名 {path!r} 里有命令行引号挡不住的字符（% \" 或换行），没有运行这个钩子")
+    if path[0] in "-/" and not os.path.isabs(path):
+        path = os.path.join(".", path)           # 别让文件名被当成选项
+    quote = _posix_quote if os.name != "nt" else '"{}"'.format
+    out, i, inside = [], 0, False                 # inside：现在是不是在双引号里
+    while i < len(template):
+        ch = template[i]
+        if not inside and ch == "^" and os.name == "nt":
+            out.append(template[i:i + 2])         # ^" 是字面引号，不开始一段引用
+            i += 2
+            continue
+        wrapped = next((w for w in ('"{file}"', "'{file}'") if not inside and template.startswith(w, i)), None)
+        if wrapped or (not inside and template.startswith("{file}", i)):
+            out.append(quote(path))               # 用户自己加过的那层引号换成我们的
+            i += len(wrapped or "{file}")
+            continue
+        if template.startswith("{file}", i):
+            if not _PLAIN_PATH.fullmatch(path):
+                raise ValueError(f"文件名 {path!r} 里有特殊字符，而 {{file}} 写在一段引号里面，"
+                                 "没有运行这个钩子（脚本可以改从环境变量 LINGXI_FILE 取路径）")
+            out.append(path)
+            i += len("{file}")
+            continue
+        if ch == '"':
+            inside = not inside
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _posix_quote(path: str) -> str:
+    import shlex
+    return shlex.quote(path)
+
+
 # ── 运行 ─────────────────────────────────────────────────
 
 _last_runs: dict = {}           # Hook.key() → (HookRun, 结束时刻)：设置页显示上次结果
@@ -794,9 +846,15 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
     from . import session as _session
     sess = _session.current_session()
     shown_file = _rel(file, cwd) if file else ""
-    cmdline = hook.run.replace("{file}", subprocess.list2cmdline([shown_file]) if shown_file else "")
+    try:
+        cmdline, refused = _fill_file(hook.run, shown_file), ""
+    except ValueError as e:
+        cmdline, refused = hook.run, str(e)
     run = HookRun(event=hook.event, name=hook.label, command=cmdline, scope=hook.scope,
                   on_error=hook.on_error)
+    if refused:
+        run.outcome, run.reason = ERROR, refused
+        return _remember(hook, run)
     session_id = getattr(sess, "current_session_id", None) or ""
     payload = {"hook_event_name": hook.event, "event": hook.event, "session_id": session_id,
                "transcript_path": transcript_path(sess),

@@ -400,6 +400,10 @@ def finish(session, *, apply_changes: bool = False) -> tuple[bool, str]:
 
     ``apply_changes=True`` 时先把隔离区相对创建基点的改动应用回原项目，成功后再清理；
     否则只丢弃隔离区并清理。返回 ``(success, message)``。
+
+    应用成功、只是目录没删掉（Windows 上子 Agent 起的进程还把工作目录放在里面）算**成功**：改动已经在
+    项目里了，报失败的话上层会当成没合并、让人续跑，再应用一遍。没删掉的目录在消息里说明，
+    登记还留着，退出时 cleanup_all 再清一次。
     """
     wt_path = session.worktree
     if not wt_path:
@@ -419,7 +423,12 @@ def finish(session, *, apply_changes: bool = False) -> tuple[bool, str]:
     try:
         _remove_worktree(wt_path, branch)
     except Exception as exc:
-        return False, f"清理隔离区失败，已保留会话路径：{exc}"
+        if not apply_changes:
+            return False, f"清理隔离区失败，已保留会话路径：{exc}"
+        logger.warning(f"改动已应用，但隔离区没清掉: {wt_path}: {exc}")
+        session.worktree = None
+        return True, (f"隔离区改动已应用回主项目；隔离区目录没能删掉（可能还有进程在用），留在 {wt_path}，"
+                      "里面的内容已经合并过，不用再合并。")
     for sid, info in list(_WORKTREES.items()):
         if info["path"] == wt_path:
             _WORKTREES.pop(sid, None)

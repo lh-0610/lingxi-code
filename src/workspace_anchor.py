@@ -28,7 +28,7 @@ def _git(root, *args):
     try:
         done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=_GIT_TIMEOUT,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"})
     except FileNotFoundError:
         return None, "git 不可用"
     except subprocess.TimeoutExpired:
@@ -40,6 +40,11 @@ def _git(root, *args):
     output = done.stdout or ""
     # NUL 分隔的清单里空白属于文件名，不能按普通命令输出裁剪。
     return (output if "-z" in args else output.strip()), ""
+
+
+def _says_not_a_repo(err):
+    """git 的报错是不是「这里不是仓库」（_git 固定用英文，不受系统语言影响）。"""
+    return "not a git repository" in (err or "").lower()
 
 
 def _fingerprint(path):
@@ -76,11 +81,17 @@ def capture(root, files, *, previous=None, with_roots=True, refresh_git=True):
     是整套工具边界提交（B03 实测 7–15 ms）的好几倍。沿用的信息只会更旧不会更新，
     恢复时比对的结果因此只会更保守（多报一次变化），不会漏报。
     """
+    return _capture(root, files, previous=previous, with_roots=with_roots, refresh_git=refresh_git)[0]
+
+
+def _capture(root, files, *, previous=None, with_roots=True, refresh_git=True):
+    """capture 的主体，多返回一个「git 明确说了这里不是仓库」——查不成（git 缺失、超时）不算。"""
     anchor = {"root": root or "", "is_git": False, "git_head": None, "git_branch": None,
               "git_roots": None, "fingerprints": {}, "errors": []}
+    not_a_repo = False
     if not root or not os.path.isdir(root):
         anchor["errors"].append("项目目录不存在")
-        return anchor
+        return anchor, not_a_repo
 
     reuse = (not refresh_git and isinstance(previous, dict) and previous.get("root") == root)
     if reuse:
@@ -106,8 +117,10 @@ def capture(root, files, *, previous=None, with_roots=True, refresh_git=True):
                 anchor["git_roots"] = sorted(r for r in roots.split() if r)
             else:
                 anchor["errors"].append(f"读取根提交失败：{rerr}")
-    elif err and "not a git repository" not in err.lower():
-        # "不是 git 仓库" 是正常情况；其它失败（git 缺失、超时）要如实记下。
+    elif _says_not_a_repo(err):
+        not_a_repo = True            # 正常情况，不算错误
+    elif err:
+        # 其它失败（git 缺失、超时）要如实记下。
         anchor["errors"].append(f"读取 git 状态失败：{err}")
 
     unique = []
@@ -120,7 +133,7 @@ def capture(root, files, *, previous=None, with_roots=True, refresh_git=True):
         unique = unique[:MAX_FINGERPRINTS]
     for rel in unique:
         anchor["fingerprints"][rel] = _fingerprint(_resolve(root, rel))
-    return anchor
+    return anchor, not_a_repo
 
 
 class _Invalid(ValueError):
@@ -225,7 +238,7 @@ def same_repository(anchor, path):
         return None, "上次没有记录（或记录已损坏）仓库身份，无法确认新目录就是原来的项目"
     out, err = _git(path, "rev-list", "--max-parents=0", "HEAD")
     if out is None:
-        if "not a git repository" in (err or "").lower():
+        if _says_not_a_repo(err):
             return False, "新目录不是 git 仓库，而原项目是"
         return None, f"读取新目录的仓库身份失败：{err}"
     roots = {r for r in out.split() if r}
@@ -245,7 +258,7 @@ def compare(anchor, root=None):
       head_change   —— (旧, 新) 或 None
       branch_change —— (旧, 新) 或 None
       incomplete    —— 无法完整核对的原因（有则说明现场结论不完整）
-      checked       —— 实际比对过指纹的文件数（0 = 上次没记录任何文件，"都没变"无从谈起）
+      checked       —— 实际比对过指纹的文件数，不含目录（0 = 上次没记录任何文件，"都没变"无从谈起）
     """
     report = {"blocking": [], "changed": [], "deleted": [], "appeared": [],
               "head_change": None, "branch_change": None, "incomplete": [], "checked": 0,
@@ -263,13 +276,18 @@ def compare(anchor, root=None):
         return report
 
     report["incomplete"].extend(anchor.get("errors") or [])
-    current = capture(root, list((anchor.get("fingerprints") or {}).keys()),
-                      previous=None, with_roots=bool(anchor.get("git_roots")))
+    current, not_a_repo = _capture(root, list((anchor.get("fingerprints") or {}).keys()),
+                                   with_roots=bool(anchor.get("git_roots")))
 
     if anchor.get("is_git"):
         if not current["is_git"]:
-            report["blocking"].append(
-                f"{root} 上次是 git 仓库，现在不是——目录可能已被替换成另一个项目")
+            # 「确认不是仓库」和「没查成」要分开：git 不在 PATH、超时时说成目录被换掉，会把继续任务
+            # 整个挡住。读不出来的原因 capture 已经记进 errors，下面并到 incomplete
+            if not_a_repo:
+                report["blocking"].append(
+                    f"{root} 上次是 git 仓库，现在不是——目录可能已被替换成另一个项目")
+            else:
+                report["incomplete"].append("没能读取现在的 git 状态，不能确认仍是同一个仓库")
         else:
             old_roots = set(anchor.get("git_roots") or [])
             new_roots = set(current.get("git_roots") or [])
@@ -285,8 +303,13 @@ def compare(anchor, root=None):
     report["incomplete"].extend(e for e in current["errors"] if e not in report["incomplete"])
 
     for rel, old in (anchor.get("fingerprints") or {}).items():
-        report["checked"] += 1
         new = current["fingerprints"].get(rel) or {}
+        if "directory" in old and "directory" in new:
+            # 目录只知道「还在」，里面的文件没记过指纹：算成比对过的话，移动目录后里面的文件被改了，
+            # 恢复说明仍会写「N 个文件内容与现在一致」
+            report["incomplete"].append(f"{rel} 是目录，里面的文件没有逐个核对")
+            continue
+        report["checked"] += 1
         if "unreadable" in new or "unreadable" in old:
             report["incomplete"].append(f"{rel} 无法读取，不能核对")
             continue

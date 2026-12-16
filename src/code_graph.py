@@ -25,6 +25,9 @@ _MEMBER_WEIGHT = 0.2        # 方法名的引用权重（见 build_graph）
 _MIN_EDGE_WEIGHT = 0.3      # 比这弱的边不要：一个方法名用一次、只有一处定义是 0.2~0.4
 # 探测"点名的目录是否被忽略"用的假文件名：不带扩展名（避开 `*.log` 这类规则）、不会真实存在
 _IGNORE_PROBE = "lingxi-ignore-probe-9f3a2c"
+# ls-files -s 给已跟踪的条目加的前缀：「模式 对象号 暂存号<制表符>路径」；没跟踪的只有路径
+_STAGED_ENTRY = re.compile(r"(\d{6}) [0-9a-f]{40,64} \d\t")
+_GITLINK = "160000"         # 子模块在清单里的模式
 # 到处都有的方法名：哪个文件定义了它们都说明不了谁依赖谁
 _GENERIC_NAMES = {
     "main", "init", "__init__", "setup", "teardown", "run", "get", "set", "new", "add", "remove",
@@ -60,10 +63,14 @@ def project_files(root: str, exts=None, *, patterns=None, include_ignored: bool 
     """按 Git 清单枚举 (绝对路径, 相对路径)；patterns 优先于 exts，include_ignored 改用遍历。
 
     named=True 表示 root 是用户点名的子目录：它是不是"被忽略的目录"按"在里面新建一个
-    普通文件会不会被忽略"来判，是才遍历（见下面的分支注释）。"""
+    普通文件会不会被忽略"来判，是才遍历（见下面的分支注释）。
+
+    Git 子模块在清单里只有目录那一项，里面的文件归它自己的仓库管：进去按它的清单接着列。以前当成
+    「不是普通文件」跳过，从项目根搜子模块里有的东西回「未找到」。没跟踪的嵌套仓库（顺手克隆在项目里的
+    别的项目）照旧不进去，要搜就点名那个目录。"""
     out = None
     if not include_ignored:
-        out, _err = _git(root, "ls-files", "-co", "--exclude-standard", "-z")
+        out, _err = _git(root, "ls-files", "-co", "-s", "--exclude-standard", "-z")
     if named and out is not None:
         # 问 Git：在这个目录里新建一个普通文件会不会被忽略。三种写法都判为是——目录内
         # .gitignore 写 `*`（含 `*` + `!.gitignore`）、根写 `build/*`、根写 `logs/`。
@@ -94,7 +101,15 @@ def project_files(root: str, exts=None, *, patterns=None, include_ignored: bool 
     if out is None:
         yield from _iter_project_files(root, exts, patterns=patterns)
         return
-    for rel in sorted(set(out.split("\0"))):
+    entries = {}
+    for item in out.split("\0"):
+        staged = _STAGED_ENTRY.match(item)
+        rel = item[staged.end():] if staged else item
+        entries[rel] = bool(staged and staged.group(1) == _GITLINK)
+    for rel in sorted(entries):
+        if rel and entries[rel]:
+            yield from _submodule_files(root, rel, exts, patterns)
+            continue
         if not rel or not _file_selected(rel.rsplit("/", 1)[-1], exts, patterns):
             continue
         parts = rel.split("/")
@@ -108,6 +123,18 @@ def project_files(root: str, exts=None, *, patterns=None, include_ignored: bool 
         if not stat.S_ISREG(st.st_mode) or st.st_size > _SEARCH_MAX_FILE_SIZE:
             continue
         yield abs_path, rel
+
+
+def _submodule_files(root: str, rel: str, exts, patterns):
+    """子模块里的文件，相对路径带上它在外层的目录。没初始化的子模块（没有 .git）是空目录，跳过。"""
+    parts = rel.split("/")
+    path = os.path.join(root, *parts)
+    real_root = os.path.join(os.path.realpath(root), "")
+    if (any(_is_noise_dir(p) for p in parts) or not os.path.exists(os.path.join(path, ".git"))
+            or not os.path.realpath(path).startswith(real_root)):     # 目录联接指回外面 / 上级：会绕圈
+        return
+    for abs_path, inner in project_files(path, exts, patterns=patterns):
+        yield abs_path, f"{rel}/{inner}"
 
 
 def scan(root: str):

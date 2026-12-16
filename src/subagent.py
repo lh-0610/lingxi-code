@@ -342,6 +342,10 @@ def _collect(parent_sess, run: _ChildRun) -> dict:
     if merge != "ok" and run.worktree_path:
         detail += f"\n保留 worktree: {run.worktree_path}"
     run.collected = True
+    if not can_resume(run) and run.session.key:
+        # 不会再跑了：从全局会话表里摘掉，不然每派一个就多留一份完整历史。能续跑的还要留着
+        # （换模型、热更新按会话表逐个对）
+        _session.drop(run.session.key)
     return {
         "agent_id": run.agent_id,
         "task": run.task,
