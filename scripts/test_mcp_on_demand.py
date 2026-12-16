@@ -333,7 +333,7 @@ def test_fingerprint_and_debug_record_use_the_bound_tools(monkeypatch, isolated_
     seen = []
     real = cache_fingerprints.fingerprint_history
     monkeypatch.setattr(cache_fingerprints, "fingerprint_history",
-                        lambda history, names: seen.append(list(names)) or real(history, names))
+                        lambda history, names, *a, **k: seen.append(list(names)) or real(history, names, *a, **k))
     monkeypatch.setattr(roles, "get_system_prompt", lambda *a, **k: "系统提示")
     monkeypatch.setattr(streaming, "_bound_tools", lambda: [SimpleNamespace(name="only_bound")])
     session.current_session().chat_history = [SystemMessage(content="系统提示"), HumanMessage(content="hi")]

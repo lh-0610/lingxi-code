@@ -79,27 +79,29 @@ def _strip_images_in_followup_rounds(history):
     Anthropic 协议（mimo / anthropic）在 "user(图片) → assistant(tool_use) → user(tool_result)"
     的对话组合下会 400 'Multimodal data is corrupted'。
 
-    后续轮次模型只是收尾回复，不需要再处理图片，所以在历史中已经存在 ToolMessage 时
-    把图片块替换成文本占位符，避免再次发送。
+    后续轮次模型只是收尾回复，不需要再处理图片，所以一张图**之后**已经有工具结果时，
+    把图片块替换成文本占位符，避免再次发送。看的是位置，不是整段历史有没有工具结果：
+    用过工具的会话里用户新发的图，模型还一次没看过，剥掉就等于没收到。
     """
     if not history:
         return history
     mtype = MODEL_LIST[state.current_model_index][1]
     if mtype not in ("anthropic", "mimo"):
         return history
-    if not any(isinstance(m, ToolMessage) for m in history):
+    last_tool = max((i for i, m in enumerate(history) if isinstance(m, ToolMessage)), default=-1)
+    if last_tool < 0:
         return history
 
     from .tool_images import content_without_images, has_images
     new_history = []
-    for msg in history:
+    for i, msg in enumerate(history):
         if msg is None:
             continue
         if isinstance(msg, ToolMessage) and has_images(msg.content):
             # 别的模型直接看过的截图，换到 Anthropic 协议后不在 tool_result 里带图（同上）
             new_history.append(msg.model_copy(update={"content": content_without_images(msg.content)}))
             continue
-        if isinstance(msg, HumanMessage) and isinstance(msg.content, list):
+        if i < last_tool and isinstance(msg, HumanMessage) and isinstance(msg.content, list):
             stripped = False
             new_parts = []
             for p in msg.content:

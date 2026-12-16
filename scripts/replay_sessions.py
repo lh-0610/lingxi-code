@@ -91,16 +91,12 @@ def _offline_runtime(sess, compaction_flag):
 
     def probe(messages, budget=streaming.HISTORY_TOKEN_BUDGET,
               keep_recent=streaming.HISTORY_KEEP_RECENT):
-        # 触发条件不另写一份：真跑一遍压缩判定，但结果丢掉——回放只报告"这一轮会触发压缩"。
-        # 压缩缓存也要还原，否则下一轮会命中上一轮的假摘要、不再报告。
-        saved_compaction = dict(state.compaction)
-        try:
-            _out, dropped = real_compact(messages, budget=budget, keep_recent=keep_recent)
-        finally:
-            state.compaction = saved_compaction
+        # 真跑一遍压缩，只是写摘要的模型换成占位的：压过之后摘要会一直沿用，把结果丢掉的话
+        # 回放看到的前缀、条数和真实发送的对不上，也看不出「每轮都在重压」
+        out, dropped = real_compact(messages, budget=budget, keep_recent=keep_recent)
         if dropped > 0:
             compaction_flag.append(True)
-        return messages, 0
+        return out, dropped
 
     paths.set_data_dir(data_root)
     state.llm, state.current_project, state.ui_ref = OfflineLLM(), None, None

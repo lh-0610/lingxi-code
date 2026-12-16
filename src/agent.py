@@ -56,7 +56,7 @@ from .memory import (
     _build_ai_message,
 )
 from .tools import ALL_TOOLS, build_all_tools, build_rag_tools  # noqa: F401  ALL_TOOLS 为 facade 出口
-from .streaming import _stream_with_tools, _execute_tool, _extract_thinking
+from .streaming import _stream_with_tools, _execute_tool, _extract_thinking, _output_cut_short
 from .claude_code import claude_code_loop as _claude_code_loop
 from . import session as _session_mod
 from .llm_errors import ContextOverflowError as _ContextOverflowError
@@ -583,6 +583,7 @@ def _agent_loop_body(ui):
 
         round_i = -1
         lost_tool_call_retried = False   # 声明要调工具却没给出可执行的调用：每轮运行只让重来一次
+        cut_calls = 0                    # 连续几轮的工具调用写到一半被截断（没执行）
         # 角色卡存在时用角色名替代模型名
         display_name = get_current_role_name() or model_name
 
@@ -628,7 +629,15 @@ def _agent_loop_body(ui):
             clean_text = _strip_thinking_tags(raw_text)
 
             # ── 执行 ──
+            if tool_calls and _output_cut_short(gathered):
+                cut_calls += 1
+                _refuse_cut_tool_calls(ui, tool_calls, gathered, clean_text)
+                if cut_calls >= _MAX_CUT_TOOL_CALLS:
+                    result = _cut_tool_calls_result(ui, cut_calls)
+                    break
+                continue
             if tool_calls:
+                cut_calls = 0
                 _run_tool_calls(ui, tool_calls, gathered, clean_text)
                 _maybe_inject_repair(ui, tool_calls)
                 continue
@@ -867,9 +876,45 @@ def _strip_thinking_tags(raw_text):
 
 def _save_interrupted_reply(raw_text, gathered):
     """被中断，保存已有内容（保留 thinking blocks 以便回传）。"""
-    clean = _strip_thinking_tags(raw_text)
-    if clean or (gathered is not None and isinstance(gathered.content, list)):
-        state.chat_history.append(_build_ai_message(gathered, clean, []))
+    msg = _build_ai_message(gathered, _strip_thinking_tags(raw_text), [])
+    if msg.content:          # 正文、思考块都还没出来就停了：不存一条空回复
+        state.chat_history.append(msg)
+
+
+_MAX_CUT_TOOL_CALLS = 3
+
+
+def _refuse_cut_tool_calls(ui, tool_calls, gathered, clean_text):
+    """输出额度用完、工具调用写到一半：一个都不执行，逐个回「没执行」，请模型分段重来。
+
+    LangChain 用宽松的部分 JSON 解析，半截参数也是合法调用：write_file 会把前半个文件写盘并回「成功」。
+    同一轮里靠前的调用可能是完整的，但分不清断在哪一个，一起退回最稳。"""
+    from langchain_core.messages import ToolMessage
+    names = [tc["name"] for tc in tool_calls]
+    logger.warning(f"工具调用写到一半被截断（输出额度用完），没有执行: {names}")
+    state.chat_history.append(_build_ai_message(gathered, clean_text, tool_calls))
+    if clean_text:
+        ui.render_final_markdown(clean_text, speak=False)
+    from . import session as _session
+    _session.seal_render_log()
+    for tc in tool_calls:
+        state.chat_history.append(ToolMessage(
+            content=(f"未执行 `{tc['name']}`：上一条回复到了输出长度上限，工具调用的参数被截断，内容不完整，"
+                     "所以这一轮的调用都没有执行。请重新调用，把内容拆小：写长文件先用 write_file 写第一段，"
+                     "再用 append_file 一段一段接着写；改文件一次只改一处。"),
+            tool_call_id=tc["id"]))
+    try:
+        ui.show_message(f"\n⚠️ 工具调用（{'、'.join(dict.fromkeys(names))}）写到一半就到了输出长度上限，"
+                        "没有执行，已请模型拆小重来\n", "tool_result")
+    except Exception:
+        pass
+
+
+def _cut_tool_calls_result(ui, times):
+    """连着几次都写不完：停下来告诉用户，别一直重试到轮数上限。"""
+    ui.show_retry(f"模型连续 {times} 次把工具调用写到一半就用尽了输出额度（max_tokens），都没有执行。"
+                  "可关掉「思考」开关、把任务拆小后重试，或换更高额度的模型。")
+    return AgentResult("failed", f"工具调用连续 {times} 次被输出长度上限截断，没有执行。")
 
 
 def _run_tool_calls(ui, tool_calls, gathered, clean_text):
@@ -1003,7 +1048,7 @@ def _empty_reply_result(ui, gathered, round_i):
         stop_reason = _meta.get("stop_reason") or _meta.get("finish_reason") or ""
     except Exception:
         stop_reason = ""
-    if stop_reason in ("max_tokens", "length"):
+    if _output_cut_short(gathered):
         _had_think = bool(_extract_thinking(gathered))
         ui.show_retry(
             "模型把本轮输出额度（max_tokens）用尽了"

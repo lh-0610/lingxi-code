@@ -446,11 +446,9 @@ def _max_tokens_for(mtype, model_id):
 # key = model_id 包含的子串（先匹配先得），value = 上下文窗口 token 数
 _DEFAULT_CONTEXT_WINDOWS = {
     "deepseek": 1_048_576,          # DeepSeek-V4 Flash/Pro 默认 1M(2026-04 起官方全线 1M)
-    "claude-sonnet-4": 200_000,
-    "claude-sonnet-3.7": 200_000,
-    "claude-sonnet-3.6": 200_000,
-    "claude-sonnet-3.5": 200_000,
-    "claude-haiku": 200_000,
+    # 各代命名不一样（claude-3-5-haiku-… / claude-sonnet-4-…），按家族认：逐个写型号漏过
+    # 默认清单里的 claude-3-5-haiku，按 6.5 万兜底，早早就开始回收和压缩
+    "claude": 200_000,
     "gemini": 1_048_576,
     "mimo-v2-omni": 131_072,        # V2 omni 窗口存疑,保守(预算有 MAX_HISTORY_BUDGET 上限兜底)
     "mimo": 1_048_576,              # MiMo-V2.5/V2.5-Pro/V2-Pro 实测 1M(Token Plan 托管端点支持)

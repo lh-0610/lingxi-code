@@ -40,7 +40,7 @@ TOOLS = ["read_file", "write_file"]
 class FingerprintTests(unittest.TestCase):
     def test_snapshot_contains_only_hashes_and_tail_flag(self):
         snapshot = fingerprint_history(history(), TOOLS)
-        self.assertEqual(set(snapshot), {"system", "messages", "tools", "volatile_tail"})
+        self.assertEqual(set(snapshot), {"system", "messages", "tools", "volatile_tail", "model"})
         self.assertEqual(snapshot["system"], snapshot["messages"][:1])
         self.assertEqual(len(snapshot["messages"]), 5)
         self.assertIs(snapshot["volatile_tail"], True)
@@ -231,7 +231,8 @@ class PrefixTests(unittest.TestCase):
         self.check_change(history(), after, 4, "工具结果回收", evicted=True, compacted=True)
 
     def test_history_compaction(self):
-        after = [history()[0], {"role": "user", "content": "历史摘要"}, history()[-1]]
+        # 真实的摘要是一条 system 消息（streaming._compact_history），不是 user
+        after = [history()[0], {"role": "system", "content": "[历史摘要]:\n……"}, history()[-1]]
         self.check_change(history(), after, 2, "历史压缩", compacted=True)
 
     def test_appending_messages_with_or_without_volatile_tail_is_normal(self):

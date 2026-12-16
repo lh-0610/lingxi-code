@@ -282,9 +282,9 @@ def test_short_history_is_not_compacted(fresh_compaction):
 
 def test_forced_summary_beyond_the_history_is_ignored(fresh_compaction):
     from src import streaming
-    state.compaction.update(summary="s", forced_upto=50)
+    state.compaction.update(summary="s", forced_upto=50, covered_upto=50)
     msgs = _history(3)
-    assert streaming._apply_forced_summary(msgs) == (msgs, 0)
+    assert streaming._compact_history(msgs, budget=10 ** 9) == (msgs, 0)
 
 
 def test_first_send_after_compact_is_recorded_as_compaction(fresh_compaction, monkeypatch):

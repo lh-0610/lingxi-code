@@ -364,7 +364,7 @@ def _drop_index_repair(session_id):
         logger.warning(f"销掉索引待修记录失败 {session_id}: {e}")
 
 
-def _clear_progress(sess):
+def _clear_progress(sess, *, keep_queue=False):
     """新会话从零开始：计划、台账、修订号、运行记录、待验证义务、回执一起清。
 
     漏清 revision 会让新会话继承旧会话的修订号，后续批次拿它判断"结果是否已落盘"
@@ -400,9 +400,11 @@ def _clear_progress(sess):
         sess.current_task = None
         sess.archived_tasks = []
         sess.last_task_switch = None
-        # B09b：新会话不继承旧会话的待发队列（reset_history = 开新对话）。
-        from . import input_queue as _iq
-        sess.input_queue = _iq.new_queue()
+        # B09b：新会话不继承旧会话的待发队列（reset_history = 开新对话）。回退 / 编辑重发还是
+        # 同一个会话（keep_queue=True）：排着队没发出去的消息是用户写的，不能跟着一起没了。
+        if not keep_queue:
+            from . import input_queue as _iq
+            sess.input_queue = _iq.new_queue()
         sess.task_switch_version = 0
 
 
@@ -1125,7 +1127,10 @@ def maybe_generate_session_title(early=False):
     只在首句本身说得清在做什么时生成；首句只是网址 + 两三个字、或标题模型回了「无法确定」这类，
     这次就不设标题，留给收尾那次参考回复再起。
     early=False：一轮结束后；还没有标题就生成（参考第一轮的回复），失败时用首句截断。"""
-    if state.current_session_title or not state.current_session_id:
+    from . import session as _session_mod
+    _sess = _session_mod.current_session()
+    session_id = _sess.current_session_id
+    if _sess.current_session_title or not session_id:
         return
 
     first_text = _first_user_text()
@@ -1180,20 +1185,27 @@ def maybe_generate_session_title(early=False):
         if not title:
             title = "新对话"
 
-    state.current_session_title = title
     _ensure_memory_dir()
-    # project tag 用【本会话】锚定的归属，不取全局 current_project：标题生成是后台线程，
-    # 跑的时候用户可能已切到别的项目，取全局会把这个会话的 tag 写错。
-    from . import session as _session_mod
-    _sess = _session_mod.current_session()
-    _kind = getattr(_sess, "session_kind", "code")
-    _proj = None if _kind == "rag" else _sess.project
-    if _proj is _session_mod._UNSET:
-        _proj = state.current_project
-    _update_index(state.current_session_id, title, _proj,
-                  session_kind=_kind, rag_kb_dir=getattr(_sess, "rag_kb_dir", "") or "")
-    _write_session_title(state.current_session_id, title)
-    logger.info(f"自动标题已生成{'（开头）' if early else ''}: {state.current_session_id} - {title}")
+    # 调模型的那几秒里用户可能改了名、删了会话、或把这个 Session 换成了新对话：锁内重新核对，
+    # 不盖掉用户起的名字，也不给已经没有正文的会话插回一条点不开的索引
+    with _LOCK:
+        if _sess.current_session_id != session_id or _sess.current_session_title:
+            logger.info(f"自动标题不写了（会话已换或已有标题）: {session_id}")
+            return
+        if not os.path.exists(os.path.join(memory_dir(), f"{session_id}.json")):
+            logger.info(f"自动标题不写了（会话已删除）: {session_id}")
+            return
+        _sess.current_session_title = title
+        # project tag 用【本会话】锚定的归属，不取全局 current_project：标题生成是后台线程，
+        # 跑的时候用户可能已切到别的项目，取全局会把这个会话的 tag 写错。
+        _kind = getattr(_sess, "session_kind", "code")
+        _proj = None if _kind == "rag" else _sess.project
+        if _proj is _session_mod._UNSET:
+            _proj = state.current_project
+        _update_index(session_id, title, _proj,
+                      session_kind=_kind, rag_kb_dir=getattr(_sess, "rag_kb_dir", "") or "")
+        _write_session_title(session_id, title)
+    logger.info(f"自动标题已生成{'（开头）' if early else ''}: {session_id} - {title}")
 
 
 def _update_index(session_id, title, project=None, session_kind="code", rag_kb_dir="",
@@ -1606,7 +1618,7 @@ def truncate_history(sess, cut_index):
         sess.compaction = {"summary": "", "covered_upto": 0}
         sess.evicted_tool_results = _evicted_ids_for_save(sess, hist)
         # 运行态整体重置（RLock 可重入）：上一轮的 run/结果卡/义务/任务身份都已不属于这段对话
-        _clear_progress(sess)
+        _clear_progress(sess, keep_queue=True)
     return dropped
 
 

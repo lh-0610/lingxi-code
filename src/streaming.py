@@ -826,6 +826,65 @@ def _msg_to_plain_text(msg) -> str:
     return text
 
 
+def _compaction_llm():
+    """写摘要用哪个模型：当前会话自己的，不是全局 state.llm——那个只跟着前台切模型走，后台会话的
+    历史会被发给前台选的另一家服务商；前台是 Claude Code 或没填 key 时压缩还会失败。
+
+    state.llm 被换成占位实例时（离线回放 scripts/replay_sessions.py 不许联网）用占位的那个。"""
+    from langchain_core.language_models import BaseChatModel
+    if state.llm is not None and not isinstance(state.llm, BaseChatModel):
+        return state.llm
+    from . import agent as _agent
+    from . import session as _session
+    if MODEL_LIST[state.current_model_index][1] == "claude-code":
+        raise RuntimeError("Claude Code 走本地命令行，没有可以直接调用的模型来写摘要")
+    return _agent.resolve_bound_llm(_session.current_session())[0]
+
+
+def _record_compaction_usage(resp):
+    """写摘要也是一次模型调用，而且把整段中段历史重发了一遍：记进本轮账本，不然用量和费用都少算。"""
+    from . import run_records as _rr
+    from . import session as _session
+    try:
+        sess = _session.current_session()
+        ledger = getattr(sess, "run_ledger", None)
+        if ledger is not None:
+            ledger.record_usage(_extract_usage(resp), model=_rr._model_of(sess))
+    except Exception as error:      # 记账失败不能把压缩好的摘要丢掉
+        logger.warning(f"压缩上下文的用量没记上: {error}")
+
+
+# 预算涨到压缩那会儿的这么多倍以上（换了窗口更大的模型、调高了回收线），才考虑放回完整历史。
+# 工具定义多几个少几个也会让预算小幅变动，不能因为这个在「摘要」和「完整历史」之间来回切
+_SUMMARY_RELEASE_RATIO = 1.25
+
+
+def _summary_in_use(messages, budget) -> int:
+    """压缩过的会话：摘要盖住了前多少条（[1, n) 用摘要代替）；没压过 / 不用了返回 0。
+
+    **压过一次就一直用，到「摘要 + 后面的消息」又超预算才再压。** 以前只看完整历史超没超：它只会越来越长，
+    于是每一轮都算超预算、都调模型把摘要重写一遍，前缀缓存每轮从头断，模型每轮只看得到最近 20 条
+    （2026-12-16 实测一段长会话连着 106 轮都在压，光等摘要就花了 8 分半，命中率从 98% 掉到 43%~65%）。"""
+    comp = state.compaction
+    upto = comp.get("covered_upto", 0)
+    if not comp.get("summary") or not isinstance(upto, int) or not 1 < upto <= len(messages):
+        return 0
+    if comp.get("forced_upto"):
+        return upto                         # 用户自己要求压的（/compact）：一直用，不看预算
+    made_for = comp.get("budget")
+    if not isinstance(made_for, int):
+        return 0
+    if budget >= made_for * _SUMMARY_RELEASE_RATIO and _estimate_tokens(messages) <= budget:
+        return 0
+    return upto
+
+
+def _with_summary(messages, upto):
+    """[1, upto) 换成摘要，后面的原样。"""
+    head = [messages[0]] if messages and isinstance(messages[0], SystemMessage) else []
+    return head + [SystemMessage(content=f"[历史摘要]:\n{state.compaction['summary']}")] + list(messages[upto:])
+
+
 def _compact_history(
     messages, budget=HISTORY_TOKEN_BUDGET, keep_recent=HISTORY_KEEP_RECENT, before_llm=None,
     trigger="auto",
@@ -833,12 +892,17 @@ def _compact_history(
     """超预算时用 LLM 压缩中段消息为摘要（滚动缓存 + 失败降级）。
 
     返回 (新 messages, dropped_count)。不 mutate state.chat_history。
-    缓存命中（covered_upto >= cut）时不调 LLM，零成本复用。
+    压过的摘要一直沿用（_summary_in_use），「摘要 + 后面的消息」没超预算就不调 LLM、条数报 0：
+    这一轮没有新压东西，再提示「本轮自动压缩」就是假信号。
     before_llm(trigger)：真要调 LLM 写摘要之前调一次（「压缩上下文前」的钩子；离线回放不传）。
     """
-    est = _estimate_tokens(messages)
-    if est <= budget:
-        return _apply_forced_summary(messages)
+    upto = _summary_in_use(messages, budget)
+    if upto:
+        kept = _with_summary(messages, upto)
+        if _estimate_tokens(kept) <= budget:
+            return kept, 0
+    elif _estimate_tokens(messages) <= budget:
+        return messages, 0
 
     # 分离：system + tail（保留最近 keep_recent 条原始消息）
     has_system = bool(messages) and isinstance(messages[0], SystemMessage)
@@ -858,8 +922,9 @@ def _compact_history(
     prev_covered = comp.get("covered_upto", 0)
 
     if prev_covered >= cut and prev_summary:
-        # ── 缓存命中：中段没新增，直接复用旧摘要，不调 LLM ──
-        summary = prev_summary
+        # ── 最近这几条自己就超预算了，中段没有新东西可压：沿用旧摘要，不调 LLM ──
+        return ([system_msg] if system_msg else []) + [
+            SystemMessage(content=f"[历史摘要]:\n{prev_summary}")] + list(tail), 0
     else:
         # ── 需要压缩：旧摘要 + 「上次覆盖点之后的新增中段」喂 LLM 总结 ──
         # 有旧摘要时只取 messages[prev_covered:cut] 的新增段，避免把已压进
@@ -888,9 +953,8 @@ def _compact_history(
             except Exception as _hook_err:
                 logger.warning(f"压缩上下文前的钩子没跑完（照常压缩）: {_hook_err}")
         try:
-            # 压缩用全局 state.llm（当前 active model）。压缩只是生成摘要、不影响回复正确性，
-            # 没必要为它让每个 worker 各按自己 model 创建实例（也便于测试 mock state.llm）。
-            resp = state.llm.invoke(compress_msgs)
+            resp = _compaction_llm().invoke(compress_msgs)
+            _record_compaction_usage(resp)
             # 提取纯文本（兼容 Anthropic content block list 和 OpenAI 字符串）
             raw = getattr(resp, "content", "") or ""
             if isinstance(raw, list):
@@ -902,15 +966,21 @@ def _compact_history(
                 summary = "\n".join(parts).strip()
             else:
                 summary = str(raw).strip()
+            if not summary:
+                raise ValueError("模型没有返回摘要")
             # 裁剪过长摘要（留 1 字符给省略号）
             if len(summary) > COMPACTION_SUMMARY_MAX_CHARS:
                 summary = summary[: COMPACTION_SUMMARY_MAX_CHARS - 1] + "…"
             # 更新缓存
             comp["summary"] = summary
             comp["covered_upto"] = cut
+            if trigger == "auto":
+                comp["budget"] = int(budget)      # 按多大的预算压的：之后沿用，见 _summary_in_use
+                comp.pop("forced_upto", None)
         except Exception:
             # ── 失败降级：回退到现有的直接裁剪 ──
             logger.warning("会话历史压缩失败，降级到直接裁剪", exc_info=True)
+            comp["trimmed_only"] = True       # 这次没有摘要：界面上不能说「压缩为摘要」
             return _maybe_trim_history(messages, budget, keep_recent)
 
     # ── 组装：system + 摘要 + tail ──
@@ -920,24 +990,8 @@ def _compact_history(
     return result, dropped
 
 
-def _apply_forced_summary(messages):
-    """/compact 压过之后，没超预算的轮次也用那段摘要：摘要盖住的 [1, forced_upto) 换成摘要，
-    后面的原样发（不再调模型；超预算时照常滚动压缩）。没压过 / 摘要对不上就原样返回。"""
-    comp = state.compaction
-    upto = comp.get("forced_upto", 0)
-    summary = comp.get("summary", "")
-    if not summary or not isinstance(upto, int) or upto <= 1 or upto > len(messages):
-        return messages, 0
-    has_system = bool(messages) and isinstance(messages[0], SystemMessage)
-    head = [messages[0]] if has_system else []
-    result = head + [SystemMessage(content=f"[历史摘要]:\n{summary}")] + list(messages[upto:])
-    # 压掉的条数报 0：这不是「这一轮因为超长才压」（那句提示每轮都出就是假信号）；
-    # /compact 后第一次发送的前缀变化由 forced_fresh 交代（_prepare_stream_history）
-    return result, 0
-
-
 def compact_now(messages, keep_recent=HISTORY_KEEP_RECENT):
-    """/compact：不看预算，现在就把中段压成摘要，之后没超预算的轮次也用它（_apply_forced_summary）。
+    """/compact：不看预算，现在就把中段压成摘要，之后没超预算的轮次也用它（_summary_in_use）。
     返回 (压掉几条, 压前估算 token, 压后估算 token)。没有可压的、或调模型失败返回 (0, 压前, 压前)，
     不留半截状态（失败时 _compact_history 会退到裁剪，那不算压缩成功）。"""
     before = _estimate_tokens(messages)
@@ -948,6 +1002,7 @@ def compact_now(messages, keep_recent=HISTORY_KEEP_RECENT):
     result, _dropped = _compact_history(messages, budget=0, keep_recent=keep_recent,
                                         before_llm=_hooks.pre_compact, trigger="manual")
     comp = state.compaction
+    comp.pop("trimmed_only", None)    # /compact 失败按返回值报，不留给下一次发送
     if not comp.get("summary") or comp.get("covered_upto") != cut:
         return 0, before, before
     comp["forced_upto"] = cut
@@ -1213,16 +1268,20 @@ def _prepare_stream_history(ui, hook_context: str = "", compact_hook=None):
     # 仍超出真正的历史预算时才轮得到。
     _budget = _current_history_budget()
     _high, _low = _trim_watermarks(_budget)
-    _unfolded = history_for_send
-    history_for_send, _evicted = _trim_tool_results(
-        history_for_send, state.evicted_tool_results, high=_high, low=_low, hard_limit=_budget,
+    # 压缩过的会话，前面那段已经由摘要代替、不会再发：估算和回收都只看真正要发的部分。拿完整历史算的话
+    # 永远超水位，每轮都会折掉一两条最近的结果，前缀跟着断
+    _covered = _summary_in_use(history_for_send, _budget)
+    _unfolded = _with_summary(history_for_send, _covered) if _covered else history_for_send
+    _head_len = len(_unfolded) - (len(history_for_send) - _covered)      # 开头的提示词 + 摘要占几条
+    _sendable, _evicted = _trim_tool_results(
+        _unfolded, state.evicted_tool_results, high=_high, low=_low, hard_limit=_budget,
     )
     if _evicted > 0:
         # "折之前"按上一轮的折法算（以前折过的照样折），不是按完整历史——那会把早就折掉的也算进去
         _recorded = state.evicted_tool_results
         _est_before = _estimate_tokens(_trim_tool_results(
             _unfolded, _recorded[:len(_recorded) - _evicted], high=float("inf"), low=0)[0])
-        _est_after = _estimate_tokens(history_for_send)
+        _est_after = _estimate_tokens(_sendable)
         # 提示里说的是整个上下文多长（和设置里的回收线同一口径）：工具定义那份也算上
         _tools_tok = _tools_overhead_tokens()
         _est_before += _tools_tok
@@ -1241,7 +1300,11 @@ def _prepare_stream_history(ui, hook_context: str = "", compact_hook=None):
         except Exception:
             pass
     # M4: 仍超预算时把单条巨无霸(含最近的)截成头+尾,防它躲过回收/压缩撑爆预算
-    history_for_send, _capped = _cap_oversized_tool_results(history_for_send, budget=_budget)
+    _sendable, _capped = _cap_oversized_tool_results(_sendable, budget=_budget)
+    if _covered:                       # 摘要盖住的那段接回去：压缩按完整历史的下标记盖到哪
+        history_for_send = history_for_send[:_covered] + list(_sendable[_head_len:])
+    else:
+        history_for_send = _sendable
     if _capped > 0:
         logger.info(f"工具结果硬上限:本轮把 {_capped} 条过大结果截成头+尾")
         try:
@@ -1258,12 +1321,15 @@ def _prepare_stream_history(ui, hook_context: str = "", compact_hook=None):
     # compact_hook 只有实时发送才传（离线回放替换了 _compact_history，签名里没有它）
     _compact_kw = {"before_llm": compact_hook} if compact_hook is not None else {}
     history_for_send, _trimmed = _compact_history(history_for_send, budget=_budget, **_compact_kw)
+    _no_summary = bool(state.compaction.pop("trimmed_only", False))
     if _trimmed > 0:
-        logger.info(f"会话历史超阈值，本轮压缩裁剪 {_trimmed} 条旧消息")
+        logger.info(f"会话历史超阈值，本轮{'直接裁掉' if _no_summary else '压缩裁剪'} {_trimmed} 条旧消息")
         try:
             ui.show_message(
-                f"\n⚠️ 对话历史过长，本轮自动压缩中间 {_trimmed} 条旧消息为摘要（保留首条 system 提示 + 最近"
-                f" {HISTORY_KEEP_RECENT} 条）。UI 上仍保留完整。\n",
+                (f"\n⚠️ 对话历史过长，想压缩成摘要但没成功，本轮直接去掉了中间 {_trimmed} 条旧消息（没有摘要，"
+                 "模型看不到这段内容；保留首条 system 提示 + 最近" if _no_summary else
+                 f"\n⚠️ 对话历史过长，本轮自动压缩中间 {_trimmed} 条旧消息为摘要（保留首条 system 提示 + 最近")
+                + f" {HISTORY_KEEP_RECENT} 条）。UI 上仍保留完整。\n",
                 "tool_result",
             )
         except Exception:
@@ -1307,7 +1373,9 @@ def _record_prefix_fingerprint(history_for_send, *, evicted, compacted):
     from .run_ledger import record_cache_event
     try:
         sess = _session.current_session()
-        current = fingerprint_history(history_for_send, [t.name for t in _bound_tools()])
+        _, _mtype, _model_id, _ = MODEL_LIST[state.current_model_index]
+        current = fingerprint_history(history_for_send, [t.name for t in _bound_tools()],
+                                      model=f"{_mtype}:{_model_id}")
         round_index = int(getattr(sess, "run_round_index", 0) or 0) + 1
         event = compare_prefix(getattr(sess, "cache_prefix", None), current,
                                round_index=round_index, evicted=evicted, compacted=compacted)
@@ -1559,6 +1627,22 @@ def _collect_tool_calls(gathered):
     return valid_tool_calls
 
 
+def _output_cut_short(gathered) -> bool:
+    """这一轮输出是不是写到一半被截断的（输出额度 / 上下文窗口用完），而不是模型自己写完停下。
+
+    各家的说法不一样：OpenAI 系 finish_reason=length，Anthropic stop_reason=max_tokens，Gemini
+    MAX_TOKENS，Ollama done_reason=length，Responses 接口 status=incomplete + max_output_tokens。
+    按包含匹配：流式累加时同名字段会首尾相接拼在一起，不能要求整个相等。"""
+    meta = getattr(gathered, "response_metadata", None) or {}
+    if not isinstance(meta, dict):
+        return False
+    details = meta.get("incomplete_details")
+    reasons = [meta.get("finish_reason"), meta.get("stop_reason"), meta.get("done_reason"),
+               details.get("reason") if isinstance(details, dict) else None]
+    text = " ".join(str(r) for r in reasons if r).lower()
+    return any(word in text for word in ("length", "max_tokens", "max_output_tokens", "context_window"))
+
+
 def _extract_thinking(gathered):
     """从累加结果提取思考文本（Anthropic thinking block / reasoning_content），供 Debug record。"""
     _thinking = ""
@@ -1730,8 +1814,13 @@ def _can_parallel(tool_calls):
     所以这里直接以 needs_record 为准，而不是再抄一份名单。"""
     from . import run_records as _rr
     from . import hooks as _hooks
+    from . import session as _session
+    # 只给了部分工具的会话（只读探索子代理）：清单外的工具要在 _execute_tool 里被拒绝，
+    # 预取会先把它真的跑掉、再回「已拒绝执行」
+    allowed = getattr(_session.current_session(), "allowed_tools", None)
     return (
         len(tool_calls) > 1
+        and (not allowed or all(tc.get("name") in allowed for tc in tool_calls))
         and getattr(state, "agent_mode", "act") != "plan"
         and not getattr(state, "rag_mode", False)   # 知识库模式只有检索，不并行预取
         and not getattr(state, "remote_session", False)
@@ -1834,9 +1923,11 @@ def _execute_tool(tc, ui, _preinvoked=None):
     from . import hooks as _hooks
     pre = None
     if _preinvoked is not None:
-        # 预取在钩子判断之前就跑了（_can_parallel 本该挡住：钩子配置是刚加的）。已经跑过了，
-        # 再说「拦下、没有执行」是假话，参数也来不及改，只能如实跳过
-        logger.warning(f"{name} 已经并行预取执行过，调用工具前的钩子没有机会判断")
+        # 有「调用工具前」的钩子时不预取（_can_parallel 挡着）；预取之后、执行之前刚加上的钩子才会走到
+        # 下面这句。已经跑过了，再说「拦下、没有执行」是假话，参数也来不及改，只能如实跳过。
+        # 没有钩子管这个工具就不用说：平常每次并行读文件都会记一条警告，看着像出了问题
+        if _hooks.has_pre_tool_hooks([tc]):
+            logger.warning(f"{name} 已经并行预取执行过，调用工具前的钩子没有机会判断")
     elif name in get_tool_map():
         _hooks.begin_tool_call()
         try:

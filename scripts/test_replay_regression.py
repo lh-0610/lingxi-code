@@ -113,8 +113,8 @@ def test_volatile_tail_changes_are_not_breaks(trim_line, monkeypatch):
     assert [row["round"] for row in report["rounds"] if row["break_index"] is not None] == _trips(report)
 
 
-def test_compaction_is_reported_not_executed(monkeypatch):
-    """超预算时压缩要调 LLM：回放只报告"这一轮会触发压缩"，不真的压、不联网。"""
+def test_compaction_uses_a_placeholder_and_happens_once(monkeypatch):
+    """超预算时压缩要调 LLM：回放用占位的模型写摘要、不联网；压过之后沿用，不是每轮都压。"""
     monkeypatch.setattr(config, "CONTEXT_TRIM_TOKENS", 0)
     # 一条折不掉的巨型用户消息（回收只折工具结果）把估算顶过历史预算
     messages = [SystemMessage(content="固定系统提示"), HumanMessage(content="问" * 700_000)]
@@ -124,11 +124,11 @@ def test_compaction_is_reported_not_executed(monkeypatch):
 
     report = replay_sessions.replay_session(messages)
 
-    assert report["summary"]["compactions"] > 0, "这个构造应该触发压缩"
-    assert report["rounds"][-1]["compaction"], "历史长到有了中段，就该报告本轮会压缩"
+    assert report["summary"]["compactions"] == 1, "压一次就够，之后「摘要 + 后面的消息」没超预算"
     assert not report["rounds"][0]["compaction"], "还没有中段可压时不该报"
     assert all(isinstance(llm, replay_sessions.OfflineLLM) for llm in seen)
-    assert all(row["break_reason"] != "历史压缩" for row in report["rounds"]), "回放不该真的压缩"
+    assert [row["round"] for row in report["rounds"] if row["break_reason"] == "历史压缩"] == \
+        [row["round"] for row in report["rounds"] if row["compaction"]], "只有真压的那轮断前缀"
 
 
 def test_equivalent_tokens_when_no_price(monkeypatch):

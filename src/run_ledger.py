@@ -16,7 +16,7 @@ _SNAPSHOT_KEYS = ("version", "main", "subagents", "total", "tools", "subagent_to
 _RATE_KEYS = ("input_miss_per_million", "input_hit_per_million", "output_per_million")
 _EVENT_NAMES = frozenset(("model_id", "model_name", "model_type", "tool", "tool_name"))
 _EVENT_TAGS = {
-    "reason": frozenset(("工具列表变了", "system 变了", "工具结果回收", "历史压缩", "未知",
+    "reason": frozenset(("工具列表变了", "system 变了", "工具结果回收", "历史压缩", "换了模型", "未知",
                          "命中率骤降（未检测到本地前缀变化）")),
     "source": frozenset(("发送前", "服务端侧")),
 }
