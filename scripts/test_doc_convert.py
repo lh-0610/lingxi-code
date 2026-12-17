@@ -21,8 +21,14 @@ needs_libreoffice = pytest.mark.skipif(not C.soffice_path(), reason="没装 Libr
 
 
 @pytest.fixture(autouse=True)
-def _isolated(project_dir, isolated_memory):
-    """缓存、实例记录都落在这个用例自己的数据目录里。"""
+def _isolated(project_dir, isolated_memory, monkeypatch):
+    """缓存、实例记录都落在这个用例自己的数据目录里。
+
+    isolated_memory 只管当前线程；用例自己起的线程会落到整次测试共用的目录，命中别的用例留下的缓存、
+    根本不去转（2026-12-17 踩过），所以缓存目录对所有线程一起换掉。"""
+    from src import paths
+    cache = paths.doc_cache_dir()
+    monkeypatch.setattr(paths, "doc_cache_dir", lambda: cache)
     yield
 
 
@@ -499,3 +505,49 @@ def test_printer_goes_back_when_the_user_takes_the_instance(printers, monkeypatc
     assert not any(c[0] == "Quit" for c in app.calls) and time.monotonic() - began < 5
     host.jobs.put(None)
     host.join(5)
+
+
+# ── 模型和预览同时要同一份 ──
+
+def test_same_document_asked_twice_at_once_is_converted_once(tmp_path, fake_office):
+    path, real = make_docx(tmp_path / "a.docx"), fake_office.action
+    fake_office.action = lambda held: (time.sleep(0.5), real(held))
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(C.convert(path).pdf)) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert len(fake_office.calls) == 1 and len(set(got)) == 1 and len(got) == 3 and C._running == {}
+
+
+def test_waiting_for_the_same_document_can_be_stopped(tmp_path, fake_office):
+    path, real = make_docx(tmp_path / "a.docx"), fake_office.action
+    fake_office.action = lambda held: (time.sleep(2), real(held))
+    first = threading.Thread(target=lambda: C.convert(path))
+    first.start()
+    began = time.monotonic()
+    while not fake_office.calls:            # 等它真的开始转，不猜要多久
+        assert time.monotonic() - began < 20, "第一个一直没开始转"
+        time.sleep(0.02)
+    began = time.monotonic()
+    with pytest.raises(C.ConvertError, match="已停止"):
+        C.convert(path, should_stop=lambda: True)
+    assert time.monotonic() - began < 1
+    first.join(20)
+    assert C._running == {}
+
+
+def test_pages_are_named_after_their_sheets_only_when_the_count_matches(tmp_path, fake_office, sees):
+    path, real = tmp_path / "t.xlsx", fake_office.action
+
+    def action(held, sheets):
+        real(held)
+        made = next(v for v in held if isinstance(v, C.Converted))
+        made.sheet_lines, made.page_sheets = ["出错的格：没有"], sheets
+    path.write_bytes(W.build_xlsx([{"name": "a", "rows": [[1]]}])[0])
+    fake_office.action = lambda held: action(held, ["销售", "销售", "说明"])
+    assert "第 1 页（工作表「销售」）、第 2 页（工作表「销售」）" in tools.read_image.func(str(path))
+    path.write_bytes(W.build_xlsx([{"name": "a", "rows": [[2]]}])[0])
+    fake_office.action = lambda held: action(held, ["销售"])
+    assert "工作表「" not in tools.read_image.func(str(path)), "页数对不上就不说，别把页安到别的表上"

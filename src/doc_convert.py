@@ -12,6 +12,7 @@ LibreOffice 和 Word 的换行、分页实测不一样，不说清楚的话模�
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -33,7 +34,7 @@ from .paths import logger
 TIMEOUT_S = 120
 KEEP = 40                       # 缓存最多留多少份
 MAX_SOURCE_BYTES = 100 * 1024 * 1024
-_CACHE_VERSION = 2              # 转换或核对的做法变了就加一，旧缓存作废
+_CACHE_VERSION = 3              # 转换或核对的做法变了就加一，旧缓存作废
 
 PROGRAM_OF = {".docx": "Word", ".pptx": "PowerPoint", ".xlsx": "Excel", ".xlsm": "Excel"}
 SUPPORTED = (".pdf", *PROGRAM_OF)
@@ -51,6 +52,7 @@ class Converted:
     removed: int = 0            # 去掉了几处指向外面的引用
     sheet_lines: list = field(default_factory=list)     # 表格核对结果（本机 Excel 才有）
     charts: list = field(default_factory=list)          # [(说明, 图片路径)]
+    page_sheets: list = field(default_factory=list)     # 表格：每一页是哪个工作表（本机 Excel 排的才有）
     notes: list = field(default_factory=list)
 
     def layout_note(self) -> str:
@@ -59,6 +61,11 @@ class Converted:
         if self.engine == "LibreOffice":
             return "由 LibreOffice 排版，分页和换行和用 Office 打开可能有出入，别当成最终版面"
         return f"由 {self.engine} 排版"
+
+    def page_name(self, page: int) -> str:
+        """「第 2 页」；表格带上工作表名。"""
+        sheet = self.page_sheets[page - 1] if 0 < page <= len(self.page_sheets) else ""
+        return f"第 {page} 页" + (f"（工作表「{sheet}」）" if sheet else "")
 
 
 # ══════════════════════════════════════
@@ -80,6 +87,7 @@ def _cache_get(key, program):
             meta = json.load(f)
         got = Converted(pdf=os.path.join(entry, "doc.pdf"), engine=meta["engine"], removed=meta["removed"],
                         sheet_lines=meta["sheet_lines"], notes=meta["notes"], printer=meta["printer"],
+                        page_sheets=meta["page_sheets"],
                         charts=[(label, os.path.join(entry, os.path.basename(name))) for label, name in meta["charts"]])
         if not all(os.path.isfile(p) for p in [got.pdf, *(p for _, p in got.charts)]):
             return None
@@ -105,7 +113,8 @@ def _cache_put(key, made: Converted, workdir) -> Converted:
         charts.append((label, os.path.basename(path)))
     with open(os.path.join(staged, "meta.json"), "w", encoding="utf-8") as f:
         json.dump({"engine": made.engine, "removed": made.removed, "sheet_lines": made.sheet_lines,
-                   "notes": made.notes, "charts": charts, "printer": made.printer}, f, ensure_ascii=False)
+                   "notes": made.notes, "charts": charts, "printer": made.printer,
+                   "page_sheets": made.page_sheets}, f, ensure_ascii=False)
     with _cache_lock:
         root = os.path.dirname(entry)
         os.makedirs(root, exist_ok=True)
@@ -157,6 +166,7 @@ def _excel_job(src, pdf, book_info, workdir, made):
         book = sheet_check.open_workbook(xl, src)
         try:
             xl.call("CalculateFull")
+            made.page_sheets = sheet_check.one_page_per_sheet(xl, book)
             book.call("ExportAsFixedFormat", 0, pdf)
         except Exception as e:
             made.notes.append(f"页面没导出来：{office_host.com_message(e)}")
@@ -250,6 +260,32 @@ def _check_limits(deadline, should_stop, who):
 # 入口
 # ══════════════════════════════════════
 
+_running = {}                   # 正在转的内容 → (锁, 几个人在等)：模型和预览常常同时要同一份，只转一次
+_running_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _one_at_a_time(key, should_stop):
+    with _running_lock:
+        lock, waiting = _running.get(key) or (threading.Lock(), 0)
+        _running[key] = (lock, waiting + 1)
+    try:
+        while not lock.acquire(timeout=0.2):
+            if should_stop and should_stop():
+                raise Stopped("已停止")
+        try:
+            yield
+        finally:
+            lock.release()
+    finally:
+        with _running_lock:
+            lock, waiting = _running[key]
+            if waiting > 1:
+                _running[key] = (lock, waiting - 1)
+            else:
+                del _running[key]
+
+
 def convert(path: str, should_stop=None) -> Converted:
     """把文档转成能看的 PDF（表格还带核对结果）。转不了抛 ConvertError。"""
     ext = os.path.splitext(path)[1].lower()
@@ -275,16 +311,19 @@ def convert(path: str, should_stop=None) -> Converted:
             if book_info.blocked:
                 raise ConvertError(_blocked_note(book_info.blocked))
         key = f"{hashlib.sha256(data).hexdigest()[:40]}{ext[1:]}{_CACHE_VERSION}"
-        cached = _cache_get(key, program)
-        if cached:
-            return cached
-        src = os.path.join(workdir, "doc" + ext)
-        removed = make_safe_copy(data, src)
-        made = _make_pdf(src, workdir, program, book_info, should_stop)
-        made.removed = removed
-        if not made.pdf:
-            return made
-        return _cache_put(key, made, workdir)
+        with _one_at_a_time(key, should_stop):
+            cached = _cache_get(key, program)
+            if cached:
+                return cached
+            src = os.path.join(workdir, "doc" + ext)
+            removed = make_safe_copy(data, src)
+            made = _make_pdf(src, workdir, program, book_info, should_stop)
+            made.removed = removed
+            if not made.pdf:
+                return made
+            if len(made.page_sheets) != _page_count(made.pdf):
+                made.page_sheets = []           # 对不上就不说，别把页安到别的表上
+            return _cache_put(key, made, workdir)
     except BadDocument as e:
         raise ConvertError(str(e)) from None
     except OfficeError as e:
@@ -359,6 +398,16 @@ def parse_pages(text: str, default: int, limit: int):
         return [], "", f"pages 写法不对：{text}（从 1 开始，前面的数不能比后面的大）"
     pages = list(range(first, min(last, first + limit - 1) + 1))
     return pages, f"一次最多看 {limit} 页，后面的接着看用 pages=\"{pages[-1] + 1}-{last}\"" if pages[-1] < last else "", ""
+
+
+def _page_count(pdf: str) -> int:
+    from PySide6.QtPdf import QPdfDocument
+    doc = QPdfDocument()
+    doc.load(pdf)
+    try:
+        return doc.pageCount()
+    finally:
+        doc.close()
 
 
 def render_pages(pdf: str, pages: list):

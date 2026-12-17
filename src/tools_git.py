@@ -927,6 +927,45 @@ def file_diff_lines(cwd: str, rel_path: str, max_chars: int = 20000) -> list[tup
         return rows
     if not text.startswith("diff ") and "--- " not in text.splitlines()[:3]:
         return [(None, "note", ln) for ln in text.splitlines()]
+    return _diff_rows(text)
+
+
+def doc_diff_lines(cwd: str, rel_path: str, session_id: str = "") -> list[tuple]:
+    """办公文档和改之前比，按 read_file 的读法转成文字（右侧预览的「改动」）。行的格式同 file_diff_lines。
+
+    改之前 = 上次提交里的那份；没提交过、或不是 git 项目，用本会话里 AI 第一次改它之前的那份。"""
+    from . import file_history as _fh
+    from .doc_writers import render_text
+    full = os.path.join(cwd or "", rel_path)
+    ext = os.path.splitext(rel_path)[1].lower()
+    try:
+        with open(full, "rb") as f:
+            now = f.read()
+    except FileNotFoundError:
+        now = None
+    except OSError as e:
+        return [(None, "note", f"读不了这个文件：{e}")]
+    old, since = None, "上次提交"
+    if cwd and _git_available() and _is_inside_git_repo(cwd):
+        old = _git_bytes(cwd, "HEAD:./" + rel_path.replace("\\", "/"))
+    created = False
+    if old is None:
+        old, known = _fh.session_baseline(session_id, cwd, full)
+        created, since = known and old is None, "灵犀这次改它之前"
+    if old is None:
+        if now is None:
+            return [(None, "note", "文件不在了，也没有改之前的版本")]
+        head, kind = (("新文件，没有旧版本可对比。当前内容：", "add") if created else
+                      ("没有改之前的版本可对比。当前内容：", "ctx"))
+        return [(None, "note", head)] + [(i, kind, line) for i, line in enumerate(render_text(now, ext).splitlines(), 1)]
+    body = _doc_text_diff(rel_path, old, now).split("\n", 1)[1]        # 第一行是写给模型的说明
+    if not body.startswith("--- "):
+        return [(None, "note", f"和{since}相比文字没变，改的可能只是格式")]
+    return [(None, "note", f"和{since}相比（转成文字后对比，格式变化看不出来）")] + _diff_rows(body)
+
+
+def _diff_rows(text: str) -> list[tuple]:
+    """unified diff → [(新文件一侧的行号, 种类, 文本)]。"""
     rows = []
     new_no = None
     for ln in text.splitlines():

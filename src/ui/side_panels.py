@@ -277,9 +277,25 @@ class SidePanelsMixin:
         worktree 里跑的那轮改动在隔离区，拿主会话的项目目录取 diff 只会说"没有差异"。
         line 是正文链接带的行号，打开后滚到那一行（0 表示不带行号）。
         """
+        import os
+
         from .. import session as _session
-        from ..tools_git import file_diff_lines
-        work = work_dir or self._undo_workspace_for(_session.get_active())
+        from ..tools_git import doc_diff_lines, file_diff_lines
+        from .doc_preview import is_previewable
+        sess = _session.get_active()
+        work = work_dir or self._undo_workspace_for(sess)
+        if is_previewable(rel_path):
+            # 文档看成品的页面，不是满屏「二进制文件」。工具行给的是完整路径：项目里的换成相对路径，
+            # 和从别处点开的是同一个标签
+            full = os.path.normpath(os.path.join(work or "", rel_path))
+            try:
+                inside = os.path.relpath(full, work) if work else full
+            except ValueError:              # 不在同一个盘
+                inside = full
+            rel_path = full if inside.startswith("..") or os.path.isabs(inside) else inside.replace("\\", "/")
+            sid = sess.current_session_id or ""
+            self.file_panel.open_document(rel_path, full, lambda: doc_diff_lines(work, rel_path, sid))
+            return
         rows = file_diff_lines(work, rel_path)
         self.file_panel.open_file(rel_path, rows, line=line)
 

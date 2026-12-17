@@ -47,7 +47,7 @@ def read_image(path: str, question: str = "", pages: str = "") -> str:
     Args:
         path: 图片（png / jpg / gif / bmp / webp / tiff）或文档（pdf / docx / pptx / xlsx / xlsm）的路径。
         question: 交给识别模型时想让它侧重什么，如「读出完整的报错和行号」。
-        pages: 只对文档有用：看哪几页，如 "3" 或 "1-3"，一次最多 4 页。不写看前两页，Excel 另外带上图表的图。
+        pages: 只对文档有用：看哪几页，如 "3" 或 "1-3"，一次最多 4 页。不写看前两页。Excel 一个工作表排成一页（行多的接着往下排），不写 pages 时另外带上图表的图。
     """
     try:
         full = _resolve_path(path)
@@ -124,7 +124,7 @@ def _read_document_pages(full, question, pages):
     head += f" · {shown}，共 {total} 页]" if shots else " · 没有页面图]"
     lines = [head, *notes, *made.sheet_lines]
 
-    labels = [f"第 {p} 页" for p, _, _ in shots]
+    labels = [made.page_name(p) for p, _, _ in shots]
     images = [(mime, base64.b64encode(data).decode("ascii")) for _, mime, data in shots]
     if not str(pages or "").strip():
         for label, path in made.charts[:_MAX_PAGES]:

@@ -1,7 +1,8 @@
 """真 Office：转换、有没有往外发请求、#### 找得对不对、超时 / 停止 / 空闲退出 / 异常退出后的收尾。
 
-没装 Office 的机器整个文件跳过；**并行跑全量时也跳过，要单独跑**：反复起停 Word / Excel 太占资源，会把别的
-进程里有 5 秒时限的界面用例挤超时（2026-12-17 对照：不带它 2 次全过，带上它 3 次里 2 次有用例超时）。
+没装 Office 的机器整个文件跳过；**并行跑全量时也跳过，要单独跑**：跑全量时机器的可用内存只剩几百 MB，
+确认卡那几条 5 秒时限的界面用例已经从 0.9 秒拖到 3–5 秒，再加上 Word / Excel 各占几百 MB 就更容易超时
+（2026-12-17 实测：带上它 3 次里 2 次有用例超时；不带它也偶尔会有）。
 只结束自己启动的进程（按 office_host 的实例记录认），跑完核对都退了。
 外部引用只指向本机回环地址上的临时服务器，不联网。
 """
@@ -373,6 +374,39 @@ def test_protected_wide_sheet_is_reported_as_not_checked(tmp_path):
     wb.save(tmp_path / "t.xlsx")
     out = tools.read_image.func(str(tmp_path / "t.xlsx"))
     assert "不能当作没有" in out and "受保护" in out, out
+
+
+# ── 一个工作表一页 ──
+
+def test_each_sheet_is_one_page_and_long_sheets_flow_down(tmp_path):
+    wb = openpyxl.Workbook()
+    wide = wb.active
+    wide.title = "宽表"
+    for r in range(1, 31):
+        wide.append([f"指标{r}"] + [r * k for k in range(1, 31)])
+    wide.page_setup.paperSize = 8                   # 自己的打印设置在预览里不作数
+    wide.print_area = "A1:B2"
+    wb.create_sheet("空表")
+    hidden = wb.create_sheet("藏着")
+    hidden["A1"] = "看不见"
+    hidden.sheet_state = "hidden"
+    long = wb.create_sheet("长表")
+    for r in range(1, 301):
+        long.append([f"行{r}", r])
+    wb.create_sheet("小表")["B2"] = "就一格"
+    wb.save(tmp_path / "t.xlsx")
+    made = C.convert(str(tmp_path / "t.xlsx"))
+    assert made.page_sheets[0] == "宽表" and made.page_sheets[-1] == "小表"
+    assert set(made.page_sheets) == {"宽表", "长表", "小表"} and 4 <= made.page_sheets.count("长表") <= 8, made.page_sheets
+    from pypdf import PdfReader
+    pages = PdfReader(made.pdf).pages
+    assert len(pages) == len(made.page_sheets)
+    first = pages[0].extract_text()
+    assert "指标30" in first and "900" in first, "30 列 30 行都在同一页上"
+    for i, name in enumerate(made.page_sheets):
+        if name == "长表":
+            assert "行" in pages[i].extract_text()
+    assert "就一格" in pages[-1].extract_text()
 
 
 # ── 打印机 ──

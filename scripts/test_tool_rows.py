@@ -231,8 +231,13 @@ class TestDocumentRows:
         row = self._row(mv, f"已生成 Word：{path}\n- 共 3 个表格\n⚠️ 本次改动不可撤销（没有运行归属）")
         mv.show()
         _pump(qt_app)
-        opened, shown = row.doc_links()
-        assert (opened.text(), shown.text()) == ("打开", "在文件夹中显示") and opened.isVisibleTo(mv)
+        preview, opened, shown = row.doc_links()
+        assert [b.text() for b in row.doc_links()] == ["在右侧查看", "打开", "在文件夹中显示"]
+        assert opened.isVisibleTo(mv)
+        asked = []
+        mv.file_clicked.connect(asked.append)
+        preview.click()
+        assert asked == [str(path)], "和点改动的文件走同一条路：在右侧面板打开"
         opened.click()
         shown.click()
         assert used == [("打开", str(path)), ("显示", str(path))]
@@ -247,7 +252,7 @@ class TestDocumentRows:
         ("📄 生成文档", r"已生成 PDF：D:\a\b.pdf"), ("📄 修改文档", r"已修改 PPT：D:\a\b.pptx")])
     def test_every_document_tool_has_them(self, qt_app, name, out):
         mv = _view()
-        assert len(self._row(mv, out, name).doc_links()) == 2
+        assert len(self._row(mv, out, name).doc_links()) == 3
         mv.close()
 
     @pytest.mark.parametrize("name, out", [

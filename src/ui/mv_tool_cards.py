@@ -480,9 +480,11 @@ class ToolCallCard(QFrame):
         self.state_changed.emit()
 
     def _add_doc_links(self, path: str):
-        """文档做成了：行尾给「打开」（默认程序）和「在文件夹中显示」。重画历史时也给，点的时候再看文件还在不在。"""
+        """文档做成了：行尾给「在右侧查看」（预览）、「打开」（默认程序）和「在文件夹中显示」。
+        重画历史时也给，点的时候再看文件还在不在。"""
         self._doc_path = path
-        for text, action in (("打开", open_with_default_app), ("在文件夹中显示", reveal_in_folder)):
+        for text, action in (("在右侧查看", self.file_clicked.emit), ("打开", open_with_default_app),
+                             ("在文件夹中显示", reveal_in_folder)):
             btn = QPushButton(text)
             btn.setProperty("mv", "flat")
             btn.setCursor(Qt.PointingHandCursor)

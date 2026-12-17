@@ -363,6 +363,59 @@ def open_workbook(xl, src):
     return xl.get("Workbooks").call("Open", src, 0, True, skip, "-", "-", True, skip, skip, False, False, skip, False)
 
 
+# 一张表压进一页后缩到这个比例以下就看不清了（11 磅的字剩 5 磅）：改成一页宽、往下排多页
+_READABLE_SCALE = 0.45
+_LAYOUT_BUDGET_S = 30           # 设页面每张表约 0.4 秒；表特别多时，超过这么久后面的就按它自己的打印设置排
+_A4, _MARGIN = (595, 842), 28   # 磅
+
+
+def one_page_per_sheet(xl, book) -> list:
+    """在副本上把每个工作表排成一页（行多的一页宽、往下排多页），返回 PDF 的每一页各是哪个工作表。
+
+    按打印分页的话，宽表和图表会被切成几块，看的人拼不起来。原来的纸张、方向、打印区域在这里不作数。"""
+    deadline = time.monotonic() + _LAYOUT_BUDGET_S
+    worksheets = book.get("Worksheets")
+    names = {worksheets.get("Item", i).get("Name") for i in range(1, worksheets.get("Count") + 1)}
+    pages, sheets = [], book.get("Sheets")
+    for i in range(1, sheets.get("Count") + 1):
+        sheet = sheets.get("Item", i)
+        name = sheet.get("Name")
+        if sheet.get("Visible") != -1:
+            continue                    # 隐藏的表不会导出来
+        if name in names and time.monotonic() < deadline:
+            try:
+                _fit_sheet(xl, sheet)
+            except Exception as e:      # 工作表受保护之类：按它自己的打印设置排
+                logger.debug(f"「{name}」没能排成一页: {e}")
+        pages += [name] * (sheet.get("PageSetup").get("Pages").get("Count") if name in names else 1)
+    return pages
+
+
+def _fit_sheet(xl, ws):
+    used = ws.get("UsedRange")
+    width, height = used.get("Left") + used.get("Width"), used.get("Top") + used.get("Height")
+    shapes = ws.get("Shapes")
+    for i in range(1, min(shapes.get("Count"), 50) + 1):        # 图表、图片可能在数据外面
+        shape = shapes.call("Item", i)
+        width = max(width, shape.get("Left") + shape.get("Width"))
+        height = max(height, shape.get("Top") + shape.get("Height"))
+    portrait = tuple(side - 2 * _MARGIN for side in _A4)
+    scales = {1: min(portrait[0] / width, portrait[1] / height), 2: min(portrait[1] / width, portrait[0] / height)}
+    orientation = max(scales, key=scales.get)
+    whole = scales[orientation] >= _READABLE_SCALE
+    if not whole:
+        orientation = 2 if width > portrait[0] * 1.3 else 1
+    setup = ws.get("PageSetup")
+    xl.put("PrintCommunication", False)         # 攒着一次交给打印机，不然每设一项都要问它一遍
+    try:
+        for key, value in (("PrintArea", ""), ("Orientation", orientation), ("PaperSize", 9), ("LeftMargin", _MARGIN),
+                           ("RightMargin", _MARGIN), ("TopMargin", _MARGIN), ("BottomMargin", _MARGIN),
+                           ("Zoom", False), ("FitToPagesWide", 1), ("FitToPagesTall", 1 if whole else False)):
+            setup.put(key, value)
+    finally:
+        xl.put("PrintCommunication", True)
+
+
 def _export_charts(book, grids, outdir, limit, notes):
     """图表单独存成图：打印分页会把图表切成两半。"""
     out, total = [], 0

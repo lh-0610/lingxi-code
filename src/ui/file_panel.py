@@ -11,6 +11,7 @@
   文字上；认不出语言、没装语法库或文件太大时就不高亮，照原样显示；
 - 配色全部现取当前主题（亮色 / 暗色），不用模块级常量——切主题时要能跟着变；
 - 左边缘可以拖动改宽度（和任务面板同一套手感），宽度由 ChatUI 记进界面偏好；
+- 办公文档和 PDF 开的是预览（doc_preview.DocPreview）：成品的页面，另有「改动」看文字对比；
 - 除了文件和浏览器，「后台」（后台任务）和「调试」（原 F12 独立窗口）也是这里的标签
   （open_widget_tab）：控件由 ChatUI 持有、常驻复用，关标签只是摘下来藏起，不销毁、不停命令。
 
@@ -206,6 +207,7 @@ class FilePanel(QFrame):
         self._rows: dict[str, list] = {}        # 归一化路径 → 交进来的逐行差异（切主题要重画）
         self._hints: dict[str, str] = {}        # 归一化路径 → 内容说明（diff / 新文件 / 无差异）
         self._spans: dict[str, dict] = {}       # 归一化路径 → {行下标: 高亮范围}（切主题不用重解析）
+        self._docs: dict[str, QWidget] = {}     # 归一化路径 → 文档预览（DocPreview）
         # 浏览器：每个网页一个标签（key = lingxi:browser#<标签 id>），标签 id → (BrowserView, 标签文字)
         self._bviews: dict[int, tuple] = {}
         self._user_collapsed = False            # 用户点「收起 ×」藏的：响应式布局别自动弹回来
@@ -318,6 +320,8 @@ class FilePanel(QFrame):
         for view, _label in self._bviews.values():
             if shiboken6.isValid(view):
                 view.apply_theme()
+        for view in self._docs.values():
+            view.apply_theme()
         self._sync_header()
 
     # ── 搭建 ──
@@ -446,7 +450,7 @@ class FilePanel(QFrame):
         return self.tabs.tabData(i) if i >= 0 else ""
 
     def has_path(self, rel_path: str) -> bool:
-        return _norm(rel_path) in self._panes
+        return _norm(rel_path) in self._panes or _norm(rel_path) in self._docs
 
     def open_file(self, rel_path: str, rows: list, hint: str = "", line: int = 0):
         """开一个文件标签页；已经开着就切过去，并把内容刷成最新（不重复开）。
@@ -472,6 +476,23 @@ class FilePanel(QFrame):
         self._panes[key] = view
         self._rows[key] = list(rows or [])
         self._fill(view, self._rows[key])
+        self._add_file_tab(key, rel_path, view)
+
+    def open_document(self, rel_path: str, full_path: str, changes: Callable[[], list]):
+        """开一份文档的预览；已经开着就切过去（它自己盯着文件变没变）。changes 给「改动」用，切过去才调。"""
+        key = _norm(rel_path)
+        if not key:
+            return
+        if key in self._docs:
+            self.tabs.setCurrentIndex(self._tab_index(key))
+            self._sync_header()
+            self._show_self()
+            return
+        from .doc_preview import DocPreview     # 用到才导入：不看文档就不加载 PDF 控件
+        view = self._docs[key] = DocPreview(full_path, changes, self._fill, self._t, self.stack)
+        self._add_file_tab(key, rel_path, view)
+
+    def _add_file_tab(self, key: str, rel_path: str, view: QWidget):
         self.stack.addWidget(view)
         name = key.rsplit("/", 1)[-1] or key
         index = self.tabs.addTab(name)
@@ -690,7 +711,7 @@ class FilePanel(QFrame):
         index = self._tab_index(key)
         if index < 0:
             return
-        view = self._panes.pop(key, None)
+        view = self._panes.pop(key, None) or self._docs.pop(key, None)
         self._rows.pop(key, None)
         self._spans.pop(key, None)
         self._hints.pop(key, None)
@@ -731,6 +752,10 @@ class FilePanel(QFrame):
             view = self._panes.pop(key)
             self._rows.pop(key, None)
             self._spans.pop(key, None)
+            self.stack.removeWidget(view)
+            view.deleteLater()
+        for key in list(self._docs):
+            view = self._docs.pop(key)
             self.stack.removeWidget(view)
             view.deleteLater()
         self._hints.clear()
@@ -950,6 +975,7 @@ class FilePanel(QFrame):
             self.path_label.setToolTip("")
             self.hint_label.setText(self.DEFAULT_HINT)
             return
+        self.hint_label.setVisible(key not in self._docs)       # 那句说的是代码差异；文档的说明在预览里
         self.hint_label.setText(self._hints.get(key, self.DEFAULT_HINT))
         # 路径比面板宽时从中间省略：文件名和后缀保留，前面的目录不影响辨认
         avail = max(60, self.width() - 60)
