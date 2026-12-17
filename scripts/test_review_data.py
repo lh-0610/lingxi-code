@@ -102,12 +102,15 @@ def _parts(data, pattern):
 
 class TestEditExcel:
     def test_says_formula_results_are_gone(self):
+        """openpyxl 一存，没碰过的公式格的结果也没了：没法补算时要说清楚（能算时由 sheet_values 填回去）。"""
+        from src import sheet_values
         data, _ = W.build_xlsx([{"name": "数据", "rows": [["a"], [5], ["=A2*2"]]}])
-        _new, summary = W.edit_xlsx(data, [{"op": "set", "cell": "B1", "value": "备注"}])
-        assert any("1 个公式" in s and "计算结果没存下来" in s for s in summary), summary
+        new, _summary = W.edit_xlsx(data, [{"op": "set", "cell": "B1", "value": "备注"}])
+        same, notes = sheet_values.with_results(new)
+        assert same == new and any("还没有结果" in s and "没装 Excel" in s for s in notes), notes
         data, _ = W.build_xlsx([{"name": "数据", "rows": [["a"], [5]]}])
-        _new, summary = W.edit_xlsx(data, [{"op": "set", "cell": "B1", "value": "备注"}])
-        assert not any("公式" in s for s in summary), "没有公式就不提"
+        new, _summary = W.edit_xlsx(data, [{"op": "set", "cell": "B1", "value": "备注"}])
+        assert sheet_values.with_results(new) == (new, []), "没有公式就不提"
 
     def test_partly_bold_text_survives_editing_another_cell(self):
         wb = openpyxl.Workbook()

@@ -74,6 +74,14 @@ import src.state as _state  # noqa: E402
 _state.headless_auto_approve = True
 
 
+# 6. 不为了算公式启动真的 Excel / LibreOffice：写表格的工具会在弹确认卡之前先算公式，测试里一律当作两个都没装。
+#    要测真算的用例自己换回 sheet_values.real_compute。
+import src.sheet_values as _sheet_values  # noqa: E402
+
+_sheet_values.real_compute = _sheet_values._compute
+_sheet_values._compute = lambda data, formulas, should_stop: ("", {})
+
+
 def pytest_unconfigure(config):
     """跑完关掉日志文件再删临时目录（Windows 上开着的文件删不掉）。"""
     import logging

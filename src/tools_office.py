@@ -14,9 +14,6 @@ from .doc_formats import OLD_FORMATS
 from .paths import logger
 from .tools_common import _mark_current_dirty, _resolve_path, _subagent_path_rejection
 
-_FORMULA_NOTE = "公式只写进去、没有算：在 Excel / WPS 里打开时自动算出结果（read_file 读回时公式格还没有结果）。"
-
-
 def _image_resolver(warnings_out):
     def resolve(src):
         src = unquote(str(src or "").strip())
@@ -69,6 +66,16 @@ def _target(path, allowed, tool_name):
     return full, ext, reject or ""
 
 
+def _with_results(new_bytes):
+    """公式的结果在弹确认卡之前算好填进去：卡上、撤销记录里的就是最终写盘的内容。用户点了停止就不写了。"""
+    from . import sheet_values, state
+    from .office_host import Stopped
+    try:
+        return sheet_values.with_results(new_bytes, should_stop=lambda: bool(state.stop_flag))
+    except Stopped:
+        raise _w.DocError("已停止：用户停止了，文件没有写") from None
+
+
 def _save(tool_name, full, ext, pre_raw, new_bytes, head, lines):
     """确认 → 写盘 → 标记。返回给模型的结果。"""
     from .tools_edit import _confirm_file_write, _locked_write
@@ -99,7 +106,7 @@ def _read_existing(full, tool_name):
 
 @tool(parse_docstring=True)
 def write_excel(path: str, sheets: list[dict]) -> str:
-    """新建 Excel 文件（.xlsx），或整个重写一个。只改已有表格里的一部分用 edit_excel。
+    """新建 Excel 文件（.xlsx），或整个重写一个。只改已有表格里的一部分用 edit_excel。公式会先算好，结果一起写进文件，算出错误的格会列给你（要装了 Excel 或 LibreOffice）。
 
     Args:
         path: 文件路径（.xlsx）。
@@ -112,11 +119,8 @@ def write_excel(path: str, sheets: list[dict]) -> str:
         from .tools_edit import _read_pre_raw
         pre_raw = _read_pre_raw(full)
         new_bytes, summary = _w.build_xlsx(sheets)
-        has_formula = any(isinstance(v, str) and v.startswith("=")
-                          for s in sheets if isinstance(s, dict)
-                          for row in (s.get("rows") or []) if isinstance(row, list) for v in row)
-        return _save("write_excel", full, ext, pre_raw, new_bytes, "已生成 Excel",
-                     summary + ([_FORMULA_NOTE] if has_formula else []))
+        new_bytes, notes = _with_results(new_bytes)
+        return _save("write_excel", full, ext, pre_raw, new_bytes, "已生成 Excel", summary + notes)
     except ImportError as e:
         return _missing_package(e)
     except _w.DocError as e:
@@ -127,7 +131,7 @@ def write_excel(path: str, sheets: list[dict]) -> str:
 
 @tool(parse_docstring=True)
 def edit_excel(path: str, changes: list[dict]) -> str:
-    """修改已有的 Excel 文件（.xlsx / .xlsm）：改格子、追加行、增删改名工作表，其余内容和格式不动；公式的计算结果要在 Excel / WPS 里打开后才有。改之前先 read_file 看清行号和列字母。
+    """修改已有的 Excel 文件（.xlsx / .xlsm）：改格子、追加行、增删改名工作表，其余内容和格式不动；所有公式会重新算一遍，结果一起写进文件。改之前先 read_file 看清行号和列字母。
 
     Args:
         path: 文件路径。
@@ -141,7 +145,8 @@ def edit_excel(path: str, changes: list[dict]) -> str:
         if err:
             return err
         new_bytes, summary = _w.edit_xlsx(pre_raw, changes, ext)
-        return _save("edit_excel", full, ext, pre_raw, new_bytes, "已修改 Excel", summary)
+        new_bytes, notes = _with_results(new_bytes)
+        return _save("edit_excel", full, ext, pre_raw, new_bytes, "已修改 Excel", summary + notes)
     except ImportError as e:
         return _missing_package(e)
     except _w.DocError as e:

@@ -472,6 +472,79 @@ def test_without_the_virtual_printer_it_converts_as_before(tmp_path, monkeypatch
     office_host.shutdown(wait_s=20)
 
 
+# ── 写表格时把公式结果填进文件 ──
+
+@pytest.fixture()
+def really_compute(monkeypatch):
+    from src import sheet_values
+    monkeypatch.setattr(sheet_values, "_compute", sheet_values.real_compute)
+
+
+SHEETS = [{"name": "销售", "rows": [
+    ["产品", "单价", "数量", "金额", "备注"],
+    ["甲", 1234567.5, 12, "=B2*C2", '=IF(D2>1000000,"大单 & <重点>","小单")'],
+    ["乙", 88.8, 30, "=B3*C3", "=D3>1000"],
+    ["丙", 0, 0, "=B4/C4", "=DATE(2026,12,17)"],
+    ["合计", "", "=SUM(C2:C4)", "=SUM(D2:D3)", '=TEXT(D5,"#,##0.00")']]},
+    {"name": "汇 总", "rows": [["总金额", "=销售!D5"], ["三分之一", "=1/3"]]}]
+
+
+def _cached(path):
+    """不算公式的阅读器读到的值。"""
+    wb = openpyxl.load_workbook(path, data_only=True)
+    return {f"{ws.title}!{c.coordinate}": c.value for ws in wb for row in ws.iter_rows() for c in row if c.value is not None}
+
+
+def test_written_workbook_carries_its_results(tmp_path, really_compute):
+    path = tmp_path / "a.xlsx"
+    out = tools.write_excel.func(str(path), SHEETS)
+    assert "公式的结果已经算好写进文件（Excel 算的，11 个公式格）" in out, out
+    assert "算出来是错误的格（1 个）：「销售」D4 #DIV/0!（=B4/C4）" in out and "还没有结果" not in out
+    got = _cached(path)
+    assert got["销售!D2"] == 14814810 and got["销售!D3"] == 2664 and got["销售!D4"] == "#DIV/0!"
+    assert got["销售!E2"] == "大单 & <重点>" and got["销售!E3"] is True and got["销售!E5"] == "14,817,474.00"
+    assert got["汇 总!B1"] == 14817474 and got["汇 总!B2"] == 1 / 3
+    assert openpyxl.load_workbook(path)["销售"]["D2"].value == "=B2*C2", "公式还在"
+    assert "14814810（=B2*C2）" in tools.read_file.func(str(path))
+
+    out = tools.edit_excel.func(str(path), [{"op": "set", "sheet": "销售", "cell": "C2", "value": 2}])
+    assert out.startswith("已修改 Excel") and "11 个公式格" in out, out
+    got = _cached(path)
+    assert got["销售!D2"] == 2469135 and got["汇 总!B1"] == 2471799, "改了一格，连带的、没碰过的都是新结果"
+
+
+def test_excel_opens_the_filled_file_and_agrees(tmp_path, really_compute):
+    """填过结果的文件 Excel 照常打开，不用修复；不重算直接看，显示的就是我们填的。"""
+    path = tmp_path / "a.xlsx"
+    tools.write_excel.func(str(path), SHEETS)
+    data = repack(path.read_bytes(), lambda f: f.update(
+        {"xl/workbook.xml": re.sub(rb' fullCalcOnLoad="1"', b"", f["xl/workbook.xml"])}))
+    src = tmp_path / "b.xlsx"
+    src.write_bytes(data)
+
+    def work(xl):
+        blank = xl.get("Workbooks").call("Add")
+        xl.put("Calculation", -4135)                # 手动：打开时不重算
+        book = sheet_check.open_workbook(xl, str(src))
+        try:
+            ws = book.get("Worksheets").get("Item", 1)
+            return [ws.get("Range", a).get("Text") for a in ("D2", "D4", "E2", "E3", "E5")]
+        finally:
+            book.call("Close", False)
+            xl.put("Calculation", -4105)
+            blank.call("Close", False)
+    assert office_host.run("Excel", work, 60) == ["14814810", "#DIV/0!", "大单 & <重点>", "TRUE", "14,817,474.00"]
+
+
+def test_file_excel_cannot_open_is_said_loudly(tmp_path, really_compute, monkeypatch):
+    """FILTER 没写前缀：Excel 打不开整份文件，LibreOffice 却算得出来——不能换它算了就当没事。"""
+    from src import sheet_values
+    monkeypatch.setattr(C, "libreoffice_convert", lambda *a: pytest.fail("不该换 LibreOffice"))
+    data = W.build_xlsx([{"name": "a", "rows": [[1], [2], ["=FILTER(A1:A2,A1:A2>1)"]]}])[0]
+    same, notes = sheet_values.with_results(data)
+    assert same == data and "Excel 打不开这份表格" in notes[0], notes
+
+
 # ── 打不开的文件 ──
 
 def test_corrupt_document_is_an_error_not_a_hang(tmp_path, monkeypatch):

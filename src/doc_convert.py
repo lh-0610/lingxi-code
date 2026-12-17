@@ -222,6 +222,11 @@ def _lo_profile() -> str:
 
 
 def _libreoffice_pdf(src, workdir, deadline, should_stop) -> str:
+    return libreoffice_convert(src, workdir, "pdf", ".pdf", deadline, should_stop)
+
+
+def libreoffice_convert(src, workdir, target, ext, deadline, should_stop) -> str:
+    """用 LibreOffice 转成 target（--convert-to 的写法），返回转出来的文件。"""
     from pathlib import Path
 
     from .background import _kill_proc_tree
@@ -232,7 +237,7 @@ def _libreoffice_pdf(src, workdir, deadline, should_stop) -> str:
     try:
         cmd = [soffice_path(), "--headless", "--norestore", "--nolockcheck",
                f"-env:UserInstallation={Path(_lo_profile()).resolve().as_uri()}",
-               "--convert-to", "pdf", "--outdir", outdir, src]
+               "--convert-to", target, "--outdir", outdir, src]
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             while proc.poll() is None:
@@ -243,10 +248,10 @@ def _libreoffice_pdf(src, workdir, deadline, should_stop) -> str:
             raise
     finally:
         _lo_lock.release()
-    pdf = os.path.join(outdir, os.path.splitext(os.path.basename(src))[0] + ".pdf")
-    if not os.path.isfile(pdf) or not os.path.getsize(pdf):
+    made = os.path.join(outdir, os.path.splitext(os.path.basename(src))[0] + ext)
+    if not os.path.isfile(made) or not os.path.getsize(made):
         raise OfficeError("LibreOffice 没转出来（文件可能已损坏）")
-    return pdf
+    return made
 
 
 def _check_limits(deadline, should_stop, who):

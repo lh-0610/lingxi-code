@@ -55,7 +55,7 @@ python-docx>=1.1
 python-pptx>=1.0
 
 # ═══════════════════════════════════════════════════════
-# 可选（Windows）：read_image 看 Word / PPT / Excel 的成品时，用本机 Office 排版、用 Excel 核对表格
+# 可选（Windows）：看 Word / PPT / Excel 的成品时用本机 Office 排版、用 Excel 核对表格；写表格时用 Excel 算公式结果
 # 不装则退回 LibreOffice（装了的话），表格不核对数值和 ####
 # ═══════════════════════════════════════════════════════
 pywin32>=306; sys_platform == "win32"

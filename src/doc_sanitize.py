@@ -213,6 +213,7 @@ def external_source(formula: str) -> str:
 class Sheet:
     name: str
     hidden: bool
+    part: str = ""                                  # 在文件里是哪个部件：xl/worksheets/sheet1.xml
     formulas: list = field(default_factory=list)    # [(行, 列, 公式原文；共用公式里后面的格是空串)]
     merged: list = field(default_factory=list)      # ["A1:C1", ...]
     hidden_rows: set = field(default_factory=set)
@@ -316,8 +317,8 @@ def scan_workbook(data: bytes) -> Workbook:
             for el in root.iter():
                 if _local(el.tag) != "sheet":
                     continue
-                sheet = Sheet(el.get("name", ""), el.get("state", "visible") != "visible")
                 part = targets.get(rel_id(el), "")
+                sheet = Sheet(el.get("name", ""), el.get("state", "visible") != "visible", part)
                 if part.lower().startswith("xl/worksheets/") and part in names:
                     _scan_sheet(zf, part, sheet, book, dde_books)
                     book.sheets.append(sheet)

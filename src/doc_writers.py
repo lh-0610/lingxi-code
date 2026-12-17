@@ -13,7 +13,8 @@
 - PDF：Qt 的 QTextDocument + QPdfWriter（不加依赖）。要有 QGuiApplication（调用方保证）；
   后台线程里可以生成（实测）。PDF 不支持修改，重新生成。
 
-公式只写不算：保存时设了「打开时全部重算」，在 Excel / WPS 里打开就有结果；读回时公式格暂时没有计算结果。
+公式在这里只写不算：openpyxl 不写结果，连没碰过的公式格原来存着的结果也会丢（审查 D2），所以保存时标上「打开时
+全部重算」。结果由 sheet_values 在写盘前补上（要装了 Excel 或 LibreOffice）。
 """
 import datetime as _dt
 import io
@@ -428,7 +429,7 @@ def _fill_sheet(ws, spec):
 
 def _xlsx_bytes(wb) -> bytes:
     try:
-        wb.calculation.fullCalcOnLoad = True       # 公式只写不算：打开时让 Excel / WPS 全部重算
+        wb.calculation.fullCalcOnLoad = True       # 打开时让 Excel / WPS 全部重算：以它算的为准
     except Exception:
         pass
     buf = io.BytesIO()
@@ -632,10 +633,6 @@ def _stale_sheet_refs(data: bytes, names) -> list:
     return out
 
 
-def _formula_count(wb) -> int:
-    return sum(1 for ws in wb.worksheets for row in ws.iter_rows() for cell in row if cell.data_type == "f")
-
-
 def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
     """在原工作簿上按 changes 改。返回 (字节, 说明行)。会丢东西时抛 XlsxLossError（什么都不写）。"""
     from openpyxl.utils import range_boundaries
@@ -724,11 +721,6 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
     if stale:
         summary.append("还有引用指着改名前的表名，没能改到，要在 Excel 里手动改："
                        + "、".join(f"{part}（{n} 处）" for part, n in stale))
-    formulas = _formula_count(wb)
-    if formulas:
-        # openpyxl 只存公式、不存算好的结果：连没碰过的公式格，原来存着的结果也没了（审查 D2）
-        summary.append(f"{formulas} 个公式（含没改的）的计算结果没存下来：在 Excel / WPS 里打开会自动重算，"
-                       "在那之前 read_file 只看得到公式")
     return out, summary
 
 

@@ -27,7 +27,7 @@
 | `append_file` | 追加（**弹 diff 确认卡**） |
 | `edit_file` | 精确字符串替换（比 write_file 安全省 token；**弹 diff 预览卡** + 路径白名单）；成功后回显改完的那一段（带行号、前后各 2 行，超过 16 行只露头尾）——以前只回"第 N 行附近替换 1 处"，模型常再读一遍确认 |
 | `notebook_edit` | 按单元格改 Jupyter 笔记本（`tools_notebook.py`，对标 Claude Code 的 NotebookEdit）：`mode` = replace（默认）/ insert / delete，`cell` 从 1 数、和 `read_file` 的「### Cell N」一致（insert 时是新格的位置，总数 + 1 = 加在最后），`cell_type` 换类型。以前只能 edit_file 改 JSON 原文，要对齐引号、转义、按行切的 source 数组，极易改坏。**写盘走 write_file 同一条路**：子 Agent 沙箱 → 写前快照 → 确认卡 → `_locked_write`（锁内核对、留撤销记录）→ 作废旧验证结论；确认卡给人看的是单元格文字的 diff（`_render`，同 read_file 的样子），不是 JSON。**尽量保持文件原样**（`_dump`）：缩进按原文件（Jupyter 默认 1 格）、键顺序照读进来的、source 原来是按行切的数组就还切成数组、是字符串就还是字符串、末尾换行照旧。改了代码格的源码就**清掉旧输出和执行序号**（那是旧代码的结果，留着会被当成新代码跑出来的）；换成非代码格去掉输出字段，换成代码格补空的。nbformat 4.5 起（或已有单元格带 id）给新格配不重复的 8 位 id。不是 .ipynb、文件不存在（新建用 write_file）、坏 JSON、越界都不写。Plan 模式拦（不在只读白名单）。测试 `scripts/test_notebook_edit.py`（真实 `_execute_tool` 入口；9 组变异全部被抓住） |
-| `write_excel` / `edit_excel` | 生成 / 修改 Excel（`tools_office.py` + `doc_writers.py`，openpyxl）。生成按 `sheets` 结构：`=` 开头写公式（只写不算，设了 `fullCalcOnLoad`，Excel / WPS 打开时算；读回时公式格暂无结果）、`YYYY-MM-DD` 存成日期、`'` 开头原样存文字；表头（默认开：加粗、冻结首行、筛选）、按内容自动列宽（汉字算两格）、`formats` 按列数字格式、`merge`、`freeze`、`charts`（柱 / 条 / 折线 / 饼；没给位置时放在数据右边、几个图从上往下排开）。**图表要显式写 `delete=0`（坐标轴）和 `overlay=0`（标题、图例）**：openpyxl 3.1 缺省不写，LibreOffice 照样画，Excel 却不显示坐标轴、把标题和图例压在绘图区上（用 Excel 导出 PDF 实测）。修改：`set`（一格或从某格起写一块）/ `append_rows` / `clear` / `add_sheet` / `delete_sheet` / `rename_sheet`（顺带改公式、定义名称、图表、数据验证、条件格式、文档内超链接、透视表来源里对旧表名的引用，openpyxl 自己不改；存好后再扫一遍成品，还剩的列出来让用户手动改）。**公式结果存不下来**：openpyxl 只写公式不写算好的结果，连没碰过的公式格也一样，结果里写明个数；一格里局部加粗 / 变色用 `rich_text=True` 保住。**openpyxl 读不全**：实测打开再保存会丢图片、形状 / 文本框、迷你图（Excel 2010 扩展），所以改之前先做一次不改内容的打开再保存，按类别比对元素个数（图片、形状、图表、批注、数据验证、条件格式、超链接、套用表格、扩展、合并、定义名称、透视表、宏、切片器、外部链接、控件……），少了任何一样就拒绝、列出会丢什么，原文件不动 |
+| `write_excel` / `edit_excel` | 生成 / 修改 Excel（`tools_office.py` + `doc_writers.py`，openpyxl）。生成按 `sheets` 结构：`=` 开头写公式（结果在写盘前算好填进去，见下面「公式结果写进文件」；另外标着 `fullCalcOnLoad`，Excel / WPS 打开时以它重算的为准）、`YYYY-MM-DD` 存成日期、`'` 开头原样存文字；表头（默认开：加粗、冻结首行、筛选）、按内容自动列宽（汉字算两格）、`formats` 按列数字格式、`merge`、`freeze`、`charts`（柱 / 条 / 折线 / 饼；没给位置时放在数据右边、几个图从上往下排开）。**图表要显式写 `delete=0`（坐标轴）和 `overlay=0`（标题、图例）**：openpyxl 3.1 缺省不写，LibreOffice 照样画，Excel 却不显示坐标轴、把标题和图例压在绘图区上（用 Excel 导出 PDF 实测）。修改：`set`（一格或从某格起写一块）/ `append_rows` / `clear` / `add_sheet` / `delete_sheet` / `rename_sheet`（顺带改公式、定义名称、图表、数据验证、条件格式、文档内超链接、透视表来源里对旧表名的引用，openpyxl 自己不改；存好后再扫一遍成品，还剩的列出来让用户手动改）。**openpyxl 不写公式的结果**，连没碰过的公式格原来存着的也会丢，所以每次修改都要全部重算、重填（同上）；一格里局部加粗 / 变色用 `rich_text=True` 保住。**openpyxl 读不全**：实测打开再保存会丢图片、形状 / 文本框、迷你图（Excel 2010 扩展），所以改之前先做一次不改内容的打开再保存，按类别比对元素个数（图片、形状、图表、批注、数据验证、条件格式、超链接、套用表格、扩展、合并、定义名称、透视表、宏、切片器、外部链接、控件……），少了任何一样就拒绝、列出会丢什么，原文件不动 |
 | `write_document` / `edit_document` | Markdown 生成 Word / PPT / PDF（按扩展名），修改 Word / PPT（`tools_office.py` + `doc_writers.py`）。Markdown 先用 markdown 库转 HTML 再收成块（标题、段落、列表、表格、代码、引用、图片、分页），Word / PPT 从块生成，PDF 用 HTML + CSS 交给浏览器内核排版（`pdf_web.py`）。单独一行的 `---`（前一行是空行；「文字\\n---」是 setext 二级标题，代码块里的不算）在 Word / PDF 里分页、在 PPT 里分页。Word：默认版面改成 A4、四边 2cm、五号（10.5 磅）正文单倍行距、段后 4 磅，一级标题 20 磅；英文数字用 Calibri、中文微软雅黑，并去掉主题字体属性（自带模板是 Letter 纸、左右边距 3.17cm、正文主题字体 Cambria 衬线体、段后 10 磅——实测一份简历内容比原 PDF 少两成却排成 7 页对 4 页，改后 5 页；同一个 rFonts 上主题属性比明确字体优先，所以要删掉）、链接是真超链接、有序列表写明编号（python-docx 的 List Number 会跨列表接着数）、宽图缩到 15.5cm。PPT：16:9——自带模板是 4:3，改页面尺寸后要把母版和各版式的占位符横向拉开，且**四个位置值先读后一起写**（版式里没写位置的占位符，单设 left / width 会新建 top / height 为 0 的位置，PowerPoint 里标题被挤到最上面切掉一半，LibreOffice 看不出来；先拉版式后拉母版，免得继承的值被拉两遍）；有序列表自己写编号并去掉占位符默认的项目符号（不然是「• 1.」）；第一页只有一级标题加一段文字做封面，有表格 / 图片的页用「仅标题」版式自己摆，其余「标题和内容」；`>` 引用块是演讲者备注；版式按名字找、找不到按占位符组成找（自定义模板）。PDF：**浏览器排版**——Markdown（加 `md_in_html`，`<div markdown="1">` 里照样解析）拼成完整 HTML，默认一套文档样式（A4、上下 15mm 左右 17mm、10 磅正文、二级标题带色条下划线、表格细线），可选参数 `css` 接在默认样式后面覆盖；在主线程用离屏 QWebEnginePage（不落盘的 profile）`printToPdf`，工具线程经信号交过去、分片等（看停止标志，60 秒超时）。**Chromium 打印时认 CSS `@page` 的纸张大小，不认页边距**（实测内容贴纸边），所以 `page_setup` 解析 `@page` 的 size / margin 交给 QPageLayout。页面不跑 JS；拦截器只放行 file: / data:，拦下的网络资源在结果里列出（为此要开 LocalContentCanAccessRemoteUrls：关着的话请求在渲染进程里就没了，拦截器看不到、没法说明）。同一份简历内容：QTextDocument 6 页、浏览器排版 4 页（2026-12-15）。**浏览器排版用不了时退回 QTextDocument**（`doc_writers.build_pdf`：A4、边距 18mm；没装 WebEngine、主线程没在跑事件循环、打印失败或超时），结果里说一句 CSS 没生效；停止不退回。两条路都要有 Qt 应用（界面里一直有；命令行无界面运行时 `headless.request_qt_app()` 现建）；简易排版在 Qt 一个字体都没有时拒绝（offscreen 不指 `QT_QPA_FONTDIR` 照样能出 PDF 但一个字都没有）。测试里真打印放子进程跑（`test_pdf_web.py`：先设共享 OpenGL 上下文再建 QApplication，工具线程调、主线程泵事件）。修改：`replace`（只在同一段落里找，跨 run 替换，换上的字沿用匹配开头那个 run 的格式；多处要 `all`）；Word 另有 `insert_after` / `insert_before` / `delete`（按段落里的原文定位，要唯一）/ `append`；PPT 另有 `add_slide` / `set_slide` / `delete_slide` / `move_slide`。**python-pptx 只在第一次取 `prs.slides` 时给幻灯片部件编号**，新页按「页数 + 1」起名：删过页再加页会和留下的某页重名、保存时互相覆盖（实测），所以每次删 / 挪之后 `_renumber`。PDF 不支持修改。写盘：确认卡上是 `render_text`（read_file 的读法）的新旧对比，`_locked_write(new_bytes=...)` 写字节、留撤销记录；完成前的 `git_diff` 对这几种扩展名也按文字对比（Git 里替换 "Binary files differ"，未跟踪的新文件和非 Git 项目同样处理） |
 | `list_directory` | 列目录 |
 | `run_command` | 执行命令（默认 300s 超时、可传 `timeout`；屏蔽交互式，**执行前弹内联确认卡**；cwd = 项目根；流式输出 + taskkill 杀进程树；**`background=True` 转后台**跑 dev server/长服务，立即返回 bg_id；**`stdin` 交给命令标准输入**：多行脚本用 `command="python -"` 加代码一次跑完，不用拼 `python -c`、不在项目里写临时脚本——文件面板语法高亮那次 87 轮里有 25 条 `python -c` 在试库的用法。确认卡在命令下面列出整段输入，危险判定和子 Agent 沙箱检查也扫它；「记住」和 python 命令共用（信任所有 python 类），旧版精确白名单不覆盖带 stdin 的调用；不能和 background 一起用） |
@@ -68,7 +68,7 @@
 
 ### 文档看一眼（read_image 看文档 + 右侧预览，2026-12-17）
 
-模型生成 Word / PPT / Excel 之后，模型（`read_image`）和用户（右侧面板的预览）都能看到成品的真实版面，看的是同一份转换结果。公式结果填进文件（第 3 步）、老格式（第 4 步）还没做。
+模型生成 Word / PPT / Excel 之后，模型（`read_image`）和用户（右侧面板的预览）都能看到成品的真实版面，看的是同一份转换结果。老格式（第 4 步）还没做。
 
 - **谁来排版**（`doc_convert._make_pdf`）：PDF 不用转 → 本机 Office → LibreOffice 兜底（灵犀自己的配置目录 `chat_memory/libreoffice_profile`，宏关着）→ 都没有就如实说转不了。结果第一行一定写明是谁排的：LibreOffice 和 Word 的换行、分页实测不一样，`####` 在 LibreOffice 里也看不出来，所以要标成「可能有出入」。Office 报错时换 LibreOffice 并说明原因；超时和用户停止不再换一家重来。
 - **给模型的**：不写 `pages` 看前两页，一次最多 4 页；能看图的直接给图，看不了的交给识别模型（`as_question=True`，问法里要求客观描述、没看到问题就不提）。表格另外给核对结果，不靠看图，没有识别模型也照样给；没指定页码时图表单独导出成图（打印分页会把图表切成两半）。没看、没查完、近似的都写进结果。
@@ -95,6 +95,18 @@
   - 换回原来那台同样要等（打印机通着 Word 也要 3–7 秒），所以平时不换，**只在把实例让给用户时换回**，在单独的线程里做，不耽误下一份；为此空闲时每秒看一眼有没有露出主窗口，露出就让，不等 60 秒。
   - 版面没有差别：13 份样本（多页报告、兼容模式 11 / 12 / 15、按打印机度量排版、A3 / Letter / B5、缩放、页眉页脚、窄边距、图表）页数、纸张、每页文字一致，文字位置最多差 0.75 磅。没比图片位置。
   - 缓存里记着用的是哪台打印机；既不是虚拟打印机、也不是现在的默认打印机时重新排（没写纸张的文档，分页跟着打印机的默认纸张走）。
+
+### 公式结果写进文件（sheet_values.py，2026-12-17）
+
+`write_excel` / `edit_excel` 生成好内容之后、**弹确认卡之前**，把公式算好、结果填进文件：不用 Excel 打开也看得到数（手机、网盘预览、`read_file`）。写完再改文件的话，撤销会当成「写后被别人改过」而拒绝，所以必须在写盘前。
+
+- **Excel 只算不存**：只读打开临时副本、重算、读出公式格的结果、不保存就关掉，再把结果填进我们自己生成的那份（只改公式格的 `<c>`，别的部件一个字节不动）。让 Excel 自己存的话，它会加自己的扩展标记，`edit_excel` 之后就拒绝再改。读出来的值按类型分：小数是数字，整数是错误码，布尔单独判（Python 里 `True` 也是 int）。
+- **谁来算**：Excel → LibreOffice（转成 xlsx 再读它存的结果，同样只取数值，说明里标明可能不一样）→ 都没有就保持原样，告诉模型公式还没有结果。
+- **Excel 打不开这份文件时不换 LibreOffice**：多半是公式写法 Excel 不认（`FILTER` / `SORT` 没写前缀就会这样，整个文件打不开），LibreOffice 却算得出来，换它等于报假平安。这时照样写，但结果里用 ⚠️ 说清楚让模型去改。
+- 算出来是错误的格（`#DIV/0!`、`#NAME?`）列给模型，带上公式原文。没拿到结果的格数也说。
+- 会联网 / 取外部数据的表格不算（同 `doc_sanitize.scan_workbook`）。超时（40 秒）或别的失败都不挡着写文件；用户停止则不写。
+- 耗时：要启动 Excel 时约 3.6 秒，实例还在时 0.3 秒，2 万个公式 0.7 秒；LibreOffice 1–7 秒。
+- **测试里默认不算**（`scripts/conftest.py` 第 6 条把 `_compute` 换掉），不然跑测试会到处启动 Excel；要真算的用例换回 `sheet_values.real_compute`。
 
 ### 选择卡（ask_user，2026-12-02，设计稿「消息区 · 灵犀问你」）
 

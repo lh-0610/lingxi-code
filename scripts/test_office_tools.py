@@ -185,7 +185,7 @@ class TestEditXlsx:
         assert ws["B2"].value == 1300 and ws["F2"].value == "好" and ws["B5"].value == 1700
         assert wb.sheetnames == ["销售", "新表"] and wb["新表"]["A1"].font.bold
         assert ws["D2"].value == "=(B2-C2)/B2" and len(ws._charts) == 1, "没改的格子和图表都在"
-        assert len(summary) == 7 and "公式" in summary[6], "每个改动一行，再加一行说公式结果没存"
+        assert len(summary) == 6, "每个改动一行；公式结果由 sheet_values 在写盘前补、另外说"
 
     def test_rename_updates_formula_references(self):
         data, _ = W.build_xlsx([{"name": "数据", "rows": [["a"], [5]]},
