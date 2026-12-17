@@ -18,7 +18,7 @@ Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG �
 | [tasks-and-input-queue.md](docs/architecture/tasks-and-input-queue.md) | 任务身份与要求/计划分离（B05）、统一退出屏障（B09a）、运行中输入队列（B09b） | `task_state.py` `ui/task_panel.py` `input_queue.py` `ui/queue_panel.py` `ui/send.py` `ui/run_admission.py` `ui/queue_dispatch.py` |
 | [background.md](docs/architecture/background.md) | 后台进程管理（B10a）、后台任务面板（B10b，右侧停靠栏的「后台」标签） | `background.py` `ui/background_panel.py` |
 | [undo-and-verification.md](docs/architecture/undo-and-verification.md) | 文件改动的安全撤销（B11a）、验证闭环与自动修复 | `file_history.py` `file_transaction.py` `verification.py`，以及写盘工具 |
-| [tools.md](docs/architecture/tools.md) | 工具列表、计划稳定性、改后自我校验 | `tools*.py`：新增或修改工具 |
+| [tools.md](docs/architecture/tools.md) | 工具列表、文档看一眼（转页面图、核对表格）、计划稳定性、改后自我校验 | `tools*.py`：新增或修改工具；`doc_convert.py` `office_host.py` `doc_sanitize.py` `sheet_check.py` |
 | [subsystems.md](docs/architecture/subsystems.md) | 子 Agent 与 worktree、代码导航、持久化、会话历史、角色卡、托盘、桌面通知、斜杠命令、钩子（Claude Code / Codex 同名事件、PreToolUse 决策、信任卡）、MCP、RAG、长期记忆、侧栏浏览器、主题弹窗、右键菜单、自绘标题栏、持久化文件清单 | `subagent.py` `worktree.py` `lsp_client.py` `codeintel.py` `memory*.py` `mcp_client.py` `rag/` `floating.py` `ui/desktop_notify.py` `slash_commands.py` `ui/slash_menu.py` `hooks.py` `ui/hook_trust_card.py` `ui/hook_dialog.py` `ui/confirm_bars.py`（钩子 ask 卡） `browser/` `tools_browser.py` `ui/browser_panel.py` `ui/dialogs.py` `ui/context_menus.py` `ui/titlebar.py` |
 
 `docs/architecture/` 跟代码一起改、一起提交；`docs/` 下其余资料（规格、方案、评审记录）只在本地，不进仓库。
@@ -39,6 +39,10 @@ pip install pypdf
 # write_document / edit_document 生成和修改 Word / PPT 用 python-docx / python-pptx（PDF 用 Qt，不用装）。
 # 没装时对应工具报错说明；read_file 读 Word / PPT 用标准库，不需要装
 pip install openpyxl python-docx python-pptx
+
+# read_image 看 Word / PPT / Excel 的成品（可选，Windows）：用本机 Office 排版、用 Excel 核对表格。
+# 没装 pywin32 或没装 Office 时退回 LibreOffice（装了的话，表格不核对），都没有就说明看不了
+pip install pywin32
 
 # MCP 客户端（可选；没装则 MCP 功能静默跳过）
 pip install mcp

@@ -124,6 +124,9 @@ a = Analysis(
         'onnxruntime',
         'tokenizers',
         'pypdf',
+        # 本机 Office 转文档（pywin32，函数里才导入）
+        'pythoncom',
+        'pywintypes',
     ] + (_mcp_hiddenimports + _jedi_hiddenimports + _ts_hiddenimports
          + _chroma_hiddenimports + _pdf_hiddenimports),
     hookspath=[],

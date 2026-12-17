@@ -187,6 +187,8 @@ def shutdown_services():
         steps.append(("语言服务器", lambda: sys.modules["src.lsp_client"].shutdown()))
     if "src.mcp_client" in sys.modules:
         steps.append(("MCP", lambda: sys.modules["src.mcp_client"].shutdown()))
+    if "src.office_host" in sys.modules:
+        steps.append(("Office 实例", lambda: sys.modules["src.office_host"].shutdown()))
     if "src.browser.bridge" in sys.modules:
         steps.append(("浏览器桥", lambda: sys.modules["src.browser.bridge"].shutdown()))
     for what, step in steps:

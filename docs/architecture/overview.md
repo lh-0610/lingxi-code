@@ -43,7 +43,7 @@ src/                     # 主代码
   tools_edit.py          # write_file / append_file / edit_file / apply_patch + 写盘共用路（_confirm_file_write 确认卡 → _read_pre_raw 快照 → _locked_write 锁内写盘留撤销）
   tools_fs.py            # delete_path / move_path / copy_path / make_directory
   file_transaction.py    # 多文件写入的预备与失败回滚
-  tools_image.py         # read_image：主模型能看图就直接给，看不了就转文字
+  tools_image.py         # read_image：看图，也看 PDF / Word / PPT / Excel 排成页的样子；主模型能看图就直接给，看不了就转文字
   tools_code.py          # run_code：模型写一小段 Python 连着调读 / 搜工具
   tools_explore.py       # explore：只读探索子代理
   tools_ask.py           # ask_user / propose_plan：要用户拍板时弹卡
@@ -79,6 +79,10 @@ src/                     # 主代码
   doc_writers.py         # 办公文档的生成与修改（纯函数：内容 → 字节、旧字节 + 改法 → 新字节）：Excel（openpyxl；修改前做一次不改内容的打开再保存，比对图片 / 文本框 / 迷你图等元素个数，会丢就拒绝）、Word（python-docx）、PPT（python-pptx）、PDF 简易排版（Qt QTextDocument + QPdfWriter，浏览器排版用不了时的退路）；render_text 把文件读成 read_file 那份文字（确认卡、git_diff 用）
   pdf_web.py             # PDF 浏览器排版：Markdown + 默认样式 + 可选 CSS → 主线程离屏 QWebEnginePage.printToPdf（不跑 JS、只放行本地文件）；@page 的纸张 / 页边距解析后交给打印参数；用不了退回 doc_writers 的简易排版
   tools_office.py        # write_excel / edit_excel / write_document / edit_document：路径、确认卡（成品读成文字的新旧对比）、写盘走 _locked_write（new_bytes）同一条路、留撤销记录
+  doc_convert.py         # 文档看一眼：Word / PPT / Excel → PDF（本机 Office → LibreOffice 兜底，带「是谁排的版」）、PDF → 页面图；按内容缓存 40 份、能停、120 秒放弃
+  office_host.py         # 看不见的 Office 实例：一种程序一个线程，空闲 60 秒退；只结束自己启动的进程（进程号 + 创建时间 + 命令行），用户用上了就让给用户，异常退出后下次启动收尾
+  doc_sanitize.py        # 打开前：临时副本里指向外面的引用改成指向不存在的地方、取外部内容的域换掉；表格里会联网 / 取外部数据的公式（external_source）认出来就不打开
+  sheet_check.py         # 用真 Excel 核对表格：公式结果、出错的格、显示成 #### 的格（另存带格式文本再对回每一格），图表单独导出成图
   rag/                   # RAG 知识库引擎（详见 subsystems.md「RAG 知识库检索」节）
     chunk.py             # 切块：iter_markdown_chunks（按标题分层）/ iter_plain_chunks（PDF 页，不解析 Markdown）
     index.py             # 摄取 .md/.pdf → 切块 → embed → 建索引；顶层子目录名 → category 分域

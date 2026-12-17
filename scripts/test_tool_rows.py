@@ -210,3 +210,62 @@ class TestEditRow:
         _name, detail = describe_tool_call("apply_patch", {"patch": patch})
         assert detail.splitlines()[0] == "src/a.py、b.txt", "一行摘要是文件，不是「*** Begin Patch」"
         assert "*** Begin Patch" in detail, "补丁全文留给展开看"
+
+
+class TestDocumentRows:
+    """生成 / 修改办公文档的那一行：做成了行尾给「打开」「在文件夹中显示」（文档看一眼第 1 步）。"""
+
+    def _row(self, mv, out, name="📄 生成文档"):
+        _round_with_reply(mv)
+        _tool(mv, name, "报告.docx", out)
+        return _rows(mv)[-1]
+
+    def test_buttons_act_on_the_file_that_was_written(self, qt_app, tmp_path, monkeypatch):
+        from src.ui import mv_tool_cards as cards
+        used = []
+        monkeypatch.setattr(cards, "open_with_default_app", lambda p: used.append(("打开", p)))
+        monkeypatch.setattr(cards, "reveal_in_folder", lambda p: used.append(("显示", p)))
+        path = tmp_path / "季度 报告（终稿）.docx"
+        path.write_bytes(b"x")
+        mv = _view()
+        row = self._row(mv, f"已生成 Word：{path}\n- 共 3 个表格\n⚠️ 本次改动不可撤销（没有运行归属）")
+        mv.show()
+        _pump(qt_app)
+        opened, shown = row.doc_links()
+        assert (opened.text(), shown.text()) == ("打开", "在文件夹中显示") and opened.isVisibleTo(mv)
+        opened.click()
+        shown.click()
+        assert used == [("打开", str(path)), ("显示", str(path))]
+        assert not row.is_open(), "点按钮不该顺带把这一行展开"
+        path.unlink()
+        opened.click()
+        assert len(used) == 2 and row.status_text == "文件已经不在了"
+        mv.close()
+
+    @pytest.mark.parametrize("name, out", [
+        ("📊 生成表格", r"已生成 Excel：D:\a\b.xlsx"), ("📊 修改表格", r"已修改 Excel：D:\a\b.xlsm"),
+        ("📄 生成文档", r"已生成 PDF：D:\a\b.pdf"), ("📄 修改文档", r"已修改 PPT：D:\a\b.pptx")])
+    def test_every_document_tool_has_them(self, qt_app, name, out):
+        mv = _view()
+        assert len(self._row(mv, out, name).doc_links()) == 2
+        mv.close()
+
+    @pytest.mark.parametrize("name, out", [
+        ("📄 生成文档", "没有生成：content 是空的"), ("📄 生成文档", "用户拒绝了这次写入"),
+        ("📖 读取文件", r"已生成 Word：D:\a\b.docx"), ("📄 生成文档", r"已生成 Word：D:\a\b.exe")])
+    def test_no_buttons_when_nothing_was_written(self, qt_app, name, out):
+        mv = _view()
+        assert self._row(mv, out, name).doc_links() == []
+        mv.close()
+
+    def test_document_rows_do_not_fold_into_a_group(self, qt_app, tmp_path):
+        mv = _view()
+        _round_with_reply(mv)
+        for i in range(4):
+            _tool(mv, "📖 读取文件", f"{i}.py", "x\n")
+        _tool(mv, "📄 生成文档", "a.docx", r"已生成 Word：D:\a.docx")
+        mv.show()
+        _pump(qt_app)
+        (g,) = _groups(mv)
+        assert len(g.rows) == 4, "收进折叠的组里，按钮就看不到了"
+        mv.close()

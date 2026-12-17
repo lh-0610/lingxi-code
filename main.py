@@ -124,6 +124,16 @@ if __name__ == "__main__":
     from src.telegram_poll import start as _tg_poll_start, shutdown as _tg_poll_shutdown
     _tg_poll_start()
 
+    # 上次异常退出的话，可能留着灵犀自己启动的、看不见的 Office：核对是自己的才结束（见 office_host）
+    def _clean_office_leftovers():
+        try:
+            from src.office_host import cleanup_leftovers
+            cleanup_leftovers()
+        except Exception:
+            pass
+    import threading
+    threading.Thread(target=_clean_office_leftovers, name="office-leftovers", daemon=True).start()
+
     # 退出前清理后台命令和各类子进程，避免端口残留
     def _cleanup_on_exit():
         # 先让出单实例的名字：下面的清理要好几秒，这期间再点图标该开一个新的，
@@ -133,6 +143,13 @@ if __name__ == "__main__":
         try:
             from src.tools import stop_all_background
             stop_all_background(shutdown=True)
+        except Exception:
+            pass
+        # 看不见的 Office 实例（转文档用的）：让它们退出，没用过就不导入
+        try:
+            _office = sys.modules.get("src.office_host")
+            if _office is not None:
+                _office.shutdown()
         except Exception:
             pass
         # 会话结束时的钩子（SessionEnd）：当场跑完，每个钩子封顶几秒，别让退出卡住

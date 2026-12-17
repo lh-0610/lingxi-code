@@ -95,6 +95,24 @@ def _make_upload_icon(color="#888888"):
     return QIcon(px)
 
 
+def open_with_default_app(path):
+    """用系统里关联的程序打开一个文件。"""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
+def reveal_in_folder(path):
+    """打开文件所在的文件夹；Windows 上顺便选中它。"""
+    import os
+    import subprocess
+    import sys
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)], stdin=subprocess.DEVNULL)
+    else:
+        open_with_default_app(os.path.dirname(path))
+
+
 def _escape(text):
     """HTML 转义"""
     return (text

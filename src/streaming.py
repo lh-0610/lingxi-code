@@ -71,6 +71,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = f"{args.get('path', '')}" + (f" · {n} 处改动" if n else "")
     elif name == "read_image":
         detail = args.get("path", "")
+        if str(args.get("pages") or "").strip():
+            detail += f" 第 {str(args['pages']).strip()[:20]} 页"
         if str(args.get("question") or "").strip():
             detail += f"（{str(args['question']).strip()[:60]}）"
     elif name in ("move_path", "copy_path"):

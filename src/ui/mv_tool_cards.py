@@ -6,6 +6,7 @@
 import json
 import math
 from collections import deque
+import os
 import re
 import time
 
@@ -14,11 +15,11 @@ from PySide6.QtGui import (
     QColor, QFontMetricsF, QPainter, QPen, QPixmap, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
 )
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QSizePolicy,
+    QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
-from .helpers import strip_leading_emoji
+from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoji
 from .fonts import mono_font
 from .theme import color as theme_color
 from .mv_base import (
@@ -35,6 +36,9 @@ from .mv_base import (
 _EDIT_TOOLS = ("写入文件", "追加文件", "精确编辑", "批量补丁", "删除文件", "移动/重命名",
                "复制文件", "新建目录")
 _COMMAND_TOOLS = ("执行命令",)      # 输出逐行推来、最后一行是退出码的
+# 生成 / 修改办公文档：做成了行尾给「打开」「在文件夹中显示」。也单独一行，收进折叠的组里就看不到了
+_DOC_TOOLS = ("生成表格", "修改表格", "生成文档", "修改文档")
+_DOC_DONE_RE = re.compile(r"^已(?:生成|修改) (?:Word|PPT|PDF|Excel)：(.+\.(?:docx|pptx|pdf|xlsx|xlsm))$", re.I)
 _TOOL_VERBS = {
     "执行命令": "运行", "读取文件": "读取", "读取多个文件": "读取", "读取图片": "读取",
     "列出目录": "列出", "单文件搜索": "搜索", "跨文件搜索": "搜索", "精确编辑": "编辑",
@@ -311,6 +315,8 @@ class ToolCallCard(QFrame):
         # 下面几样大多数卡用不上，要用时才建（_ensure_*）：重画长会话时每张卡少建五个藏着的
         # 控件。头上的顺序：图标 · 动作 · 对象 ·「脚本 N 行」· 增删行数 · 状态 · 走秒 · 箭头；
         # 头下面：展开区 · 最新一行输出（运行中）· 改动的文件
+        self._doc_path = ""          # 这次生成 / 修改的文档（办公文档工具做成了才有）
+        self._doc_links = []         # 「打开」「在文件夹中显示」
         self._script_info = None     # 交了脚本的命令：命令后面一句浅色的「脚本 N 行」
         self._stats = None           # 改文件的增删行数
         self._clock = None           # 运行中 N 秒（实时运行超过 CLOCK_AFTER_S 才有）
@@ -335,6 +341,10 @@ class ToolCallCard(QFrame):
 
     def node_tone(self) -> str:
         return "bad" if self.tone == "bad" else ""
+
+    def stands_alone(self) -> bool:
+        """单独一行、不进组：改文件的，和生成 / 修改办公文档的。"""
+        return self.kind == "edit" or self.name in _DOC_TOOLS
 
     def units(self) -> int:
         """组头计数用：一次读多个文件按文件数算。"""
@@ -449,6 +459,10 @@ class ToolCallCard(QFrame):
                 self.tone, self.status_text = ("" if tone == "ok" else tone), label
         chunk = strip_leading_emoji(raw).strip("\n")
         new_lines = chunk.split("\n")
+        if self.name in _DOC_TOOLS and not self._doc_path:
+            done = _DOC_DONE_RE.match(new_lines[0].strip())
+            if done:
+                self._add_doc_links(done.group(1))
         self._lines.extend(new_lines)
         if self._out is not None:
             cur = self._out.textCursor()
@@ -464,6 +478,29 @@ class ToolCallCard(QFrame):
             self._last_line = lines[-1]
         self._sync()
         self.state_changed.emit()
+
+    def _add_doc_links(self, path: str):
+        """文档做成了：行尾给「打开」（默认程序）和「在文件夹中显示」。重画历史时也给，点的时候再看文件还在不在。"""
+        self._doc_path = path
+        for text, action in (("打开", open_with_default_app), ("在文件夹中显示", reveal_in_folder)):
+            btn = QPushButton(text)
+            btn.setProperty("mv", "flat")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setToolTip(path)
+            btn.clicked.connect(lambda _=False, act=action: self._use_doc(act))
+            self._hlay.insertWidget(self._hlay.indexOf(self._status), btn, 0, Qt.AlignVCenter)
+            self._doc_links.append(btn)
+
+    def _use_doc(self, action):
+        if os.path.isfile(self._doc_path):
+            action(self._doc_path)
+            return
+        self.status_text, self.tone = "文件已经不在了", "warn"
+        self._sync()
+
+    def doc_links(self) -> list:
+        return list(self._doc_links)
 
     def _command_outcome(self, raw: str):
         """命令的输出是逐行推来的，成败以最后那行退出码为准。

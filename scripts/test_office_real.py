@@ -1,0 +1,452 @@
+"""真 Office：转换、有没有往外发请求、#### 找得对不对、超时 / 停止 / 空闲退出 / 异常退出后的收尾。
+
+没装 Office 的机器整个文件跳过。只结束自己启动的进程（按 office_host 的实例记录认），跑完核对都退了。
+外部引用只指向本机回环地址上的临时服务器，不联网。**Word 每个新进程第一次导出可能要一分钟**：默认打印机
+是连不上的网络打印机时，Word 会等它（2026-12-16 实测 50 秒），所以 Word 的用例共用一个实例。
+"""
+import datetime
+import http.server
+import io
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import threading
+import time
+
+import openpyxl
+import pytest
+from openpyxl.styles import Alignment
+from openpyxl.utils import get_column_letter
+
+from src import doc_convert as C
+from src import doc_sanitize, office_host, sheet_check, tool_images, tools
+from src import doc_writers as W
+from test_doc_sanitize import REL, add_external, add_paragraph, complex_field, docx, repack
+
+pytestmark = pytest.mark.skipif(not all(office_host.installed(p) for p in office_host.PROGRAMS), reason="没装 Office")
+IMAGES = [spec["image"] for spec in office_host.PROGRAMS.values()]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _all_gone_afterwards():
+    before = {i: office_host.pids_of(i) for i in IMAGES}
+    yield
+    office_host.shutdown(wait_s=30)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and any(office_host.pids_of(i) - before[i] for i in IMAGES):
+        time.sleep(0.5)
+    assert {i: office_host.pids_of(i) - before[i] for i in IMAGES} == {i: set() for i in IMAGES}
+
+
+@pytest.fixture(autouse=True)
+def _sees(project_dir, isolated_memory, monkeypatch):
+    monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+
+
+@pytest.fixture(scope="module")
+def server():
+    """记下每个请求的本机服务器。"""
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 40), (200, 30, 30)).save(buf, "PNG")
+    hits = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _answer(self):
+            hits.append((self.command, self.path))
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(buf.getvalue())))
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(buf.getvalue())
+        do_GET = do_HEAD = do_OPTIONS = do_PROPFIND = _answer
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv.hits, srv.base = hits, f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.png = buf.getvalue()
+    yield srv
+    srv.shutdown()
+
+
+def _pid(app_name):
+    host = office_host._hosts.get(app_name)
+    return host.inst.pid if host and host.inst else None
+
+
+# ── 灵犀自己生成的三种文档 ──
+
+def test_word_pages(tmp_path):
+    path = tmp_path / "报告.docx"
+    path.write_bytes(docx("# 季度报告\n\n正文\n\n---\n\n## 第二页\n\n| 月 | 额 |\n|---|---|\n| 1 | 2 |"))
+    out = tools.read_image.func(str(path))
+    assert out.startswith("[文档页面 · 报告.docx · 由 Word 排版 · 第 1–2 页，共 2 页]"), out
+    assert len(out.images) == 2
+    from pypdf import PdfReader
+    assert "季度报告" in PdfReader(C.convert(str(path)).pdf).pages[0].extract_text()
+
+
+def test_powerpoint_pages_and_it_quits_at_once(tmp_path):
+    running = office_host.pids_of("POWERPNT.EXE")
+    path = tmp_path / "汇报.pptx"
+    path.write_bytes(W.build_pptx("# 汇报\n\n副标题\n\n---\n\n## 分地区\n\n- 华东", lambda p: None)[0])
+    out = tools.read_image.func(str(path))
+    assert "由 PowerPoint 排版 · 第 1–2 页，共 2 页" in out and len(out.images) == 2
+    deadline = time.monotonic() + 15
+    while office_host.pids_of("POWERPNT.EXE") - running and time.monotonic() < deadline:
+        time.sleep(0.3)
+    assert office_host.pids_of("POWERPNT.EXE") == running, "单实例，不留着；本来就开着的不动"
+
+
+def test_excel_reports_values_errors_and_hashes(tmp_path):
+    rows = [["月份", "金额"]] + [[f"{m} 月", 100000.5 * m] for m in range(1, 13)]
+    rows += [["合计", "=SUM(B2:B13)"], ["均价", "=B14/0"]]
+    path = tmp_path / "销售.xlsx"
+    path.write_bytes(W.build_xlsx([
+        {"name": "销售", "rows": rows, "formats": {"B": "#,##0.00"}, "widths": {"B": 11},
+         "charts": [{"type": "column", "data": "B1:B13", "categories": "A2:A13", "title": "月度金额", "anchor": "D2"}]},
+        {"name": "说明", "rows": [["无"]]}])[0])
+    out = tools.read_image.func(str(path))
+    assert "由 Excel 排版" in out and "出错的格（1 个）：「销售」B15 #DIV/0!" in out, out
+    hashes = next(line for line in out.splitlines() if line.startswith("显示成 ####"))
+    assert "「销售」B11:B14（4 格）" in hashes, "从 1,000,005.00 起放不下，前面的放得下"
+    assert "没查完" not in out
+    assert "「销售」B14 = 7800039（显示成 ####）（=SUM(B2:B13)）" in out
+    assert "图表「月度金额」（工作表「销售」）" in out
+    assert len(out.images) >= 2
+    assert "共 2 个公式格" in out
+    before = _pid("Excel")
+    assert tools.read_image.func(str(path), pages="1").count("图表「") == 0, "点了页码就只给那几页"
+    assert _pid("Excel") == before
+
+
+# ── 往外发请求 ──
+
+def _external_docx(server):
+    import docx as pydocx
+    d = pydocx.Document()
+    d.add_paragraph("前面的字")
+    d.add_picture(io.BytesIO(server.png))
+    d.add_paragraph("后面的字")
+    buf = io.BytesIO()
+    d.save(buf)
+
+    def edit(files):
+        add_external(files, "word/document.xml", "rId98", "image", server.base + "/linked.png")
+        files["word/document.xml"] = re.sub(rb'r:embed="[^"]+"', b'r:link="rId98"', files["word/document.xml"], count=1)
+        add_external(files, "word/settings.xml", "rId99", "attachedTemplate", server.base + "/t.dotm")
+        s = files["word/settings.xml"].decode("utf-8")
+        at = s.index(">", s.index("<w:zoom")) + 1
+        head = s[:at] if "xmlns:r=" in s[:at] else s[:at].replace("<w:settings ", f'<w:settings xmlns:r="{REL}" ', 1)
+        files["word/settings.xml"] = (head + '<w:attachedTemplate r:id="rId99"/>' + s[at:]).encode("utf-8")
+        add_external(files, "word/document.xml", "rId97", "oleObject", server.base + "/o.xlsx")
+        add_paragraph(files, (
+            '<w:p><w:r><w:object w:dxaOrig="2000" w:dyaOrig="800"><v:shape xmlns:v="urn:schemas-microsoft-com:vml" '
+            'id="_x0000_i1025" style="width:100pt;height:40pt"></v:shape><o:OLEObject '
+            f'xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:r="{REL}" Type="Link" ProgID="Excel.Sheet.12" '
+            'ShapeID="_x0000_i1025" DrawAspect="Content" r:id="rId97" UpdateMode="Always">'
+            "<o:LinkType>EnhancedMetaFile</o:LinkType></o:OLEObject></w:object></w:r></w:p>"))
+        add_paragraph(files, complex_field(f' LINK Excel.Sheet.12 "{server.base}/f.xlsx" "S!R1C1" \\a \\p '))
+        add_paragraph(files, complex_field(f' INCLUDEPICTURE "{server.base}/f.png" \\d '))
+    return repack(buf.getvalue(), edit)
+
+
+def test_word_with_external_references_sends_nothing(tmp_path, server):
+    path = tmp_path / "外来.docx"
+    path.write_bytes(_external_docx(server))
+    mark = len(server.hits)
+    out = tools.read_image.func(str(path))
+    time.sleep(2)
+    assert server.hits[mark:] == [], "转换时一个请求都不能发"
+    assert "由 Word 排版" in out and "去掉了 5 处指向文档外面的引用" in out, out
+    from pypdf import PdfReader
+    text = PdfReader(C.convert(str(path)).pdf).pages[0].extract_text()
+    assert "前面的字" in text and "后面的字" in text and "原来的结果" in text
+
+
+def test_word_would_have_fetched_without_the_cleanup(tmp_path, server):
+    """对照：不处理的话真的会发。没有这条，上一条可能只是服务器没起来。"""
+    import docx as pydocx
+    d = pydocx.Document()
+    d.add_picture(io.BytesIO(server.png))
+    buf = io.BytesIO()
+    d.save(buf)
+
+    def edit(files):
+        add_external(files, "word/document.xml", "rId98", "image", server.base + "/control.png")
+        files["word/document.xml"] = re.sub(rb'r:embed="[^"]+"', b'r:link="rId98"', files["word/document.xml"], count=1)
+    src = tmp_path / "raw.docx"
+    src.write_bytes(repack(buf.getvalue(), edit))
+    office_host.run("Word", C._word_job(str(src), str(tmp_path / "raw.pdf")), 120)
+    assert any(path == "/control.png" for _, path in server.hits)
+
+
+def test_powerpoint_and_excel_with_external_references_open_and_send_nothing(tmp_path, server):
+    from pptx import Presentation
+    from pptx.util import Inches
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(server.png), Inches(1), Inches(1), Inches(3))
+    buf = io.BytesIO()
+    deck.save(buf)
+
+    def video(files):
+        add_external(files, "ppt/slides/slide1.xml", "rId96", "video", server.base + "/v.mp4")
+        files["ppt/slides/slide1.xml"] = files["ppt/slides/slide1.xml"].replace(
+            b"<p:nvPr/>", b'<p:nvPr><a:videoFile r:link="rId96"/></p:nvPr>', 1)
+    (tmp_path / "a.pptx").write_bytes(repack(buf.getvalue(), video))
+
+    wb = openpyxl.Workbook()
+    wb.active.title = "S"
+    wb.active["A1"], wb.active["B1"] = 1, "=A1+1"
+    from openpyxl.drawing.image import Image as XImage
+    wb.active.add_image(XImage(io.BytesIO(server.png)), "D2")
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    def links(files):
+        add_external(files, "xl/drawings/drawing1.xml", "rId98", "image", server.base + "/x.png")
+        files["xl/drawings/drawing1.xml"] = re.sub(rb'r:embed="[^"]+"', b'r:link="rId98"',
+                                                  files["xl/drawings/drawing1.xml"], count=1)
+        files["xl/externalLinks/externalLink1.xml"] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><externalLink '
+            'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<externalBook xmlns:r="{REL}" r:id="rId1"><sheetNames><sheetName val="S"/></sheetNames><sheetDataSet>'
+            '<sheetData sheetId="0"><row r="1"><cell r="A1"><v>77</v></cell></row></sheetData></sheetDataSet>'
+            "</externalBook></externalLink>").encode()
+        add_external(files, "xl/externalLinks/externalLink1.xml", "rId1", "externalLinkPath", server.base + "/b.xlsx")
+        rels = "xl/_rels/workbook.xml.rels"
+        files[rels] = files[rels].replace(b"</Relationships>", (
+            f'<Relationship Id="rId77" Type="{REL}/externalLink" Target="externalLinks/externalLink1.xml"/>'
+            "</Relationships>").encode())
+        files["xl/workbook.xml"] = files["xl/workbook.xml"].replace(b"</sheets>", (
+            f'</sheets><externalReferences><externalReference xmlns:r="{REL}" r:id="rId77"/></externalReferences>').encode())
+        files["[Content_Types].xml"] = files["[Content_Types].xml"].replace(b"</Types>", (
+            b'<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType='
+            b'"application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>'))
+        files["xl/worksheets/sheet1.xml"] = files["xl/worksheets/sheet1.xml"].replace(b"<f>A1+1</f>", b"<f>[1]S!A1+1</f>")
+    (tmp_path / "a.xlsx").write_bytes(repack(buf.getvalue(), links))
+
+    mark = len(server.hits)
+    out = tools.read_image.func(str(tmp_path / "a.pptx"))
+    assert "由 PowerPoint 排版" in out and "去掉了 1 处" in out, out
+    out = tools.read_image.func(str(tmp_path / "a.xlsx"))
+    assert "由 Excel 排版" in out and "去掉了 2 处" in out, out
+    assert "「S」B1 = 78" in out, "别的工作簿里的数用文件里存着的旧值"
+    time.sleep(1.5)
+    assert server.hits[mark:] == []
+
+
+# ── #### 找得对不对：和逐格问的结果对 ──
+
+def _tricky_book(seed):
+    """故意难认的版面：已用区域不从 A1 开始、隐藏行列、换行、汉字、合并、宽到要分批。"""
+    rnd = random.Random(seed)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "难认"
+    top, left, cols = rnd.randint(1, 4), rnd.randint(1, 3), rnd.choice([6, 45])
+    for c in range(left, left + cols):
+        kind = rnd.choice(["num", "num", "text", "date", "mix"])
+        for r in range(top, top + 14):
+            cell = ws.cell(r, c)
+            if rnd.random() < 0.15:
+                continue
+            if kind == "date":
+                cell.value = datetime.date(2026, rnd.randint(1, 12), 5)
+            elif kind == "text" or kind == "mix" and rnd.random() < 0.5:
+                cell.value = rnd.choice(["短", "很长的一段汉字内容放不下", "第一行\n第二行\n第三行", "abc#def", "#"])
+                cell.alignment = Alignment(wrapText=rnd.random() < 0.5)
+            else:
+                cell.value = rnd.choice([3, 1234.5, 98765432.1, -5, 0.123456789])
+                cell.number_format = rnd.choice(["General", "#,##0.00", "0", "0.0%"])
+        ws.column_dimensions[get_column_letter(c)].width = rnd.choice([0.6, 2.3, 4.5, 5.9, 8.43, 13])
+    for r in rnd.sample(range(top, top + 14), 3):
+        ws.row_dimensions[r].hidden = True
+    ws.column_dimensions[get_column_letter(left + 2)].hidden = True
+    ws.merge_cells(start_row=top + 15, start_column=left, end_row=top + 15, end_column=left + 4)
+    ws.cell(top + 15, left, 123456789.5).number_format = "#,##0.00"
+    for c in range(left + 5, left + cols):              # 合并过的地方右边还有数字
+        ws.cell(top + 15, c, rnd.choice([7, 98765432.1])).number_format = "0"
+    ws.merge_cells(start_row=top + 17, start_column=left, end_row=top + 18, end_column=left)     # 竖着合并的
+    ws.cell(top + 17, left, 98765432.1).number_format = "0"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_hashes_match_asking_cell_by_cell(tmp_path, seed):
+    data = _tricky_book(seed)
+    src = tmp_path / "t.xlsx"
+    src.write_bytes(data)
+    info = doc_sanitize.scan_workbook(data).sheets[0]
+
+    def work(xl):
+        book = sheet_check.open_workbook(xl, str(src))
+        ws = book.get("Worksheets").get("Item", 1)
+        grid = sheet_check._Grid(ws, time.monotonic() + 60)
+        truth = {(r, c) for r in range(1, grid.bottom + 1) for c in range(1, grid.right + 1)
+                 if type(grid.value(r, c)) is float and r not in info.hidden_rows
+                 and ws.get("Range", sheet_check._ref(r, c)).get("ColumnWidth")
+                 and sheet_check._shown_as_hashes(ws, r, c)}
+        found, why = sheet_check._HashFinder(xl, book, str(tmp_path)).check(ws, grid, info.hidden_rows, info.merged)
+        book.call("Close", False)
+        return truth, set(found), why
+    truth, found, why = office_host.run("Excel", work, 120)
+    assert "没查清" not in why, why
+    missed = {sheet_check.column_letter(c) for _, c in truth - found}
+    said = set(re.findall(r"[A-Z]+", why.split(" 列窄到几乎看不见")[0])) if "几乎看不见" in why else set()
+    assert truth and found <= truth and missed <= said, (sorted(truth - found), sorted(found - truth), why)
+
+
+def test_sheet_wider_than_one_record_is_checked_in_batches(tmp_path):
+    """带格式文本一条最多 240 字节，更宽的表按列分批：第一批、中间、最后一批里的都要找到。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "宽"
+    for c in range(1, 81):
+        ws.cell(1, c, f"第 {c} 列")
+        ws.cell(2, c, 7)
+        ws.column_dimensions[get_column_letter(c)].width = 10
+    for c in (2, 40, 80):
+        ws.cell(2, c, 1234567890123.5).number_format = "#,##0.00"
+    wb.save(tmp_path / "t.xlsx")
+    out = tools.read_image.func(str(tmp_path / "t.xlsx"))
+    line = next(x for x in out.splitlines() if x.startswith("显示成 ####") or "没查" in x)
+    assert line.endswith("：「宽」B2；「宽」AN2；「宽」CB2"), line
+
+
+def test_big_sheet_stops_at_the_budget_and_says_where(tmp_path, monkeypatch):
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet("大表")
+    ws.column_dimensions["B"].width = 4
+    for r in range(1, 20001):
+        ws.append([r, 1234567.5 + r, r % 7])
+    second = wb.create_sheet("第二张")
+    second.append([1])
+    path = tmp_path / "big.xlsx"
+    wb.save(path)
+    out = tools.read_image.func(str(path), pages="1")
+    assert "「大表」B1:B20000（20000 格）" in out and "没查完" not in out, out[:800]
+
+    monkeypatch.setattr(sheet_check, "HASH_BUDGET_S", 0.4)
+    monkeypatch.setattr(C, "_CACHE_VERSION", 99)
+    out = tools.read_image.func(str(path), pages="1")
+    assert "显示成 #### 的格没查完：「大表」只查了前" in out and "（共 20000 行）" in out, out[:800]
+
+
+def test_hidden_sheet_is_reported_as_not_checked(tmp_path):
+    """隐藏的工作表激活不了也不报错，另存出来的是别的表：不能拿别的表的结果当它的。"""
+    wb = openpyxl.Workbook()
+    wb.active.title = "露着"
+    wb.active["A1"] = 1
+    ws = wb.create_sheet("藏着")
+    ws["A1"] = 123456789.5
+    ws["A1"].number_format = "#,##0.00"
+    ws.column_dimensions["A"].width = 3
+    ws.sheet_state = "hidden"
+    wb.save(tmp_path / "t.xlsx")
+    out = tools.read_image.func(str(tmp_path / "t.xlsx"))
+    assert "没看到显示成 #### 的格，但没查完，不能当作没有：「藏着」是隐藏的工作表，没查" in out, out
+
+
+def test_protected_wide_sheet_is_reported_as_not_checked(tmp_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for c in range(1, 60):
+        ws.cell(1, c, 123456.5)
+    ws.protection.sheet = True
+    ws.protection.password = "x"
+    wb.save(tmp_path / "t.xlsx")
+    out = tools.read_image.func(str(tmp_path / "t.xlsx"))
+    assert "不能当作没有" in out and "受保护" in out, out
+
+
+# ── 打不开的文件 ──
+
+def test_corrupt_document_is_an_error_not_a_hang(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "soffice_path", lambda: "")
+    path = tmp_path / "坏.xlsx"
+    data = W.build_xlsx([{"name": "a", "rows": [[1]]}])[0]
+    path.write_bytes(repack(data, lambda f: f.pop("[Content_Types].xml")))
+    began = time.monotonic()
+    assert tools.read_image.func(str(path)).startswith("看文档失败")
+    assert time.monotonic() - began < 60
+
+
+# ── 超时、停止、空闲、异常退出 ──
+
+def _hang(xl):
+    xl.call("Wait", xl.call("Evaluate", "NOW()+TIME(0,0,40)"))
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_hung_excel_is_ended_and_the_next_one_works(stop):
+    office_host.run("Excel", lambda xl: None, 60)
+    pid, began = _pid("Excel"), time.monotonic()
+    with pytest.raises(office_host.Stopped if stop else office_host.TimedOut):
+        office_host.run("Excel", _hang, 60 if stop else 2,
+                        (lambda: time.monotonic() - began > 1.5) if stop else None)
+    assert time.monotonic() - began < 15
+    assert office_host.process_info(pid) is None, "按进程号结束了"
+    assert not os.path.exists(office_host._record_path(pid))
+    assert office_host.run("Excel", lambda xl: xl.get("Version"), 60)
+    assert _pid("Excel") not in (None, pid)
+
+
+@pytest.mark.parametrize("app_name, quiet, normal", [("Excel", False, True), ("Word", 0, -1)])
+def test_settings_go_back_to_normal_between_jobs(monkeypatch, app_name, quiet, normal):
+    """用户双击的文档可能落进这个实例：不弹提示的设置不能留着，不然关掉没保存的文档不会问。"""
+    seen, real = [], office_host._Instance.settings
+
+    def spy(self, quiet):           # 在实例自己的线程里看：Office 对象不能跨线程用
+        real(self, quiet)
+        seen.append((self.app.get("DisplayAlerts"), self.app.get("AutomationSecurity")))
+    monkeypatch.setattr(office_host._Instance, "settings", spy)
+    office_host.run(app_name, lambda app: None, 60)
+    assert seen == [(quiet, 3), (normal, 1)]
+
+
+def test_idle_instance_quits_and_its_record_goes(monkeypatch):
+    office_host.run("Excel", lambda xl: None, 60)
+    pid = _pid("Excel")
+    assert json.load(open(office_host._record_path(pid)))["owner_pid"] == os.getpid()
+    monkeypatch.setattr(office_host, "IDLE_EXIT_S", 1)
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline and (office_host.process_info(pid) or os.path.exists(office_host._record_path(pid))):
+        time.sleep(0.5)
+    assert office_host.process_info(pid) is None and not os.path.exists(office_host._record_path(pid))
+
+
+def test_leftover_of_a_killed_lingxi_is_ended_next_time(tmp_path):
+    """起它的进程被硬杀，看不见的 Excel 会一直留着：下次启动核对三样都对上才结束它。"""
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from src import office_host as H\n"
+            "H.run('Excel', lambda xl: None, 60); print('PID', H._hosts['Excel'].inst.pid, flush=True); time.sleep(120)")
+    child = subprocess.Popen([sys.executable, "-c", code, os.getcwd()], stdout=subprocess.PIPE, text=True,
+                             encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    pid = None
+    try:
+        for line in child.stdout:
+            if line.startswith("PID"):
+                pid = int(line.split()[1])
+                break
+        assert pid and os.path.exists(office_host._record_path(pid))
+        assert pid not in office_host.cleanup_leftovers(), "起它的灵犀还活着：不动"
+        child.kill()
+        child.wait()
+        time.sleep(1)
+        assert office_host.process_info(pid), "发起方死了它还在（这正是要收尾的原因）"
+        assert office_host.cleanup_leftovers() == [pid]
+        time.sleep(1)
+        assert office_host.process_info(pid) is None and not os.path.exists(office_host._record_path(pid))
+    finally:
+        child.kill()
+        if pid and office_host.process_info(pid):
+            office_host.end_process("Excel", pid, office_host.process_info(pid)[0])

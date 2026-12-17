@@ -126,6 +126,18 @@ def rag_index_dir():
     return os.path.join(memory_dir(), "rag_index")
 
 
+def doc_cache_dir():
+    """文档转成 PDF 的缓存（按当前上下文）：一份内容一个子目录，见 doc_convert。"""
+    return os.path.join(memory_dir(), "doc_cache")
+
+
+def office_instances_dir():
+    """灵犀启动的 Office 实例记录：异常退出后，下次启动据此收尾，见 office_host。
+
+    不按上下文分：实例是整个进程共用的，不属于哪个用户。"""
+    return os.path.join(MEMORY_DIR, "office_instances")
+
+
 os.makedirs(APP_DIR, exist_ok=True)
 os.makedirs(LOG_DIR, exist_ok=True)
 

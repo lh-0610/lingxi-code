@@ -975,7 +975,7 @@ class AssistantTurn(QWidget):
         row = ToolCallCard(name, code_text, icon_svg, icon_color)
         if self._live:
             row.start_clock()
-        if row.kind == "edit":
+        if row.stands_alone():
             # 改文件单独一行，不进组：改了什么要一眼看得到
             self._cur_tool = self._add(row, top_gap=6, node="tool", process=True, dy=row.header_center)
             return self._cur_tool

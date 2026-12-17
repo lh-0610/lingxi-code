@@ -154,7 +154,7 @@ def read_pdf(full):
         from pypdf import PdfReader
     except ImportError:
         return None, ("读 PDF 需要 pypdf 库（pip install pypdf），当前环境没装。装好后 read_file "
-                      "会自动逐页提取文字；扫描件 / 图片型 PDF 提取不到文字，需逐页截图用 read_image。")
+                      "会自动逐页提取文字；扫描件 / 图片型 PDF 提取不到文字，用 read_image 看页面。")
     try:
         reader = PdfReader(full)
         if reader.is_encrypted:
