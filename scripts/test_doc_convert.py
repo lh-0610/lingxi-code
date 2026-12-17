@@ -319,7 +319,7 @@ def test_profile_made_before_the_proxy_is_rebuilt(monkeypatch):
     from src.paths import memory_dir
     user = os.path.join(memory_dir(), "libreoffice_profile", "user")
     os.makedirs(user)
-    open(os.path.join(user, "registrymodifications.xcu"), "w").write("<old DisableMacrosExecution/>")
+    open(os.path.join(user, "registrymodifications.xcu"), "w", encoding="utf-8").write("<old DisableMacrosExecution/>")
     C._lo_profile()
     text = open(os.path.join(user, "registrymodifications.xcu"), encoding="utf-8").read()
     assert "ooInetHTTPProxyName" in text
@@ -361,9 +361,9 @@ def test_cleanup_spares_the_instances_of_a_living_lingxi(tmp_path, monkeypatch):
     ended = []
     monkeypatch.setattr(office_host, "end_process", lambda app, pid, created: ended.append(pid) or True)
     office_host._write_record("Word", 111, 1)
-    me = json.loads((tmp_path / "inst" / "111.json").read_text())
-    (tmp_path / "inst" / "222.json").write_text(json.dumps({**me, "pid": 222, "owner_created": 5}))
-    (tmp_path / "inst" / "333.json").write_text("{坏的")
+    me = json.loads((tmp_path / "inst" / "111.json").read_text(encoding="utf-8"))
+    (tmp_path / "inst" / "222.json").write_text(json.dumps({**me, "pid": 222, "owner_created": 5}), encoding="utf-8")
+    (tmp_path / "inst" / "333.json").write_text("{坏的", encoding="utf-8")
     assert office_host.cleanup_leftovers() == [222] == ended
     assert [p.name for p in (tmp_path / "inst").iterdir()] == ["111.json"], "还活着的灵犀的不动，其余清掉"
 

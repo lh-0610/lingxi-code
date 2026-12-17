@@ -25,7 +25,7 @@ import pytest
 # 混跑谁先创建不确定，所以在 conftest 最前面设一次（pytest 先加载本文件，再收集测试模块）。
 # QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu：CI 无 GPU，offscreen 下 WebEngine 进程要能稳定起停。
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
@@ -90,6 +90,22 @@ def pytest_unconfigure(config):
     shutil.rmtree(_TEST_LOG_DIR, ignore_errors=True)
     shutil.rmtree(_TEST_CONFIG_DIR, ignore_errors=True)
     shutil.rmtree(_TEST_DATA_DIR, ignore_errors=True)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown():
+    """每条用例（连同它的 fixture）收尾之后，把安排了删除的窗口真正销毁。
+
+    deleteLater 只是安排删除，processEvents() 不处理这种事件：不补这一步，窗口会一直积到进程结束。
+    实测 24 条确认卡用例积了 24 个主窗口、6144 个控件，每条从 0.3 秒慢到 5 秒，正好撞上它们 5 秒的时限
+    （2026-12-17 CI 上 11 条因此超时）。先放完挂着的零秒回调再销毁，顺序同 test_sidebar_load_more 的
+    _destroy_ui_cleanly。没调 deleteLater 的窗口不管，用例可能还要用。"""
+    result = yield
+    app = QApplication.instance()
+    if app is not None:
+        app.processEvents()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    return result
 
 
 @pytest.fixture(autouse=True)

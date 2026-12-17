@@ -781,7 +781,7 @@ def test_settings_go_back_to_normal_between_jobs(monkeypatch, app_name, quiet, n
 def test_idle_instance_quits_and_its_record_goes(monkeypatch):
     office_host.run("Excel", lambda xl: None, 60)
     pid = _pid("Excel")
-    assert json.load(open(office_host._record_path(pid)))["owner_pid"] == os.getpid()
+    assert json.load(open(office_host._record_path(pid), encoding="utf-8"))["owner_pid"] == os.getpid()
     monkeypatch.setattr(office_host, "IDLE_EXIT_S", 1)
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline and (office_host.process_info(pid) or os.path.exists(office_host._record_path(pid))):
