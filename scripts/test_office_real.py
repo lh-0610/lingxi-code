@@ -595,6 +595,70 @@ def test_file_excel_cannot_open_is_said_loudly(really_compute, monkeypatch):
     assert same == data and "Excel 打不开这份表格" in notes[0], notes
 
 
+# ── 列宽：数字放不下的列加宽 ──
+
+WIDTH_FORMATS = [
+    "General", "0.00", "#,##0.00", "#,##0.00_);(#,##0.00)", '"¥"#,##0.00', "[$¥-804]#,##0.00", "0.00%", "0.00E+00", "##0.0E+0",
+    "# ??/??", "#.00", "000000", '#,##0.00"元"', '#,##0.0,"万"', "#,##0.00,,", '_-* #,##0.00_-;-* #,##0.00_-;_-* "-"??_-;_-@_-',
+    "yyyy/m/d", 'yyyy"年"m"月"d"日"', "yyyy-mm-dd hh:mm:ss", "h:mm AM/PM", "[h]:mm:ss", "dddd", "aaaa", "mmmm d, yyyy", "#,##0.00 ",
+    '[>=10000]#,##0.0,"千";0.00', '0.00;-0.00;"没有数据"']
+WIDTH_VALUES = [0, 0.5, -3.25, 999.999, 1234567.891, -9876543.21, 46373.75, 12345678901, 0.000123]
+
+
+@pytest.mark.parametrize("font", [{}, {"name": "微软雅黑", "size": 14, "bold": True}, {"name": "Arial", "size": 10},
+                                  {"name": "宋体", "size": 11}, {"name": "Verdana", "size": 11, "bold": True}],
+                         ids=lambda f: f.get("name", "默认"))
+def test_estimated_widths_leave_no_hashes(tmp_path, font):
+    """每种格式 × 每个数各占一列，列先压到 2：按估的加宽之后，Excel 里不该再有 ####；也不该宽得离谱。"""
+    from openpyxl.styles import Font
+    from src import sheet_widths
+    cases = [(f, v) for f in WIDTH_FORMATS for v in WIDTH_VALUES]
+    wb = openpyxl.Workbook()
+    for i, (fmt, value) in enumerate(cases, 1):
+        cell = wb.active.cell(1, i, value)
+        cell.number_format = fmt
+        if font:
+            cell.font = Font(**font)
+        wb.active.column_dimensions[get_column_letter(i)].width = 2
+    buf = io.BytesIO()
+    wb.save(buf)
+    src = tmp_path / "w.xlsx"
+    src.write_bytes(sheet_widths.fit_numbers(buf.getvalue())[0])
+
+    def look(xl):
+        book = sheet_check.open_workbook(xl, str(src))
+        try:
+            ws = book.get("Worksheets").get("Item", 1)
+            def each():
+                return [(ws.get("Cells").get("Item", 1, i).get("Text"), ws.get("Columns", i).get("ColumnWidth"))
+                        for i in range(1, len(cases) + 1)]
+            ours = each()
+            ws.get("UsedRange").get("Columns").call("AutoFit")
+            return list(zip(ours, each()))
+        finally:
+            book.call("Close", False)
+    looked = office_host.run("Excel", look, 100)
+    hashes = [(case, width, shown) for case, ((text, width), (shown, _w)) in zip(cases, looked)
+              if text and set(text) == {"#"} and set(shown) != {"#"}]
+    assert hashes == []
+    extra = [ours[1] - auto[1] for ours, auto in looked if set(ours[0]) != {"#"}]
+    assert sum(extra) / len(extra) < 3 and max(extra) < 11, (sum(extra) / len(extra), max(extra))
+
+
+def test_totals_are_readable_without_touching_the_columns(tmp_path, really_compute):
+    """合计比每一行都长：以前显示成 ####。改大一格之后也一样；核对表格的那条路也找不出 ####。"""
+    path = tmp_path / "a.xlsx"
+    rows = [["项目", "金额"], *([f"第 {i} 项", 9876543.21] for i in range(1, 31)), ["合计", "=SUM(B2:B31)"], ["平方", "=B32*B32"]]
+    tools.write_excel.func(str(path), [{"name": "账", "rows": rows, "formats": {"B": '"¥"#,##0.00'}}])
+    shown = _open_and_look(path, ["B2", "B32", "B33"])
+    assert shown["B32"][0] == "¥296,296,296.30" and "#" not in shown["B33"][0] + shown["B2"][0], shown
+    out = tools.edit_excel.func(str(path), [{"op": "set", "cell": "B2", "value": 987654321098.76}])
+    assert "已经加宽：「账」B 列" in out, out
+    shown = _open_and_look(path, ["B2", "B32", "B33"])
+    assert all("#" not in text for text, _f in shown.values()), shown
+    assert "显示成 #### 的格：没有" in C.convert(str(path)).sheet_lines
+
+
 # ── 老格式 ──
 
 def _save_old(app_name, src, dst, *extra):

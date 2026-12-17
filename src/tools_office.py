@@ -66,14 +66,29 @@ def _target(path, allowed, tool_name):
     return full, ext, reject or ""
 
 
-def _with_results(new_bytes, ext=".xlsx"):
-    """公式的结果在弹确认卡之前算好填进去：卡上、撤销记录里的就是最终写盘的内容。用户点了停止就不写了。"""
-    from . import sheet_values, state
+def _with_results(new_bytes, ext=".xlsx", sheets=None, before=None):
+    """公式的结果在弹确认卡之前算好填进去，数字放不下的列加宽：卡上、撤销记录里的就是最终写盘的内容。
+    用户点了停止就不写了。sheets 是 write_excel 的参数：新表格自动定的列宽加宽了不用说，模型自己定的才说。
+    before 是 edit_excel 改之前的文件：只加宽这次改动之后才放不下的列。"""
+    from . import sheet_values, sheet_widths, state
     from .office_host import Stopped
     try:
-        return sheet_values.with_results(new_bytes, should_stop=lambda: bool(state.stop_flag), ext=ext)
+        new_bytes, notes = sheet_values.with_results(new_bytes, should_stop=lambda: bool(state.stop_flag), ext=ext)
     except Stopped:
         raise _w.DocError("已停止：用户停止了，文件没有写") from None
+    try:
+        new_bytes, wider = sheet_widths.fit_numbers(new_bytes, before)
+    except Exception as e:                  # 列宽是锦上添花，算不出来不挡着写
+        logger.warning(f"按数字定列宽失败: {type(e).__name__}: {e}")
+        return new_bytes, notes
+    if sheets is not None:
+        chosen = [{str(k).strip().upper() for k in (s.get("widths") or {})} for s in sheets]
+        wider = [w for w in wider if w[0] < len(chosen) and w[2] in chosen[w[0]]]
+    if wider:
+        notes = [*notes, "这些列估计放不下里面的数字（会显示成 ####），已经加宽：" + "、".join(
+            f"「{name}」{letter} 列 {old:g} → {new:g}" for _i, name, letter, old, new in wider[:20])
+            + (f"……共 {len(wider)} 列" if len(wider) > 20 else "")]
+    return new_bytes, notes
 
 
 def _save(tool_name, full, ext, pre_raw, new_bytes, head, lines):
@@ -119,7 +134,7 @@ def write_excel(path: str, sheets: list[dict]) -> str:
         from .tools_edit import _read_pre_raw
         pre_raw = _read_pre_raw(full)
         new_bytes, summary = _w.build_xlsx(sheets)
-        new_bytes, notes = _with_results(new_bytes)
+        new_bytes, notes = _with_results(new_bytes, sheets=sheets)
         return _save("write_excel", full, ext, pre_raw, new_bytes, "已生成 Excel", summary + notes)
     except ImportError as e:
         return _missing_package(e)
@@ -145,7 +160,7 @@ def edit_excel(path: str, changes: list[dict]) -> str:
         if err:
             return err
         new_bytes, summary = _w.edit_xlsx(pre_raw, changes, ext)
-        new_bytes, notes = _with_results(new_bytes, ext)
+        new_bytes, notes = _with_results(new_bytes, ext, before=pre_raw)
         return _save("edit_excel", full, ext, pre_raw, new_bytes, "已修改 Excel", summary + notes)
     except ImportError as e:
         return _missing_package(e)
