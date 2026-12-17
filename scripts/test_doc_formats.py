@@ -232,11 +232,12 @@ class TestPowerPoint:
 
 class TestRefusals:
     @pytest.mark.parametrize("ext, new", [(".xls", ".xlsx"), (".doc", ".docx"), (".ppt", ".pptx")])
-    def test_old_formats_say_how_to_convert(self, tmp_path, ext, new):
+    def test_broken_old_files_say_why_and_what_to_do(self, tmp_path, ext, new):
+        """好的老格式会先转成新格式再读（test_doc_upgrade.py）；坏的说清楚。"""
         path = tmp_path / f"old{ext}"
         path.write_bytes(b"\xd0\xcf\x11\xe0" + b"\x00" * 100)   # OLE 复合文档的文件头
         out = _read(path)
-        assert "老格式" in out and f"另存为 {new}" in out
+        assert "老格式" in out and "损坏" in out and f"另存为 {new}" in out
 
     @pytest.mark.parametrize("ext", [".docx", ".pptx", ".xlsx"])
     def test_broken_or_encrypted_files_get_a_clear_error(self, tmp_path, ext):

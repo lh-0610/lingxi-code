@@ -338,12 +338,13 @@ def test_code_files_still_open_as_a_diff_and_tabs_close(ui, qapp, converter, pro
     assert not panel._docs and panel.tabs.count() == 0 and not panel.isVisible()
 
 
-def test_old_formats_explain_themselves(ui, qapp, project, monkeypatch):  # noqa: F811
+def test_old_formats_open_in_the_preview_too(ui, qapp, converter, project):  # noqa: F811
+    converter.extra = {"notes": ["原文件是老格式（.doc），先转成 .docx 再看的"]}
     (project / "a.doc").write_bytes(b"\xd0\xcf\x11\xe0")
     ui._on_task_panel_file_clicked("a.doc")
     view = ui.file_panel._docs["a.doc"]
-    _until(qapp, lambda: not view._pages_ticket)
-    assert "老格式" in view.message_text.text() and view.message_btn.isVisibleTo(view)
+    _until(qapp, view.has_pages)
+    assert view.note_text() == "由 Word 排版 · 原文件是老格式（.doc），先转成 .docx 再看的"
 
 
 def test_open_buttons(qapp, converter, preview, tmp_path, monkeypatch):  # noqa: F811

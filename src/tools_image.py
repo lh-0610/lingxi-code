@@ -45,7 +45,7 @@ def read_image(path: str, question: str = "", pages: str = "") -> str:
     生成或改完文档，要核对版面时看一眼；只要文字内容用 read_file。结果里写明是谁排的版：LibreOffice 排的和用 Office 打开可能有出入。Excel 另外列出公式结果、出错的格、因为列太窄显示成 #### 的格（要装了 Excel）。
 
     Args:
-        path: 图片（png / jpg / gif / bmp / webp / tiff）或文档（pdf / docx / pptx / xlsx / xlsm）的路径。
+        path: 图片（png / jpg / gif / bmp / webp / tiff）或文档（pdf / docx / pptx / xlsx / xlsm，老格式 doc / ppt / xls 也行）的路径。
         question: 交给识别模型时想让它侧重什么，如「读出完整的报错和行号」。
         pages: 只对文档有用：看哪几页，如 "3" 或 "1-3"，一次最多 4 页。不写看前两页。Excel 一个工作表排成一页（行多的接着往下排），不写 pages 时另外带上图表的图。
     """

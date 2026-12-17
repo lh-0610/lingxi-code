@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from ..doc_formats import OLD_FORMATS
 from .helpers import open_with_default_app, reveal_in_folder
 
-# 这些走预览；老格式还转不了，也进来把原因说清楚
+# 这些走预览；老格式由 doc_convert 先转成新格式
 PREVIEW_EXTS = frozenset({".pdf", ".docx", ".pptx", ".xlsx", ".xlsm", *OLD_FORMATS})
 _POLL_MS = 1000
 _ZOOM_STEP, _ZOOM_MIN, _ZOOM_MAX = 1.25, 0.25, 5.0

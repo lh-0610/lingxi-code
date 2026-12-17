@@ -102,8 +102,7 @@ def _cache_get(key, program):
 
 
 def _cache_put(key, made: Converted, workdir) -> Converted:
-    """把转好的挪进缓存，只留最近用过的 KEEP 份。存不进去（磁盘满、文件被占用）就抛 OSError。"""
-    entry = _cache_entry(key)
+    """把转好的挪进缓存。存不进去（磁盘满、文件被占用）就抛 OSError。"""
     staged = os.path.join(workdir, "entry")
     os.makedirs(staged)
     shutil.move(made.pdf, os.path.join(staged, "doc.pdf"))
@@ -115,6 +114,15 @@ def _cache_put(key, made: Converted, workdir) -> Converted:
         json.dump({"engine": made.engine, "removed": made.removed, "sheet_lines": made.sheet_lines,
                    "notes": made.notes, "charts": charts, "printer": made.printer,
                    "page_sheets": made.page_sheets}, f, ensure_ascii=False)
+    entry = keep_in_cache(key, staged)
+    made.pdf = os.path.join(entry, "doc.pdf")
+    made.charts = [(label, os.path.join(entry, name)) for label, name in charts]
+    return made
+
+
+def keep_in_cache(key, staged) -> str:
+    """把准备好的目录挪进缓存，只留最近用过的 KEEP 份。返回它在缓存里的位置。"""
+    entry = _cache_entry(key)
     with _cache_lock:
         root = os.path.dirname(entry)
         os.makedirs(root, exist_ok=True)
@@ -124,9 +132,7 @@ def _cache_put(key, made: Converted, workdir) -> Converted:
         entries = sorted((os.path.join(root, n) for n in os.listdir(root)), key=os.path.getmtime, reverse=True)
         for old in entries[KEEP:]:
             shutil.rmtree(old, ignore_errors=True)
-    made.pdf = os.path.join(entry, "doc.pdf")
-    made.charts = [(label, os.path.join(entry, name)) for label, name in charts]
-    return made
+    return entry
 
 
 # ══════════════════════════════════════
@@ -182,11 +188,18 @@ def _excel_job(src, pdf, book_info, workdir, made):
 
 _lo_lock = threading.Lock()     # 一份配置同时只能给一个 soffice 用
 
-# 灵犀自己那份配置：不跑宏
+# 灵犀自己那份配置：不跑宏；代理指到一个不通的地方，让它连不出去——老格式没法先去掉外部引用，它读 .doc 时会去取
+# 链接图片，自带的几个「不加载外部内容」开关都管不住（2026-12-17 实测），设代理管得住
 _LO_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetProxyType" oor:op="fuse"><value>2</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPProxyName" oor:op="fuse"><value>127.0.0.1</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPProxyPort" oor:op="fuse"><value>9</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPSProxyName" oor:op="fuse"><value>127.0.0.1</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPSProxyPort" oor:op="fuse"><value>9</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetNoProxy" oor:op="fuse"><value></value></prop></item>
 </oor:items>
 """
 
@@ -214,7 +227,13 @@ def _lo_profile() -> str:
     # 放在缓存目录旁边：里面的内容不按份数清理
     profile = os.path.join(os.path.dirname(doc_cache_dir()), "libreoffice_profile")
     settings = os.path.join(profile, "user", "registrymodifications.xcu")
-    if not os.path.isfile(settings):
+    try:
+        with open(settings, encoding="utf-8") as f:
+            ready = "ooInetHTTPSProxyPort" in f.read()      # 早先建的配置里没有代理那几条：重建
+    except OSError:
+        ready = False
+    if not ready:
+        shutil.rmtree(profile, ignore_errors=True)
         os.makedirs(os.path.dirname(settings), exist_ok=True)
         with open(settings, "w", encoding="utf-8") as f:
             f.write(_LO_SETTINGS)
@@ -297,7 +316,11 @@ def convert(path: str, should_stop=None) -> Converted:
     if ext == ".pdf":
         return Converted(pdf=path)
     if ext in OLD_FORMATS:
-        raise ConvertError(f"老格式（{ext}）还不能直接看：在 Office / WPS 里另存为 {OLD_FORMATS[ext]} 再来")
+        from . import doc_upgrade
+        data, new_ext, note = doc_upgrade.upgrade(path, should_stop)
+        made = _convert_content(data, new_ext, should_stop)
+        made.notes = [note, *made.notes]
+        return made
     if ext not in PROGRAM_OF:
         raise ConvertError(f"不支持的文件类型 {ext or '（没有扩展名）'}")
     size = os.path.getsize(path)
@@ -307,6 +330,10 @@ def convert(path: str, should_stop=None) -> Converted:
         data = f.read()
     if not data:
         raise ConvertError("是空文件")
+    return _convert_content(data, ext, should_stop)
+
+
+def _convert_content(data: bytes, ext: str, should_stop) -> Converted:
     program = PROGRAM_OF[ext]
     workdir = tempfile.mkdtemp(prefix="lingxi_doc_")
     try:

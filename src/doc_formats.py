@@ -11,7 +11,7 @@ read_file 只调 `read_document(path, ext)`：返回 (行列表, 提示)。提�
 - Word（.docx）、PPT（.pptx）：本质是装着 XML 的 zip，用标准库 zipfile + ElementTree 解析，不加依赖。
   Word 按原文顺序给段落和表格（标题标 #、列表标 -、图片留 [图片]，修订里删掉的字不读）；
   PPT 按幻灯片顺序，每页标题、文本框、表格、演讲者备注。
-- 老格式（.xls / .doc / .ppt）是另一种二进制格式，不解析，说清楚怎么转。
+- 老格式（.xls / .doc / .ppt）是另一种二进制格式，不自己解析：先转成新格式（doc_upgrade），再按新格式读。
 - 防护：解压后的单个 XML 超过上限不读（压缩炸弹）；加密 / 损坏的文件给明确错误。
 
 每个读取函数返回 (行列表, 错误)：成功时错误为空串。
@@ -34,10 +34,30 @@ XLSX_READ_ONLY_BYTES = 8 * 1024 * 1024
 OLD_FORMATS = {".xls": ".xlsx", ".doc": ".docx", ".ppt": ".pptx"}
 
 
-def old_format_note(ext: str) -> str:
-    new = OLD_FORMATS.get(ext, "")
-    return (f"这是老格式的 Office 文件（{ext}），read_file 读不了。请在 Office / WPS 里另存为 {new} 再读；"
-            f"或者用 run_command 转换（装了 LibreOffice 的话：soffice --headless --convert-to {new.lstrip('.')} 文件名）。")
+def read_old_format(path: str, ext: str):
+    """老格式：转成新格式再读（doc_upgrade）。内容其实是网页、文本的，交回去当文本读。"""
+    import tempfile
+
+    from . import doc_upgrade, state
+    from .doc_convert import ConvertError
+    try:
+        data, new_ext, note = doc_upgrade.upgrade(path, should_stop=lambda: bool(state.stop_flag))
+    except doc_upgrade.NotOldFormat:
+        return None, ""
+    except ConvertError as e:
+        return None, (f"这是老格式的 Office 文件（{ext}），没读成：{e}。"
+                      f"可以请用户在 Office / WPS 里另存为 {OLD_FORMATS[ext]} 再读。")
+    fd, tmp = tempfile.mkstemp(suffix=new_ext)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        lines, err = OFFICE_READERS[new_ext](tmp)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return (None, f"读取失败: {err}") if err else ([f"（{note}）", *lines], "")
 
 
 # ══════════════════════════════════════
@@ -483,5 +503,5 @@ def read_document(path: str, ext: str):
         lines, err = OFFICE_READERS[ext](path)
         return (None, f"读取失败: {err}") if err else (lines, "")
     if ext in OLD_FORMATS:
-        return None, old_format_note(ext)
+        return read_old_format(path, ext)
     return None, ""

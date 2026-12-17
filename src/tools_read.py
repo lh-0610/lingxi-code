@@ -28,7 +28,7 @@ _READ_MANY_MAX_CHARS = 60_000   # 一次批量读的总字数上限（约 1.8 �
 
 @tool(parse_docstring=True)
 def read_file(path: str, offset: int = 1, limit: int = READ_FILE_DEFAULT_LIMIT) -> str:
-    """读一个文件，按行返回（带行号，方便 edit_file 定位）。PDF 自动逐页提取文字，.ipynb 渲染 cell 源码和输出，Excel 每个工作表列成带行号和列字母的表（公式格给结果和公式），Word / PPT 读出正文、表格和备注；图片、以及看文档排出来的样子用 read_image。
+    """读一个文件，按行返回（带行号，方便 edit_file 定位）。PDF 自动逐页提取文字，.ipynb 渲染 cell 源码和输出，Excel 每个工作表列成带行号和列字母的表（公式格给结果和公式），Word / PPT 读出正文、表格和备注，老格式（.doc / .xls / .ppt）先转成新格式再读；图片、以及看文档排出来的样子用 read_image。
     大文件先用 search_files / code_map 找到行号再读那一段；看好几个文件用 read_files 一次读完。
 
     Args:

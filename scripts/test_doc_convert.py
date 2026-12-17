@@ -183,10 +183,15 @@ def test_nothing_installed_is_said_plainly(tmp_path, monkeypatch):
     assert out.startswith("看文档失败") and "没装 Word" in out and "LibreOffice" in out
 
 
-@pytest.mark.parametrize("name, word", [("a.doc", "老格式"), ("a.xls", "老格式")])
-def test_old_formats_are_refused(tmp_path, name, word):
-    (tmp_path / name).write_bytes(b"x")
-    assert word in tools.read_image.func(str(tmp_path / name))
+def test_old_format_is_upgraded_then_goes_the_usual_way(tmp_path, fake_office, sees, monkeypatch):
+    from src import doc_upgrade
+    new = open(make_docx(tmp_path / "new.docx"), "rb").read()
+    monkeypatch.setattr(doc_upgrade, "upgrade", lambda path, stop: (new, ".docx", "原文件是老格式（.doc）"))
+    (tmp_path / "a.doc").write_bytes(b"x")
+    out = tools.read_image.func(str(tmp_path / "a.doc"))
+    assert out.startswith("[文档页面 · a.doc · 由 Word 排版") and "原文件是老格式" in out and len(out.images) == 2
+    out = tools.read_image.func(str(tmp_path / "a.doc"))
+    assert out.count("原文件是老格式") == 1 and fake_office.calls == ["Word"], "页面从缓存里取，说明不重复累加"
 
 
 def test_original_is_never_touched_or_handed_over(tmp_path, fake_office, monkeypatch):
@@ -306,7 +311,18 @@ def test_libreoffice_really_converts_with_its_own_profile(tmp_path, monkeypatch,
     out = tools.read_image.func(str(path))
     assert "由 LibreOffice 排版" in out and "共 2 页" in out and len(out.images) == 2
     settings = os.path.join(memory_dir(), "libreoffice_profile", "user", "registrymodifications.xcu")
-    assert "DisableMacrosExecution" in open(settings, encoding="utf-8").read(), "灵犀自己的配置，宏关着"
+    text = open(settings, encoding="utf-8").read()
+    assert "DisableMacrosExecution" in text and "ooInetHTTPSProxyPort" in text, "灵犀自己的配置：宏关着，连不出去"
+
+
+def test_profile_made_before_the_proxy_is_rebuilt(monkeypatch):
+    from src.paths import memory_dir
+    user = os.path.join(memory_dir(), "libreoffice_profile", "user")
+    os.makedirs(user)
+    open(os.path.join(user, "registrymodifications.xcu"), "w").write("<old DisableMacrosExecution/>")
+    C._lo_profile()
+    text = open(os.path.join(user, "registrymodifications.xcu"), encoding="utf-8").read()
+    assert "ooInetHTTPProxyName" in text
 
 
 @needs_libreoffice

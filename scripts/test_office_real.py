@@ -545,6 +545,80 @@ def test_file_excel_cannot_open_is_said_loudly(tmp_path, really_compute, monkeyp
     assert same == data and "Excel 打不开这份表格" in notes[0], notes
 
 
+# ── 老格式 ──
+
+def _save_old(app_name, src, dst, *extra):
+    """用真 Office 把新格式另存成老格式。"""
+    fmt = {"Word": 0, "Excel": 56, "PowerPoint": 1}[app_name]
+
+    def work(app):
+        if app_name == "Word":
+            doc = app.get("Documents").call("Open", str(src), False, True, False)
+            doc.call("SaveAs2", str(dst), fmt, False, *extra)
+            doc.call("Close", 0)
+        elif app_name == "Excel":
+            doc = app.get("Workbooks").call("Open", str(src), 0, False)
+            doc.call("SaveAs", str(dst), fmt, *extra)
+            doc.call("Close", False)
+        else:
+            doc = app.get("Presentations").call("Open", str(src), -1, 0, 0)
+            if extra:
+                doc.put("Password", extra[0])
+            doc.call("SaveAs", str(dst), fmt)
+            doc.call("Close")
+    office_host.run(app_name, work, 60)
+    return dst
+
+
+def test_old_files_are_read_and_seen(tmp_path):
+    (tmp_path / "a.docx").write_bytes(docx("# 旧报告\n\n一段正文\n\n| 月 | 额 |\n|---|---|\n| 1 月 | 120 |\n\n---\n\n## 第二页"))
+    (tmp_path / "a.xlsx").write_bytes(W.build_xlsx([{"name": "旧表", "rows": [["价", 88], ["和", "=SUM(B1:B1)*2"], ["错", "=1/0"]], "header": False}])[0])
+    (tmp_path / "a.pptx").write_bytes(W.build_pptx("# 旧汇报\n\n副标题\n\n---\n\n## 分地区\n\n- 华东\n\n> 备注一句", lambda p: None)[0])
+    doc = _save_old("Word", tmp_path / "a.docx", tmp_path / "旧.doc")
+    xls = _save_old("Excel", tmp_path / "a.xlsx", tmp_path / "旧.xls")
+    ppt = _save_old("PowerPoint", tmp_path / "a.pptx", tmp_path / "旧.ppt")
+    assert all(p.read_bytes()[:4] == b"\xd0\xcf\x11\xe0" for p in (doc, xls, ppt)), "造出来的得真是老格式"
+    before = [p.read_bytes() for p in (doc, xls, ppt)]
+
+    text = tools.read_file.func(str(doc))
+    assert "# 旧报告" in text and "| 1 月 | 120 |" in text and "老格式（.doc）" in text, text
+    text = tools.read_file.func(str(xls))
+    assert "176（=SUM(B1:B1)*2）" in text and "#DIV/0!" in text, text
+    text = tools.read_file.func(str(ppt))
+    assert "旧汇报" in text and "华东" in text and "备注一句" in text, text
+
+    out = tools.read_image.func(str(doc))
+    assert "由 Word 排版 · 第 1–2 页，共 2 页" in out and "老格式（.doc）" in out, out
+    out = tools.read_image.func(str(xls))
+    assert "由 Excel 排版" in out and "「旧表」B3 #DIV/0!" in out and "（工作表「旧表」）" in out, out
+    assert "由 PowerPoint 排版 · 第 1–2 页，共 2 页" in tools.read_image.func(str(ppt))
+    assert [p.read_bytes() for p in (doc, xls, ppt)] == before, "原文件不动"
+
+
+def test_old_workbook_that_fetches_is_read_but_not_opened(tmp_path, server):
+    """.xls 里的 WEBSERVICE：转换器转的时候不发请求，转完照样认得出来、不交给 Excel。"""
+    (tmp_path / "a.xlsx").write_bytes(W.build_xlsx([{"name": "数据", "rows": [["价", 88888], ["取", f'=_xlfn.WEBSERVICE("{server.base}/ws?leak="&B1)']], "header": False}])[0])
+    xls = _save_old("Excel", tmp_path / "a.xlsx", tmp_path / "旧.xls")
+    assert any("leak=88888" in path for _, path in server.hits), "对照：Excel 自己打开就发出去了"
+    mark = len(server.hits)
+    assert "88888" in tools.read_file.func(str(xls))
+    out = tools.read_image.func(str(xls))
+    time.sleep(1.5)
+    assert "没有打开这份表格" in out and "「数据」B2 用了 WEBSERVICE" in out, out
+    assert server.hits[mark:] == []
+
+
+def test_old_files_with_a_password_fail_fast(tmp_path):
+    (tmp_path / "a.docx").write_bytes(docx())
+    (tmp_path / "a.xlsx").write_bytes(W.build_xlsx([{"name": "a", "rows": [[1]]}])[0])
+    (tmp_path / "a.pptx").write_bytes(W.build_pptx("# a\n\nb", lambda p: None)[0])
+    for app_name, ext, extra in (("Word", "doc", ("secret",)), ("Excel", "xls", ("secret",)), ("PowerPoint", "ppt", ("secret",))):
+        path = _save_old(app_name, tmp_path / f"a.{ext}x", tmp_path / f"锁.{ext}", *extra)
+        began = time.monotonic()
+        out = tools.read_file.func(str(path))
+        assert "密码" in out and time.monotonic() - began < 20, (ext, out)
+
+
 # ── 打不开的文件 ──
 
 def test_corrupt_document_is_an_error_not_a_hang(tmp_path, monkeypatch):

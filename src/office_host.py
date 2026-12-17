@@ -313,19 +313,25 @@ def com_message(e) -> str:
 
 
 def installed(app_name: str) -> bool:
-    """这台电脑装没装这个 Office 程序。看注册的程序文件：有的 WPS 会把 Word.Application 指到自己身上，那个不算。"""
+    """这台电脑装没装这个 Office 程序。"""
+    return bool(program_path(app_name))
+
+
+def program_path(app_name: str) -> str:
+    """这个 Office 程序的程序文件；没装返回空串。看注册的程序文件：有的 WPS 会把 Word.Application 指到自己身上，
+    那个不算。"""
     if sys.platform != "win32":
-        return False
+        return ""
     try:
         import pythoncom  # noqa: F401  没装 pywin32 就用不了
         import winreg
     except ImportError:
-        return False
+        return ""
     spec = PROGRAMS[app_name]
     try:
         clsid = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, spec["progid"] + r"\CLSID")
     except OSError:
-        return False
+        return ""
     for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
         try:
             with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"CLSID\{clsid}\LocalServer32", 0,
@@ -334,9 +340,10 @@ def installed(app_name: str) -> bool:
         except OSError:
             continue
         at = command.upper().find(spec["image"])
-        if at >= 0 and os.path.isfile(command[:at + len(spec["image"])].strip().strip('"')):
-            return True
-    return False
+        path = command[:at + len(spec["image"])].strip().strip('"') if at >= 0 else ""
+        if path and os.path.isfile(path):
+            return path
+    return ""
 
 
 # ══════════════════════════════════════
