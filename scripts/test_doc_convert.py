@@ -6,8 +6,10 @@ import base64
 import json
 import os
 import shutil
+import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -474,22 +476,22 @@ def printers(monkeypatch):
 
 @pytest.mark.parametrize("app_name, text, want", [
     ("Excel", "iR C3322 on Ne01:", "Microsoft Print to PDF on Ne00:"), ("Word", "iR C3322", "Microsoft Print to PDF")])
-def test_switching_keeps_the_wording_and_remembers_the_old_one(printers, app_name, text, want):
+def test_switching_keeps_the_wording(printers, app_name, text, want):
     inst = _instance(app_name, _PrinterApp(text))
     inst.avoid_waiting_for_printer()
-    assert inst.app.text == want and inst.own_printer == "iR C3322"
+    assert inst.app.text == want
 
 
 def test_failed_switch_is_logged_not_claimed(printers, caplog):
     inst = _instance("Excel", _PrinterApp("iR C3322 on Ne01:", stubborn=True))
     inst.avoid_waiting_for_printer()
-    assert inst.own_printer == "" and "没换成" in caplog.text
+    assert "没换成" in caplog.text
 
 
 def test_unknown_wording_is_not_guessed(printers):
     inst = _instance("Excel", _PrinterApp("\\\\server\\某台不在列表里的打印机"))
     inst.avoid_waiting_for_printer()
-    assert inst.own_printer == "" and not any(c[0] == "ActivePrinter" for c in inst.app.calls)
+    assert not any(c[0] == "ActivePrinter" for c in inst.app.calls)
 
 
 def test_windows_default_is_put_back_if_word_touches_it(printers, monkeypatch):
@@ -503,24 +505,114 @@ def test_windows_default_is_put_back_if_word_touches_it(printers, monkeypatch):
     assert printers == ["iR C3322", office_host.VIRTUAL_PRINTER, "iR C3322"]
 
 
-def test_printer_goes_back_when_the_user_takes_the_instance(printers, monkeypatch):
-    """用户的文档落进来了：一秒左右就让，打印机换回去，不然在那个窗口里打印会存成 PDF。"""
-    dropped = []
-    monkeypatch.setattr(office_host, "has_visible_window", lambda pid, cls: True)
+@pytest.fixture()
+def hidden_word(printers, monkeypatch):
+    """一个正闲着的、看不见的 Word，线程真的在跑。visible[0] = 有没有露出窗口。"""
+    visible, dropped = [False], []
+    monkeypatch.setattr(office_host, "has_visible_window", lambda pid, cls: visible[0])
     monkeypatch.setattr(office_host, "is_our_process", lambda pid, created: True)
+    monkeypatch.setattr(office_host, "process_info", lambda pid: None)
     monkeypatch.setattr(office_host, "_drop_record", dropped.append)
     app = _PrinterApp("iR C3322")
+    app.visible = False
     host = office_host._Host("Word")
-    host.inst = inst = _instance("Word", app)
-    inst.avoid_waiting_for_printer()
-    began = time.monotonic()
+    host.inst = _instance("Word", app)
+    host.inst.avoid_waiting_for_printer()
+    app.calls.clear()
+    monkeypatch.setattr(office_host, "_hosts", {"Word": host})
     host.start()
-    while not dropped and time.monotonic() - began < 10:
-        time.sleep(0.05)
-    assert app.text == "iR C3322" and inst.app is None and host.inst is None
-    assert not any(c[0] == "Quit" for c in app.calls) and time.monotonic() - began < 5
+    yield SimpleNamespace(host=host, app=app, visible=visible, dropped=dropped)
     host.jobs.put(None)
-    host.join(5)
+    host.join(10)
+    assert not host.is_alive()
+
+
+def _wait(check, secs=20):
+    end = time.monotonic() + secs
+    while not check():
+        assert time.monotonic() < end, "等不到"
+        time.sleep(0.02)
+
+
+def test_user_document_in_our_word_is_let_go_without_touching_the_printer(hidden_word):
+    """换回网络打印机要在 Word 的窗口线程里连它：不通时用户的窗口卡住 47 秒（2026-12-17 实测）。"""
+    inst, hidden_word.visible[0] = hidden_word.host.inst, True
+    _wait(lambda: hidden_word.dropped)
+    _wait(lambda: hidden_word.host.inst is None and inst.app is None)
+    assert hidden_word.app.calls == [], "不换打印机、不叫它退"
+
+
+@pytest.fixture()
+def opened(monkeypatch):
+    started = []
+    monkeypatch.setattr(office_host, "_opens_with", lambda path: r"C:\Office\WINWORD.EXE")
+    monkeypatch.setattr(office_host.subprocess, "Popen", lambda cmd, **k: started.append(cmd))
+    return started
+
+
+def test_opening_from_lingxi_starts_another_word(hidden_word, opened):
+    assert office_host.open_apart("D:/资料/报告.docx")
+    assert opened == [[r"C:\Office\WINWORD.EXE", "/w", r"D:\资料\报告.docx"]]
+    _wait(lambda: ("Quit",) in hidden_word.app.calls)         # 不等 60 秒：下一份双击的别又落进来
+    _wait(lambda: hidden_word.host.inst is None)
+    assert not hidden_word.host.retire, "只退这一次，以后的照常留着"
+
+
+def test_ordinary_opening_is_left_to_windows(hidden_word, opened, monkeypatch):
+    monkeypatch.setattr(office_host, "_opens_with", lambda path: r"C:\WPS\wps.exe")
+    assert not office_host.open_apart("D:/a.docx"), "用户平时用别的程序打开"
+    monkeypatch.setattr(office_host, "_opens_with", lambda path: "")
+    assert not office_host.open_apart("D:/文件夹")
+    assert opened == [] and not hidden_word.host.retire
+
+
+def test_no_hidden_word_means_nothing_special(opened, monkeypatch):
+    monkeypatch.setattr(office_host, "_hosts", {})
+    assert not office_host.open_apart("D:/a.docx") and opened == []
+
+
+def test_failing_to_start_word_falls_back(hidden_word, opened, monkeypatch):
+    def broken(*a, **k):
+        raise OSError("拒绝访问")
+    monkeypatch.setattr(office_host.subprocess, "Popen", broken)
+    assert not office_host.open_apart("D:/a.docx") and not hidden_word.host.retire
+
+
+@pytest.mark.parametrize("apart", [True, False])
+def test_open_button_uses_the_default_program_unless_opened_apart(monkeypatch, apart):
+    from PySide6.QtGui import QDesktopServices
+
+    from src.ui import helpers
+    used = []
+    monkeypatch.setattr(office_host, "open_apart", lambda path: apart)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: used.append(url.toLocalFile()))
+    helpers.open_with_default_app("D:/a.docx")
+    assert used == ([] if apart else ["D:/a.docx"])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 的文件关联")
+def test_association_lookup_survives_odd_names():
+    assert office_host._opens_with("没有扩展名") == "" and office_host._opens_with("a.没人认识的扩展名") in ("", r"C:\Windows\system32\OpenWith.exe")
+
+
+def test_libreoffice_is_told_to_leave_printers_alone(tmp_path, monkeypatch):
+    """它转 PDF 前也要连默认打印机：网络打印机不通时每份等 50 秒（2026-12-17 实测）。"""
+    started = []
+
+    class _Done:
+        def __init__(self, cmd, env=None, **_):
+            started.append(env)
+            out = os.path.join(cmd[cmd.index("--outdir") + 1], "a.pdf")
+            with open(out, "wb") as f:
+                f.write(b"%PDF")
+
+        def poll(self):
+            return 0
+    monkeypatch.setattr(C, "soffice_path", lambda: "soffice")
+    monkeypatch.setattr(C.subprocess, "Popen", _Done)
+    C.libreoffice_convert(str(tmp_path / "a.docx"), str(tmp_path), "pdf", ".pdf", time.monotonic() + 5, None)
+    assert started[0]["SAL_DISABLE_PRINTERLIST"] == started[0]["SAL_DISABLE_DEFAULTPRINTER"] == "1"
+    assert started[0].get("PATH") == os.environ.get("PATH"), "别的环境变量照旧"
 
 
 # ── 模型和预览同时要同一份 ──

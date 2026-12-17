@@ -99,7 +99,10 @@ def open_with_default_app(path):
     """用系统里关联的程序打开一个文件。"""
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QDesktopServices
-    QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    from .. import office_host
+    if not office_host.open_apart(path):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
 
 def reveal_in_folder(path):

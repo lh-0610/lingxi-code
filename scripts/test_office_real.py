@@ -1,8 +1,8 @@
 """真 Office：转换、有没有往外发请求、#### 找得对不对、超时 / 停止 / 空闲退出 / 异常退出后的收尾。
 
-没装 Office 的机器整个文件跳过；**并行跑全量时也跳过，要单独跑**：跑全量时机器的可用内存只剩几百 MB，
-确认卡那几条 5 秒时限的界面用例已经从 0.9 秒拖到 3–5 秒，再加上 Word / Excel 各占几百 MB 就更容易超时
-（2026-12-17 实测：带上它 3 次里 2 次有用例超时；不带它也偶尔会有）。
+没装 Office 的机器整个文件跳过；**并行跑全量时也跳过，要单独跑**：跑全量时机器的可用内存只剩几百 MB，Word / Excel
+再各占几百 MB。（以前写的「会把确认卡那几条挤超时」，主因其实是用例的窗口没销毁，2026-12-17 已修；没再试过并行。）
+有一条会在屏幕上露出真的 Word 窗口几秒，用例自己关。
 只结束自己启动的进程（按 office_host 的实例记录认），跑完核对都退了。
 外部引用只指向本机回环地址上的临时服务器，不联网。
 """
@@ -460,16 +460,72 @@ def test_new_instances_do_not_wait_for_the_default_printer(tmp_path):
         assert office_host.default_printer() == before
     assert (word.printer, excel.printer) == (office_host.VIRTUAL_PRINTER,) * 2
     assert dialogs == set()
-    for app_name in ("Word", "Excel"):
-        assert office_host._hosts[app_name].inst.own_printer == ("" if before == office_host.VIRTUAL_PRINTER else before)
 
 
 def test_without_the_virtual_printer_it_converts_as_before(tmp_path, monkeypatch):
     office_host.shutdown(wait_s=20)
     monkeypatch.setattr(office_host, "VIRTUAL_PRINTER", "没有这台打印机")
     assert office_host.run("Excel", office_host.active_printer, 60) == office_host.default_printer()
-    assert office_host._hosts["Excel"].inst.own_printer == ""
     office_host.shutdown(wait_s=20)
+
+
+def _word_windows(pids):
+    """这些 Word 进程露着的主窗口：{窗口句柄: 1 秒内有没有反应}。"""
+    import ctypes
+    from ctypes import wintypes
+    user, found = ctypes.WinDLL("user32"), {}
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(hwnd, _):
+        name = ctypes.create_unicode_buffer(40)
+        user.GetClassNameW(wintypes.HWND(hwnd), name, 40)
+        if name.value == "OpusApp" and user.IsWindowVisible(wintypes.HWND(hwnd)) and office_host._pid_of_window(hwnd) in pids:
+            found[hwnd] = bool(user.SendMessageTimeoutW(wintypes.HWND(hwnd), 0, 0, 0, 2, 1000, None))
+        return True
+    user.EnumWindows(look, 0)
+    return found
+
+
+@pytest.mark.parametrize("from_lingxi", [True, False], ids=["from_lingxi", "double_click"])
+def test_opening_a_document_never_freezes_on_the_printer(tmp_path, from_lingxi):
+    """灵犀的 Word 还闲着时用户打开一份文档（会露出一个真的 Word 窗口，用例自己关）。默认打印机不通时也不能卡。"""
+    import ctypes
+    office_host.shutdown(wait_s=20)
+    end = time.monotonic() + 30
+    while office_host.pids_of("WINWORD.EXE"):       # 前面用例的可能还在收尾
+        if time.monotonic() > end:
+            pytest.skip("用户正开着 Word，不去碰")
+        time.sleep(0.2)
+    (tmp_path / "a.docx").write_bytes(docx("# 灵犀转的"))
+    mine = tmp_path / "用户的.docx"
+    mine.write_bytes(docx("# 用户的"))
+    C.convert(str(tmp_path / "a.docx"))
+    ours = office_host._hosts["Word"].inst.pid
+    if from_lingxi:
+        assert office_host.open_apart(str(mine))
+    else:
+        subprocess.Popen([office_host.program_path("Word"), "/n", str(mine)], stdin=subprocess.DEVNULL)
+    stuck, seen, end = 0.0, {}, time.monotonic() + 15
+    try:
+        while time.monotonic() < end:
+            began = time.monotonic()
+            windows = _word_windows(office_host.pids_of("WINWORD.EXE"))
+            seen.update({h: office_host._pid_of_window(h) for h in windows})
+            stuck = stuck + time.monotonic() - began if not all(windows.values()) else 0.0
+            assert stuck < 5, "窗口卡住了"
+            time.sleep(0.1)
+        shown = set(seen.values())
+        assert len(shown) == 1 and (ours in shown) is not from_lingxi
+        assert not os.path.exists(office_host._record_path(ours)), "松手了，或者已经退了"
+        if from_lingxi:
+            assert not office_host.process_info(ours), "看不见的那个不留着，下一份双击的别落进去"
+    finally:
+        for hwnd in seen:           # 用记下来的句柄：卡住的窗口会被系统换成替身，现找是找不到的
+            ctypes.WinDLL("user32").PostMessageW(ctypes.c_void_p(hwnd), 0x10, 0, 0)
+        end = time.monotonic() + 90                 # 卡着的要等它缓过来才会处理
+        while time.monotonic() < end and any(office_host.process_info(p) for p in seen.values()):
+            time.sleep(0.2)
+        assert not any(office_host.process_info(p) for p in seen.values())
 
 
 # ── 写表格时把公式结果填进文件 ──

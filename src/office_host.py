@@ -15,8 +15,9 @@ doc_convert 用它把文档转成 PDF、核对表格。这里只管「进程」�
 
 **不等打印机**（2026-12-17 实测）：Office 导出 PDF 前要先连默认打印机。默认的是网络打印机时，每个新开的
 Word 第一次导出要等 15–100 秒，Excel 每次都在用户屏幕上弹「正在等待打印机连接...」。所以实例一起来就改用本机的
-「Microsoft Print to PDF」，版面实测没有差别，Windows 的默认打印机不动。换回原来那台同样要等（打印机通着也要
-7 秒），所以平时不换，只在让给用户时换回——不然用户在那个窗口里点打印，会变成存 PDF。
+「Microsoft Print to PDF」，版面实测没有差别，Windows 的默认打印机不动。**换了就不换回来**：换回去要在 Word 的
+窗口线程里连那台打印机，通着也要 3–7 秒，不通时用户的窗口会卡住 47 秒。代价是落进我们实例的文档，打印默认是存 PDF。
+所以从灵犀里点「打开」时不让它落进来，另起一个 Word（open_apart）。
 
 线程：每种程序一个线程，COM 用多线程套间（没有隐藏窗口，不用泵消息）。直接用 IDispatch，不经 win32com：
 不受 gen_py 缓存影响，对象没有循环引用，用完马上释放（PowerPoint 只要还有人攥着引用就不退出）。
@@ -28,6 +29,7 @@ import ctypes
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -390,8 +392,6 @@ def active_printer(app) -> str:
 class _Instance:
     """一个正在用的 Office 程序。owned=False 的（接上的是用户开着的 PowerPoint、或者核对不上）绝不退出它。"""
 
-    own_printer = ""            # 换掉之前用的打印机；空 = 没换过
-
     def __init__(self, app_name):
         import pythoncom
         import pywintypes
@@ -442,9 +442,7 @@ class _Instance:
             before = active_printer(self.app)
             if before == VIRTUAL_PRINTER:
                 return
-            if self.set_printer(VIRTUAL_PRINTER):
-                self.own_printer = before
-            else:
+            if not self.set_printer(VIRTUAL_PRINTER):
                 logger.warning(f"{self.name} 没换成 {VIRTUAL_PRINTER}，导出时可能要等 {before}")
         except Exception as e:
             logger.warning(f"{self.name} 换打印机失败，导出时可能要等打印机: "
@@ -469,31 +467,6 @@ class _Instance:
                 return False            # 认不出写法里哪段是名字、哪段是端口，别瞎拼
             self.app.put("ActivePrinter", text.replace(ports[now], ports[name]).replace(now, name))
         return active_printer(self.app) == name
-
-    def hand_back(self):
-        """让给用户：换回原来的打印机再松手。网络打印机不通时这一步会等很久，所以单独一个线程做。"""
-        import pythoncom
-        pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
-        try:
-            for _ in range(5):
-                if not is_our_process(self.pid, self.created):
-                    return
-                try:
-                    if self.set_printer(self.own_printer):
-                        break
-                except Exception as e:          # 用户正开着某个对话框之类，过一会儿再来
-                    logger.debug(f"{self.name} 换回 {self.own_printer} 时: {com_message(e) if hasattr(e, 'hresult') else e}")
-                time.sleep(3)
-            else:
-                logger.warning(f"让给用户的 {self.name} 没换回 {self.own_printer}，那个窗口里打印会存成 PDF")
-            if not has_visible_window(self.pid, self.spec["window"]) and not self.app.get(self.spec["docs"]).get("Count"):
-                self.app.call("Quit")           # 我们还攥着引用时用户把窗口关了：没人会让它退
-        except Exception as e:
-            logger.debug(f"把 {self.name} 让给用户时: {com_message(e) if hasattr(e, 'hresult') else e}")
-        finally:
-            self.app = None
-            _drop_record(self.pid)
-            pythoncom.CoUninitialize()
 
     def settings(self, quiet: bool):
         """干活时不弹提示、关宏；干完改回默认——用户可能接着用这个窗口。"""
@@ -526,6 +499,7 @@ class _Host(threading.Thread):
         self.app_name = app_name
         self.jobs = queue.Queue()
         self.inst = None
+        self.retire = False             # 不等空闲到点，手上的活干完就退
         self.current = None             # 正在干的活：卡过了头时，排在后面的也能把它结束掉
         self._leaving = []              # 叫它退了、还没走的：[(pid, created, 什么时候叫的)]
 
@@ -540,8 +514,8 @@ class _Host(threading.Thread):
                     job = self.jobs.get(timeout=1.0 if self.inst or self._leaving else None)
                 except queue.Empty:
                     self._watch_leaving()
-                    # 用户的文档落进来了就马上让，别等空闲到点：打印机要换回去
-                    if self.inst and (time.monotonic() - idle_since >= IDLE_EXIT_S
+                    # 用户的文档落进来了就马上松手，别等空闲到点：还攥着的话，用户关了窗口它也不退
+                    if self.inst and (self.retire or time.monotonic() - idle_since >= IDLE_EXIT_S
                                       or has_visible_window(self.inst.pid, self.inst.spec["window"])):
                         self._let_go()
                     continue
@@ -598,19 +572,15 @@ class _Host(threading.Thread):
 
     def _let_go(self):
         """让实例退出；用户在用的就只松手。"""
-        inst, self.inst = self.inst, None
+        inst, self.inst, self.retire = self.inst, None, False
         if inst is None:
             return
         try:
             if inst.taken_by_user():
                 if inst.owned:
                     logger.info(f"{self.app_name} 实例里开着用户的文档，让给用户，不退出")
-                    if inst.own_printer:
-                        giving = threading.Thread(target=inst.hand_back, name=f"office-giving-{self.app_name}", daemon=True)
-                        _giving[:] = [t for t in _giving if t.is_alive()] + [giving]
-                        giving.start()
-                    else:
-                        _drop_record(inst.pid)
+                    _drop_record(inst.pid)
+                inst.app = None
                 return
             if self.app_name != "PowerPoint":
                 inst.app.put("DisplayAlerts", inst.spec["quiet"])   # 手里只剩自己的临时副本，别问存不存
@@ -651,7 +621,6 @@ class _Host(threading.Thread):
 
 _hosts = {}
 _abandoned = []                         # 卡住又结束不了的线程：退出时再试一次
-_giving = []                            # 正在把实例让给用户（换回打印机）的线程
 _hosts_lock = threading.Lock()
 _exit_hooked = False
 
@@ -723,6 +692,33 @@ def shutdown(wait_s: float = 6.0):
             host._watch_leaving()
             time.sleep(0.2)
         host._watch_leaving(grace=0)
-    for giving in _giving:
-        giving.join(10)                 # 换回打印机要几秒；换不完的话，用户那个窗口里打印会存成 PDF
-    _giving.clear()
+
+
+def _opens_with(path: str) -> str:
+    """双击这个文件时 Windows 会用哪个程序打开；查不到返回空。"""
+    size, buf = ctypes.c_uint(1024), ctypes.create_unicode_buffer(1024)
+    failed = ctypes.WinDLL("shlwapi").AssocQueryStringW(0, 2, os.path.splitext(path)[1] or "?", "open", buf, ctypes.byref(size))
+    return "" if failed else buf.value
+
+
+def open_apart(path: str) -> bool:
+    """灵犀那个看不见的 Word 还在时，另起一个 Word 给用户打开这份文档。返回 False = 没必要或没办成，照常打开就行。
+
+    照常打开的话，文档会落进看不见的那个里：那里的打印机是「Microsoft Print to PDF」。开了以后看不见的那个也不留着
+    等空闲了，免得用户接着双击的下一份又落进去。只管 Word：Excel 本来就另起进程，PowerPoint 转完就退。"""
+    host, word = _hosts.get("Word"), PROGRAMS["Word"]
+    inst = host.inst if host is not None else None
+    if inst is None or not inst.owned or has_visible_window(inst.pid, word["window"]):
+        return False
+    program = _opens_with(path)
+    if os.path.basename(program).upper() != word["image"].upper():
+        return False                    # 用户平时用 WPS 之类打开，或者不是 Word 文档
+    try:
+        # /w：另起一个 Word 进程。实测不会多出空白文档，也不碰已经开着的
+        subprocess.Popen([program, "/w", os.path.normpath(path)], cwd=os.path.dirname(program), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        logger.warning(f"另起 Word 打开文档失败，改用默认方式: {e}")
+        return False
+    host.retire = True
+    return True

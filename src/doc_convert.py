@@ -203,6 +203,10 @@ _LO_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
 </oor:items>
 """
 
+# 不让它去读打印机：转 PDF 前它也要连默认打印机，网络打印机不通时每份等 50 秒（2026-12-17 实测，关掉后 1 秒，
+# 三种文档逐像素一样）。LibreOffice 自己认的两个环境变量
+LO_NO_PRINTER = {"SAL_DISABLE_PRINTERLIST": "1", "SAL_DISABLE_DEFAULTPRINTER": "1"}
+
 
 def soffice_path() -> str:
     """LibreOffice 的程序文件；没装返回空串。"""
@@ -257,7 +261,8 @@ def libreoffice_convert(src, workdir, target, ext, deadline, should_stop) -> str
         cmd = [soffice_path(), "--headless", "--norestore", "--nolockcheck",
                f"-env:UserInstallation={Path(_lo_profile()).resolve().as_uri()}",
                "--convert-to", target, "--outdir", outdir, src]
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd, env={**os.environ, **LO_NO_PRINTER},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             while proc.poll() is None:
                 _check_limits(deadline, should_stop, "LibreOffice")

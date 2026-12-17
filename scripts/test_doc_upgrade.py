@@ -228,7 +228,7 @@ def _linked_doc(tmp_path, server):  # noqa: F811
     src = tmp_path / "linked.docx"
     src.write_bytes(repack(buf.getvalue(), link))
     subprocess.run([C.soffice_path(), "--headless", "--norestore", (tmp_path / "造").as_uri().join(["-env:UserInstallation=", ""]),
-                    "--convert-to", "doc", "--outdir", str(tmp_path), str(src)], timeout=90, stdin=subprocess.DEVNULL,
+                    "--convert-to", "doc", "--outdir", str(tmp_path), str(src)], timeout=90, env={**os.environ, **C.LO_NO_PRINTER}, stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     path = tmp_path / "linked.doc"
     assert (server.base + "/linked.png").encode() in path.read_bytes(), "没造出链接图片，后面的就白测了"
