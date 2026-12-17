@@ -22,10 +22,11 @@ import zipfile
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
-from . import office_host
+from . import doc_writers, office_host
 from .doc_sanitize import BadDocument, cell_position, column_letter, make_safe_copy, scan_workbook
 from .office_host import OfficeError, Stopped
 from .paths import logger
+from .sheet_formulas import to_shown
 
 CALC_TIMEOUT_S = 40             # 确认卡要等算完才弹，别让人等太久；平时 1–4 秒
 _MAX_LISTED = 20
@@ -37,7 +38,7 @@ class _CannotOpen(OfficeError):
     """Excel 打不开我们生成的这份文件。"""
 
 
-def with_results(data: bytes, should_stop=None) -> tuple:
+def with_results(data: bytes, should_stop=None, ext: str = ".xlsx") -> tuple:
     """给表格的公式格填上结果。返回 (字节, 给模型的说明行)；没有公式原样返回、没有说明。
 
     用户停止时抛 Stopped；别的任何问题都不挡着写文件，原样返回并说明没算。"""
@@ -53,8 +54,11 @@ def with_results(data: bytes, should_stop=None) -> tuple:
         where = "；".join(f"{place} 用了 {what}" for place, what in book.blocked[:_MAX_LISTED])
         return data, [f"{PENDING_NOTE}。没替你算，因为里面有会联网或取外部数据的内容（{where}），"
                       "Excel 一打开就会照着去取，可能把表里的内容发出去"]
+    dynamic = {(s.name, row, col) for s in book.sheets for row, col in s.dynamic}
     try:
-        who, results = _compute(data, formulas, should_stop)
+        who, results, spills = _compute(data, formulas, dynamic, should_stop)
+        if spills:                      # 铺开的其余各格也写上数；公式那格和别的公式一起填
+            data = doc_writers.place_spills(data, ext, spills)
     except Stopped:
         raise
     except _CannotOpen as e:
@@ -80,7 +84,7 @@ def _report(who, formulas, results, count):
     errors = [(key, text) for key, (kind, text) in sorted(results.items()) if kind == "e" and key in formulas]
     if errors:
         shown = "；".join(f"「{name}」{column_letter(col)}{row} {text}"
-                         + (f"（={formulas[name, row, col][:60]}）" if formulas[name, row, col] else "")
+                         + (f"（={to_shown(formulas[name, row, col])[:60]}）" if formulas[name, row, col] else "")
                          for (name, row, col), text in errors[:_MAX_LISTED])
         more = f"……共 {len(errors)} 个" if len(errors) > _MAX_LISTED else ""
         lines.append(f"⚠️ 算出来是错误的格（{len(errors)} 个）：{shown}{more}")
@@ -91,8 +95,8 @@ def _report(who, formulas, results, count):
 # 算
 # ══════════════════════════════════════
 
-def _compute(data, formulas, should_stop):
-    """返回 (谁算的, {(工作表, 行, 列): (类型, 文字)})；两个程序都没有时是 ("", {})。"""
+def _compute(data, formulas, dynamic, should_stop):
+    """返回 (谁算的, {(工作表, 行, 列): (类型, 文字)}, {铺开的公式格: 整块的数})；两个程序都没有时是 ("", {}, {})。"""
     from . import doc_convert
     workdir = tempfile.mkdtemp(prefix="lingxi_calc_")
     try:
@@ -101,7 +105,8 @@ def _compute(data, formulas, should_stop):
         failed = ""
         if office_host.installed("Excel"):
             try:
-                return "Excel", office_host.run("Excel", _excel_job(src, formulas), CALC_TIMEOUT_S, should_stop)
+                results, spills = office_host.run("Excel", _excel_job(src, formulas, dynamic), CALC_TIMEOUT_S, should_stop)
+                return "Excel", results, spills
             except (Stopped, _CannotOpen, office_host.TimedOut):
                 raise
             except OfficeError as e:
@@ -113,10 +118,12 @@ def _compute(data, formulas, should_stop):
             made = doc_convert.libreoffice_convert(src, workdir, "xlsx:Calc MS Excel 2007 XML", ".xlsx",
                                                    time.monotonic() + CALC_TIMEOUT_S, should_stop)
             with open(made, "rb") as f:
-                return "LibreOffice", _stored_results(f.read())
+                results = _stored_results(f.read())
+            # 它不会自动铺开，只算得出第一格：拿一格当整条的结果会误导人，当作没算
+            return "LibreOffice", {k: v for k, v in results.items() if k not in dynamic}, {}
         if failed:
             raise OfficeError(failed)
-        return "", {}
+        return "", {}, {}
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -124,7 +131,7 @@ def _compute(data, formulas, should_stop):
 _OPEN_FAILED = "打不开|"         # 实例线程只带得回文字，用这个开头认出是「打不开」
 
 
-def _excel_job(src, formulas):
+def _excel_job(src, formulas, dynamic):
     from . import sheet_check
 
     def work(xl):
@@ -147,10 +154,27 @@ def _excel_job(src, formulas):
                 value = grids[name].value(row, col) if name in grids else None
                 if value is not None:
                     out[name, row, col] = _typed(value)
-            return out
+            return out, _spilled(sheets, dynamic)
         finally:
             book.call("Close", False)
     return work
+
+
+_SPILL_CELLS = 200_000          # 铺开得比这还大就不存结果，打开时再算
+
+
+def _spilled(sheets, dynamic) -> dict:
+    """动态数组铺开成了多大、每格是什么；只有一格的不用管。"""
+    from .sheet_check import _rows_of
+    out = {}
+    for name, row, col in sorted(dynamic):
+        cell = sheets.get("Item", name).get("Range", f"{column_letter(col)}{row}")
+        if not cell.get("HasSpill"):
+            continue
+        area = cell.get("SpillingToRange")
+        if 1 < area.get("Rows").get("Count") * area.get("Columns").get("Count") <= _SPILL_CELLS:
+            out[name, row, col] = [[_typed("" if v is None else v) for v in line] for line in _rows_of(area.get("Value2"))]
+    return out
 
 
 def _typed(value) -> tuple:

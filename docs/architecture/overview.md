@@ -84,6 +84,7 @@ src/                     # 主代码
   doc_sanitize.py        # 打开前：临时副本里指向外面的引用改成指向不存在的地方、取外部内容的域换掉；表格里会联网 / 取外部数据的公式（external_source）认出来就不打开
   sheet_check.py         # 用真 Excel 核对表格：公式结果、出错的格、显示成 #### 的格（另存带格式文本再对回每一格），图表单独导出成图
   sheet_values.py        # 写表格时把公式算好、结果填进文件（写盘前）：Excel 只算不存，没装用 LibreOffice，都没有就说明还没有结果
+  sheet_formulas.py      # 公式的平常写法 ↔ Excel 文件里的存法：新函数的前缀、LET / LAMBDA 的变量名、会铺开的公式标成动态数组
   doc_upgrade.py         # 老格式 .doc / .xls / .ppt → 新格式：Office 自带的隔离转换器（不联网、不跑宏）/ 看不见的 PowerPoint / LibreOffice；read_file、read_image、预览共用
   rag/                   # RAG 知识库引擎（详见 subsystems.md「RAG 知识库检索」节）
     chunk.py             # 切块：iter_markdown_chunks（按标题分层）/ iter_plain_chunks（PDF 页，不解析 Markdown）

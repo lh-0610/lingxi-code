@@ -21,6 +21,7 @@ import time
 
 from .doc_sanitize import cell_position, column_letter
 from .paths import logger
+from .sheet_formulas import to_shown
 
 HASH_BUDGET_S = 10              # 找 #### 每个工作簿最多花这么久
 VALUES_BUDGET_S = 20            # 读数值、找出错的格最多花这么久
@@ -334,6 +335,7 @@ def inspect(xl, src, book_info, tmpdir, charts_dir=None, max_charts=4) -> dict:
             for r, c, text in _pick(formulas, share):
                 if time.monotonic() > value_deadline:
                     break
+                text = to_shown(text)
                 source = f"（={text[:60]}{'…' if len(text) > 60 else ''}）" if text else ""
                 values.append(f"「{name}」{_ref(r, c)} = {_value_text(ws, r, c, grid.value(r, c))}{source}")
         if charts_dir:

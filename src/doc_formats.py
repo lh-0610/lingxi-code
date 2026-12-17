@@ -226,6 +226,8 @@ def read_xlsx(path: str):
     try:
         import openpyxl
         from openpyxl.utils import get_column_letter
+
+        from .sheet_formulas import to_shown
     except ImportError:
         return None, ("读 Excel 需要 openpyxl 库（pip install openpyxl），当前环境没装。"
                       "装好后 read_file 会把每个工作表列成带行号和列字母的表。")
@@ -249,8 +251,9 @@ def read_xlsx(path: str):
                 for c_idx, cell in enumerate(row, 1):
                     text = _xlsx_value(getattr(cell, "value", None))
                     if fws is not None:
-                        f = fws.cell(row=r_idx, column=c_idx).value
-                        if isinstance(f, str) and f.startswith("="):
+                        source = fws.cell(row=r_idx, column=c_idx)
+                        if source.data_type == "f":             # 「=…」开头的文字不是公式
+                            f = to_shown(str(getattr(source.value, "text", source.value)))
                             text = f"{text}（{f}）" if text else f
                     cells.append(_cell_text(text))
                 while cells and not cells[-1]:

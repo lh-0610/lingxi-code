@@ -79,7 +79,7 @@ _state.headless_auto_approve = True
 import src.sheet_values as _sheet_values  # noqa: E402
 
 _sheet_values.real_compute = _sheet_values._compute
-_sheet_values._compute = lambda data, formulas, should_stop: ("", {})
+_sheet_values._compute = lambda data, formulas, dynamic, should_stop: ("", {}, {})
 
 
 def pytest_unconfigure(config):

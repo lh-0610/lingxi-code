@@ -536,11 +536,61 @@ def test_excel_opens_the_filled_file_and_agrees(tmp_path, really_compute):
     assert office_host.run("Excel", work, 60) == ["14814810", "#DIV/0!", "大单 & <重点>", "TRUE", "14,817,474.00"]
 
 
-def test_file_excel_cannot_open_is_said_loudly(tmp_path, really_compute, monkeypatch):
-    """FILTER 没写前缀：Excel 打不开整份文件，LibreOffice 却算得出来——不能换它算了就当没事。"""
+NEW_FUNCS = [
+    ["名", "数", "组"], ["丙", 30, "x"], ["甲", 10, "y"], ["乙", 20, "x"], [],
+    ["=XLOOKUP(\"乙\",A2:A4,B2:B4)", '=IFS(B2>20,"大",TRUE,"小")', '=TEXTJOIN("、",TRUE,A2:A4)', "=STDEV.S(B2:B4)", "=LET(a,B2,b,B3,a-b)"],
+    [], ["=SORT(A2:B4,2)", "", "", '=FILTER(A2:A4,C2:C4="x")', "", "=UNIQUE(C2:C4)", "", "=SUM(H8#)", "=SEQUENCE(2,2)"]]
+
+
+def _open_and_look(path, cells):
+    def work(xl):
+        book = sheet_check.open_workbook(xl, str(path))
+        try:
+            ws = book.get("Worksheets").get("Item", 1)
+            xl.call("CalculateFull")
+            return {a: (ws.get("Range", a).get("Text"), ws.get("Range", a).get("Formula2")) for a in cells}
+        finally:
+            book.call("Close", False)
+    return office_host.run("Excel", work, 60)
+
+
+def test_new_functions_work_in_real_excel(tmp_path, really_compute):
+    """以前 FILTER / SORT 会让整个文件打不开，别的新函数显示 #NAME?。"""
+    path = tmp_path / "a.xlsx"
+    out = tools.write_excel.func(str(path), [{"name": "a", "rows": NEW_FUNCS, "header": False}])
+    assert "打不开" not in out and "#NAME?" not in out, out
+    got = _cached(path)
+    assert (got["a!A6"], got["a!B6"], got["a!C6"], got["a!D6"], got["a!E6"]) == (20, "大", "丙、甲、乙", 10, 20)
+    assert [[got["a!A8"], got["a!B8"]], [got["a!A9"], got["a!B9"]], [got["a!A10"], got["a!B10"]]] == [["甲", 10], ["乙", 20], ["丙", 30]]
+    assert [got["a!D8"], got["a!D9"], got["a!F8"], got["a!F9"]] == ["丙", "乙", "x", "y"], "铺开的每一格都有数"
+    shown = _open_and_look(path, ["A8", "B10", "D9", "I9"])
+    assert shown["A8"] == ("甲", "=SORT(A2:B4,2)"), "Excel 里看到的就是平常的写法，没有 @、没有前缀"
+    assert shown["B10"][0] == "30" and shown["D9"][0] == "乙" and shown["I9"][0] == "3"
+
+
+def test_spill_follows_the_data_when_edited(tmp_path, really_compute):
+    path = tmp_path / "a.xlsx"
+    rows = [["数", "", "大于 15"], [10, "", "=FILTER(A2:A6,A2:A6>15)"], [20], [30], [40], [5]]
+    tools.write_excel.func(str(path), [{"name": "a", "rows": rows}])
+    assert [_cached(path).get(f"a!C{r}") for r in range(2, 7)] == [20, 30, 40, None, None]
+    out = tools.edit_excel.func(str(path), [{"op": "set", "cell": "A4", "value": 1}])
+    assert out.startswith("已修改") and "#SPILL!" not in out, out
+    assert [_cached(path).get(f"a!C{r}") for r in range(2, 7)] == [20, 40, None, None, None], "变短了，上次多出来的清掉"
+    tools.edit_excel.func(str(path), [{"op": "set", "cell": "A2", "rows": [[16], [17], [18], [19], [20]]}])
+    assert [_cached(path).get(f"a!C{r}") for r in range(2, 7)] == [16, 17, 18, 19, 20]
+    assert _open_and_look(path, ["C2"])["C2"][1] == "=FILTER(A2:A6,A2:A6>15)"
+
+
+def test_blocked_spill_is_reported(tmp_path, really_compute):
+    out = tools.write_excel.func(str(tmp_path / "a.xlsx"), [{"name": "a", "rows": [[3, "=SORT(A1:A3)"], [1, "挡着"], [2]], "header": False}])
+    assert "「a」B1 #SPILL!（=SORT(A1:A3)）" in out, out
+
+
+def test_file_excel_cannot_open_is_said_loudly(really_compute, monkeypatch):
+    """公式写坏了，Excel 打不开整份文件：LibreOffice 也许算得出来，但不能换它算了就当没事。"""
     from src import sheet_values
     monkeypatch.setattr(C, "libreoffice_convert", lambda *a: pytest.fail("不该换 LibreOffice"))
-    data = W.build_xlsx([{"name": "a", "rows": [[1], [2], ["=FILTER(A1:A2,A1:A2>1)"]]}])[0]
+    data = W.build_xlsx([{"name": "a", "rows": [[1], [2], ["=SUM(A1:A2"]]}])[0]
     same, notes = sheet_values.with_results(data)
     assert same == data and "Excel 打不开这份表格" in notes[0], notes
 

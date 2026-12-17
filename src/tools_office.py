@@ -66,12 +66,12 @@ def _target(path, allowed, tool_name):
     return full, ext, reject or ""
 
 
-def _with_results(new_bytes):
+def _with_results(new_bytes, ext=".xlsx"):
     """公式的结果在弹确认卡之前算好填进去：卡上、撤销记录里的就是最终写盘的内容。用户点了停止就不写了。"""
     from . import sheet_values, state
     from .office_host import Stopped
     try:
-        return sheet_values.with_results(new_bytes, should_stop=lambda: bool(state.stop_flag))
+        return sheet_values.with_results(new_bytes, should_stop=lambda: bool(state.stop_flag), ext=ext)
     except Stopped:
         raise _w.DocError("已停止：用户停止了，文件没有写") from None
 
@@ -110,7 +110,7 @@ def write_excel(path: str, sheets: list[dict]) -> str:
 
     Args:
         path: 文件路径（.xlsx）。
-        sheets: 工作表列表，每个是 {"name": 表名, "rows": [[第一行的格子...], ...]}。格子里 "=" 开头的按公式写（如 "=SUM(B2:B9)"），2026-12-14 这样的存成日期，数字直接写数字；要原样存 "=" 开头的文字，前面加一个 '。可选：header（默认 true：首行加粗、冻结、加筛选）、widths（{"A": 20}，默认按内容）、formats（{"C": "0.00%"}，按列设数字格式）、merge（["A1:C1"]）、freeze（"B2"）、charts（[{"type": "column / bar / line / pie", "data": "B1:C7"（含表头行，表头当系列名）, "categories": "A2:A7", "title": "…", "anchor": "E2"}]）。
+        sheets: 工作表列表，每个是 {"name": 表名, "rows": [[第一行的格子...], ...]}。格子里 "=" 开头的按公式写（如 "=SUM(B2:B9)"；新函数照平常的写法，FILTER / SORT / UNIQUE 这类的结果会往下往右铺开，旁边留空），2026-12-14 这样的存成日期，数字直接写数字；要原样存 "=" 开头的文字，前面加一个 '。可选：header（默认 true：首行加粗、冻结、加筛选）、widths（{"A": 20}，默认按内容）、formats（{"C": "0.00%"}，按列设数字格式）、merge（["A1:C1"]）、freeze（"B2"）、charts（[{"type": "column / bar / line / pie", "data": "B1:C7"（含表头行，表头当系列名）, "categories": "A2:A7", "title": "…", "anchor": "E2"}]）。
     """
     try:
         full, ext, err = _target(path, {".xlsx"}, "write_excel")
@@ -145,7 +145,7 @@ def edit_excel(path: str, changes: list[dict]) -> str:
         if err:
             return err
         new_bytes, summary = _w.edit_xlsx(pre_raw, changes, ext)
-        new_bytes, notes = _with_results(new_bytes)
+        new_bytes, notes = _with_results(new_bytes, ext)
         return _save("edit_excel", full, ext, pre_raw, new_bytes, "已修改 Excel", summary + notes)
     except ImportError as e:
         return _missing_package(e)

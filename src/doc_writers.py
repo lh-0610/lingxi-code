@@ -23,6 +23,8 @@ import re
 import zipfile
 from html.parser import HTMLParser
 
+from . import sheet_formulas
+
 
 class DocError(ValueError):
     """内容或改法不对（给模型看的说明）。"""
@@ -283,6 +285,16 @@ def _cell_value(value):
     return text, None
 
 
+def _put(cell, raw):
+    """把模型给的一格写进去。"""
+    value, fmt = _cell_value(raw)
+    cell.value = value
+    if fmt:
+        cell.number_format = fmt
+    if fmt == "@":
+        cell.data_type = "s"            # 「'=…」是文字：openpyxl 见 = 开头就当公式
+
+
 def _sheet_name(name, index, taken) -> str:
     name = _BAD_SHEET_CHARS.sub("_", str(name or f"Sheet{index}")).strip("'")[:31] or f"Sheet{index}"
     if name.lower() in taken:
@@ -308,11 +320,7 @@ def _write_rows(ws, rows, start_row=1, start_col=1):
         if not isinstance(row, list):
             raise DocError(f"rows 的第 {r + 1} 行不是列表：{str(row)[:60]}")
         for c, raw in enumerate(row):
-            value, fmt = _cell_value(raw)
-            cell = ws.cell(row=start_row + r, column=start_col + c)
-            cell.value = value
-            if fmt:
-                cell.number_format = fmt
+            _put(ws.cell(row=start_row + r, column=start_col + c), raw)
 
 
 def _style_header(ws, ncols):
@@ -432,9 +440,55 @@ def _xlsx_bytes(wb) -> bytes:
         wb.calculation.fullCalcOnLoad = True       # 打开时让 Excel / WPS 全部重算：以它算的为准
     except Exception:
         pass
+    dynamic = _store_formulas(wb)
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue()
+    return sheet_formulas.mark_dynamic(buf.getvalue(), dynamic) if dynamic else buf.getvalue()
+
+
+def _store_formulas(wb) -> dict:
+    """公式换成文件里的存法（sheet_formulas）。返回要标成动态数组的格：{工作表: {地址}}。"""
+    from openpyxl.worksheet.formula import ArrayFormula
+    dynamic = {}
+    for ws in wb.worksheets:
+        for cell in list(ws._cells.values()):
+            if cell.data_type != "f":
+                continue
+            value = cell.value
+            if isinstance(value, str):
+                stored, spills = sheet_formulas.to_stored(value)
+                if spills:
+                    cell.value = ArrayFormula(cell.coordinate, stored)      # 铺开多大由 Excel 打开时定
+                    cell.value.dynamic = True
+                elif stored != value:
+                    cell.value = stored
+            elif isinstance(value, ArrayFormula):
+                value.text = sheet_formulas.to_stored(value.text)[0]
+            if getattr(cell.value, "dynamic", False):
+                dynamic.setdefault(ws.title, set()).add(cell.coordinate)
+    return dynamic
+
+
+def place_spills(data: bytes, ext: str, spills: dict) -> bytes:
+    """算出来才知道铺开多大的公式：把其余各格的数写进去，范围记在公式上（Excel 自己也是这么存的）。
+
+    spills = {(工作表, 行, 列): [[(类型, 文字), ...], ...]}，左上角就是公式那一格。"""
+    from openpyxl.utils import get_column_letter
+    wb = _load_xlsx(data, ext)
+    for (name, row, col), block in spills.items():
+        ws = wb[name]
+        anchor = ws.cell(row=row, column=col)
+        anchor.value.ref = (f"{anchor.coordinate}:{get_column_letter(col + len(block[0]) - 1)}{row + len(block) - 1}")
+        for r, line in enumerate(block):
+            for c, (kind, text) in enumerate(line):
+                if not (r or c):
+                    continue
+                cell = ws.cell(row=row + r, column=col + c)
+                cell.value = {"n": float, "b": lambda t: t == "1"}.get(kind, str)(text)
+                cell.data_type = {"str": "s"}.get(kind, kind)
+                if not c:
+                    cell.number_format = anchor.number_format       # 同一列跟着公式那格的格式走
+    return _xlsx_bytes(wb)
 
 
 def build_xlsx(sheets) -> tuple:
@@ -515,9 +569,30 @@ def _load_xlsx(data: bytes, ext: str):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             # rich_text：一格里只有几个字加粗 / 变色的，照原样读写；默认会压成纯文字，局部格式全没了
-            return openpyxl.load_workbook(io.BytesIO(data), keep_vba=(ext == ".xlsm"), rich_text=True)
+            wb = openpyxl.load_workbook(io.BytesIO(data), keep_vba=(ext == ".xlsm"), rich_text=True)
+            _collapse_spills(wb, sheet_formulas.dynamic_cells(data))
+            return wb
     except Exception as e:
         raise DocError(f"打不开这个 Excel 文件（{type(e).__name__}: {e}）")
+
+
+def _collapse_spills(wb, dynamic):
+    """动态数组铺开的那些格，文件里存的是普通的数：openpyxl 不知道它们归公式管，留着的话会挡住重新铺开。
+    只留公式那一格，其余清掉，等重算时再铺。"""
+    from openpyxl.worksheet.formula import ArrayFormula
+    for name, cells in dynamic.items():
+        ws = wb[name]
+        for where, area in cells.items():
+            formula = ws[where].value
+            if not isinstance(formula, ArrayFormula):
+                continue
+            formula.dynamic = True
+            if ":" in area:
+                for line in ws[area]:
+                    for cell in line:
+                        if cell.coordinate != where and type(cell).__name__ != "MergedCell":
+                            cell.value = None
+            formula.ref = where
 
 
 def xlsx_round_trip_losses(data: bytes, ext: str = ".xlsx") -> list:
@@ -664,13 +739,10 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
                 _write_rows(ws, rows, start_row=row, start_col=col)
                 summary.append(f"{ws.title}!{cell.upper()} 起写入 {len(rows)} 行")
             elif "value" in ch:
-                value, fmt = _cell_value(ch["value"])
                 target = ws.cell(row=row, column=col)
                 if type(target).__name__ == "MergedCell":
                     raise DocError(f"{ws.title}!{cell.upper()} 在合并单元格里面，只能改合并区域左上角那一格")
-                target.value = value
-                if fmt:
-                    target.number_format = fmt
+                _put(target, ch["value"])
                 summary.append(f"{ws.title}!{cell.upper()} = {ch['value']!r}")
             else:
                 raise DocError(f"第 {i} 个改动（set）要给 value（一格）或 rows（从这格起写一块）")

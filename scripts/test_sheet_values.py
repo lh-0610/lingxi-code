@@ -27,10 +27,10 @@ GOOD = {(KEY, 2, 4): ("n", "21"), (KEY, 3, 4): ("e", "#DIV/0!"), (KEY, 4, 4): ("
 def computed(monkeypatch):
     """假的计算：computed(谁算的, 结果)。"""
     def use(who="Excel", results=GOOD):
-        def fake(data, formulas, should_stop):
+        def fake(data, formulas, dynamic, should_stop):
             if isinstance(results, Exception):
                 raise results
-            return who, results
+            return who, results, {}
         monkeypatch.setattr(V, "_compute", fake)
     use()
     return use
@@ -120,7 +120,7 @@ def programs(monkeypatch):
 
     def use(excel, lo):
         monkeypatch.setattr(office_host, "installed", lambda name: excel is not None)
-        monkeypatch.setattr(office_host, "run", lambda *a: excel())
+        monkeypatch.setattr(office_host, "run", lambda *a: (excel(), {}))
         monkeypatch.setattr(doc_convert, "soffice_path", lambda: "soffice" if lo else "")
         monkeypatch.setattr(doc_convert, "libreoffice_convert", lambda *a: lo())
     return use
@@ -171,7 +171,7 @@ def test_stopping_while_computing_writes_nothing(bound_session, workspace, compu
 def test_stop_flag_reaches_the_computation(workspace, monkeypatch):  # noqa: F811
     from src import tools_office
     seen = []
-    monkeypatch.setattr(V, "_compute", lambda data, formulas, should_stop: (seen.append(should_stop()), ("", {}))[1])
+    monkeypatch.setattr(V, "_compute", lambda data, formulas, dynamic, should_stop: (seen.append(should_stop()), ("", {}, {}))[1])
     tools_office._with_results(data_of())
     monkeypatch.setattr(state, "stop_flag", True)
     tools_office._with_results(data_of())

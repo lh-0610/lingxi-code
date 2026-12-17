@@ -217,6 +217,7 @@ class Sheet:
     formulas: list = field(default_factory=list)    # [(行, 列, 公式原文；共用公式里后面的格是空串)]
     merged: list = field(default_factory=list)      # ["A1:C1", ...]
     hidden_rows: set = field(default_factory=set)
+    dynamic: set = field(default_factory=set)       # 会铺开成好几格的公式（动态数组）在哪一格：{(行, 列)}
 
 
 @dataclass
@@ -247,7 +248,7 @@ def column_letter(col: int) -> str:
 def _scan_sheet(zf, part, sheet, book, dde_books):
     """逐个元素读工作表：记下公式格和合并单元格，会取外部数据的记进 book.blocked。"""
     row = col = 0
-    in_cell = False
+    in_cell = marked = False
     with zf.open(part) as f:
         for event, el in ET.iterparse(f, events=("start", "end")):
             tag = _local(el.tag)
@@ -257,13 +258,15 @@ def _scan_sheet(zf, part, sheet, book, dde_books):
                     if el.get("hidden") in ("1", "true"):
                         sheet.hidden_rows.add(row)
                 elif tag == "c":
-                    in_cell = True
+                    in_cell, marked = True, bool(el.get("cm"))
                     at = cell_position(el.get("r"))
                     col = at[1] or col + 1          # 地址可以省略，按顺序数
                 continue
             if tag == "f" and in_cell:
                 text = el.text or ""
                 sheet.formulas.append((row, col, text))
+                if marked and el.get("t") == "array":
+                    sheet.dynamic.add((row, col))
                 used = external_source(text)
                 if not used and any(re.search(rf"\[{n}\]!", text) for n in dde_books):
                     used = "DDE（=程序名|…）"
