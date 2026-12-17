@@ -76,6 +76,9 @@ python main.py -p "修好 test_calc.py 里失败的用例" --project D:\some\rep
 # --capture=sys 不能省：pytest 默认按文件描述符捕获输出，conftest 导入 PySide6 后
 # xdist 的工作进程会起不来（connection already closed）
 python -m pytest scripts -n 8 --dist loadfile --capture=sys
+# 真 Office 用例（起停真的 Word / Excel / PPT，约 1.5 分钟）并行时自动跳过，改了 doc_convert / office_host /
+# doc_sanitize / sheet_check 之后要单独跑；没装 Office 也会跳过
+python -m pytest scripts/test_office_real.py --capture=sys
 
 # 离线回放：改发送流程 / 工具输出 / 回收逻辑后跑一遍，看前缀稳定性和折算成本有没有退化
 # （不联网、不改 chat_memory；system 与易变内容用当前值，成本是近似，看相对退化）

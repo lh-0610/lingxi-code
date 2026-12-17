@@ -278,7 +278,7 @@
 | `chat_memory/file_history/<id>.json` + `.bin` | 文件撤销的恢复材料（B11a）：归属记录（session/run/task/operation_id + 来源用户消息 id + 工具 + 工作区 + 目标路径 + 写前/写后指纹 + 阶段）与写前原始字节（**移动记录无 `.bin`，只记指纹**）。随 `delete_session` 删除（回退到空 `keep_file_history=True` 保留）；不进侧栏索引 |
 | `chat_memory/file_history/_pruned.jsonl` | 被数量上限淘汰的撤销记录留下的墓碑（会话 + 来源消息 id + 路径，最多 2000 行）：时间轴回退据此知道范围里有改动已无法恢复。随 `delete_session` 清掉本会话的 |
 | `chat_memory/tool_images/<32位十六进制>.<png/jpg/…>` | 工具看过的图（截图、读图）存给界面看的副本：文件名记在 ToolMessage 的 `lingxi_images` 里（随会话落盘，只认自己起的名字），重画历史照样画缩略图；交给识别模型那条路的图也存（不进模型上下文）。随 `delete_session` 删除；子代理里截的图不进它的文字记录 |
-| `chat_memory/doc_cache/<内容哈希>/` | 文档转成的 PDF（`doc.pdf`）、图表的图、表格核对结果和是谁排的版（`meta.json`），最多 40 份，见 tools.md「文档看一眼」。可以随时删 |
+| `chat_memory/doc_cache/<内容哈希>/` | 文档转成的 PDF（`doc.pdf`）、图表的图、表格核对结果、是谁排的版和用的打印机（`meta.json`），最多 40 份，见 tools.md「文档看一眼」。可以随时删 |
 | `chat_memory/libreoffice_profile/` | 灵犀自己用的 LibreOffice 配置（宏关着），和用户开着的互不影响。可以随时删 |
 | `chat_memory/office_instances/<进程号>.json` | 灵犀启动的、看不见的 Office 实例：进程号、创建时间、起它的灵犀。实例退了就删；灵犀异常退出时留着，下次启动据此收尾 |
 | `chat_memory/projects.json` | 注册的项目列表 + 当前激活项目（`{current, projects: [{path, name}]}`） |

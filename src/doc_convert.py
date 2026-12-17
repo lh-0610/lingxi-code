@@ -33,7 +33,7 @@ from .paths import logger
 TIMEOUT_S = 120
 KEEP = 40                       # 缓存最多留多少份
 MAX_SOURCE_BYTES = 100 * 1024 * 1024
-_CACHE_VERSION = 1              # 转换或核对的做法变了就加一，旧缓存作废
+_CACHE_VERSION = 2              # 转换或核对的做法变了就加一，旧缓存作废
 
 PROGRAM_OF = {".docx": "Word", ".pptx": "PowerPoint", ".xlsx": "Excel", ".xlsm": "Excel"}
 SUPPORTED = (".pdf", *PROGRAM_OF)
@@ -47,6 +47,7 @@ class ConvertError(Exception):
 class Converted:
     pdf: str = ""               # PDF 的路径；空 = 没有页面可看（原因在 notes 里）
     engine: str = ""            # 谁排的版：Word / PowerPoint / Excel / LibreOffice；PDF 原件是空串
+    printer: str = ""           # 排版时用的打印机（Word / Excel）：没指定纸张的文档，分页跟着它的默认纸张走
     removed: int = 0            # 去掉了几处指向外面的引用
     sheet_lines: list = field(default_factory=list)     # 表格核对结果（本机 Excel 才有）
     charts: list = field(default_factory=list)          # [(说明, 图片路径)]
@@ -78,12 +79,14 @@ def _cache_get(key, program):
         with open(os.path.join(entry, "meta.json"), encoding="utf-8") as f:
             meta = json.load(f)
         got = Converted(pdf=os.path.join(entry, "doc.pdf"), engine=meta["engine"], removed=meta["removed"],
-                        sheet_lines=meta["sheet_lines"], notes=meta["notes"],
+                        sheet_lines=meta["sheet_lines"], notes=meta["notes"], printer=meta["printer"],
                         charts=[(label, os.path.join(entry, os.path.basename(name))) for label, name in meta["charts"]])
         if not all(os.path.isfile(p) for p in [got.pdf, *(p for _, p in got.charts)]):
             return None
         if got.engine == "LibreOffice" and office_host.installed(program):
             return None                         # 后来装上了 Office：重新排
+        if got.printer and got.printer not in (office_host.VIRTUAL_PRINTER, office_host.default_printer()):
+            return None                         # 按别的打印机排的，现在不是那台了
         os.utime(entry)
         return got
     except (OSError, ValueError, KeyError, TypeError):
@@ -102,7 +105,7 @@ def _cache_put(key, made: Converted, workdir) -> Converted:
         charts.append((label, os.path.basename(path)))
     with open(os.path.join(staged, "meta.json"), "w", encoding="utf-8") as f:
         json.dump({"engine": made.engine, "removed": made.removed, "sheet_lines": made.sheet_lines,
-                   "notes": made.notes, "charts": charts}, f, ensure_ascii=False)
+                   "notes": made.notes, "charts": charts, "printer": made.printer}, f, ensure_ascii=False)
     with _cache_lock:
         root = os.path.dirname(entry)
         os.makedirs(root, exist_ok=True)
@@ -128,6 +131,7 @@ def _word_job(src, pdf):
         doc = word.get("Documents").call("Open", src, False, True, False, "-", "-", False, "-", "-", 0, skip, False)
         try:
             doc.call("ExportAsFixedFormat", pdf, 17)
+            return office_host.active_printer(word)
         finally:
             doc.call("Close", 0)
     return work
@@ -158,6 +162,7 @@ def _excel_job(src, pdf, book_info, workdir, made):
             made.notes.append(f"页面没导出来：{office_host.com_message(e)}")
         finally:
             book.call("Close", False)
+        return office_host.active_printer(xl)
     return work
 
 
@@ -304,7 +309,7 @@ def _make_pdf(src, workdir, program, book_info, should_stop) -> Converted:
         job = {"Word": _word_job, "PowerPoint": _ppt_job}.get(program)
         work = job(src, pdf) if job else _excel_job(src, pdf, book_info, workdir, made)
         try:
-            office_host.run(program, work, TIMEOUT_S, should_stop)
+            made.printer = office_host.run(program, work, TIMEOUT_S, should_stop) or ""
         except Stopped:
             raise
         except OfficeError as e:

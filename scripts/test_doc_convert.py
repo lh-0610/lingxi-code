@@ -383,3 +383,119 @@ def test_instance_the_user_is_using_is_left_alone(monkeypatch, app_name, app, wi
     left = waiting or host._leaving
     assert bool(left) == ours and host.inst is None, "还归自己管的，才盯着它退没退"
     assert ("Quit" in app.calls) == (ours and app_name == "Word"), "PowerPoint 放掉引用就会自己退，不叫它"
+
+
+# ── 打印机：不等默认打印机，也不动它（不启动 Office）──
+
+def test_cache_follows_the_printer_it_was_laid_out_with(tmp_path, fake_office, monkeypatch):
+    path = make_docx(tmp_path / "a.docx")
+    convert = fake_office.run
+    used = ["旧打印机"]
+    monkeypatch.setattr(office_host, "run", lambda *a, **k: convert(*a, **k) or used[0])
+    monkeypatch.setattr(office_host, "default_printer", lambda: "旧打印机")
+    assert C.convert(path).printer == "旧打印机"
+    C.convert(path)
+    assert len(fake_office.calls) == 1
+    monkeypatch.setattr(office_host, "default_printer", lambda: "新打印机")
+    used[0] = office_host.VIRTUAL_PRINTER
+    assert C.convert(path).printer == office_host.VIRTUAL_PRINTER and len(fake_office.calls) == 2, "按别的打印机排的，重排"
+    C.convert(path)
+    assert len(fake_office.calls) == 2
+
+
+@pytest.mark.parametrize("text", ["iR C3322 在 Ne01:", "iR C3322 on Ne01:", "Ne01: の iR C3322", "iR C3322"])
+def test_printer_name_is_found_whatever_the_wording(text):
+    ports = {"iR C3322": "Ne01:", "iR": "Ne07:", "Microsoft Print to PDF": "Ne00:"}
+    assert office_host._printer_in(text, ports) == "iR C3322"
+
+
+class _PrinterApp:
+    """记着当前打印机的假 Office。stubborn：换了也不生效；touches_system：老毛病，连系统默认一起改。"""
+
+    def __init__(self, text, stubborn=False, system=None, touches_system=False):
+        self.text, self.stubborn, self.system, self.touches = text, stubborn, system, touches_system
+        self.visible, self.calls = True, []
+
+    def get(self, name, *a):
+        return {"ActivePrinter": self.text, "Visible": self.visible, "Count": 1}.get(name, self)
+
+    def put(self, name, value):
+        self.calls.append((name, value))
+        if name == "ActivePrinter" and not self.stubborn:
+            self.text = value
+
+    def call(self, name, *a):
+        self.calls.append((name, *a))
+        if name == "FilePrintSetup":
+            assert a[-1] == 1, "最后一个参数 1 = 不设为系统默认"
+            if not self.stubborn:
+                self.text = a[0]
+            if self.touches:
+                self.system.append(a[0])
+        return self
+
+
+def _instance(app_name, app):
+    inst = office_host._Instance.__new__(office_host._Instance)
+    inst.name, inst.spec, inst.app = app_name, office_host.PROGRAMS[app_name], app
+    inst.pid, inst.created, inst.owned = 1, 1, True
+    return inst
+
+
+@pytest.fixture()
+def printers(monkeypatch):
+    system = ["iR C3322"]
+    monkeypatch.setattr(office_host, "default_printer", lambda: system[-1])
+    monkeypatch.setattr(office_host, "_printer_ports", lambda: {"iR C3322": "Ne01:", office_host.VIRTUAL_PRINTER: "Ne00:"})
+    return system
+
+
+@pytest.mark.parametrize("app_name, text, want", [
+    ("Excel", "iR C3322 on Ne01:", "Microsoft Print to PDF on Ne00:"), ("Word", "iR C3322", "Microsoft Print to PDF")])
+def test_switching_keeps_the_wording_and_remembers_the_old_one(printers, app_name, text, want):
+    inst = _instance(app_name, _PrinterApp(text))
+    inst.avoid_waiting_for_printer()
+    assert inst.app.text == want and inst.own_printer == "iR C3322"
+
+
+def test_failed_switch_is_logged_not_claimed(printers, caplog):
+    inst = _instance("Excel", _PrinterApp("iR C3322 on Ne01:", stubborn=True))
+    inst.avoid_waiting_for_printer()
+    assert inst.own_printer == "" and "没换成" in caplog.text
+
+
+def test_unknown_wording_is_not_guessed(printers):
+    inst = _instance("Excel", _PrinterApp("\\\\server\\某台不在列表里的打印机"))
+    inst.avoid_waiting_for_printer()
+    assert inst.own_printer == "" and not any(c[0] == "ActivePrinter" for c in inst.app.calls)
+
+
+def test_windows_default_is_put_back_if_word_touches_it(printers, monkeypatch):
+    class _Spool:
+        def SetDefaultPrinterW(self, name):
+            printers.append(name.value)
+    real = office_host.ctypes.WinDLL
+    monkeypatch.setattr(office_host.ctypes, "WinDLL", lambda n, **k: _Spool() if n == "winspool.drv" else real(n, **k))
+    inst = _instance("Word", _PrinterApp("iR C3322", system=printers, touches_system=True))
+    inst.avoid_waiting_for_printer()
+    assert printers == ["iR C3322", office_host.VIRTUAL_PRINTER, "iR C3322"]
+
+
+def test_printer_goes_back_when_the_user_takes_the_instance(printers, monkeypatch):
+    """用户的文档落进来了：一秒左右就让，打印机换回去，不然在那个窗口里打印会存成 PDF。"""
+    dropped = []
+    monkeypatch.setattr(office_host, "has_visible_window", lambda pid, cls: True)
+    monkeypatch.setattr(office_host, "is_our_process", lambda pid, created: True)
+    monkeypatch.setattr(office_host, "_drop_record", dropped.append)
+    app = _PrinterApp("iR C3322")
+    host = office_host._Host("Word")
+    host.inst = inst = _instance("Word", app)
+    inst.avoid_waiting_for_printer()
+    began = time.monotonic()
+    host.start()
+    while not dropped and time.monotonic() - began < 10:
+        time.sleep(0.05)
+    assert app.text == "iR C3322" and inst.app is None and host.inst is None
+    assert not any(c[0] == "Quit" for c in app.calls) and time.monotonic() - began < 5
+    host.jobs.put(None)
+    host.join(5)

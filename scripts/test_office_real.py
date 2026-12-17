@@ -1,9 +1,11 @@
 """真 Office：转换、有没有往外发请求、#### 找得对不对、超时 / 停止 / 空闲退出 / 异常退出后的收尾。
 
-没装 Office 的机器整个文件跳过。只结束自己启动的进程（按 office_host 的实例记录认），跑完核对都退了。
-外部引用只指向本机回环地址上的临时服务器，不联网。**Word 每个新进程第一次导出可能要一分钟**：默认打印机
-是连不上的网络打印机时，Word 会等它（2026-12-16 实测 50 秒），所以 Word 的用例共用一个实例。
+没装 Office 的机器整个文件跳过；**并行跑全量时也跳过，要单独跑**：反复起停 Word / Excel 太占资源，会把别的
+进程里有 5 秒时限的界面用例挤超时（2026-12-17 对照：不带它 2 次全过，带上它 3 次里 2 次有用例超时）。
+只结束自己启动的进程（按 office_host 的实例记录认），跑完核对都退了。
+外部引用只指向本机回环地址上的临时服务器，不联网。
 """
+import contextlib
 import datetime
 import http.server
 import io
@@ -26,7 +28,11 @@ from src import doc_sanitize, office_host, sheet_check, tool_images, tools
 from src import doc_writers as W
 from test_doc_sanitize import REL, add_external, add_paragraph, complex_field, docx, repack
 
-pytestmark = pytest.mark.skipif(not all(office_host.installed(p) for p in office_host.PROGRAMS), reason="没装 Office")
+pytestmark = [
+    pytest.mark.skipif(not all(office_host.installed(p) for p in office_host.PROGRAMS), reason="没装 Office"),
+    pytest.mark.skipif("PYTEST_XDIST_WORKER" in os.environ,
+                       reason="真 Office 用例要单独跑：python -m pytest scripts/test_office_real.py --capture=sys"),
+]
 IMAGES = [spec["image"] for spec in office_host.PROGRAMS.values()]
 
 
@@ -367,6 +373,69 @@ def test_protected_wide_sheet_is_reported_as_not_checked(tmp_path):
     wb.save(tmp_path / "t.xlsx")
     out = tools.read_image.func(str(tmp_path / "t.xlsx"))
     assert "不能当作没有" in out and "受保护" in out, out
+
+
+# ── 打印机 ──
+
+@contextlib.contextmanager
+def _watch_dialogs():
+    """盯着 Word / Excel 露出来的提示框（标准对话框）：[(程序, 标题)]。"""
+    import ctypes
+    from ctypes import wintypes as wt
+    user32, seen, stop = ctypes.WinDLL("user32"), set(), threading.Event()
+
+    def text(read, hwnd):
+        buf = ctypes.create_unicode_buffer(200)
+        read(wt.HWND(hwnd), buf, 200)
+        return buf.value
+
+    def look():
+        while not stop.is_set():
+            pids = {p: i for i in ("EXCEL.EXE", "WINWORD.EXE") for p in office_host.pids_of(i)}
+
+            @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+            def check(hwnd, _):
+                pid = office_host._pid_of_window(hwnd)
+                if pid in pids and user32.IsWindowVisible(wt.HWND(hwnd)) and text(user32.GetClassNameW, hwnd) == "#32770":
+                    seen.add((pids[pid], text(user32.GetWindowTextW, hwnd)))
+                return True
+            user32.EnumWindows(check, 0)
+            time.sleep(0.05)
+    thread = threading.Thread(target=look)
+    thread.start()
+    try:
+        yield seen
+    finally:
+        stop.set()
+        thread.join()
+
+
+needs_virtual_printer = pytest.mark.skipif(office_host.VIRTUAL_PRINTER not in office_host._printer_ports(),
+                                           reason="没有 Microsoft Print to PDF")
+
+
+@needs_virtual_printer
+def test_new_instances_do_not_wait_for_the_default_printer(tmp_path):
+    """全新的 Word / Excel 各转一份：不弹「正在等待打印机连接」，确实换了打印机，Windows 的默认打印机没动。"""
+    office_host.shutdown(wait_s=20)
+    before = office_host.default_printer()
+    (tmp_path / "a.docx").write_bytes(docx("# 标题"))
+    (tmp_path / "a.xlsx").write_bytes(W.build_xlsx([{"name": "a", "rows": [[1, "=A1+1"]]}])[0])
+    with _watch_dialogs() as dialogs:
+        word, excel = C.convert(str(tmp_path / "a.docx")), C.convert(str(tmp_path / "a.xlsx"))
+        assert office_host.default_printer() == before
+    assert (word.printer, excel.printer) == (office_host.VIRTUAL_PRINTER,) * 2
+    assert dialogs == set()
+    for app_name in ("Word", "Excel"):
+        assert office_host._hosts[app_name].inst.own_printer == ("" if before == office_host.VIRTUAL_PRINTER else before)
+
+
+def test_without_the_virtual_printer_it_converts_as_before(tmp_path, monkeypatch):
+    office_host.shutdown(wait_s=20)
+    monkeypatch.setattr(office_host, "VIRTUAL_PRINTER", "没有这台打印机")
+    assert office_host.run("Excel", office_host.active_printer, 60) == office_host.default_printer()
+    assert office_host._hosts["Excel"].inst.own_printer == ""
+    office_host.shutdown(wait_s=20)
 
 
 # ── 打不开的文件 ──

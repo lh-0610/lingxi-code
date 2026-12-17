@@ -13,6 +13,11 @@ doc_convert 用它把文档转成 PDF、核对表格。这里只管「进程」�
 露出主窗口、有没有开着别的文档；有就让给用户：松手、不退出、不结束。干完活立刻把「不弹提示」改回默认，
 不然用户在那个窗口里关掉没保存的文档，Word 不会问他存不存。
 
+**不等打印机**（2026-12-17 实测）：Office 导出 PDF 前要先连默认打印机。默认的是网络打印机时，每个新开的
+Word 第一次导出要等 15–100 秒，Excel 每次都在用户屏幕上弹「正在等待打印机连接...」。所以实例一起来就改用本机的
+「Microsoft Print to PDF」，版面实测没有差别，Windows 的默认打印机不动。换回原来那台同样要等（打印机通着也要
+7 秒），所以平时不换，只在让给用户时换回——不然用户在那个窗口里点打印，会变成存 PDF。
+
 线程：每种程序一个线程，COM 用多线程套间（没有隐藏窗口，不用泵消息）。直接用 IDispatch，不经 win32com：
 不受 gen_py 缓存影响，对象没有循环引用，用完马上释放（PowerPoint 只要还有人攥着引用就不退出）。
 调用方在自己的线程里等，按停止标志和时限结束进程，卡住的调用会立刻报错返回。
@@ -43,6 +48,7 @@ PROGRAMS = {
     "PowerPoint": {"progid": "PowerPoint.Application", "image": "POWERPNT.EXE", "docs": "Presentations",
                    "window": "PPTFrameClass", "quiet": 1, "alerts": 2},
 }
+VIRTUAL_PRINTER = "Microsoft Print to PDF"      # Windows 自带，不联网
 _AUTOMATION_TAIL = "/automation -embedding"
 _MACROS_OFF = 3                 # msoAutomationSecurityForceDisable
 
@@ -334,11 +340,50 @@ def installed(app_name: str) -> bool:
 
 
 # ══════════════════════════════════════
+# 打印机
+# ══════════════════════════════════════
+
+def default_printer() -> str:
+    """Windows 的默认打印机；没有返回空串。"""
+    if sys.platform != "win32":
+        return ""
+    size = ctypes.c_ulong(512)
+    name = ctypes.create_unicode_buffer(size.value)
+    return name.value if ctypes.WinDLL("winspool.drv").GetDefaultPrinterW(name, ctypes.byref(size)) else ""
+
+
+def _printer_ports() -> dict:
+    """这个用户能用的打印机 → 端口（Ne00: 这种，每台电脑不一样）。"""
+    import winreg
+    out = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows NT\CurrentVersion\Devices") as key:
+            for i in range(winreg.QueryInfoKey(key)[1]):
+                name, value, _ = winreg.EnumValue(key, i)
+                out[name] = str(value).rsplit(",", 1)[-1]
+    except OSError:
+        pass
+    return out
+
+
+def _printer_in(text: str, ports: dict) -> str:
+    """ActivePrinter 里写的是哪台打印机：Word 只给名字，Excel 给「名字 在 Ne00:」（中间那个词各语言不同）。"""
+    return max((n for n in ports if n in text), key=len, default=text)
+
+
+def active_printer(app) -> str:
+    """这个实例现在用的打印机的名字。"""
+    return _printer_in(str(app.get("ActivePrinter") or ""), _printer_ports())
+
+
+# ══════════════════════════════════════
 # 实例
 # ══════════════════════════════════════
 
 class _Instance:
     """一个正在用的 Office 程序。owned=False 的（接上的是用户开着的 PowerPoint、或者核对不上）绝不退出它。"""
+
+    own_printer = ""            # 换掉之前用的打印机；空 = 没换过
 
     def __init__(self, app_name):
         import pythoncom
@@ -378,6 +423,70 @@ class _Instance:
         if not self.owned or has_visible_window(self.pid, self.spec["window"]) or self.app.get("Visible"):
             return True
         return self.name == "PowerPoint" and bool(self.app.get("Presentations").get("Count"))
+
+    def avoid_waiting_for_printer(self):
+        """改用本机的虚拟打印机。没有它、或者没换成，就照旧（导出时可能要等打印机），只记日志。"""
+        if not self.owned or self.name == "PowerPoint" or VIRTUAL_PRINTER not in _printer_ports():
+            return
+        book = None
+        try:
+            if self.name == "Excel":
+                book = self.app.get("Workbooks").call("Add")        # 一个工作簿都没开时换不了
+            before = active_printer(self.app)
+            if before == VIRTUAL_PRINTER:
+                return
+            if self.set_printer(VIRTUAL_PRINTER):
+                self.own_printer = before
+            else:
+                logger.warning(f"{self.name} 没换成 {VIRTUAL_PRINTER}，导出时可能要等 {before}")
+        except Exception as e:
+            logger.warning(f"{self.name} 换打印机失败，导出时可能要等打印机: "
+                           f"{com_message(e) if hasattr(e, 'hresult') else e}")
+        finally:
+            if book is not None:
+                book.call("Close", False)
+
+    def set_printer(self, name) -> bool:
+        """这个实例改用哪台打印机，读回来核对。"""
+        if self.name == "Word":
+            # 直接设 ActivePrinter 会连 Windows 的默认打印机一起改掉，要用这个老接口，最后的 1 = 不设为系统默认
+            system = default_printer()
+            self.app.get("WordBasic").call("FilePrintSetup", name, Com.SKIP, Com.SKIP, 1)
+            if system and default_printer() != system:
+                ctypes.WinDLL("winspool.drv").SetDefaultPrinterW(ctypes.c_wchar_p(system))
+                logger.error(f"Word 换打印机时动了 Windows 的默认打印机，已改回 {system}")
+        else:
+            ports, text = _printer_ports(), str(self.app.get("ActivePrinter"))
+            now = _printer_in(text, ports)
+            if now not in ports or name not in ports:
+                return False            # 认不出写法里哪段是名字、哪段是端口，别瞎拼
+            self.app.put("ActivePrinter", text.replace(ports[now], ports[name]).replace(now, name))
+        return active_printer(self.app) == name
+
+    def hand_back(self):
+        """让给用户：换回原来的打印机再松手。网络打印机不通时这一步会等很久，所以单独一个线程做。"""
+        import pythoncom
+        pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+        try:
+            for _ in range(5):
+                if not is_our_process(self.pid, self.created):
+                    return
+                try:
+                    if self.set_printer(self.own_printer):
+                        break
+                except Exception as e:          # 用户正开着某个对话框之类，过一会儿再来
+                    logger.debug(f"{self.name} 换回 {self.own_printer} 时: {com_message(e) if hasattr(e, 'hresult') else e}")
+                time.sleep(3)
+            else:
+                logger.warning(f"让给用户的 {self.name} 没换回 {self.own_printer}，那个窗口里打印会存成 PDF")
+            if not has_visible_window(self.pid, self.spec["window"]) and not self.app.get(self.spec["docs"]).get("Count"):
+                self.app.call("Quit")           # 我们还攥着引用时用户把窗口关了：没人会让它退
+        except Exception as e:
+            logger.debug(f"把 {self.name} 让给用户时: {com_message(e) if hasattr(e, 'hresult') else e}")
+        finally:
+            self.app = None
+            _drop_record(self.pid)
+            pythoncom.CoUninitialize()
 
     def settings(self, quiet: bool):
         """干活时不弹提示、关宏；干完改回默认——用户可能接着用这个窗口。"""
@@ -424,7 +533,9 @@ class _Host(threading.Thread):
                     job = self.jobs.get(timeout=1.0 if self.inst or self._leaving else None)
                 except queue.Empty:
                     self._watch_leaving()
-                    if self.inst and time.monotonic() - idle_since >= IDLE_EXIT_S:
+                    # 用户的文档落进来了就马上让，别等空闲到点：打印机要换回去
+                    if self.inst and (time.monotonic() - idle_since >= IDLE_EXIT_S
+                                      or has_visible_window(self.inst.pid, self.inst.spec["window"])):
                         self._let_go()
                     continue
                 if job is None:
@@ -476,6 +587,7 @@ class _Host(threading.Thread):
                 logger.debug(f"{self.app_name} 实例没有回应，换一个新的")
             self._let_go()
         self.inst = _Instance(self.app_name)
+        self.inst.avoid_waiting_for_printer()
 
     def _let_go(self):
         """让实例退出；用户在用的就只松手。"""
@@ -486,7 +598,12 @@ class _Host(threading.Thread):
             if inst.taken_by_user():
                 if inst.owned:
                     logger.info(f"{self.app_name} 实例里开着用户的文档，让给用户，不退出")
-                    _drop_record(inst.pid)
+                    if inst.own_printer:
+                        giving = threading.Thread(target=inst.hand_back, name=f"office-giving-{self.app_name}", daemon=True)
+                        _giving[:] = [t for t in _giving if t.is_alive()] + [giving]
+                        giving.start()
+                    else:
+                        _drop_record(inst.pid)
                 return
             if self.app_name != "PowerPoint":
                 inst.app.put("DisplayAlerts", inst.spec["quiet"])   # 手里只剩自己的临时副本，别问存不存
@@ -527,6 +644,7 @@ class _Host(threading.Thread):
 
 _hosts = {}
 _abandoned = []                         # 卡住又结束不了的线程：退出时再试一次
+_giving = []                            # 正在把实例让给用户（换回打印机）的线程
 _hosts_lock = threading.Lock()
 _exit_hooked = False
 
@@ -598,3 +716,6 @@ def shutdown(wait_s: float = 6.0):
             host._watch_leaving()
             time.sleep(0.2)
         host._watch_leaving(grace=0)
+    for giving in _giving:
+        giving.join(10)                 # 换回打印机要几秒；换不完的话，用户那个窗口里打印会存成 PDF
+    _giving.clear()
