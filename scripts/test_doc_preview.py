@@ -5,9 +5,12 @@
 import os
 import shutil
 import subprocess
+import threading
 import time
 
 import pytest
+import shiboken6
+from PySide6.QtCore import QEvent
 
 from src import doc_convert as C
 from src import doc_writers as W
@@ -17,7 +20,7 @@ from test_doc_convert import make_pdf
 from test_file_panel import _pump, qapp, ui  # noqa: F401  夹具按名字导入才会生效
 
 
-def _until(app, check, secs=8):
+def _until(app, check, secs=20):
     end = time.monotonic() + secs
     while not check():
         app.processEvents()
@@ -32,17 +35,25 @@ def _docx(path, text="正文"):
 
 
 class _Converter:
-    """假的转换：记下转了哪些版本；pages 是这次的页数；delay / error 由用例给。"""
+    """假的转换：记下转了哪些版本；pages 是这次的页数；error 由用例给。
+
+    要在「正在转」的时候做点什么，用 hold()：转到一半停住，等用例 release()。别用 sleep 去赶时间，机器一慢就赶不上。"""
 
     def __init__(self, tmp_path):
         self.samples = {n: make_pdf(tmp_path / f"sample{n}.pdf", pages=n) for n in (1, 5)}
-        self.seen, self.pages, self.delay, self.error, self.extra = [], 5, 0.0, None, {}
+        self.seen, self.pages, self.error, self.extra = [], 5, None, {}
+        self._go = threading.Event()
+        self.release = self._go.set
+        self.release()
+
+    def hold(self):
+        self._go.clear()
 
     def __call__(self, path, should_stop=None):
         with open(path, "rb") as f:
             self.seen.append(f.read())
         pages = self.pages
-        time.sleep(self.delay)
+        assert self._go.wait(60)
         if self.error:
             raise self.error
         return C.Converted(pdf=self.samples[pages], **{"engine": "Word", **self.extra})
@@ -53,7 +64,8 @@ def converter(tmp_path, monkeypatch, qapp):  # noqa: F811
     made = _Converter(tmp_path)
     monkeypatch.setattr(C, "convert", made)
     monkeypatch.setattr(P, "_POLL_MS", 60)
-    return made
+    yield made
+    made.release()
 
 
 @pytest.fixture()
@@ -69,7 +81,7 @@ def preview(qapp, converter, tmp_path):  # noqa: F811
         made.append(view)
         return view
     yield make
-    for view in made:
+    for view in filter(shiboken6.isValid, made):
         view.close()
         view.deleteLater()
     _pump(qapp)
@@ -78,11 +90,12 @@ def preview(qapp, converter, tmp_path):  # noqa: F811
 # ── 页面 ──
 
 def test_converting_then_pages_with_who_laid_them_out(qapp, converter, preview, tmp_path):  # noqa: F811
-    converter.delay = 0.3
+    converter.hold()
     view = preview(_docx(tmp_path / "a.docx"))
-    _pump(qapp)
+    _until(qapp, lambda: converter.seen)
     assert view.body.currentWidget() is view.message and "正在转换" in view.message_text.text()
     assert view.spinner is not None and not view.message_btn.isVisibleTo(view)
+    converter.release()
     _until(qapp, view.has_pages)
     assert view.body.currentWidget() is view.pages and view.spinner is None
     assert view.note_text() == "由 Word 排版" and view.page_label.text() == "1 / 5 页"
@@ -129,15 +142,21 @@ def test_a_burst_of_edits_is_converted_once_and_the_place_is_kept(qapp, converte
     _until(qapp, view.has_pages)
     view.go_to(4)
     _pump(qapp)
-    for i in range(6):                          # 每次都赶在「又等了一拍没变」之前再改
+    view._poll.stop()                           # 每秒看一眼的那一下由用例来按：改一次、看一眼
+    for i in range(6):
         _docx(path, f"第 {i} 版")
-        end = time.monotonic() + 0.04
-        while time.monotonic() < end:
-            qapp.processEvents()
-    last = path.read_bytes()
-    _until(qapp, lambda: converter.seen[-1] == last and not view._pages_ticket)
-    assert len(converter.seen) <= 3, f"连着改 6 次转了 {len(converter.seen) - 1} 次"
+        os.utime(path, (i, i))                  # 连着写得太快，文件时间可能还没走
+        view.check_file()
+    _pump(qapp)
+    assert len(converter.seen) == 1, "还在接着改，先不转"
+    view.check_file()                           # 这一眼和上一眼一样：改完了
+    _until(qapp, lambda: len(converter.seen) == 2 and not view._pages_ticket)
+    assert converter.seen[-1] == path.read_bytes()
+    view.check_file()
+    _pump(qapp)
+    assert len(converter.seen) == 2, "没再变就不再转"
     assert view.current_page() == 4, "停在正看的那一页"
+    view._poll.start()
     converter.pages = 1
     _docx(path, "变短了")
     _until(qapp, lambda: view._doc.pageCount() == 1)
@@ -145,12 +164,19 @@ def test_a_burst_of_edits_is_converted_once_and_the_place_is_kept(qapp, converte
 
 
 def test_change_during_a_conversion_is_picked_up_afterwards(qapp, converter, preview, tmp_path):  # noqa: F811
-    converter.delay = 0.4
+    converter.hold()
     path = _docx(tmp_path / "a.docx")
     view = preview(path)
     _until(qapp, lambda: converter.seen)
     _docx(path, "转的时候又改了")
     last = path.read_bytes()
+    for _ in range(3):
+        view.check_file()
+    view.hide()
+    view.show()                                 # 切走再切回来也不多转一个
+    _pump(qapp)
+    assert len(converter.seen) == 1, "一次只转一个"
+    converter.release()
     _until(qapp, lambda: converter.seen[-1] == last and not view._pages_ticket)
     assert len(converter.seen) == 2
 
@@ -175,8 +201,8 @@ def test_failure_says_why_and_recovers_when_the_file_changes(qapp, converter, pr
     converter.error = C.ConvertError("这台电脑没装 Word，也没装 LibreOffice")
     path = _docx(tmp_path / "a.docx")
     view = preview(path)
-    _until(qapp, lambda: not view._pages_ticket)
-    assert "没装 Word" in view.message_text.text() and view.message_btn.isVisibleTo(view)
+    _until(qapp, lambda: "没装 Word" in view.message_text.text())       # 别等「没有正在转的」：刚露出来时还没开始转
+    assert view.message_btn.isVisibleTo(view)
     assert not view.page_label.isVisibleTo(view)
     converter.error = None
     _docx(path, "修好了")
@@ -201,14 +227,19 @@ def test_unexpected_error_is_shown_not_swallowed(qapp, converter, preview, tmp_p
 
 
 def test_closing_while_converting_is_harmless(qapp, converter, preview, tmp_path):  # noqa: F811
-    converter.delay = 0.3
+    done = []
+    watch = P._relay().done.connect(lambda ticket, *_: done.append(ticket))
+    converter.hold()
     view = preview(_docx(tmp_path / "a.docx"))
     _until(qapp, lambda: converter.seen)
+    ticket = view._pages_ticket
     view.close()
     view.deleteLater()
-    end = time.monotonic() + 0.6
-    while time.monotonic() < end:
-        qapp.processEvents()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(view)
+    converter.release()                         # 关掉之后才转完
+    _until(qapp, lambda: ticket in done)
+    P._relay().done.disconnect(watch)
 
 
 # ── 改动 ──
@@ -229,11 +260,12 @@ def test_changes_are_computed_only_when_asked_and_follow_the_file(qapp, converte
 
 
 def test_changes_can_be_read_while_still_converting(qapp, converter, preview, tmp_path):  # noqa: F811
-    converter.delay = 1.0
+    converter.hold()
     view = preview(_docx(tmp_path / "a.docx"))
     view.change_tab.click()
     _until(qapp, lambda: "新的一行" in view.changes_view.toPlainText())
     assert not view.has_pages()
+    converter.release()
     _until(qapp, view.has_pages)
     assert view.body.currentWidget() is view.changes_view, "转好了也不抢走正在看的改动"
 
