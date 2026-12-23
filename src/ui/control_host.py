@@ -23,6 +23,7 @@ SIGNALS = {
     "retry": "show_retry",
     "token_usage": "token_usage",
     "sessions_changed": "sessions_refresh",
+    "sessions_found": "session_search_done",
     "plan": "show_plan",
     "run_result": "run_result",
     "finished": "finished",
@@ -37,7 +38,8 @@ SIGNALS = {
 
 # 窗口上不带下划线的那几个：agent 线程和遥控用的公开入口
 _PUBLIC = {"show_message", "show_plan", "show_retry", "show_token_usage", "remove_thinking_indicator",
-           "update_thinking_indicator", "deliver_run_result", "submit_from_remote"}
+           "update_thinking_indicator", "deliver_run_result", "submit_from_remote", "create_session_for_kind",
+           "switch_workspace"}
 
 
 def window_name(name: str) -> str:
@@ -160,8 +162,8 @@ class QtControlUI(ControlUI):
 
     # ── 提示、按钮、列表 ──
 
-    def toast(self, text, ms=1500):
-        self._w._show_toast(text, ms)
+    def toast(self, text, *ms):
+        self._w._show_toast(text, *ms)
 
     def set_send_button(self, state):
         self._w._update_btn_state(state)
@@ -173,11 +175,45 @@ class QtControlUI(ControlUI):
         if hasattr(self._w, "undo_btn"):
             self._w._style_undo_btn()
 
+    def refresh_role(self):
+        self._w._restore_role_card_ui()
+
     def sync_header(self):
         self._w._sync_header_from_session()
 
     def refresh_project(self):
         self._w._refresh_project_indicator()
+
+    def refresh_usage(self):
+        self._w._refresh_token_label_from_session()
+
+    def reset_view(self):
+        self._w._reset_render_state()
+
+    # ── 侧栏 ──
+
+    def sync_workspace(self):
+        self._w._sync_rag_sidebar_from_session()
+
+    def refresh_kb(self):
+        self._w._refresh_kb_status()
+
+    def clear_search_box(self):
+        self._w._clear_search_box()
+
+    def ask_session_title(self, old):
+        from . import dialogs
+        text, ok = dialogs.get_text(self._w, "重命名会话", "会话标题", old)
+        return text if ok else None
+
+    def confirm_delete_session(self, name):
+        from . import dialogs
+        return dialogs.confirm_danger(
+            self._w, "删除会话？", f"确认删除「{name}」？", "删除", glyph="trash",
+            informative="聊天记录和它截过的图会一起删除，删了找不回来；它改过的文件留着，但不能再一键撤销。")
+
+    def confirm_remove_project(self, name, path):
+        return self._w._confirm_remove_project(name, path)
 
     def notify_finished(self, sess):
         # 你不在灵犀前面：右下角说一声（窗口在最前时不弹，见 desktop_notify）
@@ -305,9 +341,13 @@ class QtControlUI(ControlUI):
     def show_text(self, title, text):
         self._w._show_text_dialog(title, text)
 
-    def warn(self, title, text):
+    def warn(self, title, text, detail="", detail_label=""):
         from . import dialogs
-        dialogs.warning(self._w, title, text)
+        dialogs.warning(self._w, title, text, **({"detail": detail, "detail_label": detail_label} if detail else {}))
+
+    def fail(self, title, text, detail=""):
+        from . import dialogs
+        dialogs.critical(self._w, title, text, detail=detail)
 
     def choose(self, title, text, actions, bullets):
         from . import dialogs

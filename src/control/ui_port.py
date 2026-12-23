@@ -17,6 +17,7 @@ EVENTS = {
     "retry": "(error_msg) → 画报错和重试按钮",
     "token_usage": "(session_usage, round_usage) → 底栏用量，文字用 usage_text.token_usage_text",
     "sessions_changed": "() → 重新列会话",
+    "sessions_found": "(text, results) → ChatControl.on_session_search_done",
     "plan": "(sess, items) → ChatControl.on_plan_update",
     "run_result": "(sess, run_id, snapshot) → ChatControl.on_run_result",
     "finished": "(sess, token) → ChatControl.on_finished_sess",
@@ -131,12 +132,49 @@ class ControlUI(ABC):
     def refresh_undo_button(self): ...
 
     @abstractmethod
+    def refresh_role(self):
+        """换了角色卡，顶栏的角色按钮跟上。"""
+
+    @abstractmethod
     def sync_header(self):
-        """当前会话的模型 / 模式被改了，显示跟上。"""
+        """前台换了会话，或者它的模型 / 模式被改了：顶栏、底栏和侧栏上半截跟上。"""
 
     @abstractmethod
     def refresh_project(self):
-        """当前会话的项目位置被改了，显示跟上。"""
+        """前台会话的项目、隔离区变了，显示跟上。"""
+
+    @abstractmethod
+    def refresh_usage(self):
+        """底栏的 Token 用量换成前台会话的累计。"""
+
+    @abstractmethod
+    def reset_view(self):
+        """换会话前，清掉只对上一个会话有意义的画面状态（消息区、计划面板、放大的浏览器……）。"""
+
+    # ── 侧栏 ──
+
+    @abstractmethod
+    def sync_workspace(self):
+        """「编码 / 知识库」的选中态、知识库卡片跟上前台会话。"""
+
+    @abstractmethod
+    def refresh_kb(self):
+        """重新读一遍知识库索引的状态，画到卡片上。"""
+
+    @abstractmethod
+    def clear_search_box(self):
+        """清空侧栏搜索框里的字，不触发搜索。"""
+
+    @abstractmethod
+    def ask_session_title(self, old):
+        """改名的输入框：返回新标题，取消返回 None。"""
+
+    @abstractmethod
+    def confirm_delete_session(self, name) -> bool:
+        """删了找不回来：危险确认，默认是取消。"""
+
+    @abstractmethod
+    def confirm_remove_project(self, name, path) -> bool: ...
 
     @abstractmethod
     def notify_finished(self, sess):
@@ -246,7 +284,11 @@ class ControlUI(ABC):
     def show_text(self, title, text): ...
 
     @abstractmethod
-    def warn(self, title, text): ...
+    def warn(self, title, text, detail="", detail_label=""): ...
+
+    @abstractmethod
+    def fail(self, title, text, detail=""):
+        """报错：detail 是可以复制的原始错误。"""
 
     @abstractmethod
     def choose(self, title, text, actions, bullets):

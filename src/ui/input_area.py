@@ -301,7 +301,7 @@ class InputAreaMixin:
         if hasattr(self, "isolation_btn"):
             self.isolation_btn.setVisible(bool(current))
             if current:
-                self._style_isolation_btn(active=is_isolated)
+                self._style_isolation_btn()
 
     def _style_project_indicator(self):
         """底栏项目/知识库指示按钮的内联样式（用 footer 颜色 token，跟随主题）。"""

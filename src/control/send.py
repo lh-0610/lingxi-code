@@ -3,12 +3,13 @@
 """
 import threading
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from .. import agent, config, paths, roles, run_records, slash_commands, state
 from .. import session as _session
 from .. import task_state as _ts
 from ..agent_result import AgentResult
+from ..content_blocks import block_text
 from ..paths import logger
 from .input_text import add_image_paths, content_with_images, expand_file_mentions
 
@@ -303,6 +304,29 @@ class SendControl:
             pass
         self.ui.refresh_sessions()
         return True
+
+    def on_retry(self):
+        """点了报错下面的「重试」：最后那条空回复去掉，重新跑一轮。"""
+        sess = _session.get_active()
+        # 统一启动闸：正常生成中 / 已有等待请求 / 旧 worker 还在收尾，都不能重试
+        # （重试要动 chat_history，等旧 worker 退出前碰不得）。拒绝时明确反馈。
+        if self.gate_new_run_request(sess, "retry") != "start":
+            return
+        # 移除上次失败的 AI 消息（如果最后一条是 AI 的空消息）
+        if agent.chat_history and isinstance(agent.chat_history[-1], AIMessage):
+            content = agent.chat_history[-1].content
+            # content 可能是 str 或 list（含 thinking blocks）。兼容 Responses 的 output_text——
+            # 否则有正文的回复会被误判为空而弹掉
+            text = "".join(block_text(b) for b in content) if isinstance(content, list) else content
+            if isinstance(text, str) and not text.strip():
+                agent.chat_history.pop()
+
+        _session.register(sess)
+        sess.is_generating = True
+        self.ui.set_send_button("stop")
+        state.stop_flag = False
+        if not self.spawn_worker_thread(sess, self.run_agent, args=(sess,)):
+            self.ui.toast("重试失败：无法创建工作线程，请稍后再试", 4000)
 
     def run_agent(self, sess=None, resume=None):
         # 把这个 worker 线程绑定到它要跑的会话：之后 agent_loop / tools 里所有

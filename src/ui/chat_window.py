@@ -15,9 +15,8 @@ from PySide6.QtGui import (
     QIcon,
 )
 
-from .. import agent
 from .. import state
-from ..content_blocks import block_text
+from ..control import ChatControl
 from ._base import BASE_DIR
 from .theme import build_stylesheet, load_saved_theme, set_active_theme
 from .widgets import (
@@ -29,6 +28,7 @@ from .helpers import (
 )
 from .prefs import _load_ui_prefs, _save_ui_prefs
 from .confirm_bars import ConfirmBarsMixin
+from .control_host import control_of
 from .ask_card import AskCardMixin
 from .plan_card import PlanCardMixin
 from .hook_trust_card import HookTrustCardMixin
@@ -621,33 +621,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
 
 
     def _on_retry(self):
-        """点击重试：重新执行 agent_loop"""
-        from .. import session as _session
-        sess = _session.get_active()
-        # 统一启动闸：正常生成中 / 已有等待请求 / 旧 worker 还在收尾，都不能重试
-        # （重试要动 chat_history，等旧 worker 退出前碰不得）。拒绝时明确反馈。
-        if self._gate_new_run_request(sess, "retry") != "start":
-            return
-        # 移除上次失败的 AI 消息（如果最后一条是 AI 的空消息）
-        from langchain_core.messages import AIMessage
-        if agent.chat_history and isinstance(agent.chat_history[-1], AIMessage):
-            _c = agent.chat_history[-1].content
-            # content 可能是 str 或 list（含 thinking blocks）
-            if isinstance(_c, list):
-                # 兼容 Responses 的 output_text——否则有正文的回复会被误判为空而弹掉
-                _text = "".join(block_text(b) for b in _c)
-                if not _text.strip():
-                    agent.chat_history.pop()
-            elif isinstance(_c, str) and not _c.strip():
-                agent.chat_history.pop()
-
-        _session.register(sess)
-        sess.is_generating = True
-        self._update_btn_state("stop")
-        state.stop_flag = False
-        if not self._spawn_worker_thread(sess, self._run_agent, args=(sess,)):
-            self._show_toast("重试失败：无法创建工作线程，请稍后再试", 4000)
-
+        ChatControl.on_retry(control_of(self))
 
     def _show_toast(self, text, duration=1500):
         """Brief toast notification that auto-disappears"""
