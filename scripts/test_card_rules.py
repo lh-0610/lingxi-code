@@ -126,6 +126,14 @@ class TestLettingGo:
         monkeypatch.setattr(ui, "show_card", lambda card: 1 / 0)
         assert let_go(kind, *ui.ask(kind, a)) and ui.desk.open == {}
 
+    def test_one_card_that_will_not_fold_does_not_hold_up_the_rest(self, two, monkeypatch):
+        """关窗时几张卡一起放：收第一张出了错，后面的照样放掉，不然它们的 worker 一直等着。"""
+        ui, a, _b = two
+        asked = [(kind, *ui.ask(kind, a)) for kind in KINDS]
+        monkeypatch.setattr(ui, "hide_card", lambda card: 1 / 0)
+        ui.desk.release_all()
+        assert all(let_go(*x) for x in asked) and ui.desk.open == {}
+
 
 # ── 卡跟着会话走 ──
 

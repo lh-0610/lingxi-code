@@ -158,7 +158,7 @@ class CardHostMixin:
         web = self._web_cards
         if web is not None and web.has(card):
             web.hide(card)
-        else:
+        elif web is None or web.lost:
             getattr(self, f"_fold_{card.kind}_card")()
         if web is not None:
             self._sync_expand_banner()

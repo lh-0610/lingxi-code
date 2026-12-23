@@ -318,7 +318,10 @@ class CardDesk:
     def _close(self, card) -> None:
         """收起一张卡。不碰结果：决定权在调用方。"""
         self.open.pop(card.kind, None)
-        self.ui.hide_card(card)
+        try:
+            self.ui.hide_card(card)
+        except Exception:
+            logger.exception(f"{card.kind} 卡没收干净")      # 结果已经定了；后面还有卡等着放掉，不能停在这里
 
     # ══════════════════════════════════════
     # 界面线程：用户点了
