@@ -79,6 +79,44 @@ class TestPlacement:
         assert region(wide, "#file") == place(wide, wide.file_panel)
         assert region(wide)[0] + region(wide)[2] == region(wide, "#file")[0], "和对话区挨着，不留缝"
 
+    @pytest.mark.parametrize("meanwhile", ["什么都没动", "打开了文件", "窗口变了大小", "关掉又打开"])
+    def test_back_from_the_tray_the_content_is_still_there(self, wide, meanwhile):
+        """收进托盘时外壳没关，内容区也不能丢；在托盘里灵犀还会自己打开东西。走查时没发现，正文一片空。"""
+        fp, size = wide.file_panel, wide.size()
+        if meanwhile != "打开了文件":
+            open_files(wide, "a.py")
+        wide.hide()
+        try:
+            QTest.qWait(200)
+            if meanwhile == "打开了文件":
+                open_files_quietly(wide, "a.py")
+            elif meanwhile == "窗口变了大小":
+                wide.resize(size.width() - 60, size.height() - 40)
+            elif meanwhile == "关掉又打开":
+                fp.close_all()
+                QTest.qWait(200)
+                open_files_quietly(wide, "b.py")
+            QTest.qWait(200)
+        finally:
+            wide.show()
+        settled(wide)
+        QTest.qWait(200)
+        try:
+            assert fp.content.isVisible() and fp.content.width() > 300 and fp.content.geometry() == fp.content_rect()
+            assert fp.stack.size() == fp.content.size()
+        finally:
+            wide.resize(size)
+            settled(wide)
+
+    def test_closed_and_opened_in_one_go(self, wide):
+        """同一轮里关了又开：摆法前后一样，内容区也要重新露出来。"""
+        open_files(wide, "a.py")
+        wide.file_panel.hide()
+        wide.file_panel.show()
+        settled(wide)
+        QTest.qWait(200)
+        assert wide.file_panel.content.geometry() == wide.file_panel.content_rect()
+
     def test_the_qt_content_fits_the_hole_in_every_state(self, wide, monkeypatch):
         """外壳顶上几行多高两边各写了一份（web_panels.py、panels.css）：对不上的话内容会盖住标签条或露一条缝。"""
         fp = wide.file_panel

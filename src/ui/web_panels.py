@@ -100,7 +100,7 @@ class WebPanels(PagePart):
         del self._aims[:i + 1]
         if not self._aims:
             self._late.stop()
-        if rect is not None and self.files.isVisible():
+        if rect is not None and not self.files.isHidden():       # 窗口在托盘里也照摆：回来时不会再说一次
             self.files.land(rect, cover)
         footer = self._w.footer_layout.parentWidget()
         left = footer.width() if cover is None else cover - footer.x()
@@ -374,7 +374,10 @@ class WebFilePanel(Place, FilePanel):
     def hideEvent(self, event):
         super().hideEvent(event)
         self.content.hide()
-        self.content.setGeometry(QRect())    # 再打开时先不露，等外壳画好
+        if self.isHidden():                  # 面板自己关了：再打开时先不露，等外壳画好。窗口收进托盘不算，外壳还在
+            self.content.setGeometry(QRect())
+            self._part._landed = None
+            self._part._aims.clear()
 
     # ── 标签 ──
 
