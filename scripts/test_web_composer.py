@@ -303,7 +303,7 @@ class TestTyping:
         press(ui, Qt.Key.Key_Return, "\r")
         js(ui, "1")
         assert session.get_active().is_generating
-        press(ui, Qt.Key.Key_Escape)
+        press(ui, Qt.Key.Key_Escape, "\x1b")           # 真键盘的 Esc 带着这个控制字符，QtWebEngine 不把这种往外传
         spin(lambda: not session.get_active().is_generating, 2000, "Esc 停止")
 
     def test_typing_is_noted_so_the_browser_gives_the_focus_back(self, ui, monkeypatch):

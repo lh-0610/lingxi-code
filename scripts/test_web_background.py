@@ -9,6 +9,7 @@ import time
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from src import background as bg
@@ -309,6 +310,26 @@ class TestOutput:
         click(wide, "document.querySelector('#file .bfollow')")
         assert page._follow is True and js(wide, f"{box}.scrollHeight - {box}.clientHeight - {box}.scrollTop < 2")
 
+    def test_reading_back_while_the_front_is_dropped(self, wide, page, monkeypatch):
+        """往回翻着，前面的几百行（网页那边整整几段）被丢掉：眼前那一行还在原处，不跳。"""
+        monkeypatch.setattr(bg.limits, "BG_MAX_OUTPUT_LINES", 600)
+        a = register()
+        for i in range(600):
+            put(a, f"line {i} {'x' * 70}\n")
+        show(wide, page, a)
+        js(wide, "(document.querySelector('#file .bout').scrollTop = 7000, 1)")
+        spin(lambda: page._follow is False, 2000)
+        top = "(b => { const r = document.caretRangeFromPoint(b.left + 20, b.top + 8), t = r.startContainer.data; return t.slice(t.lastIndexOf('\\n', r.startOffset - 1) + 1).split('\\n')[0]; })(document.querySelector('#file .bout').getBoundingClientRect())"
+        was = js(wide, top)
+        for i in range(10):
+            for k in range(35):
+                put(a, f"more {i}.{k} {'y' * 70}\n")
+            page.refresh()
+            js(wide, "1")
+            QTest.qWait(40)                              # 画出来：浏览器自己补滚动是在排版以后
+        assert was.startswith("line 4") and js(wide, top) == was
+        assert out(wide).startswith("line 350 ")
+
     def test_copying_gives_the_exact_text(self, wide, page, monkeypatch):
         """输出在网页里切成了几段：复制出来不能多出换行。"""
         a = register()
@@ -354,6 +375,29 @@ class TestOutput:
             js(wide, "1")
         assert out(wide) == "".join(bg.get_snapshot(a)["output_tail"])
         assert sorted(took)[5] < 0.05, f"界面线程每次刷新：{took}"
+
+
+def test_a_receipt_after_the_window_is_gone(monkeypatch):
+    """页面随窗口销毁了、停止还没做完：回执没处可去，不报错，命令照样停。"""
+    import types
+
+    import shiboken6
+
+    from src.ui.web_background import WebBackground
+    app = QApplication.instance() or QApplication([])
+    a, gate, crashed, real = register(), threading.Event(), [], bg.stop
+    monkeypatch.setattr(threading, "excepthook", lambda args: crashed.append(args.exc_value))
+    monkeypatch.setattr(bg, "stop", lambda bg_id, **k: gate.wait(5) and real(bg_id, **k))
+    page = WebBackground(types.SimpleNamespace(view=types.SimpleNamespace(_send=lambda *_a: None), show=lambda *_a: None, scrolled={}))  # noqa: F811
+    page.refresh()
+    page._got_bgStop(page._keys[a])
+    shiboken6.delete(page)
+    gate.set()
+    for t in threading.enumerate():
+        if t.name == f"bg-stop-{a}":
+            t.join(5)
+    app.processEvents()
+    assert running(a) == [False] and crashed == []
 
 
 def test_the_page_starting_over_puts_everything_back(wide, page):
