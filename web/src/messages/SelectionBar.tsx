@@ -3,7 +3,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { send } from '../shared/bridge';
 import { Button } from '../shared/ui';
 
-export const picked = () => getSelection()?.toString().trim() ?? '';
+/** 消息区里选中的文字。输入框里选中的不算：浏览器的选区里也有它。 */
+export function picked() {
+  const s = getSelection();
+  return s && document.getElementById('col')?.contains(s.anchorNode) ? s.toString().trim() : '';
+}
 let hide = () => {};
 export const hideBar = () => hide();
 

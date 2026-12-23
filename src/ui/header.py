@@ -399,9 +399,9 @@ class HeaderMixin:
         from .. import session as _session
         from .. import state as _state
         sess = _session.get_active()
-        if hasattr(self, "model_btn"):
+        if hasattr(self, "model_btn") or self.web_composer is not None:
             self._refresh_model_btn()
-        if hasattr(self, "mode_btn"):
+        if hasattr(self, "mode_btn") or self.web_composer is not None:
             self._refresh_mode_btn()       # 输入框底栏的模式按钮显示这个会话自己的模式
         # 侧栏「编码/知识库」入口跟随该会话的 session_kind（逻辑在 rag_sidebar.py）
         if hasattr(self, "_sync_rag_sidebar_from_session"):

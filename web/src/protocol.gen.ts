@@ -79,6 +79,83 @@ export interface CardView {
   default_open?: boolean;
 }
 
+export interface Suggestion {
+  icon: string;
+  text: string;
+  short: string;
+}
+
+export interface Welcome {
+  title: string;
+  lines: string[];
+  suggestions: Suggestion[];
+  setup: boolean;
+}
+
+export interface Attachment {
+  key: string;
+  name: string;
+  path: string;
+  src: string;
+}
+
+export interface QuoteItem {
+  key: string;
+  text: string;
+}
+
+export interface MenuItem {
+  key: string;
+  title: string;
+  desc: string;
+  icon: string;
+  checked: boolean;
+  number: number;
+  more: boolean;
+}
+
+export interface CommandRow {
+  name: string;
+  desc: string;
+  source: "builtin" | "project" | "mine";
+}
+
+export interface FileRow {
+  name: string;
+  folder: boolean;
+  hits: number[];
+}
+
+export interface QueueButton {
+  action: "process_now" | "edit" | "delete" | "retry" | "discard";
+  text: string;
+  tip: string;
+  primary: boolean;
+}
+
+export interface QueueRow {
+  id: string;
+  quotes: string[];
+  quoteCount: number;
+  body: string;
+  tip: string;
+  label: string;
+  tone: string;
+  result: string;
+  note: string;
+  buttons: QueueButton[];
+  editing: boolean;
+  text: string;
+}
+
+export interface QueueView {
+  paused: boolean;
+  title: string;
+  state: string;
+  rows: QueueRow[];
+  done: QueueRow[];
+}
+
 /** Python → 网页 */
 export type PageOp =
   | [op: "setup", o: Setup]
@@ -87,6 +164,7 @@ export type PageOp =
   | [op: "toStep", n: number, title: string]
   | [op: "find", text: string, back: boolean]
   | [op: "selectBody", id: string]
+  | [op: "welcome", view: Welcome]
   | [op: "user"]
   | [op: "userText", quotes: string[], parts: [0 | 1, string][]]
   | [op: "userCommand", name: string, args: string, full: string]
@@ -119,6 +197,24 @@ export type PageOp =
   | [op: "card", id: string, view: CardView]
   | [op: "cardButton", id: string, text: string, enabled: boolean];
 
+/** Python → 输入区 */
+export type ComposerOp =
+  | [op: "composer", placeholder: string]
+  | [op: "draft", n: number, text: string, was: string]
+  | [op: "insert", text: string, block: boolean, atEnd: boolean]
+  | [op: "focusInput"]
+  | [op: "quotes", items: QuoteItem[]]
+  | [op: "images", items: Attachment[]]
+  | [op: "sendButton", state: "disabled" | "enabled" | "stop" | "queue", tip: string]
+  | [op: "plusButton", enabled: boolean, tip: string]
+  | [op: "modelButton", text: string, tip: string]
+  | [op: "modeButton", text: string, tip: string, warn: boolean]
+  | [op: "openMenu", name: "plus" | "model" | "effort" | "more" | "mode", title: string, note: string, items: MenuItem[]]
+  | [op: "commands", prefix: string, rows: CommandRow[], more: number]
+  | [op: "files", query: string, up: boolean, rows: FileRow[], more: number]
+  | [op: "pickedFile", path: string]
+  | [op: "queue", view: QueueView | null];
+
 /** 网页 → Python */
 export type HostEvent =
   | { t: "ready" }
@@ -133,4 +229,29 @@ export type HostEvent =
   | { t: "copy"; text: string; what?: string }
   | { t: "quote"; text: string }
   | { t: "find"; n: number; total: number }
-  | { t: "menu"; x: number; y: number; text?: string; href?: string; label?: string; body?: string };
+  | { t: "menu"; x: number; y: number; text?: string; href?: string; label?: string; body?: string }
+  | { t: "suggest"; index: number }
+  | { t: "openSettings" };
+
+/** 输入区 → Python */
+export type ComposerEvent =
+  | { t: "typed"; n: number; text: string }
+  | { t: "typing" }
+  | { t: "enter" }
+  | { t: "sendClick" }
+  | { t: "paste" }
+  | { t: "removeImage"; key: string }
+  | { t: "removeQuote"; key: string }
+  | { t: "composerHeight"; h: number }
+  | { t: "inputMenu"; x: number; y: number; selected: boolean; empty: boolean }
+  | { t: "askMenu"; name: "plus" | "model" | "effort" | "more" | "mode" }
+  | { t: "pickMenu"; key: string }
+  | { t: "askCommands"; prefix: string }
+  | { t: "runCommand"; name: string }
+  | { t: "newCommand"; prefix: string }
+  | { t: "askFiles"; query: string; fresh: boolean }
+  | { t: "pickFile"; name: string }
+  | { t: "queueAction"; id: string; action: "process_now" | "edit" | "delete" | "retry" | "discard" }
+  | { t: "queueSave"; text: string }
+  | { t: "queueCancel" }
+  | { t: "queueResume" };

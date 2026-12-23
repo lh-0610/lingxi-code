@@ -255,6 +255,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
                 view = WebMessageView()
                 view.content_lost.connect(self._redraw_chat_live)      # 渲染进程崩了：重画当前会话
                 view.toast_requested.connect(self._show_toast)
+                view.suggestion_picked.connect(self._use_suggestion)
+                view.settings_requested.connect(self._open_settings_menu)
                 return view
             except Exception:
                 from ..paths import logger
@@ -303,6 +305,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
 
     def _on_scroll_changed(self):
         """滚动位置变化时，决定是否显示浮动按钮"""
+        if self.web_composer is not None:
+            return                       # 网页版自己画：Qt 的按钮会盖在从输入框弹上来的列表上面
         sb = self.chat_area.verticalScrollBar()
         at_bottom = sb.value() >= sb.maximum() - 30
         if at_bottom:
@@ -401,26 +405,17 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
                     self._file_completer.hide()
                     return True
             if event.key() == Qt.Key_Return and not event.modifiers() & Qt.ShiftModifier:
-                if self._has_input or self._pending_images:
-                    self._send_message()
+                self._on_entry_enter()
                 return True
-            # Ctrl+V 粘贴图片
-            if event.key() == Qt.Key_V and event.modifiers() & Qt.ControlModifier:
-                from PySide6.QtWidgets import QApplication
-                clipboard = QApplication.clipboard()
-                mime = clipboard.mimeData()
-                if mime.hasImage():
-                    img = clipboard.image()
-                    if not img.isNull():
-                        self._add_image_from_qimage(img)
-                        return True
-                # 从资源管理器复制的文件：和拖进来一样处理（图片进待发送、文本贴内容、其它插路径）。
-                # 剪贴板里同时附带 "file:///..." 文字，走默认粘贴就只剩这串网址
-                from .image_input import local_paths_of
-                if self._accept_local_files(local_paths_of(mime), at_cursor=True):
-                    return True
-                # 普通文本粘贴，走默认处理
+            # Ctrl+V 粘贴图片和文件；普通文本粘贴走默认处理
+            if event.key() == Qt.Key_V and event.modifiers() & Qt.ControlModifier and self._paste_attachments():
+                return True
         return super().eventFilter(obj, event)
+
+    def _on_entry_enter(self):
+        """输入框里按了 Enter：有东西就发（运行中是排队），空着什么都不做——停止只能点按钮或按 Esc。"""
+        if self._has_input or self._pending_images:
+            self._send_message()
 
     def _toggle_sidebar(self):
         self._sidebar_visible = not self._sidebar_visible
@@ -518,6 +513,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             self._release_pending_ask()
             self._release_pending_plan()
             self._release_pending_hook_trust()
+            if self.web_composer is not None:
+                self._cancel_queue_edit()      # 页内编辑到一半：条目放回原样，别带着「正在编辑」存下去
             super().closeEvent(event)
             return
 
@@ -546,6 +543,8 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         self._release_pending_ask()
         self._release_pending_plan()
         self._release_pending_hook_trust()
+        if self.web_composer is not None:
+            self._cancel_queue_edit()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
 
@@ -681,7 +680,12 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         toast.adjustSize()
         # 浮在输入框上方、对着对话栏居中；不压在输入框和发送按钮上
         frame = getattr(self, "input_container", None)
-        if frame is not None and frame.isVisible():
+        if self.web_composer is not None and self.chat_area.isVisible():
+            area = self.chat_area
+            corner = area.mapTo(self, QPoint(0, area.height() - area.bottom_inset))
+            x = corner.x() + (area.width() - toast.width()) // 2
+            y = corner.y() - toast.height() - 4          # 输入区上边自带 8 的留白，和 Qt 版离输入框一样远
+        elif frame is not None and frame.isVisible():
             top_left = frame.mapTo(self, QPoint(0, 0))
             x = top_left.x() + (frame.width() - toast.width()) // 2
             y = top_left.y() - toast.height() - 12

@@ -3,7 +3,7 @@
 import { flushSync } from 'react-dom';
 import { send } from '../shared/bridge';
 import { disclosures } from '../shared/ui';
-import { hold } from './scroll';
+import { box, hold } from './scroll';
 
 /** 工具的参数和脚本点开才建：里面有要找的字的，搜之前先建出来（保持收着）。 */
 export interface Lazy { has(needle: string): boolean; build(): void }
@@ -59,8 +59,8 @@ export function search(text: string, back: boolean) {
   reveal(at);
   hold();
   at.scrollIntoView({ block: 'center', behavior: 'instant' });
-  const { top } = hit.getBoundingClientRect();
-  if (top < 40 || top > innerHeight - 60) scrollTo({ top: scrollY + top - innerHeight / 3, behavior: 'instant' });
+  const top = hit.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  if (top < 40 || top > box.clientHeight - 60) box.scrollTop += top - box.clientHeight / 3;
   send({ t: 'find', n: i + 1, total: hits.length });
 }
 
@@ -70,7 +70,7 @@ export function toStep(n: number, title: string) {
   if (!step) return;
   reveal(step);
   hold();
-  scrollTo({ top: scrollY + step.getBoundingClientRect().top - 24, behavior: 'smooth' });
+  box.scrollTo({ top: box.scrollTop + step.getBoundingClientRect().top - box.getBoundingClientRect().top - 24, behavior: 'smooth' });
   step.classList.add('flash');
   setTimeout(() => step.classList.remove('flash'), 1400);
 }

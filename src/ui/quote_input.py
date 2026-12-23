@@ -41,6 +41,9 @@ class QuoteInputMixin:
         self.entry.setFocus()
 
     def _refresh_quote_cards(self):
+        if self.web_composer is not None:
+            self.web_composer.set_quotes(self._pending_quotes)
+            return
         lay = self.quote_area_layout
         while lay.count():
             w = lay.takeAt(0).widget()
@@ -54,7 +57,9 @@ class QuoteInputMixin:
         self.quote_area.setVisible(bool(self._pending_quotes))
 
     def _remove_quote_card(self, card):
-        text = card.text()
+        self._remove_quote(card.text())
+
+    def _remove_quote(self, text):
         if text in self._pending_quotes:
             self._pending_quotes.remove(text)
         self._refresh_quote_cards()

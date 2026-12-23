@@ -6,8 +6,10 @@
 - `PageOps`：Python → 网页的操作。方法名是操作名，参数就是发过去的参数；一批操作是
   `[["user"], ["userText", [], [[0, "你好"]]], …]`，网页按顺序做。
 - `HostEvents`：网页 → Python 的事件，发成 `{"t": 方法名, 参数名: 值, …}`，有默认值的参数可以不带。
+- `ComposerOps` / `ComposerEvents`：同样两种，管的是同一页下面的输入区（web_composer.py）。走同一条通道，
+  名字不能和上面的重。
 
-两个类只当类型说明用，不实例化。本模块不 import Qt。
+这几个类只当类型说明用，不实例化。本模块不 import Qt。
 """
 from typing import Literal, NotRequired, TypedDict
 
@@ -98,6 +100,20 @@ class CardView(TypedDict, total=False):
     default_open: bool
 
 
+class Suggestion(TypedDict):
+    icon: str
+    text: str
+    short: str                               # 窄窗口里用的短说法
+
+
+class Welcome(TypedDict):
+    """空白页。一个可用的模型都没有时 suggestions 为空，换成「去设置」的引导。"""
+    title: str
+    lines: list[str]
+    suggestions: list[Suggestion]
+    setup: bool
+
+
 class PageOps:
     # 整页
     def setup(o: Setup): ...
@@ -106,6 +122,7 @@ class PageOps:
     def toStep(n: int, title: str): ...
     def find(text: str, back: bool): "对话内搜索；空串是清掉。每次都回一个 find 事件（空串除外）"
     def selectBody(id: str): ...
+    def welcome(view: Welcome): "没有消息时画空白页；clear 或来了消息就没了"
     # 用户消息
     def user(): "新的一轮"
     def userText(quotes: list[str], parts: list[TextPart]): ...
@@ -158,3 +175,124 @@ class HostEvents:
     def quote(text: str): ...
     def find(n: int, total: int): ...
     def menu(x: int, y: int, text: str = "", href: str = "", label: str = "", body: str = ""): ...
+    def suggest(index: int): "点了空白页的第几条建议"
+    def openSettings(): ...
+
+
+# ── 输入区 ──
+
+SendState = Literal["disabled", "enabled", "stop", "queue"]
+MenuName = Literal["plus", "model", "effort", "more", "mode"]
+QueueAction = Literal["process_now", "edit", "delete", "retry", "discard"]
+
+
+class Attachment(TypedDict):
+    """一张待发送的图片。"""
+    key: str
+    name: str
+    path: str                                # 只用来显示
+    src: str                                 # 缩小过的预览（data:）
+
+
+class QuoteItem(TypedDict):
+    key: str
+    text: str
+
+
+class MenuItem(TypedDict):
+    key: str                                 # 空：一条分隔线
+    title: str
+    desc: str
+    icon: str
+    checked: bool
+    number: int                              # 数字键直接选它；0 = 没有
+    more: bool                               # 点了打开下一层菜单
+
+
+class CommandRow(TypedDict):
+    name: str
+    desc: str
+    source: Literal["builtin", "project", "mine"]
+
+
+class FileRow(TypedDict):
+    name: str
+    folder: bool
+    hits: list[int]                          # 命中的字的下标
+
+
+class QueueButton(TypedDict):
+    action: QueueAction
+    text: str
+    tip: str
+    primary: bool
+
+
+class QueueRow(TypedDict):
+    id: str
+    quotes: list[str]                        # 开头的引用（只给第一段）
+    quoteCount: int
+    body: str
+    tip: str
+    label: str
+    tone: str                                # 状态字的颜色：CSS 变量名
+    result: str
+    note: str
+    buttons: list[QueueButton]
+    editing: bool
+    text: str                                # 正在编辑时给全文，其余为空
+
+
+class QueueView(TypedDict):
+    paused: bool
+    title: str
+    state: str
+    rows: list[QueueRow]
+    done: list[QueueRow]
+
+
+class ComposerOps:
+    def composer(placeholder: str): "显示输入区"
+    # 输入框
+    def draft(n: int, text: str, was: str):
+        """输入框改成 text。n 是第几版草稿，之后报上来的 typed 都带着它；was 是 Python 以为的原文——
+        网页上比它多打的字留在后面，改完一定回一个 typed。"""
+    def insert(text: str, block: bool, atEnd: bool): "插在光标处（可撤销）；block：前面不在行首就先换行"
+    def focusInput(): ...
+    def quotes(items: list[QuoteItem]): "引用卡，整份换掉"
+    def images(items: list[Attachment]): "待发送的图片，整份换掉"
+    # 底下一行
+    def sendButton(state: SendState, tip: str): ...
+    def plusButton(enabled: bool, tip: str): ...
+    def modelButton(text: str, tip: str): ...
+    def modeButton(text: str, tip: str, warn: bool): "text 为空：不显示"
+    def openMenu(name: MenuName, title: str, note: str, items: list[MenuItem]): ...
+    # 列表：都是对网页提问的回答，带着问的是什么，对不上（用户又接着打字了）就不用
+    def commands(prefix: str, rows: list[CommandRow], more: int): "more：还有几条没列出来"
+    def files(query: str, up: bool, rows: list[FileRow], more: int): "up：不在最上层，能返回上一级"
+    def pickedFile(path: str): "选定了：@ 后面换成这个路径"
+    # 排队面板
+    def queue(view: QueueView | None): ...
+
+
+class ComposerEvents:
+    def typed(n: int, text: str): "输入框里的字变了（输入法选字期间不报，选定了才报）"
+    def typing(): "正在按键：模型点网页时要把键盘焦点还回来"
+    def enter(): ...
+    def sendClick(): ...
+    def paste(): "要粘贴：剪贴板由 Python 读"
+    def removeImage(key: str): ...
+    def removeQuote(key: str): ...
+    def composerHeight(h: int): "输入区占了页面底下多高"
+    def inputMenu(x: int, y: int, selected: bool, empty: bool): "输入框上点了右键"
+    def askMenu(name: MenuName): ...
+    def pickMenu(key: str): ...
+    def askCommands(prefix: str): ...
+    def runCommand(name: str): ...
+    def newCommand(prefix: str): ...
+    def askFiles(query: str, fresh: bool): "fresh：刚打出 @，从项目根开始"
+    def pickFile(name: str): "列表里的一项（只有名字）；.. 是返回上一级"
+    def queueAction(id: str, action: QueueAction): ...
+    def queueSave(text: str): "正在编辑的那条改成 text"
+    def queueCancel(): ...
+    def queueResume(): ...

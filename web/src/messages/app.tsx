@@ -2,10 +2,13 @@
 import { Fragment, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { send } from '../shared/bridge';
+import { configure, isMine as isComposers } from '../composer/app';
+import { send, type Op } from '../shared/bridge';
 import { Config, Contain } from '../shared/ui';
 import { RoundView } from './Round';
 import { settle, toEnd, watchScroll } from './scroll';
+import { ToBottom } from './ToBottom';
+import { Welcome } from './Welcome';
 import { forget, search, toStep } from './search';
 import { hideBar, picked, SelectionBar } from './SelectionBar';
 import { EMPTY, reduce, type State } from './state';
@@ -29,10 +32,13 @@ function App() {
   const { content, config } = useSyncExternalStore(subscribe, () => store);
   return (
     <Config value={config}>
+      {content.welcome && !content.rounds.length && <Welcome view={content.welcome} />}
       {content.rounds.map((r, i) => <Fragment key={r.id}>{i > 0 && <div className="sep" />}<Contain what="这一轮" watch={r}><RoundView round={r} /></Contain></Fragment>)}
     </Config>
   );
 }
+
+export const isMine = (op: Op): op is PageOp => !isComposers(op);
 
 export function apply(batch: PageOp[]) {
   let next = store;
@@ -43,6 +49,7 @@ export function apply(batch: PageOp[]) {
         case 'setup':
           for (const [k, v] of Object.entries(op[1].css)) document.documentElement.style.setProperty(`--${k}`, v);
           next = { ...next, config: op[1] };
+          configure(op[1]);
           break;
         case 'toEnd': draw(); toEnd(); break;
         case 'toStep': draw(); toStep(op[1], op[2]); break;
@@ -68,7 +75,7 @@ export function apply(batch: PageOp[]) {
 export function mount(col: HTMLElement) {
   createRoot(col, { onUncaughtError: e => console.error(`画面出错: ${(e as Error)?.stack ?? e}`) }).render(<App />);
   const overlay = document.body.appendChild(document.createElement('div'));
-  createRoot(overlay).render(<SelectionBar />);
+  createRoot(overlay).render(<><SelectionBar /><ToBottom /></>);
   watchScroll(col, hideBar);
 
   addEventListener('click', e => {

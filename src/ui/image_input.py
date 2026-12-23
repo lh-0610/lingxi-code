@@ -71,16 +71,37 @@ class ImageInputMixin:
             elif os.path.exists(path):
                 texts.append(path)
         if texts:
-            cursor = self.entry.textCursor()
-            if not at_cursor:
-                cursor.movePosition(QTextCursor.End)
-            before = cursor.document().characterAt(cursor.position() - 1) if cursor.position() else ""
-            lead = "" if not before or before in ("\n", "\u2029") else "\n"
-            cursor.insertText(lead + "\n".join(texts) + "\n")
-            self.entry.setTextCursor(cursor)
+            self._insert_block("\n".join(texts) + "\n", at_end=not at_cursor)
             self.entry.setFocus()
             handled = True
         return handled
+
+    def _insert_block(self, text, *, at_end):
+        """贴进输入框的一整块：前面不在行首就先换行。"""
+        if self.web_composer is not None:
+            self.entry.insert_block(text, at_end)
+            return
+        cursor = self.entry.textCursor()
+        if at_end:
+            cursor.movePosition(QTextCursor.End)
+        before = cursor.document().characterAt(cursor.position() - 1) if cursor.position() else ""
+        lead = "" if not before or before in ("\n", "\u2029") else "\n"
+        cursor.insertText(lead + text)
+        self.entry.setTextCursor(cursor)
+
+    def _paste_attachments(self) -> bool:
+        """Ctrl+V：剪贴板里是图片或文件就按附件收下，返回 True；普通文字返回 False，照常粘贴。"""
+        from PySide6.QtWidgets import QApplication
+        clipboard = QApplication.clipboard()
+        mime = clipboard.mimeData()
+        if mime.hasImage():
+            img = clipboard.image()
+            if not img.isNull():
+                self._add_image_from_qimage(img)
+                return True
+        # 从资源管理器复制的文件：和拖进来一样处理（图片进待发送、文本贴内容、其它插路径）。
+        # 剪贴板里同时附带 "file:///..." 文字，走默认粘贴就只剩这串网址
+        return self._accept_local_files(local_paths_of(mime), at_cursor=True)
 
     def _add_image_from_qimage(self, qimage):
         """从 QImage（剪贴板截图等）添加待发送图片"""
@@ -130,6 +151,9 @@ class ImageInputMixin:
         self._check_input_state()
 
     def _refresh_image_preview(self):
+        if self.web_composer is not None:
+            self.web_composer.set_images(self._pending_images)
+            return
         # 清空旧预览
         while self.image_preview_layout.count() > 1:
             item = self.image_preview_layout.takeAt(0)

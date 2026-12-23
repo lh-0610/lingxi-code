@@ -10,7 +10,7 @@ export default defineConfig(({ mode }) => ({
     target: 'chrome140',            // PySide6 6.11 自带的内核
     outDir: '../src/ui/web',
     emptyOutDir: false,
-    lib: { entry: 'src/messages/main.tsx', name: 'LingxiMessages', formats: ['iife'], fileName: () => 'messages.js', cssFileName: 'messages' },
+    lib: { entry: 'src/main.tsx', name: 'LingxiMessages', formats: ['iife'], fileName: () => 'messages.js', cssFileName: 'messages' },
   },
   test: { environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
 }));

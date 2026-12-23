@@ -3,6 +3,7 @@ import inspect
 import json
 import os
 import sys
+import types
 import typing
 
 import pytest
@@ -24,6 +25,8 @@ def _matches(value, tp) -> bool:
     origin, args = typing.get_origin(tp), typing.get_args(tp)
     if origin is typing.Literal:
         return value in args
+    if origin in (typing.Union, types.UnionType):
+        return any(_matches(value, a) for a in args)
     if origin is list:
         return isinstance(value, list) and all(_matches(v, args[0]) for v in value)
     if origin is tuple:
@@ -71,6 +74,7 @@ def test_every_op_python_sends_fits_the_protocol(monkeypatch):
     try:
         v.apply_theme()
         v.clear()
+        v.show_welcome("标题", ["一句"], [("code_lucide.svg", "解释这段代码", "解释代码")], False)
         v.meta_provider = lambda: {"mode": "手动"}
         v.handle("你\n", "user_label")
         v.append_user_text("> 引用\n\n看看 @a.py")
@@ -143,3 +147,91 @@ def test_every_event_has_a_handler_with_the_same_arguments():
         want = {p: q.default for p, q in inspect.signature(fn).parameters.items()}
         got = {p: q.default for p, q in inspect.signature(getattr(WebMessageView, "_got_" + name)).parameters.items() if p != "self"}
         assert got == want, name
+
+
+# ── 输入区 ──
+
+COMPOSER_OPS = dict(gen_web_protocol.members(web_protocol.ComposerOps))
+
+
+def _fits(op):
+    name, *args = op
+    assert name in COMPOSER_OPS, f"协议里没有这个操作: {name}"
+    params, hints = list(inspect.signature(COMPOSER_OPS[name]).parameters), typing.get_type_hints(COMPOSER_OPS[name])
+    assert len(args) == len(params), f"{name} 的参数个数不对: {args}"
+    for p, value in zip(params, args):
+        assert _matches(value, hints[p]), f"{name} 的 {p} 不符合协议: {value!r}"
+
+
+def test_every_composer_op_python_sends_fits_the_protocol(monkeypatch, tmp_path, isolated_memory):
+    from types import SimpleNamespace
+
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+
+    from src import input_queue
+    app = QApplication.instance() or QApplication([])
+    from src.ui import web_message_view as wmv
+    from src.ui.model_menu import MenuContent, MenuRow
+    from src.ui.web_composer import WebComposer
+    monkeypatch.setattr(wmv.WebMessageView, "_load", lambda self: None)
+    v = wmv.WebMessageView()
+    sent = []
+    monkeypatch.setattr(v, "_send", lambda *op: sent.append(json.loads(json.dumps(op))))
+    window = SimpleNamespace(
+        _list_project_dir=lambda rel: [("a.py", False), ("src", True)] if not rel else [("b.py", False)],
+        _menu_content=lambda which: MenuContent("模型", "说明", [MenuRow("A", "a", print, checked=True, number=1), None,
+                                                              MenuRow("B", "b", sub="effort", icon="plus_lucide.svg")]))
+    c = WebComposer(v, window)
+    try:
+        c.entry.setPlainText("字")
+        c.entry.insertPlainText("x")
+        c.entry.insert_block("文件内容", True)
+        c.focus()
+        path = str(tmp_path / "p.png")
+        QImage(8, 8, QImage.Format.Format_RGB32).save(path)
+        c.set_images([(path, "b64"), (str(tmp_path / "没有.png"), "b64")])
+        c.set_quotes(["引用"])
+        c.set_send_button("stop", "停止")
+        c.set_plus(True, "上传")
+        c.set_model("模型", "模型：")
+        c.set_mode("手动", "模式：", warn=False)
+        c._got_askMenu("model")
+        c._got_askCommands("")
+        c._got_askFiles("a", True)
+        c._got_pickFile("src")
+        c._got_pickFile("b.py")
+        c.queue_panel.render_queue(None)
+        q = input_queue.new_queue()
+        for text in ("> 引用\n\n正文", "二", "三"):
+            q["items"].append(input_queue.new_queue_item(text, []))
+        q["items"][1]["state"], q["items"][1]["hold_reason"] = input_queue.HELD, "正在编辑"
+        q["items"][2]["state"], q["items"][2]["outcome_status"] = input_queue.DONE, "completed"
+        monkeypatch.setattr(c, "queue_edit", lambda: q["items"][1]["queue_item_id"])
+        c.queue_panel.render_queue(q)
+        c.restore()
+        c.page_ready()
+    finally:
+        monkeypatch.undo()
+        v.deleteLater()
+        app.processEvents()
+    for op in sent:
+        _fits(op)
+    assert set(COMPOSER_OPS) == {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
+
+
+def test_every_composer_event_has_a_handler_with_the_same_arguments():
+    from src.ui.web_composer import WebComposer
+    events = dict(gen_web_protocol.members(web_protocol.ComposerEvents))
+    assert {n.removeprefix("_got_") for n in vars(WebComposer) if n.startswith("_got_")} == set(events)
+    for name, fn in events.items():
+        got = [p for p in inspect.signature(getattr(WebComposer, "_got_" + name)).parameters if p != "self"]
+        assert got == list(inspect.signature(fn).parameters), name
+
+
+def test_names_are_not_shared_between_the_two_halves_of_the_page():
+    """同一条通道、按名字分给谁：重名的会悄悄送错地方。"""
+    def names(cls):
+        return {n for n, _fn in gen_web_protocol.members(cls)}
+    assert not names(web_protocol.PageOps) & names(web_protocol.ComposerOps)
+    assert not names(web_protocol.HostEvents) & names(web_protocol.ComposerEvents)

@@ -23,7 +23,12 @@ from .queue_panel import QueuePanel
 class InputAreaMixin:
     # ── 输入区 ──
 
+    web_composer = None      # 网页版输入区（web_composer.WebComposer）；None 就是下面这套 Qt 控件
+
     def _build_input_area(self, parent_layout):
+        if hasattr(self.chat_area, "composer"):
+            self._build_web_input_area(parent_layout)
+            return
         wrapper = QWidget()
         wrapper_layout = QVBoxLayout(wrapper)
         wrapper_layout.setContentsMargins(48, 8, 48, 12)
@@ -39,28 +44,7 @@ class InputAreaMixin:
         self.queue_panel.discard_requested.connect(self._on_queue_discard_requested)
         self.queue_panel.resume_requested.connect(self._on_queue_resume_requested)
         wrapper_layout.addWidget(self.queue_panel)
-
-        # 命令确认条（默认隐藏；AI 想 run_command 时由 _on_confirm_request 显示）
-        self._build_command_confirm_bar()
-        wrapper_layout.addWidget(self.command_confirm_bar, 0, Qt.AlignHCenter)
-
-        # edit_file diff 预览卡（默认隐藏；AI 想改文件时由 _on_edit_confirm_request 显示）
-        self._build_edit_confirm_bar()
-        wrapper_layout.addWidget(self.edit_confirm_bar, 0, Qt.AlignHCenter)
-
-        # ask_user 选择卡（默认隐藏；模型要你拍板时由 _on_ask_user_request 显示）
-        self._build_ask_user_bar()
-        wrapper_layout.addWidget(self.ask_user_bar, 0, Qt.AlignHCenter)
-
-        # 「方案好了」卡（默认隐藏；Plan 模式下模型 propose_plan 时由 _on_plan_request 显示）
-        self._build_plan_bar()
-        wrapper_layout.addWidget(self.plan_bar, 0, Qt.AlignHCenter)
-        # 「项目带了钩子，要运行吗？」卡（默认隐藏；第一次要跑没信任过的项目钩子时由 _on_hooks_trust_request 显示）
-        self._build_hook_trust_bar()
-        wrapper_layout.addWidget(self.hook_trust_bar, 0, Qt.AlignHCenter)
-        # 确认卡出现 / 收起：浏览器放大着的话面板顶上跟着提示（显示和收起的入口有好几处，在这里统一听）
-        self.command_confirm_bar.installEventFilter(self)
-        self.edit_confirm_bar.installEventFilter(self)
+        self._build_cards(wrapper_layout)
 
         # 输入框外框（设计稿 A5）：上面一排待发送的图片 chip，中间输入，底下一行 + 和发送
         container = QWidget()
@@ -169,6 +153,55 @@ class InputAreaMixin:
         parent_layout.addWidget(wrapper)
         QTimer.singleShot(0, self, self._resize_input_container)
 
+    def _build_web_input_area(self, parent_layout):
+        """网页版：输入框在消息区那一页里（web_composer.py），这里只剩等用户点的几张卡（以后也换进网页），
+        放在网页下面、左右和消息对齐。"""
+        from .web_composer import WebComposer
+        wrapper = QWidget()
+        self.input_wrapper = wrapper
+        self.input_wrapper_layout = QVBoxLayout(wrapper)
+        self.input_wrapper_layout.setSpacing(8)
+        lead = QWidget()                      # 高度是 0：卡出来时和上面的输入框隔开 8，都藏着时不占地方
+        lead.setFixedHeight(0)
+        self.input_wrapper_layout.addWidget(lead)
+        self._build_cards(self.input_wrapper_layout)
+        parent_layout.addWidget(wrapper)
+        self._pending_quotes = []
+        self._init_slash_commands()
+        self.web_composer = WebComposer(self.chat_area, self)
+        self.entry = self.web_composer.entry
+        self.queue_panel = self.web_composer.queue_panel
+        self.entry.textChanged.connect(self._check_input_state)
+        self._update_btn_state("disabled")
+        self.web_composer.set_plus(True, "上传图片 / 导入项目")
+        self._refresh_model_btn()
+        self._refresh_mode_btn()
+        QTimer.singleShot(0, self, self._resize_input_container)
+
+    def _build_cards(self, wrapper_layout):
+        """等用户点的几张卡（确认命令 / 确认改文件 / 选择 / 方案 / 信任钩子），都默认隐藏。"""
+        # 命令确认条（默认隐藏；AI 想 run_command 时由 _on_confirm_request 显示）
+        self._build_command_confirm_bar()
+        wrapper_layout.addWidget(self.command_confirm_bar, 0, Qt.AlignHCenter)
+
+        # edit_file diff 预览卡（默认隐藏；AI 想改文件时由 _on_edit_confirm_request 显示）
+        self._build_edit_confirm_bar()
+        wrapper_layout.addWidget(self.edit_confirm_bar, 0, Qt.AlignHCenter)
+
+        # ask_user 选择卡（默认隐藏；模型要你拍板时由 _on_ask_user_request 显示）
+        self._build_ask_user_bar()
+        wrapper_layout.addWidget(self.ask_user_bar, 0, Qt.AlignHCenter)
+
+        # 「方案好了」卡（默认隐藏；Plan 模式下模型 propose_plan 时由 _on_plan_request 显示）
+        self._build_plan_bar()
+        wrapper_layout.addWidget(self.plan_bar, 0, Qt.AlignHCenter)
+        # 「项目带了钩子，要运行吗？」卡（默认隐藏；第一次要跑没信任过的项目钩子时由 _on_hooks_trust_request 显示）
+        self._build_hook_trust_bar()
+        wrapper_layout.addWidget(self.hook_trust_bar, 0, Qt.AlignHCenter)
+        # 确认卡出现 / 收起：浏览器放大着的话面板顶上跟着提示（显示和收起的入口有好几处，在这里统一听）
+        self.command_confirm_bar.installEventFilter(self)
+        self.edit_confirm_bar.installEventFilter(self)
+
     # 输入框高度：至少两行，最多约七行，再多就在框里滚动
     _ENTRY_MIN_H = 48
     _ENTRY_MAX_H = 160
@@ -176,13 +209,14 @@ class InputAreaMixin:
     def _resize_input_container(self):
         """输入框（连同上面的队列、确认条和下面的底栏）和消息栏对齐：同一条居中的栏，
         左边让出线槽，跟消息正文的左边齐。"""
-        if not hasattr(self, "input_container") or not hasattr(self, "chat_area"):
+        if (not hasattr(self, "input_container") and self.web_composer is None) or not hasattr(self, "chat_area"):
             return
         from .mv_base import COLUMN_MAX, GUTTER
         vp = self.chat_area.viewport()
         viewport_width = vp.width()
         side = max(24, (viewport_width - COLUMN_MAX) // 2)        # 与 MessageView.resizeEvent 同一算法
-        col_left = side + (GUTTER if viewport_width >= 520 else 0)
+        # 网页版多窄都留着线槽，消息和输入框都从它右边开始
+        col_left = side + (GUTTER if viewport_width >= 520 or self.web_composer is not None else 0)
         # 消息正文的左右边换算到输入区自己的坐标：视口比输入区窄（滚动条等），按视口宽度
         # 直接当边距会让队列和输入框对不齐
         wrapper = getattr(self, "input_wrapper", None)
@@ -195,10 +229,11 @@ class InputAreaMixin:
         else:
             left, right, width = col_left, side, max(260, viewport_width - col_left - side)
         if hasattr(self, "input_wrapper_layout"):
-            self.input_wrapper_layout.setContentsMargins(left, 8, right, 6)
+            self.input_wrapper_layout.setContentsMargins(left, 8 if self.web_composer is None else 0, right, 6)
         if hasattr(self, "footer_layout"):
             self.footer_layout.setContentsMargins(left, 0, right, 6)
-        self.input_container.setFixedWidth(width)
+        if self.web_composer is None:
+            self.input_container.setFixedWidth(width)
         if hasattr(self, "command_confirm_bar"):
             self.command_confirm_bar.setFixedWidth(width)
         if hasattr(self, "edit_confirm_bar"):
@@ -339,20 +374,27 @@ class InputAreaMixin:
         running = state == "stop"
         if running and self._has_input:
             state = "queue"
-        self.send_btn.setProperty("state", state)
-        if state == "stop":
-            self.send_btn.setIcon(self._icon_pause)
-            self.send_btn.setToolTip("停止（Esc）")
+        tip = {"stop": "停止（Esc）", "queue": "排队发送：这一轮做完接着发"}.get(state, "发送")
+        if self.web_composer is not None:
+            self.web_composer.set_send_button(state, tip)
         else:
-            self.send_btn.setIcon(self._icon_arrow)
-            self.send_btn.setToolTip("排队发送：这一轮做完接着发" if state == "queue" else "发送")
-        self.send_btn.setIconSize(QSize(16, 16))
-        # 强制刷新样式
-        self.send_btn.style().unpolish(self.send_btn)
-        self.send_btn.style().polish(self.send_btn)
+            self.send_btn.setProperty("state", state)
+            self.send_btn.setIcon(self._icon_pause if state == "stop" else self._icon_arrow)
+            self.send_btn.setToolTip(tip)
+            self.send_btn.setIconSize(QSize(16, 16))
+            # 强制刷新样式
+            self.send_btn.style().unpolish(self.send_btn)
+            self.send_btn.style().polish(self.send_btn)
         # 发送键跟着当前会话的运行状态走；任务面板里进行中的圆环同步转 / 停
         if hasattr(self, "plan_panel"):
             self.plan_panel.set_running(running)
+
+    def _plus_menu(self):
+        from .model_menu import MenuContent, MenuRow
+        return MenuContent(rows=[
+            MenuRow("上传图片", "PNG、JPG 都行，也可以直接 Ctrl+V 粘贴", self._pick_image, icon="image_lucide.svg"),
+            MenuRow("导入项目", "把一个文件夹加为项目，会话按项目分组", self._add_project, icon="folder_open_lucide.svg"),
+        ])
 
     def _show_plus_menu(self):
         """点 + 按钮：弹菜单选「上传图片 / 导入项目」。"""
@@ -362,12 +404,8 @@ class InputAreaMixin:
         from .widgets import DescribedMenuItem
         menu = QMenu(self)
         menu.setObjectName("plusMenu")
-        items = (
-            ("image_lucide.svg", "上传图片", "PNG、JPG 都行，也可以直接 Ctrl+V 粘贴", self._pick_image),
-            ("folder_open_lucide.svg", "导入项目", "把一个文件夹加为项目，会话按项目分组", self._add_project),
-        )
-        for icon, title, desc, slot in items:
-            DescribedMenuItem.add_to(menu, self._svg_icon(icon, self._t("mv_text_sec")), title, desc, slot,
+        for row in self._plus_menu().rows:
+            DescribedMenuItem.add_to(menu, self._svg_icon(row.icon, self._t("mv_text_sec")), row.title, row.desc, row.run,
                                      text=self._t("mv_text"), sub=self._t("mv_text_sec"),
                                      hover=self._t("mv_header_bg"))
         menu.setStyleSheet(

@@ -16,6 +16,7 @@ _Channel.post 发回来。页面没加载好之前的操作先排队，加载好
 Markdown 阶段原始 HTML 当文字；网页端按标签 / 属性白名单重建；CSP 只放行带 nonce 的那一段脚本、
 不许任何网络请求；页面本身禁止导航和开新窗口，请求拦截器只放 data:。
 """
+import functools
 import json
 import re
 import secrets
@@ -36,12 +37,13 @@ from PySide6.QtWidgets import QApplication, QScrollBar, QVBoxLayout, QWidget
 from ..paths import logger
 from . import mv_base as _mb
 from . import mv_tool_cards as _tc
+from ._base import BASE_DIR
 from .fonts import MONO_CSS, UI_CSS
 from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoji
 from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
 from .theme import THEMES, active_theme
 from .theme import color as theme_color
-from .web_protocol import CardView
+from .web_protocol import CardView, ComposerOps
 
 _ASSETS = Path(__file__).with_name("web")
 _ICONS = {
@@ -52,6 +54,16 @@ _ICONS = {
     "globe": _mb.SVG_GLOBE, "clipboard": _mb.SVG_CLIPBOARD, "question": _mb.SVG_QUESTION,
 }
 _ICON_NAME = {svg: name for name, svg in _ICONS.items()}
+_COMPOSER_OPS = {n for n in vars(ComposerOps) if not n.startswith("_")}
+
+
+@functools.cache
+def _file_icons() -> dict:
+    """空白页、菜单、文件列表用的图标：程序自带的 icons/*.svg，名字就是文件名。"""
+    names = ("code_lucide", "file_text_lucide", "sparkles_lucide", "wand-sparkles", "folder_open_lucide", "scan-search",
+             "flask-conical", "file-pen", "image_lucide", "folder_lucide", "plus_lucide")
+    return {f"{n}.svg": Path(BASE_DIR, "icons", f"{n}.svg").read_text(encoding="utf-8") for n in names}
+
 
 _STREAM_MS = 40              # 流式正文最多这么久刷一次
 _LIVE_HIGHLIGHT_MAX = 8000   # 还在写的那一截超过这么长就先不着色，写完再上
@@ -140,7 +152,7 @@ def _page_html() -> str:
     csp = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:"
     return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
-            f'<style>{css}</style></head><body><main id="col"></main>'
+            f'<style>{css}</style></head><body><div id="scroll"><main id="col"></main></div><div id="composer"></div>'
             f'<script nonce="{nonce}">{script}</script></body></html>')
 
 
@@ -205,6 +217,8 @@ class WebMessageView(QWidget):
     user_save_command_requested = Signal(int)
     quote_requested = Signal(str)
     toast_requested = Signal(str)
+    suggestion_picked = Signal(str)   # 空白页上点了一条建议
+    settings_requested = Signal()
     content_lost = Signal()           # 渲染进程没了、页面重新加载：宿主要重画一遍
     ready = Signal()
 
@@ -213,11 +227,14 @@ class WebMessageView(QWidget):
         from .web_markdown import to_html
         self.render_markdown = to_html
         self.replaying = False
+        self.composer = None              # 同一页里的输入区（web_composer.WebComposer），宿主要才有
+        self.bottom_inset = 0             # 输入区占了底下多高
         self.meta_provider = None
         self._queue = []
         self._ready = False
         self._crashes = []
         self._seq = 0
+        self._suggestions = []
         self._reset_state()
 
         lay = QVBoxLayout(self)
@@ -234,7 +251,9 @@ class WebMessageView(QWidget):
         s.setAttribute(attr.ScrollAnimatorEnabled, True)
         self.view.setPage(self._page)
         self._channel = _Channel(self)
-        self._channel.posted.connect(self._on_post)
+        # 排队处理，不在通道的调用里直接做：有的操作会弹对话框（嵌套事件循环），堵在里面的话
+        # 对话框开着时网页发来的消息一条也到不了（实测）
+        self._channel.posted.connect(self._on_post, Qt.QueuedConnection)
         wc = QWebChannel(self._page)
         wc.registerObject("lx", self._channel)
         self._page.setWebChannel(wc)
@@ -287,6 +306,8 @@ class WebMessageView(QWidget):
     def _recover(self):
         self._load()
         self._send_theme()
+        if self.composer is not None:
+            self.composer.restore()
         self.content_lost.emit()
 
     def shutdown(self):
@@ -375,17 +396,32 @@ class WebMessageView(QWidget):
         from .syntax_highlight import TOKEN_BY_CATEGORY
         pal = THEMES[active_theme()]
         css = {k.replace("_", "-"): v for k, v in pal.items()
-               if k.startswith(("mv_", "md_", "chat_scroll_")) and isinstance(v, str)}
+               if k.startswith(("mv_", "md_", "chat_scroll_", "scroll_btn_", "input_", "send_", "badge_done_")) and isinstance(v, str)}
         css.update({f"tok-{cat}": pal[token] for cat, token in TOKEN_BY_CATEGORY.items()})
         css.update({"sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
                     "side": f"{_mb.COLUMN_SIDE}px", "gutter": f"{_mb.GUTTER}px"})
-        self._send("setup", {"css": css, "icons": _ICONS, "hint": QUEUE_HINT, "hintAfter": QUEUE_HINT_AFTER_S,
+        self._send("setup", {"css": css, "icons": _ICONS | _file_icons(), "hint": QUEUE_HINT, "hintAfter": QUEUE_HINT_AFTER_S,
                              "clockAfter": _tc.ToolCallCard.CLOCK_AFTER_S})
+
+    # ── 空白页 ──
+    def show_welcome(self, title, lines, suggestions, setup):
+        """没有消息时画的欢迎页；suggestions 是 [(图标文件, 完整文字, 窄窗口的短文字)]。clear 之后就没了。"""
+        self._suggestions = [text for _icon, text, _short in suggestions]
+        self._send("welcome", {"title": title, "lines": list(lines), "setup": setup, "suggestions": [
+            {"icon": icon, "text": text, "short": short} for icon, text, short in suggestions]})
+
+    def _got_suggest(self, index):
+        if 0 <= index < len(self._suggestions):
+            self.suggestion_picked.emit(self._suggestions[index])
+
+    def _got_openSettings(self):
+        self.settings_requested.emit()
 
     # ── 清空 / 轮次 ──
     def clear(self):
         setup = [op for op in self._queue if op[0] == "setup"][-1:]
-        self._queue = setup              # 还没送出去的内容反正要清掉
+        # 还没送出去的内容反正要清掉；输入区的不归这儿清
+        self._queue = setup + [op for op in self._queue if op[0] in _COMPOSER_OPS]
         self._reset_state()
         self._stream_timer.stop()
         self._send("clear")
@@ -773,7 +809,8 @@ class WebMessageView(QWidget):
     def _on_post(self, raw):
         try:
             msg = json.loads(raw)
-            getattr(self, "_got_" + msg.pop("t"))(**msg)
+            name = "_got_" + msg.pop("t")
+            getattr(self if hasattr(self, name) else self.composer, name)(**msg)
         except Exception:
             logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")
 
@@ -781,6 +818,8 @@ class WebMessageView(QWidget):
         self._ready = True
         for inner in self.view.findChildren(QWidget):
             inner.setAcceptDrops(False)          # 真正收事件的是它里面那层，加载后才有
+        if self.composer is not None:
+            self.composer.page_ready()
         self._flush()
         self.ready.emit()
 

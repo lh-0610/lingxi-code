@@ -324,9 +324,12 @@ class SlashCommandsMixin:
         self._slash_menu = SlashMenu(self)
         self._slash_menu.activated.connect(self._slash_activate)
         self._slash_menu.hide()
+        self._init_slash_commands()
+        self._style_slash_menu()
+
+    def _init_slash_commands(self):
         self._compacting = set()            # 正在 /compact 的会话
         self.bridge.slash_compact_done.connect(self._on_compact_done)
-        self._style_slash_menu()
 
     def _style_slash_menu(self):
         if not hasattr(self, "_slash_menu"):
@@ -411,6 +414,8 @@ class SlashCommandsMixin:
     def _set_entry_text(self, text):
         from PySide6.QtGui import QTextCursor
         self.entry.setPlainText(text)
+        if self.web_composer is not None:
+            return                          # 网页里光标本来就跟到最后
         cur = self.entry.textCursor()
         cur.movePosition(QTextCursor.End)
         self.entry.setTextCursor(cur)
@@ -418,10 +423,10 @@ class SlashCommandsMixin:
     def _slash_activate(self, payload):
         """列表里选了一项：内置命令直接执行；要参数的自定义命令补成「/名字 」等你接着打；
         其余发出去。没匹配上（None）照原样发。"""
-        self._slash_menu.hide()
+        if self.web_composer is None:
+            self._slash_menu.hide()
         if payload == NEW:
-            prefix = self._slash_menu.prefix
-            self._open_command_dialog(name=prefix if not sc.validate_name(prefix) else "")
+            self._new_slash_command(self._slash_menu.prefix)
             return
         if isinstance(payload, sc.Command):
             if payload.source != sc.SOURCE_BUILTIN and sc.ARGS_TOKEN in payload.body:
@@ -429,6 +434,10 @@ class SlashCommandsMixin:
                 return
             self._set_entry_text(f"/{payload.name}")
         self._send_message()
+
+    def _new_slash_command(self, prefix):
+        """列表最后一行「新建命令…」：已经打的那几个字能当名字就先填上。"""
+        self._open_command_dialog(name=prefix if not sc.validate_name(prefix) else "")
 
     def _resolve_slash_input(self, text: str):
         return sc.resolve(text)

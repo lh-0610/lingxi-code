@@ -15,7 +15,8 @@ from .. import agent
 class EmptyStateMixin:
     def _show_empty_state(self):
         """聊天为空时显示欢迎态。"""
-        if not hasattr(self, "chat_area") or not hasattr(self, "empty_state"):
+        web = getattr(getattr(self, "chat_area", None), "show_welcome", None)      # 网页版消息区自己画
+        if not hasattr(self, "chat_area") or (web is None and not hasattr(self, "empty_state")):
             return
         self._empty_state_visible = True
         self.chat_area.setProperty("empty", "true")
@@ -27,6 +28,9 @@ class EmptyStateMixin:
             no_key = not agent.has_usable_model()
         except Exception:
             no_key = False
+        if web is not None:
+            web(**self._welcome(no_key))
+            return
         if hasattr(self, "_empty_onboarding"):
             self._empty_onboarding.setVisible(no_key)
         for attr in ("_empty_title", "_empty_subtitle", "_empty_suggestions"):
@@ -52,7 +56,21 @@ class EmptyStateMixin:
             self.chat_area.style().unpolish(self.chat_area)
             self.chat_area.style().polish(self.chat_area)
 
+    def _welcome(self, no_key) -> dict:
+        """空白页上写什么（网页版）：没有可用模型时引导去设置，否则是和项目有关 / 通用的建议。"""
+        from .. import session as _session
+        if no_key:
+            return {"title": self._SETUP_TITLE, "lines": self._SETUP_NOTE.split("\n"), "suggestions": (), "setup": True}
+        project = bool(_session.current_project())
+        return {"title": self._TITLE, "lines": [self._SUBTITLE], "setup": False,
+                "suggestions": self._PROJECT_SUGGESTIONS if project else self._GENERAL_SUGGESTIONS}
+
+    _TITLE, _SUBTITLE = "今天想聊点什么？", "灵犀时刻准备为你提供帮助"
+    _SETUP_TITLE, _SETUP_NOTE = "还没有可用模型", "配置一个 API Key 后重启应用即可开始。\n只填你手头有的那一个就够用。"
+
     def _build_empty_state(self):
+        if hasattr(self.chat_area, "show_welcome"):
+            return
         self.empty_state = QWidget(self.chat_area.viewport())
         self.empty_state.setObjectName("emptyState")
         self.empty_state.setAttribute(Qt.WA_TransparentForMouseEvents, False)
@@ -66,12 +84,12 @@ class EmptyStateMixin:
         logo.setFixedSize(48, 48)
         logo.setAlignment(Qt.AlignCenter)
 
-        title = QLabel("今天想聊点什么？")
+        title = QLabel(self._TITLE)
         title.setObjectName("emptyTitle")
         title.setAlignment(Qt.AlignCenter)
         self._empty_title = title
 
-        subtitle = QLabel("灵犀时刻准备为你提供帮助")
+        subtitle = QLabel(self._SUBTITLE)
         subtitle.setObjectName("emptySubtitle")
         subtitle.setAlignment(Qt.AlignCenter)
         self._empty_subtitle = subtitle
@@ -87,7 +105,7 @@ class EmptyStateMixin:
         ob_layout = QVBoxLayout(self._empty_onboarding)
         ob_layout.setContentsMargins(0, 4, 0, 0)
         ob_layout.setSpacing(12)
-        ob_hint = QLabel("还没有可用模型")
+        ob_hint = QLabel(self._SETUP_TITLE)
         ob_hint.setObjectName("emptyTitle")
         ob_hint.setAlignment(Qt.AlignCenter)
         ob_btn = QPushButton("打开设置")
@@ -96,7 +114,7 @@ class EmptyStateMixin:
         ob_btn.setIconSize(QSize(16, 16))
         ob_btn.setCursor(Qt.PointingHandCursor)
         ob_btn.clicked.connect(self._open_settings_menu)
-        ob_note = QLabel("配置一个 API Key 后重启应用即可开始。\n只填你手头有的那一个就够用。")
+        ob_note = QLabel(self._SETUP_NOTE)
         ob_note.setObjectName("emptySubtitle")
         ob_note.setAlignment(Qt.AlignCenter)
         ob_layout.addWidget(ob_hint)

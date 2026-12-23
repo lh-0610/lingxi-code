@@ -1,8 +1,7 @@
 /* 网页版消息区。颜色全部来自当前主题（theme.py 的 mv_* / md_* / syn_*，由 setup 写进 :root）。
    尺寸和 Qt 版（mv_base.mv_qss / mv_turns）对齐：正文栏 820、线槽 38、正文 14px。 */
 *, ::before, ::after { box-sizing: border-box; }
-html { scrollbar-gutter: stable both-edges; background: var(--mv-view-bg); }
-body { margin: 0; padding: 0 calc(var(--side) - 8px);   /* 两侧滚动条槽各占 8，合起来还是 --side，和输入框对齐 */
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden;
        font: 14px/1.7 var(--sans); color: var(--mv-text2);
        background: var(--mv-view-bg); overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -18,6 +17,8 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
 .ic svg { width: 100%; height: 100%; }
 [hidden] { display: none !important; }
 
+#scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges;
+          padding: 0 calc(var(--side) - 8px); }     /* 两侧滚动条槽各占 8，合起来还是 --side，和输入框对齐 */
 #col { max-width: var(--column); margin: 0 auto; padding: 28px 0; }
 
 /* ── 轮次与时间线 ── */
@@ -198,3 +199,23 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
 #bar button { padding: 3px 10px; border-radius: 6px; font-size: 12px; color: var(--mv-text3); } #bar button:hover { background: var(--mv-indigo-soft); color: var(--mv-indigo); }
 .ui, .meta, .node, .gh, .th, .think-btn, .sum, .btns, .link { user-select: none; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* ── 空白页、回到底部 ── */
+#scroll:has(.welcome) > #col { min-height: 100%; display: grid; align-content: center; container-type: inline-size; }
+.welcome { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; font-size: 14px; color: var(--mv-text-sec); }
+.logo { width: 48px; height: 48px; margin-bottom: 6px; border-radius: 50%; background: var(--mv-indigo-soft); color: var(--mv-indigo); font: 600 20px/48px var(--sans); }
+.welcome h1 { margin: 0; font: 600 20px/1.5 var(--sans); color: var(--mv-text); }
+.welcome p { margin: 0; line-height: 1.5; } .welcome p span { display: block; }
+.tips { display: grid; grid-template-columns: 240px 240px; gap: 10px; margin-top: 20px; }
+.tip { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 9px 14px; font-size: 13px; line-height: 20px; text-align: left; color: var(--mv-text3);
+       background: var(--mv-card-bg); border: 1px solid var(--mv-chip-border); border-radius: 10px; }
+.tip .ic { width: 16px; height: 16px; color: var(--mv-text-sec); }
+.tip:hover { border-color: var(--mv-chip-hover); color: var(--mv-text); }
+.tip .short { display: none; }
+@container (max-width: 572px) {
+  .tips { grid-template-columns: 140px 140px; gap: 8px; } .tip { min-height: 36px; padding: 7px 14px; }
+  .tip .long { display: none; } .tip .short { display: inline; }
+}
+#toEnd { position: fixed; right: 20px; bottom: calc(var(--composer-height, 0px) + 20px); z-index: 4; width: 36px; height: 36px; border-radius: 18px;
+         font: 600 16px/1 var(--sans); color: var(--scroll-btn-icon); background: var(--scroll-btn-bg); border: 1px solid var(--scroll-btn-border); }
+#toEnd:hover { background: var(--scroll-btn-hover-bg); }

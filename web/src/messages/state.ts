@@ -1,7 +1,7 @@
 /** 消息区的全部内容，和 Python 发来的每个操作怎么改它。纯函数，不碰 DOM、不读时钟（时间由调用方给）。
 
     展开 / 收起这种只关乎画面的状态不在这里，放在各组件自己身上。 */
-import type { CardView, HookView, PageOp, StepStatus, ToolInfo } from './types';
+import type { CardView, HookView, PageOp, StepStatus, ToolInfo, Welcome } from './types';
 
 export interface Tool extends ToolInfo {
   id: string; t0: number;
@@ -40,11 +40,12 @@ export interface User {
 }
 export interface Round { id: string; user: User | null; items: (Turn | Picture | Card)[] }
 export interface State {
+  welcome: Welcome | null;                           // 空白页：没有消息时才画
   rounds: Round[];
   open: string | null;                               // 新的块加进哪段回复；卡片后面、新一轮开头是 null
   seq: number;
 }
-export const EMPTY: State = { rounds: [], open: null, seq: 0 };
+export const EMPTY: State = { welcome: null, rounds: [], open: null, seq: 0 };
 
 const MAX_LINES = 4000;                              // 一次工具调用最多留这么多行输出，更早的丢掉
 const isTurn = (x: Turn | Picture | Card): x is Turn => x.kind === 'turn';
@@ -164,10 +165,11 @@ function addOutput(t: Tool, text: string): Tool {
 export function reduce(s: State, op: PageOp, now: number): State {
   switch (op[0]) {
     case 'clear': return { ...EMPTY, seq: s.seq };
+    case 'welcome': return { ...s, welcome: op[1] };
     case 'user': {
       s = lastRound(s, r => collapse(mapTurns(r, t => closeGroup(t, now)), false));
       const round: Round = { id: `r${s.seq}`, user: { quotes: [], parts: [], command: null, index: null }, items: [] };
-      return { rounds: [...s.rounds, round], open: null, seq: s.seq + 1 };
+      return { ...s, rounds: [...s.rounds, round], open: null, seq: s.seq + 1 };
     }
     case 'userText': return lastRound(s, r => ({ ...r, user: r.user && { ...r.user, quotes: op[1], parts: op[2], command: null } }));
     case 'userCommand': return lastRound(s, r => ({ ...r, user: r.user && { ...r.user, quotes: [], parts: [], command: { name: op[1], args: op[2], full: op[3] } } }));

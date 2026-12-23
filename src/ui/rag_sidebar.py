@@ -413,11 +413,14 @@ class RagSidebarMixin:
         if hasattr(self, "_t"):
             self._style_mode_seg_icons()
         # 附件入口：知识库模式暂不支持附件（未做摄取），禁用并提示，绝不静默忽略
-        if hasattr(self, "img_btn"):
+        tip = ("知识库模式暂不支持附件，请先把资料加入知识库目录并重建索引"
+               if is_kb else "上传图片 / 导入项目")
+        web = getattr(self, "web_composer", None)
+        if web is not None:
+            web.set_plus(not is_kb, tip)
+        elif hasattr(self, "img_btn"):
             self.img_btn.setEnabled(not is_kb)
-            self.img_btn.setToolTip(
-                "知识库模式暂不支持附件，请先把资料加入知识库目录并重建索引"
-                if is_kb else "上传图片 / 导入项目")
+            self.img_btn.setToolTip(tip)
         if is_kb:
             self._refresh_kb_status()
 

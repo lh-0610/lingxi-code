@@ -2,15 +2,35 @@
 
 从 chat_window.py 的 ChatUI 拆出（2026-12-14），作为 mixin 混进 ChatUI；
 方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
-"""
 
-from PySide6.QtWidgets import (
-    QLabel,
-)
-from PySide6.QtCore import Qt, QTimer, QPoint
+菜单里有什么由 `_menu_content` 给出，Qt 菜单（`_open_menu`）和网页版的菜单（web_composer）画的是同一份。
+"""
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtWidgets import QLabel
 
 from .. import agent
 from .prefs import _load_ui_prefs, _save_ui_prefs
+
+
+@dataclass
+class MenuRow:
+    """菜单里的一项。sub 非空：点了打开另一个菜单，不执行 run。"""
+    title: str
+    desc: str
+    run: object = None
+    checked: bool = False
+    number: int = 0              # 数字键直接选它；0 = 没有
+    sub: str = ""
+    icon: str = ""
+
+
+@dataclass
+class MenuContent:
+    title: str = ""
+    note: str = ""               # 一项能用的都没有时，标题下面说一句为什么
+    rows: list = field(default_factory=list)     # MenuRow；None 是一条分隔线
 
 
 class ModelMenuMixin:
@@ -37,13 +57,16 @@ class ModelMenuMixin:
         supported = _models.supported_efforts_for(idx)
         action = _reasoning.effective(sess.reasoning_effort, supported) if supported else None
         text = f"{name} · {_reasoning.LABELS.get(action, '')}" if action else name
+        tip = f"模型：{name}（点击切换）"
+        if supported:
+            tip += f"\n思考强度：{_reasoning.LABELS.get(action, '')}"
+        if self.web_composer is not None:
+            self.web_composer.set_model(text, tip)
+            return
         # 模型名可能很长：底栏的宽度要让给模式键和发送键，超出的用省略号
         metrics = self.model_btn.fontMetrics()
         text = metrics.elidedText(text, Qt.ElideRight, self._MODEL_BTN_MAX_TEXT)
         self.model_btn.setText(text)
-        tip = f"模型：{name}（点击切换）"
-        if supported:
-            tip += f"\n思考强度：{_reasoning.LABELS.get(action, '')}"
         self.model_btn.setToolTip(tip)
         self.model_btn.setAccessibleName(f"模型：{name}")
         self.model_btn.setStyleSheet(
@@ -59,19 +82,18 @@ class ModelMenuMixin:
         "high": "默认档位",
         "max": "尽量多推理，更慢",
     }
+    _MENU_NAMES = {"model": "modelMenu", "effort": "effortMenu", "more": "moreModelsMenu", "mode": "modeMenu"}
 
-    def _show_model_menu(self):
-        """点模型按钮：上面是现在能用的模型（当前打勾、带数字键），
-        中间是「思考强度 ›」，最下面是「更多模型 ›」（还没配 Key 的）。
-        样式与模式菜单一致；菜单从按钮正上方弹出。"""
-        self._open_model_menu(anchor=self.model_btn, numbered=True)
+    # ── 菜单里有什么 ──
 
-    def _open_model_menu(self, anchor, numbered=True):
-        """在 anchor 按钮正上方弹出模型菜单。"""
-        from PySide6.QtWidgets import QLabel, QWidgetAction
+    def _menu_content(self, which) -> MenuContent:
+        return {"model": self._model_menu, "effort": self._effort_menu, "more": self._more_models_menu,
+                "mode": self._mode_menu, "plus": self._plus_menu}[which]()
+
+    def _model_menu(self) -> MenuContent:
+        """上面是现在能用的模型（当前打勾、带数字键），中间是「思考强度 ›」，最下面是「更多模型 ›」（还没配 Key 的）。"""
         from .. import models as _models
         from .. import session as _session
-        from .widgets import DescribedMenuItem, NumberedMenu
         sess = _session.get_active()
         count = len(_models.MODEL_LIST)
         try:
@@ -81,72 +103,19 @@ class ModelMenuMixin:
         if current < 0 or current >= count:
             current = 0
         ready, needs_config = _models.partition_models()
-
-        menu = NumberedMenu(self)
-        menu.setObjectName("modelMenu")
-        head = QWidgetAction(menu)
-        title = QLabel("模型")
-        title.setStyleSheet(f"color: {self._t('mv_text_sec')}; font-size: 12px;"
-                            " padding: 6px 10px 2px 10px; background: transparent;")
-        head.setDefaultWidget(title)
-        head.setEnabled(False)
-        menu.addAction(head)
-
-        if not ready:
-            empty = QWidgetAction(menu)
-            hint = QLabel("还没有配置好的模型，去设置里填 API Key")
-            hint.setStyleSheet(f"color: {self._t('mv_text_sec')}; font-size: 12px;"
-                               " padding: 6px 10px 8px 10px; background: transparent;")
-            empty.setDefaultWidget(hint)
-            empty.setEnabled(False)
-            menu.addAction(empty)
-        for pos, idx in enumerate(ready):
+        menu = MenuContent("模型", "" if ready else "还没有配置好的模型，去设置里填 API Key")
+        for pos, idx in enumerate(ready, 1):
             name, mtype, _model_id, _think = _models.MODEL_LIST[idx]
-            desc = _models.model_type_label(mtype)
-            act = DescribedMenuItem.add_to(
-                menu, None, name, desc, lambda i=idx: self._choose_model(i),
-                text=self._t("mv_text"), sub=self._t("mv_text_sec"),
-                hover=self._t("mv_header_bg"),
-                trailing=str(pos + 1) if numbered and pos < 9 else "",
-                checked=(idx == current), accent=self._t("mv_indigo"))
-            if numbered and pos < 9:
-                menu.numbered.append(act)
-
+            menu.rows.append(MenuRow(name, _models.model_type_label(mtype), lambda i=idx: self._choose_model(i),
+                                     checked=idx == current, number=pos if pos <= 9 else 0))
         if ready or needs_config:
-            menu.addSeparator()
+            menu.rows.append(None)
         # 模型不支持思考时干脆没有这一项（不是灰掉——灰掉会让人以为是配置问题）
         if _models.supported_efforts_for(current):
-            self._add_submenu_item(
-                menu, "思考强度", self._effort_summary(current),
-                lambda: self._open_effort_menu(anchor))
+            menu.rows.append(MenuRow("思考强度", self._effort_summary(current), sub="effort"))
         if needs_config:
-            self._add_submenu_item(
-                menu, "更多模型", f"{len(needs_config)} 个还没配置好",
-                lambda: self._open_more_models_menu(anchor))
-
-        menu.setStyleSheet(
-            f"QMenu#modelMenu {{ background: {self._t('mv_card_bg')};"
-            f" border: 1px solid {self._t('mv_chip_border')}; border-radius: 10px; padding: 4px; }}")
-        size = menu.sizeHint()
-        point = anchor.mapToGlobal(QPoint(anchor.width(), 0))
-        menu.exec(point - QPoint(size.width(), size.height() + 6))
-        menu.deleteLater()
-
-    def _add_submenu_item(self, menu, name, desc, slot):
-        """菜单底部那种「标题 + 说明 + ›」的项：点它打开对应的子菜单。
-
-        子菜单延到下一个事件循环再弹：这一下点击还在主菜单的 exec() 里，
-        直接嵌套 exec 会叠出第二层事件循环，主菜单收起时才不好收场。
-        """
-        from .widgets import DescribedMenuItem
-
-        def _later():
-            QTimer.singleShot(0, self, slot)
-
-        return DescribedMenuItem.add_to(
-            menu, None, name, desc, _later,
-            text=self._t("mv_text"), sub=self._t("mv_text_sec"),
-            hover=self._t("mv_header_bg"), trailing="›", accent=self._t("mv_indigo"))
+            menu.rows.append(MenuRow("更多模型", f"{len(needs_config)} 个还没配置好", sub="more"))
+        return menu
 
     def _effort_summary(self, model_index) -> str:
         """「思考强度」那一行的说明：模型不支持思考时说清原因，不显示假档位。"""
@@ -159,84 +128,101 @@ class ModelMenuMixin:
         action = _reasoning.effective(_session.get_active().reasoning_effort, supported)
         return f"当前：{_reasoning.LABELS.get(action, '')}"
 
-    def _open_effort_menu(self, anchor=None):
-        """「思考强度」子菜单：档位按 models.supported_efforts_for(当前模型下标) 显示。
-
-        当前档位打勾；选了调 agent.set_reasoning_effort。模型不支持思考时没有这一项。
-        """
-        from PySide6.QtWidgets import QLabel, QWidgetAction
+    def _effort_menu(self) -> MenuContent:
+        """档位按 models.supported_efforts_for(当前模型下标) 显示；模型不支持思考时一项都没有。"""
         from .. import models as _models
         from .. import reasoning as _reasoning
         from .. import session as _session
-        from .widgets import DescribedMenuItem, NumberedMenu
         sess = _session.get_active()
-        idx = int(getattr(sess, "current_model_index", 0) or 0)
-        supported = _models.supported_efforts_for(idx)
-        if not supported:
-            return
-        current = _reasoning.effective(sess.reasoning_effort, supported)
-        if current is None:
-            current = "off"
-        menu = NumberedMenu(self)
-        menu.setObjectName("effortMenu")
-        head = QWidgetAction(menu)
-        title = QLabel("思考强度")
-        title.setStyleSheet(f"color: {self._t('mv_text_sec')}; font-size: 12px;"
-                            " padding: 6px 10px 2px 10px; background: transparent;")
-        head.setDefaultWidget(title)
-        head.setEnabled(False)
-        menu.addAction(head)
-        for pos, effort in enumerate(supported):
-            act = DescribedMenuItem.add_to(
-                menu, None, _reasoning.LABELS.get(effort, effort),
-                self._EFFORT_DESCS.get(effort, ""),
-                lambda e=effort: self._choose_effort(e),
-                text=self._t("mv_text"), sub=self._t("mv_text_sec"),
-                hover=self._t("mv_header_bg"),
-                trailing=str(pos + 1) if pos < 9 else "",
-                checked=(effort == current), accent=self._t("mv_indigo"))
-            if pos < 9:
-                menu.numbered.append(act)
-        menu.setStyleSheet(
-            f"QMenu#effortMenu {{ background: {self._t('mv_card_bg')};"
-            f" border: 1px solid {self._t('mv_chip_border')}; border-radius: 10px; padding: 4px; }}")
-        self._exec_above(menu, anchor or self.model_btn)
+        supported = _models.supported_efforts_for(int(getattr(sess, "current_model_index", 0) or 0))
+        current = (_reasoning.effective(sess.reasoning_effort, supported) if supported else None) or "off"
+        return MenuContent("思考强度", rows=[
+            MenuRow(_reasoning.LABELS.get(e, e), self._EFFORT_DESCS.get(e, ""), lambda e=e: self._choose_effort(e),
+                    checked=e == current, number=pos if pos <= 9 else 0)
+            for pos, e in enumerate(supported or (), 1)])
+
+    def _more_models_menu(self) -> MenuContent:
+        """还没配 Key 的模型，选了提示去设置里补上。"""
+        from .. import models as _models
+        _ready, needs_config = _models.partition_models()
+        menu = MenuContent("更多模型")
+        for idx in needs_config:
+            issues = _models.get_model_config_issues(idx)
+            menu.rows.append(MenuRow(_models.MODEL_LIST[idx][0],
+                                     issues[0].rstrip("。") if issues else "还需要在设置里补上配置",
+                                     lambda i=idx: self._explain_model_config(i)))
+        return menu
+
+    def _mode_menu(self) -> MenuContent:
+        """五种模式，当前的打勾，按数字直接选。"""
+        from .. import permission_modes as _pm
+        from .. import session as _session
+        current = _pm.current(_session.get_active())
+        return MenuContent("模式", rows=[
+            MenuRow(name, desc, lambda m=mode: self._choose_mode(m), checked=mode == current, number=i)
+            for i, (mode, name, desc) in enumerate(_pm.MODES, 1)])
+
+    # ── Qt 菜单 ──
+
+    def _show_model_menu(self):
+        self._open_menu("model", self.model_btn)
+
+    def _open_effort_menu(self, anchor=None):
+        self._open_menu("effort", anchor or self.model_btn)
 
     def _open_more_models_menu(self, anchor=None):
-        """「更多模型」子菜单：还没配 Key 的模型，选了提示去设置里补上。"""
-        from PySide6.QtWidgets import QLabel, QWidgetAction
-        from .. import models as _models
-        from .widgets import DescribedMenuItem, NumberedMenu
-        _ready, needs_config = _models.partition_models()
-        menu = NumberedMenu(self)
-        menu.setObjectName("moreModelsMenu")
-        head = QWidgetAction(menu)
-        title = QLabel("更多模型")
-        title.setStyleSheet(f"color: {self._t('mv_text_sec')}; font-size: 12px;"
-                            " padding: 6px 10px 2px 10px; background: transparent;")
-        head.setDefaultWidget(title)
-        head.setEnabled(False)
-        menu.addAction(head)
-        for idx in needs_config:
-            name, mtype, _model_id, _think = _models.MODEL_LIST[idx]
-            issues = _models.get_model_config_issues(idx)
-            desc = issues[0].rstrip("。") if issues else "还需要在设置里补上配置"
-            DescribedMenuItem.add_to(
-                menu, None, name, desc, lambda i=idx: self._explain_model_config(i),
-                text=self._t("mv_text"), sub=self._t("mv_text_sec"),
-                hover=self._t("mv_header_bg"))
-        menu.setStyleSheet(
-            f"QMenu#moreModelsMenu {{ background: {self._t('mv_card_bg')};"
-            f" border: 1px solid {self._t('mv_chip_border')}; border-radius: 10px; padding: 4px; }}")
-        self._exec_above(menu, anchor or self.model_btn)
+        self._open_menu("more", anchor or self.model_btn)
 
-    @staticmethod
-    def _exec_above(menu, anchor):
-        """子菜单也向上弹：右边缘对齐 anchor 的右边缘，底边留 6px 间隙。"""
+    def _show_mode_menu(self):
+        self._open_menu("mode", self.mode_btn)
+
+    def _open_menu(self, which, anchor):
+        """在 anchor 按钮正上方弹出菜单（输入框在窗口底部）：右边和按钮对齐，底边留 6px 间隙。"""
+        from PySide6.QtWidgets import QWidgetAction
+        from .widgets import DescribedMenuItem, NumberedMenu
+        content = self._menu_content(which)
+        if which == "effort" and not content.rows:
+            return
+        menu = NumberedMenu(self)
+        menu.setObjectName(self._MENU_NAMES[which])
+
+        def add_label(text, padding):
+            act = QWidgetAction(menu)
+            label = QLabel(text)
+            label.setStyleSheet(f"color: {self._t('mv_text_sec')}; font-size: 12px;"
+                                f" padding: {padding}; background: transparent;")
+            act.setDefaultWidget(label)
+            act.setEnabled(False)
+            menu.addAction(act)
+        add_label(content.title, "6px 10px 2px 10px")
+        if content.note:
+            add_label(content.note, "6px 10px 8px 10px")
+        for row in content.rows:
+            if row is None:
+                menu.addSeparator()
+                continue
+            slot = row.run
+            if row.sub:
+                # 子菜单延到下一个事件循环再弹：这一下点击还在主菜单的 exec() 里，
+                # 直接嵌套 exec 会叠出第二层事件循环，主菜单收起时才不好收场
+                def slot(sub=row.sub):
+                    QTimer.singleShot(0, self, lambda: self._open_menu(sub, anchor))
+            act = DescribedMenuItem.add_to(
+                menu, None, row.title, row.desc, slot,
+                text=self._t("mv_text"), sub=self._t("mv_text_sec"), hover=self._t("mv_header_bg"),
+                trailing="›" if row.sub else str(row.number or ""), checked=row.checked,
+                accent=self._t("mv_indigo"))
+            if row.number:
+                menu.numbered.append(act)
+        menu.setStyleSheet(
+            f"QMenu#{menu.objectName()} {{ background: {self._t('mv_card_bg')};"
+            f" border: 1px solid {self._t('mv_chip_border')}; border-radius: 10px; padding: 4px; }}")
         size = menu.sizeHint()
         point = anchor.mapToGlobal(QPoint(anchor.width(), 0))
         menu.exec(point - QPoint(size.width(), size.height() + 6))
         menu.deleteLater()
+
+    # ── 选了之后 ──
 
     def _choose_model(self, index):
         """菜单里选了一个能用的模型：走原下拉框同一条路（停止 / 切换 / 标记 / 提示）。"""
@@ -261,46 +247,22 @@ class ModelMenuMixin:
         """按钮上写当前会话的模式；跳过权限确认用警示色，一眼看得出"现在什么都不问"。"""
         from .. import permission_modes as _pm
         from .. import session as _session
-        mode = _pm.current(_session.get_active())
+        sess = _session.get_active()
+        mode = _pm.current(sess)
+        tip = f"模式：{_pm.name(mode)}（点击切换）"
+        if self.web_composer is not None:
+            # 知识库工作区只读检索，没有权限模式（Qt 版由 _sync_header_from_session 藏掉按钮）
+            is_rag = getattr(sess, "session_kind", "code") == "rag"
+            self.web_composer.set_mode("" if is_rag else _pm.name(mode), tip, warn=mode == "bypass")
+            return
         self.mode_btn.setText(_pm.name(mode))
-        self.mode_btn.setToolTip(f"模式：{_pm.name(mode)}（点击切换）")
+        self.mode_btn.setToolTip(tip)
         self.mode_btn.setAccessibleName(f"模式：{_pm.name(mode)}")
         color = self._t("mv_orange") if mode == "bypass" else self._t("mv_text_sec")
         self.mode_btn.setStyleSheet(
             f"QPushButton#modeBtn {{ background: transparent; border: none; border-radius: 6px;"
             f" padding: 0 10px; font-size: 13px; color: {color}; }}"
             f"QPushButton#modeBtn:hover {{ background: {self._t('mv_header_bg')}; color: {self._t('mv_text')}; }}")
-
-    def _show_mode_menu(self):
-        """点模式按钮：五种模式，当前的打勾，右边是数字键，菜单打开时按数字直接选。"""
-        from PySide6.QtWidgets import QWidgetAction
-        from .. import permission_modes as _pm
-        from .. import session as _session
-        from .widgets import DescribedMenuItem, NumberedMenu
-        current = _pm.current(_session.get_active())
-        menu = NumberedMenu(self)
-        menu.setObjectName("modeMenu")
-        title = QLabel("模式")
-        title.setStyleSheet(f"color: {self._t('mv_text_sec')}; font-size: 12px; padding: 6px 10px 2px 10px;"
-                            " background: transparent;")
-        head = QWidgetAction(menu)
-        head.setDefaultWidget(title)
-        head.setEnabled(False)
-        menu.addAction(head)
-        for i, (mode, name, desc) in enumerate(_pm.MODES, 1):
-            act = DescribedMenuItem.add_to(
-                menu, None, name, desc, lambda m=mode: self._choose_mode(m),
-                text=self._t("mv_text"), sub=self._t("mv_text_sec"), hover=self._t("mv_header_bg"),
-                trailing=str(i), checked=(mode == current), accent=self._t("mv_indigo"))
-            menu.numbered.append(act)
-        menu.setStyleSheet(
-            f"QMenu#modeMenu {{ background: {self._t('mv_card_bg')}; border: 1px solid {self._t('mv_chip_border')}; "
-            f"border-radius: 10px; padding: 4px; }}")
-        # 输入框在窗口底部：菜单从按钮正上方弹出，右边和按钮对齐
-        size = menu.sizeHint()
-        anchor = self.mode_btn.mapToGlobal(QPoint(self.mode_btn.width(), 0))
-        menu.exec(anchor - QPoint(size.width(), size.height() + 6))
-        menu.deleteLater()
 
     def _choose_mode(self, mode):
         from .. import permission_modes as _pm

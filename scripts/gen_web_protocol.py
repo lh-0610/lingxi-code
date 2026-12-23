@@ -57,20 +57,24 @@ def generate(P=None) -> str:
                 hint = typing.get_args(hint)[0]
             out.append(f"  {field}{'?' if optional else ''}: {_ts(hint)};")
         out += ["}", ""]
-    out.append("/** Python → 网页 */")
-    out.append("export type PageOp =")
-    for name, fn in members(P.PageOps):
-        hints = typing.get_type_hints(fn)
-        args = "".join(f", {p}: {_ts(hints[p])}" for p in inspect.signature(fn).parameters)
-        out.append(f'  | [op: "{name}"{args}]')
-    out[-1] += ";"
-    out += ["", "/** 网页 → Python */", "export type HostEvent ="]
-    for name, fn in members(P.HostEvents):
-        hints = typing.get_type_hints(fn)
-        fields = "".join(f"; {p}{'?' if q.default is not inspect.Parameter.empty else ''}: {_ts(hints[p])}"
-                         for p, q in inspect.signature(fn).parameters.items())
-        out.append(f'  | {{ t: "{name}"{fields} }}')
-    out[-1] += ";"
+    for comment, name, cls in (("Python → 网页", "PageOp", P.PageOps), ("Python → 输入区", "ComposerOp", P.ComposerOps)):
+        out += [f"/** {comment} */", f"export type {name} ="]
+        for op, fn in members(cls):
+            hints = typing.get_type_hints(fn)
+            args = "".join(f", {p}: {_ts(hints[p])}" for p in inspect.signature(fn).parameters)
+            out.append(f'  | [op: "{op}"{args}]')
+        out[-1] += ";"
+        out.append("")
+    for comment, name, cls in (("网页 → Python", "HostEvent", P.HostEvents), ("输入区 → Python", "ComposerEvent", P.ComposerEvents)):
+        out += [f"/** {comment} */", f"export type {name} ="]
+        for event, fn in members(cls):
+            hints = typing.get_type_hints(fn)
+            fields = "".join(f"; {p}{'?' if q.default is not inspect.Parameter.empty else ''}: {_ts(hints[p])}"
+                             for p, q in inspect.signature(fn).parameters.items())
+            out.append(f'  | {{ t: "{event}"{fields} }}')
+        out[-1] += ";"
+        out.append("")
+    out.pop()
     return "\n".join(out) + "\n"
 
 
