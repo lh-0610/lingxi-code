@@ -156,6 +156,7 @@ src/                     # 主代码
     mv_tool_cards.py     # 工具行 / 工具卡 ToolCallCard、钩子行 HookRow、工具折叠组 _ToolGroup
     mv_turns.py          # 一轮对话：圆角卡 _Round、UserTurn、AssistantTurn、思考块 ThinkingChip、步骤头、等待提示、恢复说明
     web_message_view.py  # 网页版消息区（`main.py --web-chat` 才用）：WebMessageView，对外接口同 MessageView；说明见 web-ui.md
+    web_composer.py      # 网页版输入区（和消息区同一页）：WebComposer / WebEntry（窗口上的 entry）/ 排队面板 / @ 逐层列文件；说明见 web-ui.md
     web_protocol.py      # 网页和 Python 之间消息的唯一定义，web/src/protocol.gen.ts 由它生成
     web_markdown.py      # 网页版用的 Markdown → 语义化 HTML（预处理复用 markdown_render）、代码着色、流式时切出已写定的部分
     web/                 # 网页界面的构建产物（源码在仓库根的 web/，由 scripts/web_build.py 构建；加文件要同步写进 lingxi.spec）

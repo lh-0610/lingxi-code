@@ -117,6 +117,7 @@
 - **自己的命令**：一个 `.md` 文件，可选 frontmatter 只认 `description`，正文里的 `$ARGUMENTS` 换成命令后面打的字（没写 `$ARGUMENTS` 又带了参数就接在后面）。「我的」在 `chat_memory/commands/`（`mine_dir()`，调用时取，跟数据根走），「本项目」在 `<项目>/.lingxi/commands/`；同名（不分大小写）本项目盖过我的，内置命令的名字盖不了。每次打 / 都重读文件（不缓存），超过 64KB、名字不合格、内容为空的文件跳过
 - **发出去**：`control/send.py` 的 `send_message` 先 `slash_commands.resolve`：内置的执行完清输入框；自定义的展开成全文照普通消息走（排队、启动闸、@ 引用提示都照旧），`_do_send(command=标签)` 在气泡里只画「/review src/tools.py」小标签 + 「展开看发出去的全文」（`UserTurn.set_command`），历史消息的 `additional_kwargs["lingxi_command"]` 记标签（`memory` 元数据白名单，只认用户消息上 / 开头的串；`lingxi_` 开头不进前缀指纹），重画历史同样画成小标签。模型收到的是全文。运行中打的命令进排队时存的是全文，不带标签
 - **新建 / 管理**：三个入口共用 `CommandDialog`（名字 / 说明 / 内容 / 存到我的或本项目；名字重复、不合格的原因留在对话框里，新建不覆盖已有文件，改名会删旧文件）——列表最后一行、设置的「命令」标签（列出自己的命令，编辑 / 删除 / 打开命令文件夹，改动直接写文件、不等「保存」）、用户气泡悬停按钮里的「存成命令」（内容填好这条消息原文，去掉程序追加的提示）
+- 网页版输入区：什么时候弹、按键怎么走在 `web/src/composer/lists.ts`（触发规则和 `_slash_prefix` 一致，两边测试用同样的例子），匹配、执行、新建仍是这里的方法，见 [web-ui.md](web-ui.md)
 - 遥控（网页 / 手机 / Telegram）不认斜杠命令：`_on_remote_submit` 直接走 `_do_send`
 - **测试注意**：`QTest.keyClicks` 遇到中文、换行这类字符会让 PySide6 进程直接崩，测试里键入只用可打印 ASCII；测「弹出的第一帧」要在列表开着时 `insertPlainText` 接着打（`setPlainText` 会先把列表关掉）
 

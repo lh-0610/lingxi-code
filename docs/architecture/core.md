@@ -23,7 +23,7 @@
 - **测试**：`scripts/test_chat_control.py` 前半守着不 import Qt / `src.ui`（函数里的也算）、用到的能力都在接口里、窗口入口齐全；后半用假界面不起窗口走发送、排队、准入、结果归属。要换掉起线程用的 `threading`，替换 `src.control.send`；要手动推进等待，替换 `src.ui.control_host.QTimer`
 
 ## 网页版消息区
-`main.py --web-chat` 把消息区换成网页（React + TypeScript），默认仍是下面的 Qt 版。工程、协议、构建、安全见 [web-ui.md](web-ui.md)
+`main.py --web-chat` 把消息区和输入区换成网页（React + TypeScript），默认仍是下面的 Qt 版。工程、协议、构建、安全见 [web-ui.md](web-ui.md)
 
 ## 消息流（src/ui/message_view.py 与 mv_base / mv_tool_cards / mv_turns）
 - **分层**：`mv_base`（配色、图标、基础控件、布局同步）← `mv_tool_cards`（工具行、钩子行、工具组）← `mv_turns`（用户 / 助手回合、思考块、步骤头）← `message_view`（`MessageView` 本身）。只许上层导入下层；底层要认出 `MessageView` 时认它继承的标记类 `mv_base._ViewRoot`。`message_view` 原样转出三个部件模块的名字，测试替换（monkeypatch）要替换到定义它的模块
