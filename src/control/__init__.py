@@ -5,12 +5,13 @@
 「控制逻辑」一节；这里的文件不许 import PySide6 或 src.ui（scripts/test_chat_control.py 守着）。
 """
 from .admission import AdmissionControl
+from .queue_dispatch import QueueControl
 from .ui_port import ControlUI
 
 __all__ = ["ChatControl", "ControlUI"]
 
 
-class ChatControl(AdmissionControl):
+class ChatControl(AdmissionControl, QueueControl):
     """一个窗口一个。各部分按文件分开写，互相用 self.xxx() 调用；状态都在这里初始化。"""
 
     def __init__(self, ui: ControlUI):
