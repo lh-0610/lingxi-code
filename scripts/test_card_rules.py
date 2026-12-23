@@ -390,6 +390,26 @@ class TestPhone:
     def _cid(self, sess):
         return next(cid for cid, e in _pending_remote_confirms.items() if e["result"]["_session"] is sess)
 
+    def test_stopping_beats_a_phone_tap_at_the_same_moment(self):
+        """停止要写「拒绝」再唤醒 worker。手机的「允许」正好落在这两步中间，也不能把拒绝盖掉。"""
+        done, taps = threading.Event(), []
+
+        class Holder(dict):
+            def __setitem__(self, key, value):
+                super().__setitem__(key, value)
+                if key == "allow" and value is False and not taps:
+                    tap = threading.Thread(target=lambda: taps.append(_resolve_remote_confirm(cid, True)), daemon=True)
+                    taps.append(tap)
+                    tap.start()
+                    tap.join(0.3)          # 没有锁的话，手机这一下现在就写进去了
+
+        holder = Holder(_session=session.Session())
+        cid = _register_remote_confirm(holder, done, None)
+        cards._let_go("command", holder, done)
+        taps[0].join(3)
+        assert done.is_set() and holder["allow"] is False and "by_remote" not in holder
+        assert taps[1] is False, "手机上看到的是「已过期」"
+
     def test_only_the_decided_card_goes(self, phone):
         ui, a, b, _offered = phone
         ta, ra = in_worker(ui, a, lambda d: d.confirm_command("git status"))

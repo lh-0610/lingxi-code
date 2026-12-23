@@ -67,10 +67,13 @@ def _remember(kind, args, holder, sess) -> None:
 
 
 def _let_go(kind, holder, done) -> None:
-    """放掉一张没点过的卡，唤醒 worker：命令 / 改文件按拒绝算；其余不写结果，工具回「没等到回答」。"""
-    if kind in ("command", "edit") and isinstance(holder, dict):
-        holder["allow"] = False
-    done.set()
+    """放掉一张没点过的卡，唤醒 worker：命令 / 改文件按拒绝算；其余不写结果，工具回「没等到回答」。
+
+    写结果和唤醒要在同一把锁里：中间留缝的话，手机恰好这一刻点了「允许」会把拒绝盖掉，停止就成了放行。"""
+    with _pending_lock:
+        if kind in ("command", "edit") and isinstance(holder, dict):
+            holder["allow"] = False
+        done.set()
 
 
 def _run_dir(kind: str) -> str:
