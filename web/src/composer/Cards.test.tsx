@@ -50,6 +50,21 @@ beforeEach(() => {
   told.length = 0;
 });
 
+it('正用键盘在侧栏、顶栏里走：新来的卡不抢，接下来的回车是给那儿的', () => {
+  for (const id of ['side', 'top']) {
+    const area = document.body.appendChild(Object.assign(document.createElement('div'), { id }));
+    const row = area.appendChild(document.createElement('button'));
+    row.focus();
+    show([plan({ id })]);
+    expect(document.activeElement, id).toBe(row);
+    area.remove();
+    show([]);
+  }
+  input().focus();
+  show([plan()]);
+  expect(document.activeElement, '闲着的空输入框照旧让').toBe(card('a'));
+});
+
 describe('画', () => {
   it('来自模型和仓库的文字都是纯文本，原文一个字不少', () => {
     show([command('a', { body: [['str', '"<img src=x>"'], ['', '\n  '], ['danger', 'rm']], stdin: '<script>1</script>', rewrite: '改写了\n<b>前</b>\n后', desc: '依据：<u>1</u>', cwd: '工作目录  D:/<x>' })]);

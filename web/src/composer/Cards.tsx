@@ -34,6 +34,7 @@ function settle() {
 function busy(): boolean {
   const at = document.activeElement;
   if (menus.get().menu) return true;
+  if (at?.closest('#side, #top')) return true;        // 正用键盘在侧栏、顶栏里走：接下来的回车是给那儿的
   if (!(at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement)) return false;
   return at.id !== 'input' || at.value !== '' || editor.typedRecently();
 }
