@@ -154,9 +154,14 @@ class SessionControl:
             s.rag_mode = False
             # code：project 保持 _UNSET，首次 save 时锚定为当时全局项目（现有语义）
         _session.register(s)
-        # 系统提示词按目标会话的 rag_mode 生成——临时把 active 切过去再取，避免误读旧会话
-        _session.set_active(s)
-        s.chat_history.append(SystemMessage(content=get_system_prompt()))
+        # 系统提示词按目标会话的 rag_mode 生成：只在取的这一下把本线程绑到它身上。不能设成前台——
+        # 那样 activate_session 看不出是从哪个会话离开的，旧会话等着发的、排着队的都没人管
+        previous = _session.get_bound()
+        _session.bind_thread(s)
+        try:
+            s.chat_history.append(SystemMessage(content=get_system_prompt()))
+        finally:
+            _session.restore_bound(previous)
         return s
 
     def activate_session(self, sess):

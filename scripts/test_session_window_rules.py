@@ -11,6 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from src import agent, config, input_queue, memory, projects, session, state
+from src.roles import RAG_SYSTEM_PROMPT
 from test_confirmation_ownership import confirmation_ui  # noqa: F401 - 夹具
 
 
@@ -166,6 +167,42 @@ class TestNewSession:
         assert now is not a and now.session_kind == kind and now.rag_mode is (kind == "rag")
         assert len(now.chat_history) == 1 and now.current_session_id is None and session.get(now.key) is now
         assert session.get(a.current_session_id) is a, "原来那个还开着"
+
+    @pytest.mark.parametrize("how", ["/clear", "新对话", "第一次进知识库"])
+    def test_the_chat_being_left_lets_go_of_what_was_waiting(self, win, how):
+        """和点别的会话一样：等旧 worker 退出再发的那条取消，排队的留着、暂停。"""
+        a, gate = win.new_session(), threading.Event()
+        session.set_active(a)
+        input_queue.enqueue(a.input_queue, input_queue.new_queue_item("接着做", []))
+        a.last_worker = threading.Thread(target=gate.wait, args=(10,), daemon=True)
+        a.last_worker.start()
+        try:
+            assert win._gate_new_run_request(a, "send", text="等着") == "queued"
+            {"/clear": lambda: win._run_builtin("clear"), "新对话": win.new_chat_btn.click,
+             "第一次进知识库": lambda: win._set_ui_mode("kb")}[how]()
+            assert session.get_active() is not a and win._pending_run_for(a) is None
+            assert "已切换到其它会话，待发送的消息已取消（输入保留在输入框）" in win.toasts
+            assert a.input_queue["paused"] and [it["text"] for it in a.input_queue["items"]] == ["接着做"]
+        finally:
+            gate.set()
+            a.last_worker.join(5)
+
+    def test_building_one_does_not_bring_it_to_the_front(self, win, monkeypatch, tmp_path):
+        monkeypatch.setattr(config, "RAG_KB_DIR", str(tmp_path))
+        a = win.new_session()
+        session.set_active(a)
+        kb = win.create_session_for_kind("rag")
+        assert session.get_active() is a and session.current_session() is a
+        assert kb.chat_history[0].content.startswith(RAG_SYSTEM_PROMPT[:40]), "提示词按它自己的工作区来"
+        assert not win.create_session_for_kind("code").chat_history[0].content.startswith(RAG_SYSTEM_PROMPT[:40])
+
+    def test_a_deleted_chat_is_not_written_back_by_pausing_its_queue(self, win):
+        a = win.new_session()
+        session.set_active(a)
+        input_queue.enqueue(a.input_queue, input_queue.new_queue_item("接着做", []))
+        sid = a.current_session_id
+        win._delete_session(sid)
+        assert not os.path.exists(os.path.join(memory.memory_dir(), f"{sid}.json")) and memory.list_sessions("__all__") == []
 
     def test_changing_project_opens_an_empty_chat_in_it(self, win, tmp_path, monkeypatch):
         monkeypatch.setattr(agent, "MODEL_LIST", [("甲", "cloud", "a", True), ("乙", "cloud", "b", True)])
