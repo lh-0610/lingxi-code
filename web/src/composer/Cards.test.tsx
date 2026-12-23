@@ -195,6 +195,12 @@ describe('键盘给谁', () => {
   });
 });
 
+it('刚出来的半秒里 Esc 照样算：急着停下来的人会连按', () => {
+  show([command()], { settled: false });
+  key('Escape');
+  expect(said()).toEqual([{ t: 'cardPress', id: 'a', action: 'deny' }]);
+});
+
 describe('快捷键', () => {
   it.each([['1', 'allow'], ['2', 'deny'], ['3', 'remember'], ['Escape', 'deny']])('确认卡 %s 是 %s，不再往外传', (k, action) => {
     show([command()]);

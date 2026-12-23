@@ -2,7 +2,7 @@
 
     只画、只报「哪张卡上点了哪一项」；给不给记住、算不算数由 Python 定。这里管的是别误点：
     - 用户正在打字就不抢键盘（busy），点一下卡才接快捷键；
-    - 卡刚出来的半秒里，点击和按键都不算（settling）：正打着的 1、双击「允许」的第二下，都落不到它上面；
+    - 卡刚出来的半秒里，点击和按键都不算（settling），Esc 除外：正打着的 1、双击「允许」的第二下，都落不到它上面；
     - 按住不放的重复按键不算。 */
 import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { send } from '../shared/bridge';
@@ -153,7 +153,7 @@ function Card({ card: c }: { card: WaitCard }) {
     }
     e.preventDefault();
     if (e.repeat) return;
-    if (settling()) settle();                                // 还在按：接着等，停手半秒以后才算
+    if (settling() && e.key !== 'Escape') settle();          // 还在按：接着等，停手半秒以后才算。Esc 是拒绝，随时都算
     else run?.();
   };
   const noFocusOnButtons = (e: MouseEvent) => { if ((e.target as Element).closest('button')) e.preventDefault(); };

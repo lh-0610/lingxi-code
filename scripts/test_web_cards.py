@@ -377,6 +377,7 @@ class TestSessions:
         holder, done = pop(ui, kind)
         if how == "stop":
             ui.entry.setFocus()
+            js(ui, "1")                               # 焦点和按键走两条路：先等焦点到了输入框，不然 Esc 落在卡上算拒绝
             key(ui, K.Key_Escape)                     # 输入框里按 Esc：停止
             spin(lambda: not session.get_active().is_generating, 3000, "停止")
         else:
