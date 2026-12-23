@@ -201,6 +201,14 @@ class TestList:
         assert js(ui, "document.querySelector('#side .srow.cur .sopen').textContent") == "d"
         assert js(ui, f"{row('e')}.querySelector('.stime').textContent") == "2025/3/5"
 
+    def test_waiting_for_your_ok_shows_even_though_it_is_still_running(self, ui, menu):
+        show(ui, ("a", "甲", None))
+        live("a", is_generating=True, pending_confirm=("command", "x", {}, None))
+        ui._refresh_session_list()
+        assert texts(ui, ".spend") == ["待确认"] and js(ui, "document.querySelectorAll('.srun').length") == 0
+        ui.web_sidebar._got_sessionMenu(key_of(ui, "a"), 100, 100)
+        assert ("删除会话", False) in menu["items"]
+
     def test_how_long_it_has_been_running(self, ui):
         show(ui, ("a", "a", None))
         live("a", is_generating=True)

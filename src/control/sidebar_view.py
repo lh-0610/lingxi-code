@@ -110,25 +110,29 @@ def _group(side, path, name, entries, *, active, key, listed=False, section=Fals
     view["rows"] = [_row(side, e) for e in shown]
     view["hidden"] = len(entries) - len(shown)
     # 清掉已不再生成的会话的秒表起点（下次再生成重新计时）
-    running = {r["id"] for r in view["rows"] if r["state"] == "generating"}
+    running = {r["id"] for r in view["rows"] if r["busy"]}
     side.gen_started = {k: v for k, v in side.gen_started.items() if k in running}
     return view
 
 
 def _row(side, entry) -> dict:
-    """一行会话。右侧只放一个标记：生成中 / 待确认 / 后台跑完未看 / 时间。"""
+    """一行会话。右侧只放一个标记：待确认 / 生成中 / 后台跑完未看 / 时间。
+
+    「待确认」排在「生成中」前面：worker 停在那儿等你点的时候也还算在生成，先看生成的话就一直只有转圈，
+    看不出它在等你。busy 是真在跑没跑（跑着不能删）。"""
     sid, live = entry["id"], _session.get(entry["id"])
-    if live is not None and live.is_generating:
-        mark = "generating"
-    elif live is not None and getattr(live, "pending_confirm", None):
+    busy = live is not None and bool(live.is_generating)
+    if live is not None and getattr(live, "pending_confirm", None):
         mark = "pending"
+    elif busy:
+        mark = "generating"
     elif live is not None and getattr(live, "needs_redraw", False):
         mark = "done"
     else:
         mark = ""
     updated = entry.get("updated") or ""
-    return {"id": sid, "title": entry["title"], "current": sid == agent.current_session_id, "state": mark,
-            "started": side.gen_started.setdefault(sid, time.monotonic()) if mark == "generating" else None,
+    return {"id": sid, "title": entry["title"], "current": sid == agent.current_session_id, "state": mark, "busy": busy,
+            "started": side.gen_started.setdefault(sid, time.monotonic()) if busy else None,
             "time": relative_time(updated), "time_tip": updated.replace("T", " ")[:16]}
 
 

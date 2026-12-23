@@ -325,7 +325,6 @@ class SidebarMixin:
         indent = 10 if section else 26     # 分组下的会话往里缩一截，和箭头后的名字对齐
         for r in group["rows"]:
             sid, title, is_current, mark = r["id"], r["title"], r["current"], r["state"]
-            is_gen = mark == "generating"
 
             row = HistoryRow()
             row.setObjectName("historyRow")
@@ -350,11 +349,11 @@ class SidebarMixin:
             btn.clicked.connect(lambda checked=False, s=sid: self._load_session(s))
             btn.setContextMenuPolicy(Qt.CustomContextMenu)
             btn.customContextMenuRequested.connect(
-                lambda pos, r=row, s=sid, t=title, g=is_gen: self._show_session_row_menu(r, s, t, g))
+                lambda pos, r=row, s=sid, t=title, g=r["busy"]: self._show_session_row_menu(r, s, t, g))
             row_layout.addWidget(btn, 1)
 
             rest = None
-            if is_gen:
+            if mark == "generating":
                 from .widgets import GeneratingBadge
                 badge = GeneratingBadge(r["started"], spin_color=self._t("sb_accent"), compact=True)
                 badge.setObjectName("historyRunSpinner")
@@ -377,7 +376,7 @@ class SidebarMixin:
                 row_layout.addSpacing(2)
 
             more = self._make_more_btn("更多操作")
-            more.clicked.connect(lambda checked=False, r=row, s=sid, t=title, g=is_gen:
+            more.clicked.connect(lambda checked=False, r=row, s=sid, t=title, g=r["busy"]:
                                  self._show_session_row_menu(r, s, t, g))
             row_layout.addWidget(more, 0, Qt.AlignVCenter)
             row.set_hover_widgets(show_on_hover=[more], hide_on_hover=[rest])

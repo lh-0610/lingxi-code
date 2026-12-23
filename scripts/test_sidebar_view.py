@@ -112,7 +112,9 @@ class TestRows:
         live("c", needs_redraw=True)
         session.set_active(live("d"))
         rows = {r["id"]: r for r in sidebar_view.describe(side)["groups"][0]["rows"]}
-        assert {k: r["state"] for k, r in rows.items()} == {"a": "generating", "b": "pending", "c": "done", "d": "", "e": ""}
+        assert {k: r["state"] for k, r in rows.items()} == {"a": "pending", "b": "pending", "c": "done", "d": "", "e": ""}, \
+            "等着确认的 worker 也还算在生成：要看得出它在等你，不能只是转圈"
+        assert [k for k, r in rows.items() if r["busy"]] == ["a"], "等着确认也是在跑：不能删"
         assert [k for k, r in rows.items() if r["current"]] == ["d"]
         assert rows["a"]["started"] is not None and rows["b"]["started"] is None
 
@@ -124,6 +126,10 @@ class TestRows:
             return sidebar_view.describe(side)["groups"][0]["rows"][0]["started"]
         first = started()
         assert started() == first
+        s.pending_confirm = ("command",)
+        started()
+        s.pending_confirm = None
+        assert started() == first, "中间停下来等过确认，用时接着算"
         s.is_generating = False
         assert started() is None and side.gen_started == {}
 

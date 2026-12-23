@@ -98,6 +98,19 @@ class TestSessionRow:
             assert expect in names, (sid, names)
             assert len(right) == 1, f"右侧只放一个状态：{names}"
 
+    def test_waiting_for_your_ok_shows_even_though_it_is_still_running(self, ui, tmp_path, monkeypatch):
+        """后台会话停在确认上时 worker 还没退：行上写「待确认」，不是转圈；删除照旧是灰的。"""
+        sid = _make_sessions(1, tag="wt")[0]
+        s = _session.get(sid)
+        s.is_generating, s.pending_confirm = True, ("command", "x", {}, None)
+        _show(ui)
+        row = _group(ui, "无项目")["rows"][0]
+        assert [w.text() for w in _right_side(row) if isinstance(w, QLabel)] == ["待确认"]
+        asked = []
+        monkeypatch.setattr(ui, "_show_session_row_menu", lambda *a: asked.append(a[-1]))
+        next(b for b in row.findChildren(QPushButton) if b.objectName() == "sbMoreBtn").click()
+        assert asked == [True], "在跑：菜单里的删除要灰着"
+
     def test_closing_the_menu_elsewhere_clears_the_stuck_hover(self, ui, tmp_path, monkeypatch):
         """点「⋯」弹菜单、再点对话区关掉：菜单抢着鼠标，行和「⋯」收不到 Leave，Qt 还当
         鼠标在上面——悬停底色卡住、「⋯」的底框留在原地（用户实测）。关菜单时要纠正。"""
