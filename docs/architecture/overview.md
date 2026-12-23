@@ -33,7 +33,7 @@ src/                     # 主代码
   hooks.py               # 钩子：到了时机自动跑脚本，项目钩子的信任与指纹
   secret_mask.py         # 工具结果里的密钥打码
   streaming.py           # 全流式：_prepare_stream_history / _handle_stream_chunk / _stream_with_tools + 重试退避 + _execute_tool + 历史管理（水位线式回收 → 单条截头尾 → LLM 压缩）
-  permission_modes.py    # 五种权限模式（自动/手动/接受编辑/计划/跳过权限确认）各放行什么 + 模式名 + 脚本写文件识别；判定在 confirm_bars 开头
+  permission_modes.py    # 五种权限模式（自动/手动/接受编辑/计划/跳过权限确认）各放行什么 + 模式名 + 脚本写文件识别；判定在 control/cards.py 的 confirm_command / confirm_edit 开头
   permission_rules.py    # 「允许并记住」的落盘规则
   static_checks.py       # 非 Python 的静态检查：编辑后 tree-sitter 语法提示（不拦闸门）+ check_code 跑 tsc / go vet / cargo check / Maven / Gradle / dotnet
   test_runners.py        # 认项目的测试工具（pytest / npm·pnpm·yarn / Maven / Gradle / go / cargo / dotnet）+ 认出 run_command 里跑的测试命令（退出码算测试结果）
@@ -126,6 +126,10 @@ src/                     # 主代码
     queue_dispatch.py    # 运行中输入队列的入队、派发与收尾（B09b）
     results.py           # 运行结果卡（B06）归谁、画不画；「继续任务」（B04）前的归属检查与项目重定位
     task_switch.py       # 撤销任务切换（等旧 worker 真正退出再撤）
+    cards.py             # 等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任）的规则：CardDesk
+    card_view.py         # 卡上画什么，算成数据；能不能记住也在这里（remember_target）。Qt 卡和网页卡共用
+    card_forms.py        # 用户在卡上填到哪了：意见、选了哪几项、第几题
+    remote_confirm.py    # 手机（Telegram）确认的登记、推送和决出，和电脑先点先到
     replay.py            # 重画历史：哪些消息不画、工具卡配哪条结果、计划推演，正在生成的那一轮怎么接上
     push.py              # worker 线程推界面的入口：后台会话 / 正在重画时只记不推
     input_text.py        # 用户输入 → 发给模型的内容：图片块、追加的 @ 引用 / 图片路径提示，以及剥掉它们
@@ -157,6 +161,7 @@ src/                     # 主代码
     mv_turns.py          # 一轮对话：圆角卡 _Round、UserTurn、AssistantTurn、思考块 ThinkingChip、步骤头、等待提示、恢复说明
     web_message_view.py  # 网页版消息区（`main.py --web-chat` 才用）：WebMessageView，对外接口同 MessageView；说明见 web-ui.md
     web_composer.py      # 网页版输入区（和消息区同一页）：WebComposer / WebEntry（窗口上的 entry）/ 排队面板 / @ 逐层列文件；说明见 web-ui.md
+    web_cards.py         # 网页版等用户点的卡：发给网页、把点击按编号转给确认台、网页画不了时退回 Qt 卡
     web_protocol.py      # 网页和 Python 之间消息的唯一定义，web/src/protocol.gen.ts 由它生成
     web_markdown.py      # 网页版用的 Markdown → 语义化 HTML（预处理复用 markdown_render）、代码着色、流式时切出已写定的部分
     web/                 # 网页界面的构建产物（源码在仓库根的 web/，由 scripts/web_build.py 构建；加文件要同步写进 lingxi.spec）
@@ -164,9 +169,9 @@ src/                     # 主代码
     result_card.py       # 运行结果卡控件（只画 result_view 算好的结论；判断在那边、画在这边）
     queue_panel.py       # 输入队列面板（B09b）：排队 N 条 / 暂停横幅 / 编号列表 / 已发送折叠，只画不判
     background_panel.py  # 后台任务面板（B10b）
-    ask_card.py          # 选择卡（ask_user）
-    plan_card.py         # 「方案好了」卡（propose_plan）
-    hook_trust_card.py   # 「这个项目带了钩子，要运行吗？」卡
+    ask_card.py          # 选择卡（ask_user）的 Qt 画法
+    plan_card.py         # 「方案好了」卡（propose_plan）的 Qt 画法
+    hook_trust_card.py   # 「这个项目带了钩子，要运行吗？」卡的 Qt 画法
     hook_dialog.py       # 新建 / 编辑钩子的对话框
     slash_menu.py        # 斜杠命令的列表与参数提示
     quotes.py            # 消息区的引用（选中文字引用、气泡里的引用样式）
@@ -178,7 +183,8 @@ src/                     # 主代码
     file_panel.py        # 停靠在对话区右侧的文件面板（也是浏览器 / 后台 / 调试标签的停靠栏，后两者走 open_widget_tab：控件常驻复用，关标签只摘下隐藏）：点改动的文件 / 点正文里的文件路径开标签页（同一个文件不重复开），顶部路径、正文带行号、新增绿/删除红，带行号打开时滚到那一行，只画不判（差异由 ChatUI 用 tools_git.file_diff_lines 取好交进来）
     doc_preview.py       # 文档预览（文件面板里的标签）：成品页面翻页缩放、「改动」文字对比、文件变了自动刷新；页面来自 doc_convert，和模型看的是同一份
     syntax_highlight.py  # 文件面板的语法高亮：tree-sitter 划出每行的「哪一段是哪一类」，只回字符范围不碰 Qt / 主题；Python / JS / TS / TSX 用单语言包的 highlights.scm，其余语言按节点类型名分类，认不出语言 / 没语法库 / 太大就返回空（照原样显示）
-    confirm_bars.py      # ConfirmBarsMixin：run_command 命令确认卡 + edit_file diff 预览卡 + 危险命令判定 + 白名单 + Telegram 双向确认
+    confirm_bars.py      # ConfirmBarsMixin：命令确认卡、改文件确认卡的 Qt 画法
+    card_host.py         # CardHostMixin：五种等用户点的卡在窗口上的入口（worker 调的、信号槽、换会话），转给 control/cards.py
     markdown_render.py   # MarkdownRenderMixin：_md_to_html / render_final_markdown / 思考块管理；行内代码里的项目文件路径在这里变成 lingxi-file: 链接（只认真实存在的文件，代码块不处理）
     search_overlay.py    # SearchOverlayMixin：Ctrl+F 对话内搜索条（查找本身在 MessageView.find_text：命中在收起的过程 / 卡片里会先展开；气泡里的引用块也搜，命中在收起的行里时临时展开）
     sidebar.py           # SidebarMixin：侧栏 + 会话列表（按项目分组，行右侧一个状态 / 时间，悬停「⋯」菜单重命名 / 删除）+ 项目添加/切换/移除 + 底栏后台任务数量 + 跨会话搜索框（标题/正文，worker 扫描经 bridge.session_search_done 回主线程渲染结果，点击跳转）

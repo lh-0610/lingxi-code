@@ -1,8 +1,8 @@
 # 网页界面（web/ + src/ui/web_*.py）
 
 > Qt 界面正在一块块换成 React + TypeScript。Qt 窗口先留着当外壳，每换一块，旧的留开关能切回。
-> 已换：消息区、输入区（含空白页、排队面板），在同一个网页里。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
-> 还是 Qt 的：确认类卡片（先放在网页下面）、侧栏、顶栏、右侧面板、对话框。
+> 已换：消息区、输入区（含空白页、排队面板）、等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任），在同一个网页里，对话这一列全是网页了。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
+> 还是 Qt 的：侧栏、顶栏、右侧面板、对话框。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
 
 ## 工程
 ```
@@ -11,12 +11,13 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/shared/              # 各块共用：bridge 通道、html 不可信内容、ui 图标 / 按钮 / 展开收起、clock 走秒、format
   src/main.tsx             # 入口：一批操作按名字分给下面两块
   src/messages/            # 消息区：state 状态推导 → app 应用操作 → Round / blocks / Tools / ResultCard / Welcome 画
-  src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · 其余是画的
+  src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
 src/ui/web/messages.{js,css}   # 构建产物，一起提交（逐字节比对，见 .gitattributes）
 src/ui/web_protocol.py     # 两边消息的唯一定义
 src/ui/web_message_view.py # Python 端：接口同 MessageView；页面、通道、崩溃恢复都在这里
 src/ui/web_composer.py     # Python 端的输入区：接在 WebMessageView 上（view.composer）
+src/ui/web_cards.py        # Python 端的卡：接在输入区上（composer.cards）；网页画不了时退回 Qt 卡也在这里
 src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式切分
 ```
 - **改了 `web/` 源码**：`python scripts/web_build.py`（类型检查 + 构建 + 记指纹），产物一起提交。忘了构建或手改产物，`test_web_protocol.py` 和 `installer/build.py` 会报出来；CI 从源码重新构建一遍逐字节比
@@ -44,6 +45,21 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **粘贴、拖放、选文件都由 Python 读**：网页只说「要粘贴」；拖放由主窗口接（网页和里面收事件的那层都关掉 `acceptDrops`）；`@` 列表选中时只报名字，而且必须是刚列出来的那一层里的（`_Files.pick`）
 - **页面重新加载**：`WebComposer._shown` 记着每样东西上次发的，照着再发一遍；草稿等新页面就绪才填，免得漏掉旧页面最后报的几个字
 - 和 Qt 版有意不同的几处：进了文件夹再打字只按新打的筛选、默认选第一个匹配的（Qt 版连前面的字一起筛、停在「..」上）；@文件 是垫底色不是改字色；排队消息就地改，不弹对话框
+
+## 等用户点的卡（web_cards.py + composer/Cards.tsx）
+写文件、跑命令之前的最后一道闸：**宁可多问一次，绝不能误放行**。谁能放行、能不能记住、归哪个会话在 `control/cards.py`，卡上写什么在 `control/card_view.py`（和 Qt 版同一份），见 [subsystems.md](subsystems.md)「确认卡」。换成网页以后才有的风险，规矩在这里：
+- **点击要对得上号**：每弹一次换一个编号，网页报回来的带着它（`CardDesk.press`）。旧卡的迟到点击、重复点击、被取代的、切走会话后才到的，编号对不上就丢掉。提问卡切题不换编号，所以选择和「下一题」还带着第几题
+- **没给的选项整个当没点**：网页报了一个这张卡没给的（比如危险命令上的「记住」），不降级成「允许」
+- **打字时弹出来不抢键盘**。Qt 版不管你在不在打字都抢焦点，正打着的 1 会变成「允许」、回车会批准方案；网页版（`Cards.tsx` 的 `busy` / `settling`）：
+  - 输入框里有字、两秒内按过键（发出去、输入框清空了就不算）、正在选字、开着菜单、焦点在别的输入框或侧栏浏览器里：键盘留在原处，卡上写「先点一下这张卡，快捷键才管用」，点了卡才接 1 / 2 / 3、Enter、Esc
+  - **刚出来的半秒里点击和按键都不算**，这期间还在按就重新等，按钮发灰看得出来：双击「允许」的第二下落不到紧接着弹出的下一张上。旁边的卡收起、对话区藏过再露出来也重新等——按钮会挪地方
+  - 按住不放的重复按键不算；焦点不在卡本身或它的输入框上时快捷键不算；按到不是快捷键的字，键盘还给输入框，字也落在那里
+- **Enter 是哪一项由 Python 看**（方案卡）：写了意见马上回车时，网页上的按钮状态还没跟上，网页自己判会把「按意见改」报成「批准」
+- **填了一半的在 Python 手里**（`card.form`，随打随报）：切走会话、页面重来，都照着它原样再画。「其他」框会被 Python 清掉（选了选项、切了题），所以带版本号，旧版本打的字不收
+- **网页说画出来了才算数**（`cardDrawn`）。等 8 秒没听到、页面反复崩、加载不出来，都走 `give_up`：挂着的改用 Qt 卡，上面一条说明带「重新加载」和「停止」——页面没了，输入框上的停止键也跟着没了。页面重新就绪（或者只是慢、后来报了）就换回来，写了一半的意见两边都带着。页面重来以后不抢键盘
+- **放大浏览器时**对话区藏着，页面照样画、照样报。Qt 卡靠控件的显示 / 隐藏事件更新面板顶上的提示条，网页卡没有这种事件，由 `_show_card` / `_hide_card` 直接通知（`_sync_expand_banner`）
+- **窗口矮的时候**先压排队面板，再压卡中间那块（在里面滚），按钮和输入框总是完整的
+- 样式名别和消息区撞（`.wait` 撞过：内容全挤在中间，点击、按键的测试照样过），`test_card_fills_the_column_like_the_box_does` 守着
 
 ## 页面里
 - **内容在 `state.ts` 的纯函数 `reduce` 里推导**（不碰 DOM、不读时钟，Vitest 直接测）；没变的部分共用同一个对象，组件靠 `memo` 跳过。展开 / 收起这类只关乎画面的状态放组件自己身上

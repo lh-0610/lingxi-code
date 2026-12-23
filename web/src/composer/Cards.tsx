@@ -158,7 +158,7 @@ function Card({ card: c }: { card: WaitCard }) {
   };
   const noFocusOnButtons = (e: MouseEvent) => { if ((e.target as Element).closest('button')) e.preventDefault(); };
   return (
-    <div ref={ref} className={`wait ${c.kind} ${c.danger ? 'risky' : ''}`} data-id={id} role="group" aria-label={c.title} tabIndex={0} onKeyDown={key} onMouseDown={noFocusOnButtons}>
+    <div ref={ref} className={`gate ${c.kind} ${c.danger ? 'risky' : ''}`} data-id={id} role="group" aria-label={c.title} tabIndex={0} onKeyDown={key} onMouseDown={noFocusOnButtons}>
       <div className="chead"><Icon name={c.icon} /><b>{c.title}</b><span className="cbadge">{c.badge}</span></div>
       {c.path !== undefined && <div className="cpath">{c.path}</div>}
       {c.desc && <div className="cdesc-long">{c.desc}</div>}
@@ -183,5 +183,5 @@ function Card({ card: c }: { card: WaitCard }) {
 export function Cards() {
   const s = store.use();
   if (!s.cards.length) return null;
-  return <div className={`waits ${s.settling ? 'settling' : ''}`}>{s.cards.map(c => <Contain key={c.id} what="这张确认卡" watch={c}><Card card={c} /></Contain>)}</div>;
+  return <div className={`gates ${s.settling ? 'settling' : ''}`}>{s.cards.map(c => <Contain key={c.id} what="这张确认卡" watch={c}><Card card={c} /></Contain>)}</div>;
 }

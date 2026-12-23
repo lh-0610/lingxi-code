@@ -19,7 +19,7 @@ from test_card_window_rules import HOOKS, KINDS, PLAN, assert_let_go, show
 from test_web_composer import finish_run, js, press, sent, spin, text, texts, typing, ui, value, window  # noqa: F401
 
 K = Qt.Key
-CARD = "document.querySelector('.wait')"
+CARD = "document.querySelector('.gate')"
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +47,7 @@ def idle(w):
 
 def settled(w):
     """卡弹出来了，而且过了刚弹出来那半秒（同样是把钟拨快；真等半秒的在 Cards.test.tsx 和双击那条）。"""
-    spin(lambda: js(w, "!!document.querySelector('.wait')"), 5000, "卡弹出来")
+    spin(lambda: js(w, "!!document.querySelector('.gate')"), 5000, "卡弹出来")
     idle(w)
 
 
@@ -61,7 +61,7 @@ def pop(w, kind, sess=None, /, wait=True, **extra):
 def tap(w, words, nth=0):
     """在写着 words 的按钮上真点一下（鼠标事件）。"""
     x, y = js(w, f"(b => {{ const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})"
-                 f"([...document.querySelectorAll('.wait button')].filter(b => b.textContent.endsWith({words!r}))[{nth}])")
+                 f"([...document.querySelectorAll('.gate button')].filter(b => b.textContent.endsWith({words!r}))[{nth}])")
     target = w.chat_area.view.focusProxy()
     for kind, held in ((QEvent.Type.MouseButtonPress, Qt.LeftButton), (QEvent.Type.MouseButtonRelease, Qt.NoButton)):
         pos = QPointF(x, y)
@@ -100,7 +100,7 @@ class TestFiveCards:
     def test_command(self, ui):  # noqa: F811
         holder, done = pop(ui, "command", cwd="D:/p/sub", stdin="print('<b>x</b>')", rewrite="改写了\n前\n后", remember_key="git")
         assert shown(ui) == ["确认执行命令"] and texts(ui, ".ctext") == ["git status"]
-        assert texts(ui, ".cstdin") == ["print('<b>x</b>')"] and texts(ui, ".cwas") == ["前\n后"] and texts(ui, ".wait > .cpath") == ["工作目录  D:/p/sub"]
+        assert texts(ui, ".cstdin") == ["print('<b>x</b>')"] and texts(ui, ".cwas") == ["前\n后"] and texts(ui, ".gate > .cpath") == ["工作目录  D:/p/sub"]
         assert has_keyboard(ui)
         key(ui, K.Key_1, "1")
         assert done.is_set() and holder["allow"] is True and shown(ui) == [] and value(ui) == ""
@@ -108,7 +108,7 @@ class TestFiveCards:
 
     def test_edit_with_a_comment(self, ui):  # noqa: F811
         holder, done = pop(ui, "edit")
-        assert texts(ui, ".wait > .cpath") == ["a.py"] and texts(ui, ".s-del, .s-add") == ["-old\n", "+new\n"]
+        assert texts(ui, ".gate > .cpath") == ["a.py"] and texts(ui, ".s-del, .s-add") == ["-old\n", "+new\n"]
         js(ui, "(document.querySelector('.cfield').focus(), 1)")
         for ch in "use 1":
             press(ui, K(ord(ch.upper())), ch)
@@ -287,7 +287,7 @@ class TestTypingWhenItPops:
         ui._cards.release_all()
         finish_run(ui)
 
-    def test_just_typed_and_sent_counts_as_typing(self, ui):  # noqa: F811
+    def test_an_empty_box_you_were_just_typing_in(self, ui):  # noqa: F811
         typing(ui, "a")
         press(ui, K.Key_Backspace)
         _holder, done = pop(ui, "command")
@@ -555,11 +555,23 @@ class TestAround:
             box = {"command": ".cbody", "edit": ".cbody", "plan": ".cplan", "hooks_trust": ".crows", "ask": ".aopts"}[kind]
             got = js(ui, f"""(() => {{ const e = document.querySelector({box!r}); e.scrollTop = 1e9; const last = e.lastElementChild.getBoundingClientRect(), r = e.getBoundingClientRect();
                 return {{scrolls: e.scrollHeight > e.clientHeight, end: last.bottom <= r.bottom + 14,
-                         inside: [...document.querySelectorAll('.wait .cbtn, .chead, .frame')].every(x => {{ const b = x.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight && b.right <= innerWidth; }})}}; }})()""")
+                         inside: [...document.querySelectorAll('.gate .cbtn, .chead, .frame')].every(x => {{ const b = x.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight && b.right <= innerWidth; }})}}; }})()""")
             assert got == {"scrolls": True, "end": True, "inside": True}
         finally:
             ui._cards.release_all()
             ui.resize(1100, 760)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_card_fills_the_column_like_the_box_does(self, ui, kind):  # noqa: F811
+        """和输入框左右对齐、标题那行撑满。样式名撞上消息区的过（.wait）：内容全挤在中间，功能测试看不出来。"""
+        pop(ui, kind)
+        got = js(ui, "(b => [b('.gate'), b('.frame'), b('.chead'), b('.cfoot')])(s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.right]; })")
+        assert got[0] == got[1] and got[2] == got[3] == [got[0][0] + 17, got[0][1] - 17]
+        taken = js(ui, """(() => { const mine = new Set(['on', 'warn', 'done', 'main', 'ic', 'md', 'code', 'code-head', 'ib']);
+            const used = new Set([...document.querySelectorAll('.gate, .gate *')].flatMap(e => [...e.classList]).filter(c => !mine.has(c)));
+            const rules = [...document.styleSheets[0].cssRules].map(r => r.selectorText || ''), first = rules.findIndex(s => s.includes('.gates'));
+            return [...used].filter(c => rules.slice(0, first).some(s => new RegExp('(^|[ ,>])\\\\.' + c + '(?![\\\\w-])').test(s))); })()""")
+        assert taken == [], "卡里用的样式名，前面的样式表里已经有了"
 
     def test_theme_reaches_the_card(self, ui):  # noqa: F811
         from src.ui.theme import THEMES

@@ -93,7 +93,7 @@ describe('点击', () => {
 
   it('刚弹出来的半秒里点了不算；按下时还没到、松开时到了也不算', () => {
     show([command()], { settled: false });
-    expect($('.waits').className).toContain('settling');
+    expect($('.gates').className).toContain('settling');
     fireEvent.mouseDown(button('允许'));
     fireEvent.click(button('允许'));
     wait(490);
@@ -101,7 +101,7 @@ describe('点击', () => {
     wait(50);
     fireEvent.click(button('允许'));
     expect(said()).toEqual([]);
-    expect($('.waits').className).not.toContain('settling');
+    expect($('.gates').className).not.toContain('settling');
     fireEvent.mouseDown(button('允许'));
     fireEvent.click(button('允许'));
     expect(said()).toEqual([{ t: 'cardPress', id: 'a', action: 'allow' }]);
@@ -146,6 +146,13 @@ describe('键盘给谁', () => {
     expect(document.activeElement).toBe(card('a'));
     show([]);
     expect(document.activeElement).toBe(input());
+  });
+
+  it('刚按回车发出去、输入框清空了：不算还在打字', () => {
+    key('Enter', input());
+    draft('');
+    show([command()]);
+    expect(document.activeElement).toBe(card('a'));
   });
 
   it.each<[string, () => void]>([
