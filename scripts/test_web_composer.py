@@ -947,6 +947,16 @@ class TestAround:
             spin(lambda: ui.chat_area.height() == height, 2000, "卡收起后网页恢复原来的高度")
         assert text(ui) == "hi"
 
+    @pytest.mark.parametrize("height", [760, 761])
+    def test_bottom_border_is_off_the_page_edge(self, ui, height):
+        """缩放 150% 时网页高度可能差半个物理像素：边框贴着网页底边画就整条被裁掉（最大化时用户实测）。"""
+        ui.resize(1100, height)
+        try:
+            spin(lambda: js(ui, "innerHeight") == ui.chat_area.height(), 2000, "网页跟着窗口变高")
+            assert js(ui, "innerHeight - document.querySelector('.frame').getBoundingClientRect().bottom") >= 2
+        finally:
+            ui.resize(1100, 760)
+
     def test_the_box_stays_whole_when_the_page_is_squeezed(self, ui):
         """窗口不高、排队面板开着，下面又出来一张高的确认卡：先压排队面板，输入框和发送键总是完整的。"""
         q = session.get_active().input_queue

@@ -1,7 +1,8 @@
 /* 输入区：贴在消息下面，和消息正文的左右边对齐（左边让出时间线那条槽）。颜色来自 theme.py 的 input_* / send_* / mv_*。 */
 #composer { flex: none; position: relative; z-index: 5; padding: 0 var(--side); }
-/* 网页被挤得很矮时（下面出来一张高的确认卡）先压排队面板，输入框总是完整的 */
-.composer { display: flex; flex-direction: column; justify-content: flex-end; max-height: 100vh; max-width: var(--column); margin: 0 auto; padding: 8px 0 0 var(--gutter); }
+/* 网页被挤得很矮时（下面出来一张高的确认卡）先压排队面板，输入框总是完整的。
+   底下留 3px：缩放不是整数倍时网页的高度可能差半个物理像素，贴着底边画的线会被裁掉（150% 下最大化就是这样） */
+.composer { display: flex; flex-direction: column; justify-content: flex-end; max-height: 100vh; max-width: var(--column); margin: 0 auto; padding: 8px 0 3px var(--gutter); }
 .frame { flex: none; position: relative; padding: 10px 10px 8px 12px; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: 14px; }
 
 /* 两行起，跟着内容长到约七行，再多在框里滚。后面那层影子（.behind）的字体、宽度、换行必须和它一模一样 */

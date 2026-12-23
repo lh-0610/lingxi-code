@@ -160,8 +160,8 @@ class InputAreaMixin:
         wrapper = QWidget()
         self.input_wrapper = wrapper
         self.input_wrapper_layout = QVBoxLayout(wrapper)
-        self.input_wrapper_layout.setSpacing(8)
-        lead = QWidget()                      # 高度是 0：卡出来时和上面的输入框隔开 8，都藏着时不占地方
+        self.input_wrapper_layout.setSpacing(5)               # 加上网页里留的 3，卡和输入框隔开 8
+        lead = QWidget()                      # 高度是 0：有它，卡出来时上面才有间隔；都藏着时不占地方
         lead.setFixedHeight(0)
         self.input_wrapper_layout.addWidget(lead)
         self._build_cards(self.input_wrapper_layout)
@@ -229,7 +229,9 @@ class InputAreaMixin:
         else:
             left, right, width = col_left, side, max(260, viewport_width - col_left - side)
         if hasattr(self, "input_wrapper_layout"):
-            self.input_wrapper_layout.setContentsMargins(left, 8 if self.web_composer is None else 0, right, 6)
+            # 网页版：输入框下面的 6 有 3 留在网页里（composer.css 说了为什么），这里只补另一半
+            top, bottom = (8, 6) if self.web_composer is None else (0, 3)
+            self.input_wrapper_layout.setContentsMargins(left, top, right, bottom)
         if hasattr(self, "footer_layout"):
             self.footer_layout.setContentsMargins(left, 0, right, 6)
         if self.web_composer is None:
