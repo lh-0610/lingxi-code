@@ -1,13 +1,14 @@
 /** 窗口的摆法：网页铺满整个窗口，各块在哪由 Qt 的布局算，这里只写成 CSS 变量（#chat、#side、#top 用它摆）。 */
-import { again } from '../composer/Cards';
+import { again, cover } from '../composer/Cards';
 import { send, type Op } from '../shared/bridge';
-import type { Edges, FilePlace, ShellOp } from '../protocol.gen';
+import type { Edges, FilePlace, ShellOp, TaskPlace } from '../protocol.gen';
 import { measure } from './clickable';
 
 export const isMine = (op: Op): op is ShellOp => op[0] === 'layout';
 
 let chat: Edges | null = null;
 let file: FilePlace | null = null;
+let task: TaskPlace | null = null;
 let side = 0;
 let shown = true;
 let seq = 0;                            // 第几次说的摆法
@@ -35,6 +36,8 @@ function place() {
     css('--file-left', e.left);
     css('--file-right', e.right);
   }
+  if (task) css('--task-left', snap({ left: innerWidth - task.width, top: chat.top, right: 0, bottom: 0 }).left);
+  cover(!!task?.over && task.width > chat.right);
 }
 
 /** 画出来了告诉 Python 一声：它在新露出来的边上盖着底色等着（_FreshEdge），浮在面板上的 Qt 内容也等着挪（web_panels）。
@@ -58,11 +61,12 @@ addEventListener('resize', () => {
 export function apply(batch: ShellOp[]) {
   const last = batch.at(-1);
   if (!last) return;
-  const [, n, edges, show, sideWidth, buttons, said, filePlace] = last;
-  [chat, side, seq, file] = [edges, sideWidth, said, filePlace];
+  const [, n, edges, show, sideWidth, buttons, said, filePlace, taskPlace] = last;
+  [chat, side, seq, file, task] = [edges, sideWidth, said, filePlace, taskPlace];
   place();
-  const panel = document.getElementById('file');
-  if (panel) panel.hidden = !file;
+  const panels = [document.getElementById('file'), document.getElementById('task')];
+  if (panels[0]) panels[0].hidden = !file;
+  if (panels[1]) { panels[1].hidden = !task; panels[1].classList.toggle('over', !!task?.over); }
   css('--side-width', side);
   css('--window-buttons', buttons);
   document.documentElement.classList.toggle('noside', !side);

@@ -179,6 +179,18 @@ class EditConstraintsDialog(_dialogs.CardDialog):
         self._set_count_error(True)
 
 
+def edit_constraints(panel):
+    """任务面板上点了「编辑限制 / 添加固定限制」（两版共用）。"""
+    from .. import session as _session_mod
+    sess = _session_mod.get_active()
+    dlg = EditConstraintsDialog(panel.window(), sess, on_saved=lambda: panel.render_session(sess))
+    dlg.exec()
+    if dlg.save_warning:
+        show = getattr(panel.window(), "show_message", None)
+        if callable(show):
+            show(dlg.save_warning, "error")
+
+
 _STEP_NAMES = {"done": "完成", "in_progress": "进行中"}
 
 
@@ -699,14 +711,7 @@ class TaskPanel(QFrame):
             self.on_undo_request()
 
     def _on_edit_constraints(self):
-        from .. import session as _session_mod
-        sess = _session_mod.get_active()
-        dlg = EditConstraintsDialog(self.window(), sess, on_saved=lambda: self.render_session(sess))
-        dlg.exec()
-        if dlg.save_warning:
-            show = getattr(self.window(), "show_message", None)
-            if callable(show):
-                show(dlg.save_warning, "error")
+        edit_constraints(self)
 
     def _tick_plan_spinner(self):
         self._plan_spinner_angle = (self._plan_spinner_angle + 12) % 360

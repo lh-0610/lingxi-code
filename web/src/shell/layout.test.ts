@@ -21,7 +21,7 @@ it('落在半个像素上的往外取整，网页实际多大也算进去：和 
 
 it('只说边距：窗口大小变了不用 Python 再说一遍，自己重新取整', () => {
   const at = (side: string) => document.documentElement.style.getPropertyValue(`--chat-${side}`);
-  apply([['layout', 1, { ...edges, left: 0 }, true, 260, 138, 1, null], ['layout', 2, edges, true, 260, 138, 1, null]]);
+  apply([['layout', 1, { ...edges, left: 0 }, true, 260, 138, 1, null, null], ['layout', 2, edges, true, 260, 138, 1, null, null]]);
   expect(at('left')).toBe('260px');
   document.documentElement.style.setProperty('--chat-left', '');
   dispatchEvent(new Event('resize'));
@@ -33,14 +33,14 @@ const css = (name: string) => document.documentElement.style.getPropertyValue(na
 it('文件面板贴着右边量；放大时左边铺到侧栏；收起就不露', () => {
   const panel = document.body.appendChild(Object.assign(document.createElement('section'), { id: 'file' }));
   document.documentElement.getBoundingClientRect = () => ({ width: innerWidth, height: innerHeight }) as DOMRect;
-  apply([['layout', 1, edges, true, 260, 138, 1, { right: 360, width: 460, top: 84 }]]);
+  apply([['layout', 1, edges, true, 260, 138, 1, { right: 360, width: 460, top: 84 }, null]]);
   expect([css('--file-left'), css('--file-right'), panel.hidden]).toEqual([`${innerWidth - 820}px`, '360px', false]);
   Object.defineProperty(window, 'innerWidth', { value: innerWidth + 100, configurable: true });
   dispatchEvent(new Event('resize'));
   expect(css('--file-left'), '拖窗口边：自己跟着走').toBe(`${innerWidth - 820}px`);
-  apply([['layout', 1, edges, false, 200, 138, 2, { right: 360, width: 0, top: 44 }]]);
+  apply([['layout', 1, edges, false, 200, 138, 2, { right: 360, width: 0, top: 44 }, null]]);
   expect(css('--file-left')).toBe('200px');
-  apply([['layout', 1, edges, true, 260, 138, 3, null]]);
+  apply([['layout', 1, edges, true, 260, 138, 3, null, null]]);
   expect(panel.hidden).toBe(true);
 });
 
@@ -48,15 +48,25 @@ it('画出来了每帧报一次，报的是画的时候是第几次摆法：一�
   for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);     // 前面几条留下的先报完
   const frames: (() => void)[] = [], frame = () => frames.splice(0).forEach(f => f());
   vi.stubGlobal('requestAnimationFrame', (f: () => void) => frames.push(f));
-  apply([['layout', 1, edges, true, 260, 138, 6, null]]);
+  apply([['layout', 1, edges, true, 260, 138, 6, null, null]]);
   frame(); frame(); frame();
   told.length = 0;
   for (let seq = 7; seq < 12; seq++) {
-    apply([['layout', 1, edges, true, 260, 138, seq, null]]);
+    apply([['layout', 1, edges, true, 260, 138, seq, null, null]]);
     frame();
   }
   expect(told.filter(e => e.t === 'painted').map(e => e.seq)).toEqual([7, 8, 9, 10]);
   frame();
   expect(told.at(-1)).toMatchObject({ t: 'painted', seq: 11, width: innerWidth, height: innerHeight });
   vi.unstubAllGlobals();
+});
+
+it('任务面板：停靠时在自己那一栏，浮层盖在上面', () => {
+  const panel = document.body.appendChild(Object.assign(document.createElement('aside'), { id: 'task' }));
+  apply([['layout', 1, edges, true, 260, 138, 1, null, { width: 300, over: false }]]);
+  expect([css('--task-left'), panel.hidden, panel.classList.contains('over')]).toEqual([`${innerWidth - 300}px`, false, false]);
+  apply([['layout', 1, edges, true, 260, 138, 2, null, { width: 420, over: true }]]);
+  expect([css('--task-left'), panel.classList.contains('over')]).toEqual([`${innerWidth - 420}px`, true]);
+  apply([['layout', 1, edges, true, 260, 138, 3, null, null]]);
+  expect(panel.hidden).toBe(true);
 });

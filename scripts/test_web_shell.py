@@ -233,10 +233,6 @@ class TestMouse:
         x, y, w, h = place(ui, ui.project_btn)
         mouse(ui, x + w // 2, y + h // 2)
         assert opened == [1] and js(ui, "hits") == hits
-        if ui.plan_panel.isVisible():
-            x, y, w, h = place(ui, ui.plan_panel)
-            mouse(ui, x + w // 2, y + h - 20)
-            assert js(ui, "hits") == [], "点面板的空白处不能落到底下的网页上"
 
     def test_the_wheel_and_the_right_button_go_to_the_page(self, ui):  # noqa: F811
         lined_up(ui)

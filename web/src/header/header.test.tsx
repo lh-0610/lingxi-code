@@ -50,10 +50,10 @@ it('能点的地方：按钮往外多算一点；只看最上面那一条，会�
 });
 
 it('摆法动过、窗口变宽都重新量，报的是最新的那一次；没变就不再报', async () => {
-  await layout(['layout', 12, edges, true, 260, 138, 1, null]);
+  await layout(['layout', 12, edges, true, 260, 138, 1, null, null]);
   expect(told.at(-1)).toMatchObject({ t: 'clickable', n: 12 });
   told.length = 0;
-  await layout(['layout', 12, edges, true, 260, 138, 1, null]);
+  await layout(['layout', 12, edges, true, 260, 138, 1, null, null]);
   expect(told).toEqual([]);
   Object.defineProperty(window, 'innerWidth', { value: 1500, configurable: true });
   dispatchEvent(new Event('resize'));
@@ -62,10 +62,10 @@ it('摆法动过、窗口变宽都重新量，报的是最新的那一次；没�
 });
 
 it('对话区盖在底下时里面的东西不收键盘', async () => {
-  await layout(['layout', 13, edges, false, 0, 138, 1, null]);
+  await layout(['layout', 13, edges, false, 0, 138, 1, null, null]);
   expect($('chat').hasAttribute('inert')).toBe(true);
   expect(document.documentElement.classList.contains('noside')).toBe(true);
-  await layout(['layout', 14, edges, true, 260, 138, 1, null]);
+  await layout(['layout', 14, edges, true, 260, 138, 1, null, null]);
   expect($('chat').hasAttribute('inert')).toBe(false);
   expect(document.documentElement.classList.contains('noside')).toBe(false);
 });

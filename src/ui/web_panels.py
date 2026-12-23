@@ -1,18 +1,21 @@
-"""网页版右侧面板在 Python 这边的一半：外壳归网页画，标签里还是 Qt 的内容（文件差异、文档预览、浏览器、调试）浮在
-外壳留出来的那块上。
+"""网页版右侧面板在 Python 这边的一半：摆在哪，和文件面板的外壳。标签里还是 Qt 的内容（文件差异、文档预览、浏览器、
+调试）浮在外壳留出来的那块上。任务面板在 web_task.py，「后台任务」页在 web_background.py。
 
 - `WebFilePanel` 接口和 file_panel.FilePanel 一样（标签怎么开关、浏览器标签怎么跟着走都用它的），自己在布局里只是个
   占位的：不画、鼠标穿过去。各块多宽、谁让位照旧由 control/panels.py 定。
 - **内容区等网页说外壳画到那儿了再挪**（`aim` / `land`）。Qt 控件一挪就上屏，网页要晚一两帧：不等的话拖宽时两边
   一路错开（实测快拖时九成的画面对不上，等了是两三成），开关面板时内容先冒出来、外壳后到。
+- **浮层盖不住 Qt 控件**：网页在最底层。任务面板当浮层时，被它压住的 Qt 内容只露浮层左边那一截（剪掉，里面不重排），
+  收起浮层再整个露出来。看上去和真盖在上面一样。
 - 网页只报点了哪个编号，路径和网址由这里查。
 """
 import shiboken6
 from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import QStackedWidget, QWidget
 
 from ..control import panels
-from .file_panel import FilePanel, _norm
+from .file_panel import BACKGROUND_KEY, FilePanel, _norm
 from .web_message_view import PagePart, _data_url
 
 # 外壳的尺寸，和 Qt 版一样；web/src/panels/panels.css 按同样的数摆（test_web_panels 量着核对）
@@ -21,14 +24,17 @@ _TABS, _BANNER, _PATH, _HINT = 44, 46, 22, 18    # 顶上每一行连同它下�
 
 
 class WebPanels(PagePart):
-    """接在 WebMessageView 上：`view.panels`。window 是主窗口。"""
+    """接在 WebMessageView 上：`view.panels`，窗口上是 `web_panels`。window 是主窗口。"""
 
     LATE_MS = 120                        # 网页一直不说画好了（窗口被挡住、正忙）：不再等
 
     def __init__(self, view, window):
         super().__init__(view, window)
-        self.files = None                # WebFilePanel，它自己登记
-        self._aims = []                  # 内容区要挪到的地方，等网页画到：(第几次摆法, 窗口多大, 在哪)
+        self.view = view
+        self.files = self.task = self.background = None      # WebFilePanel / WebTaskPanel / WebBackground，各自登记
+        self.scrolled = {}              # 哪块滚到哪了：页面重来时照着滚回去
+        self._landed = None              # Qt 内容现在按什么摆的：(窗口多大, 文件面板的内容区, 浮层从哪儿开始盖)
+        self._aims = []                  # 要挪到的地方，等网页画到：(第几次摆法, 同上三样)
         self._late = QTimer(self, singleShot=True, interval=self.LATE_MS)
         self._late.timeout.connect(self._settle)
         view.panels = self
@@ -39,12 +45,24 @@ class WebPanels(PagePart):
 
     def places(self) -> tuple:
         """告诉网页的那几个数。说离右边多远、多宽：拖窗口边时不变，不用一帧一帧追着改。"""
-        return (self._file_place(),)
+        t = self.task
+        return self._file_place(), None if t is None or t.isHidden() else {"width": t.width(), "over": self.cover() is not None}
 
     def taken(self) -> int:
         """右边一共被占了多宽。"""
-        place = self._file_place()
-        return 0 if place is None else place["right"] + (place["width"] or self.files.width())
+        file, task = self.places()
+        return max(0 if file is None else file["right"] + self.files.width(), 0 if task is None else task["width"])
+
+    def cover(self):
+        """任务面板当浮层时从哪儿开始盖（窗口里的横坐标）；没有浮层是 None。"""
+        t = self.task
+        if t is None or t.isHidden() or self._w._task_panel_docked or self._view.lost:
+            return None
+        return self._view._host.width() - t.width()
+
+    def covers_chat(self) -> bool:
+        cover, edges = self.cover(), self._view._edges
+        return cover is not None and edges is not None and cover < self._view._host.width() - edges["right"]
 
     def _file_place(self):
         fp = self.files
@@ -54,19 +72,17 @@ class WebPanels(PagePart):
 
     def aim(self):
         fp = self.files
-        if fp is None or fp.isHidden():
-            self._aims.clear()
-            return
-        want = (self._view.seq, self._view._host.size(), fp.content_rect())
-        if (self._aims[-1][1:] if self._aims else fp.landed) != want[1:]:
-            self._aims.append(want)
-            fp.hold(want[2])
+        want = (self._view._host.size(), None if fp is None or fp.isHidden() else fp.content_rect(), self.cover())
+        if (self._aims[-1][1:] if self._aims else self._landed) != want:
+            self._aims.append((self._view.seq, *want))
+            if want[1] is not None:
+                fp.hold(want[1])
             if not self._late.isActive():
                 self._late.start()
 
     def land(self, seq, width, height):
         """网页画出来了：窗口这么大、第 seq 次说的摆法。挪到那时候该在的地方，不是挪到最新的——最新的它还没画。"""
-        done = [i for i, (n, size, _rect) in enumerate(self._aims) if n <= seq and size == QSize(width, height)]
+        done = [i for i, (n, size, *_where) in enumerate(self._aims) if n <= seq and size == QSize(width, height)]
         if done:
             self._put(done[-1])
 
@@ -75,16 +91,30 @@ class WebPanels(PagePart):
             self._put(len(self._aims) - 1)
 
     def _put(self, i):
-        self.files.land(*self._aims[i][1:])
+        self._landed = _size, rect, cover = self._aims[i][1:]
         del self._aims[:i + 1]
         if not self._aims:
             self._late.stop()
+        if rect is not None and self.files.isVisible():
+            self.files.land(rect, cover)
+        footer = self._w.footer_layout.parentWidget()
+        left = footer.width() if cover is None else cover - footer.x()
+        footer.clearMask() if left >= footer.width() else footer.setMask(QRegion(0, 0, max(1, left), footer.height()))
 
     def restore(self):
-        self.files.drop_edge()               # 拖到一半页面没了：收不到松手了
+        for panel in (self.files, self.task):
+            if panel is not None:
+                panel.drop_edge()            # 拖到一半页面没了：收不到松手了
         super().restore()
+        if self.background is not None:
+            self.background.restore()
+        for name, top in self.scrolled.items():
+            self._view._send("panelScroll", name, top)
 
     # ── 网页报上来的 ──
+
+    def _got_panelScrolled(self, name, top):
+        self.scrolled[name] = top
 
     def _got_pickTab(self, key):
         self.files.pick(key)
@@ -104,15 +134,63 @@ class WebPanels(PagePart):
     def _got_collapsePanel(self):
         self.files.collapse()
 
-    def _got_grabEdge(self, x):
-        self.files.grab_edge(x)
+    def _panel(self, name):
+        return self.files if name == "file" else self.task
 
-    def _got_dragEdge(self, x):
-        if self.files.drag_edge(x):
+    def _got_grabEdge(self, panel, x):
+        if panel == "task" or not self.files.is_expanded():          # 放大着铺满了，没有宽度可拖
+            self._panel(panel).grab_edge(x)
+
+    def _got_dragEdge(self, panel, x):
+        if self._panel(panel).drag_edge(x):
+            if self.cover() is not None:
+                self._w._position_task_panel_overlay()
             self._view.tell_layout()         # 当场说：跟手
 
-    def _got_dropEdge(self):
-        self.files.drop_edge()
+    def _got_dropEdge(self, panel):
+        self._panel(panel).drop_edge()
+
+
+class Place:
+    """右侧面板在布局里占着的那块地方：自己不画、鼠标穿过去，动了就告诉网页。混进 QWidget 用。"""
+
+    _view = _drag_from = None                # 拖宽时：(按下时鼠标在哪, 按下时多宽)
+
+    def _moved(self):
+        if shiboken6.isValid(self._view):    # 窗口销毁时网页先没了，这边才藏起来
+            self._view.place_soon()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._moved()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._moved()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._moved()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._moved()
+
+    def grab_edge(self, x):
+        if self.isVisible():
+            self._drag_from = (x, self.width())
+
+    def drag_edge(self, x) -> bool:
+        if self._drag_from is None:
+            return False
+        start_x, start_w = self._drag_from
+        self.setFixedWidth(panels.dragged(start_w, start_x, x, self.MIN_WIDTH, min(self.MAX_WIDTH, self.max_width_fn())))
+        return True
+
+    def drop_edge(self):
+        if self._drag_from is not None:
+            self._drag_from = None
+            self.width_changed.emit(self.width())
 
 
 class _Tabs(QObject):
@@ -160,15 +238,13 @@ class _Tabs(QObject):
                 self.currentChanged.emit(-1)
 
 
-class WebFilePanel(FilePanel):
+class WebFilePanel(Place, FilePanel):
     """文件面板：标签和内容的规矩用 FilePanel 的，外壳换成发给网页。"""
 
-    def __init__(self, view, window, theme_lookup):
-        self._view = view
-        self._part = view.panels or WebPanels(view, window)
-        self._part.files = self
+    def __init__(self, part: WebPanels, theme_lookup):
+        self._part, self._view = part, part.view
+        part.files = self
         self._keys = {}                      # 标签 → 发给网页的编号
-        self.landed = None                   # 内容区现在按哪个窗口大小、摆在哪
         super().__init__(None, theme_lookup)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
 
@@ -184,7 +260,12 @@ class WebFilePanel(FilePanel):
     # ── 画外壳：都变成「重新算一份发过去」 ──
 
     def _paint_shell(self):
-        self.content.setStyleSheet(f"#panelContent {{ background: {self._t('sidebar_bg')}; }}")
+        """「后台任务」页归网页画：内容区这时只占个位子，看得穿、点得穿。"""
+        through = _norm(self.current_path()) == BACKGROUND_KEY
+        qss = f"#panelContent {{ background: {'transparent' if through else self._t('sidebar_bg')}; }}"
+        if self.content.styleSheet() != qss:             # 拖宽时一路都会来，重设一次里面的控件就全重新匹配一遍样式
+            self.content.setAttribute(Qt.WA_TransparentForMouseEvents, through)
+            self.content.setStyleSheet(qss)
 
     def _insert_tab(self, index, data, text, tip, close_tip, label=None):
         self.tabs.insertTab(index)
@@ -218,9 +299,11 @@ class WebFilePanel(FilePanel):
 
     def sync(self):
         path, hint = self._head()
+        self._paint_shell()
         self._part.show("fileShell", {
             "tabs": [self._tab(i) for i in range(self.tabs.count()) if self.tabs.tabData(i)], "web": self.has_browser(), "expanded": self.is_expanded(),
-            "banner": self.banner_kind(), "said": self._banner_said if self.banner_kind() else "", "path": path, "hint": hint})
+            "banner": self.banner_kind(), "said": self._banner_said if self.banner_kind() else "", "path": path, "hint": hint,
+            "background": _norm(self.current_path()) == BACKGROUND_KEY})
         self._moved()                        # 顶上多一行少一行，内容区跟着挪
 
     def _head(self) -> tuple:
@@ -270,39 +353,25 @@ class WebFilePanel(FilePanel):
         else:
             self.stack.move(now.topLeft() - self.content.pos())
 
-    def land(self, size, rect):
-        self.landed = (size, rect)
-        self.content.setGeometry(rect)
+    def land(self, rect, cover=None):
+        shown = rect if cover is None else rect & QRect(0, 0, cover, rect.bottom() + 1)
+        self.content.setGeometry(shown if shown.isValid() else QRect(rect.topLeft(), QSize(0, rect.height())))
         self.stack.setGeometry(0, 0, rect.width(), rect.height())
 
     def show_content(self):
         """页面没了、不会自己再重来的时候外壳也没了：内容不能悬在空处没法关，一起藏起来。标签都留着，重新加载就回来。"""
         self.content.setVisible(self.isVisible() and not self._view.lost)
 
-    def _moved(self):
-        if shiboken6.isValid(self._view):    # 窗口销毁时网页先没了，这边才藏起来
-            self._view.place_soon()
-
-    def moveEvent(self, event):
-        super().moveEvent(event)
-        self._moved()
-
-    def resizeEvent(self, event):
-        super(FilePanel, self).resizeEvent(event)
-        self._moved()
-
     def showEvent(self, event):
         super().showEvent(event)
         self.show_content()
-        self._moved()
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self.content.hide()
-        self.land(None, QRect())             # 再打开时先不露，等外壳画好
-        self._moved()
+        self.content.setGeometry(QRect())    # 再打开时先不露，等外壳画好
 
-    # ── 标签、左边缘 ──
+    # ── 标签 ──
 
     def tab_of(self, key):
         """编号 → 标签；已经关掉的没有。"""
@@ -312,19 +381,3 @@ class WebFilePanel(FilePanel):
         for i, data in enumerate(self.paths()):
             if self._keys.get(_norm(data)) == key:
                 self.tabs.setCurrentIndex(i)
-
-    def grab_edge(self, x):
-        if self.isVisible() and not self.is_expanded():
-            self._drag_from = (x, self.width())
-
-    def drag_edge(self, x) -> bool:
-        if self._drag_from is None:
-            return False
-        start_x, start_w = self._drag_from
-        self.setFixedWidth(panels.dragged(start_w, start_x, x, self.MIN_WIDTH, self._max_width()))
-        return True
-
-    def drop_edge(self):
-        if self._drag_from is not None:
-            self._drag_from = None
-            self.width_changed.emit(self.width())

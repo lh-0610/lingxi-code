@@ -16,13 +16,13 @@ beforeAll(async () => {
   });
   document.body.append(at);
   const app = await import('./app');
-  act(() => app.mount(at));
+  act(() => app.mount(at, document.createElement('aside')));
   apply = (...batch) => act(() => app.apply(batch));
 });
 beforeEach(() => { told.length = 0; captured.clear(); });
 
 const tab = (key: string, over: Partial<PanelTab> = {}): PanelTab => ({ key, text: key, tip: '', close: `关闭 ${key}`, icon: '', busy: false, current: false, ...over });
-const show = (tabs: PanelTab[], over: Partial<FileShell> = {}) => apply(['fileShell', { tabs, web: false, expanded: false, banner: '', said: '', path: '', hint: '', ...over }]);
+const show = (tabs: PanelTab[], over: Partial<FileShell> = {}) => apply(['fileShell', { tabs, web: false, expanded: false, banner: '', said: '', path: '', hint: '', background: false, ...over }]);
 const tool = (tip: string) => all('button').find(b => b.title.startsWith(tip))!;
 
 it('点标签和 × 报的是它自己的编号，不拿走焦点', () => {
@@ -57,9 +57,9 @@ it('标题、路径、提示里的标签原样显示', () => {
 
 it('路径太长省的是目录，文件名留全', () => {
   show([], { path: 'src/ui/web/a.py' });
-  expect([$('.fdir').textContent, $('.fname').textContent]).toEqual(['src/ui/web/', 'a.py']);
+  expect([$('.mhead').textContent, $('.mtail').textContent]).toEqual(['src/ui/web/', 'a.py']);
   show([], { path: 'a.py' });
-  expect($('.fdir')).toBeNull();
+  expect($('.mhead')).toBeNull();
   show([]);
   expect($('.fpath')).toBeNull();
 });
@@ -96,7 +96,7 @@ it('拖左边缘：按住才算，拖到哪报到哪，松手或者断了报一�
   pointer('pointerrawupdate', 460);
   pointer('pointerrawupdate', 2000);
   pointer('lostpointercapture', 0);
-  expect(told).toEqual([{ t: 'grabEdge', x: 500 }, { t: 'dragEdge', x: 460 }, { t: 'dragEdge', x: 2000 }, { t: 'dropEdge' }]);
+  expect(told).toEqual([{ t: 'grabEdge', panel: 'file', x: 500 }, { t: 'dragEdge', panel: 'file', x: 460 }, { t: 'dragEdge', panel: 'file', x: 2000 }, { t: 'dropEdge', panel: 'file' }]);
   show([tab('p1')], { web: true, expanded: true });
   expect($('.edge')).toBeNull();
 });

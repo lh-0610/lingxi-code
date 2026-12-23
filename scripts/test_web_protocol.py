@@ -313,25 +313,44 @@ def test_every_side_and_header_event_has_a_handler_with_the_same_arguments():
 # ── 右侧面板 ──
 
 def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_memory):
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtWidgets import QApplication, QHBoxLayout, QWidget
+
+    from src import background as bg
+    from src import session, tools
     app = QApplication.instance() or QApplication([])
     from src.ui import web_message_view as wmv
     from src.ui.theme import THEMES
-    from src.ui.web_panels import WebFilePanel
+    from src.ui.web_background import WebBackground
+    from src.ui.web_panels import WebFilePanel, WebPanels
+    from src.ui.web_task import WebTaskPanel
+    from test_background_panel import register
     monkeypatch.setattr(wmv.WebMessageView, "_load", lambda self: None)
     host = QWidget()
     v = wmv.WebMessageView(host=host)
     sent = []
     monkeypatch.setattr(v, "_send", lambda *op: sent.append(json.loads(json.dumps(op))))
+    footer = QWidget()
+    w = types.SimpleNamespace(footer_layout=QHBoxLayout(footer), _task_panel_docked=False)
     try:
-        fp = WebFilePanel(v, None, THEMES["light"].__getitem__)
+        part = WebPanels(v, w)
+        task, fp, back = WebTaskPanel(part), WebFilePanel(part, THEMES["light"].__getitem__), WebBackground(part)
         host.show()
         v.setParent(host)
         v.show()
         fp.setParent(host)
         fp.open_file("src/a.py", [(1, "ctx", "x")])
         v.tell_layout()
-        fp.open_widget_tab("lingxi:background", "后台", QWidget(), header="h", hint="h", tooltip="t")
+        task.setParent(host)
+        task.show()
+        tools.update_plan.func("[x] 甲\n[~] 乙")
+        task.files_provider = lambda _s: [("a.py", 1, None, False), ("b.py", None, 0, True)]
+        task.render_session(session.get_active())
+        fp.open_widget_tab("lingxi:background", "后台", back, header="h", hint="h", tooltip="t")
+        bg_id = register(command="npm run dev")
+        back.refresh()
+        back._got_bgPick(back._keys[bg_id])
+        v._send("bgSelectAll")               # 右键菜单里点的，菜单在 test_web_background.py
+        part.scrolled["task"] = 40
         fp.set_tab_badge("lingxi:background", 2)
         fp.set_expanded(True)
         fp.show_banner("confirm", "等你")
@@ -339,7 +358,9 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
         v.panels.restore()
     finally:
         monkeypatch.undo()
-        for x in (v, host):
+        with bg._LOCK:
+            bg._tasks.clear()
+        for x in (v, host, footer):
             x.deleteLater()
         app.processEvents()
     ops = {n: fn for part in (web_protocol.PanelOps, web_protocol.ShellOps) for n, fn in gen_web_protocol.members(part)}
@@ -347,15 +368,19 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
         if op[0] != "setup":
             _fits(op, ops)
     assert set(ops) <= {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
-    assert any(op[0] == "layout" and op[-1] for op in sent)
+    assert any(op[0] == "layout" and op[-1] and op[-2] for op in sent)
+    assert any(op[0] == "taskPanel" and op[2] is None for op in sent), "空状态"
 
 
 def test_every_panel_event_has_a_handler_with_the_same_arguments():
+    from src.ui.web_background import WebBackground
     from src.ui.web_panels import WebPanels
+    from src.ui.web_task import WebTaskPanel
     events = dict(gen_web_protocol.members(web_protocol.PanelEvents))
-    assert {n.removeprefix("_got_") for n in vars(WebPanels) if n.startswith("_got_")} == set(events)
+    where = {n: cls for cls in (WebPanels, WebTaskPanel, WebBackground) for n in vars(cls) if n.startswith("_got_")}
+    assert {n.removeprefix("_got_") for n in where} == set(events)
     for name, fn in events.items():
-        got = [p for p in inspect.signature(getattr(WebPanels, "_got_" + name)).parameters if p != "self"]
+        got = [p for p in inspect.signature(getattr(where["_got_" + name], "_got_" + name)).parameters if p != "self"]
         assert got == list(inspect.signature(fn).parameters), name
 
 

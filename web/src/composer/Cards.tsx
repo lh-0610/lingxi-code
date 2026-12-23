@@ -34,7 +34,7 @@ function settle() {
 function busy(): boolean {
   const at = document.activeElement;
   if (menus.get().menu) return true;
-  if (at?.closest('#side, #top')) return true;        // 正用键盘在侧栏、顶栏里走：接下来的回车是给那儿的
+  if (at?.closest('#side, #top, #file, #task')) return true;        // 正用键盘在侧栏、顶栏、右侧面板里走：接下来的回车是给那儿的
   if (!(at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement)) return false;
   return at.id !== 'input' || at.value !== '' || editor.typedRecently();
 }
@@ -43,8 +43,19 @@ export function waitCards(cards: WaitCard[], keyboard: boolean) {
   const was = store.get().cards.map(c => c.id);
   const fresh = cards.filter(c => !was.includes(c.id));
   if (fresh.length || cards.length !== was.length) settle();       // 多了、少了，别的卡的按钮也会挪地方
-  claim = keyboard && fresh.length && !busy() ? fresh.at(-1)!.id : '';
+  claim = keyboard && fresh.length && !covered && !busy() ? fresh.at(-1)!.id : '';
   store.set({ cards });
+}
+
+/** 任务面板的浮层压着对话区：卡可能整张看不见，键盘一律不给它（看得见的那截照样能点）。Esc 往外传，窗口拿它收起浮层。
+    浮层收起后重新等半秒。 */
+let covered = false;
+export function cover(on: boolean) {
+  if (on === covered) return;
+  covered = on;
+  const at = document.activeElement;
+  if (on && at instanceof HTMLElement && at.closest('.gate')) at.blur();
+  if (!on) again();
 }
 
 /** 对话区藏过（放大浏览器）又露出来，或者窗口收起过：回来那一刻也重新等半秒，按钮刚出现在鼠标底下。 */
@@ -147,6 +158,10 @@ function Card({ card: c }: { card: WaitCard }) {
   };
   const key = (e: KeyboardEvent) => {
     const inField = e.target instanceof HTMLInputElement;
+    if (covered) {
+      if (e.key === 'Enter') e.preventDefault();
+      return;
+    }
     if (editor.isComposing(e.nativeEvent) || e.ctrlKey || e.altKey || e.metaKey || !(inField || e.target === e.currentTarget)) return;
     const run = meaning(e.key, inField);
     if (run === undefined) {

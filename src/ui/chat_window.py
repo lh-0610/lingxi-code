@@ -534,10 +534,14 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
     def _open_background_panel(self):
         """用户主动打开的应用级入口，不改变当前会话或模型的工具权限。
         停靠在对话区右边的「后台」标签（原来是独立窗口）；面板只建一次，收起再开还是它。"""
-        from .background_panel import BackgroundPanel
         from .file_panel import BACKGROUND_KEY
         if getattr(self, "_background_panel", None) is None:
-            self._background_panel = BackgroundPanel(self._t, self.file_panel)
+            if self.web_composer is not None:
+                from .web_background import WebBackground
+                self._background_panel = WebBackground(self.web_panels)
+            else:
+                from .background_panel import BackgroundPanel
+                self._background_panel = BackgroundPanel(self._t, self.file_panel)
             self._background_panel.open_browser_fn = self._open_browser_in_panel
             self._background_panel.running_count_changed.connect(
                 lambda n: self.file_panel.set_tab_badge(BACKGROUND_KEY, n))

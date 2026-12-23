@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } fr
 import type { FileShell, PanelTab } from '../protocol.gen';
 import { send } from '../shared/bridge';
 import { Edge } from './Edge';
+import { Middle } from './Task';
 
 const keepFocus = (e: MouseEvent) => e.preventDefault();
 const Glyph = ({ d, width = 1.8 }: { d: string; width?: number }) => (
@@ -53,7 +54,7 @@ function Tabs({ tabs }: { tabs: PanelTab[] }) {
 export function Shell({ view: v }: { view: FileShell }) {
   const expand = (on: boolean) => send({ t: 'expandBrowser', on });
   return <>
-    {!v.expanded && <Edge grab={x => send({ t: 'grabEdge', x })} drag={x => send({ t: 'dragEdge', x })} drop={() => send({ t: 'dropEdge' })} />}
+    {!v.expanded && <Edge panel="file" />}
     <div className="frow">
       <Tabs tabs={v.tabs} />
       {v.web && <Tool cls="fnew" tip="新建网页标签" run={() => send({ t: 'newWebTab' })}><Glyph d={PLUS} /></Tool>}
@@ -64,12 +65,6 @@ export function Shell({ view: v }: { view: FileShell }) {
     {v.banner && (
       <div className={`fbanner ${v.banner}`} role="status"><Glyph d={v.banner === 'confirm' ? WARN : DONE} width={1.7} /><span>{v.said}</span>
         <button type="button" onMouseDown={keepFocus} onClick={() => expand(false)}>回到对话</button></div>)}
-    {v.path && <div className="fhead"><div className="fpath" title={v.path}><Path text={v.path} /></div>{v.hint && <div className="fhint">{v.hint}</div>}</div>}
+    {v.path && <div className="fhead"><div className="fpath" title={v.path}><Middle text={v.path} /></div>{v.hint && <div className="fhint">{v.hint}</div>}</div>}
   </>;
-}
-
-/** 太长从中间省略：文件名留全，省前面的目录。 */
-export function Path({ text }: { text: string }) {
-  const at = text.lastIndexOf('/') + 1;
-  return <>{at > 0 && <span className="fdir">{text.slice(0, at)}</span>}<span className="fname">{text.slice(at)}</span></>;
 }

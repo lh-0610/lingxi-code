@@ -408,7 +408,7 @@ class BackgroundPanel(QFrame):
             for column, value in enumerate((row["command"], row["status"], row["source"] + " / " + row["project"],
                                             row["elapsed"], row["code"])):
                 item.setText(column, value)
-            item.setToolTip(0, plain_tip(row["tip"]))
+            item.setToolTip(0, plain_tip(row["full"] + row["about"]))
             item.setToolTip(1, row["status"])
             item.setToolTip(2, row["source"] + "\n项目：" + row["project"])
             item.setForeground(1, QColor(self._color(row["color"])))

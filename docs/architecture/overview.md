@@ -165,13 +165,16 @@ src/                     # 主代码
     web_cards.py         # 网页版等用户点的卡：发给网页、把点击按编号转给确认台、网页画不了时退回 Qt 卡
     web_sidebar.py       # 网页版侧栏：会话列表和编号、菜单、搜索框、知识库卡片
     web_header.py        # 网页版顶栏；窗口最上面那一条哪儿能拖（blank_at）
+    web_panels.py        # 网页版右侧面板摆在哪、文件面板的外壳（WebFilePanel）；标签里的 Qt 内容等网页画好了再挪
+    web_task.py          # 网页版任务面板
+    web_background.py    # 网页版「后台任务」页：输出只发新增的那一截
     web_protocol.py      # 网页和 Python 之间消息的唯一定义，web/src/protocol.gen.ts 由它生成
     web_markdown.py      # 网页版用的 Markdown → 语义化 HTML（预处理复用 markdown_render）、代码着色、流式时切出已写定的部分
     web/                 # 网页界面的构建产物（源码在仓库根的 web/，由 scripts/web_build.py 构建；加文件要同步写进 lingxi.spec）
     fonts.py             # 字体族与字号（界面 / 等宽），全界面唯一来源
     result_card.py       # 运行结果卡控件（只画 result_view 算好的结论；判断在那边、画在这边）
     queue_panel.py       # 输入队列面板（B09b）：排队 N 条 / 暂停横幅 / 编号列表 / 已发送折叠，只画不判
-    background_panel.py  # 后台任务面板（B10b）
+    background_panel.py  # 后台任务面板（B10b）的 Qt 画法，规则在 control/background_view.py
     ask_card.py          # 选择卡（ask_user）的 Qt 画法
     plan_card.py         # 「方案好了」卡（propose_plan）的 Qt 画法
     hook_trust_card.py   # 「这个项目带了钩子，要运行吗？」卡的 Qt 画法

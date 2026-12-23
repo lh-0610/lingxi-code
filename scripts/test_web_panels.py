@@ -8,9 +8,10 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from src import session, tools, verification
 from src.ui.prefs import _load_ui_prefs
 from test_file_panel import fp_server  # noqa: F401 - 夹具
-from test_web_composer import js, spin, texts, typing, ui, value, window  # noqa: F401 - 夹具
+from test_web_composer import js, press, spin, texts, typing, ui, value, window  # noqa: F401 - 夹具
 from test_web_shell import mouse, place, region
 
 LEFT, NONE = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
@@ -35,7 +36,7 @@ def wide(ui, monkeypatch):  # noqa: F811
 def settled(w):
     """该说的摆法说完了，内容区也挪到位了。"""
     js(w, "1")
-    part = w.chat_area.panels
+    part = w.web_panels
     spin(lambda: not w.chat_area._placing and not part._aims, 3000, "内容区到位")
 
 
@@ -108,7 +109,7 @@ class TestPlacement:
     def test_it_waits_for_the_page_before_taking_new_room(self, wide, monkeypatch):
         """Qt 控件一挪就上屏，网页要晚一两帧：先让出不该占的，多出来的等网页说画好了再占。"""
         open_files(wide, "a.py")
-        fp, part = wide.file_panel, wide.chat_area.panels
+        fp, part = wide.file_panel, wide.web_panels
         real, reports = part.land, []
         monkeypatch.setattr(part, "land", lambda *a: reports.append(a))
         part._late.setInterval(60000)
@@ -129,7 +130,7 @@ class TestPlacement:
     def test_a_report_for_an_older_place_lands_there(self, wide, monkeypatch):
         """一路拖着：网页画到第几步，内容就挪到第几步，不抢到它前面去。"""
         open_files(wide, "a.py")
-        fp, part, size = wide.file_panel, wide.chat_area.panels, wide.centralWidget().size()
+        fp, part, size = wide.file_panel, wide.web_panels, wide.centralWidget().size()
         monkeypatch.setattr(wide.chat_area, "_got_painted", lambda **_k: None)
         part._late.setInterval(60000)
         steps = []
@@ -149,7 +150,7 @@ class TestPlacement:
 
     def test_a_page_that_says_nothing_does_not_hold_it_up(self, wide, monkeypatch):
         open_files(wide, "a.py")
-        monkeypatch.setattr(wide.chat_area.panels, "land", lambda *a: None)
+        monkeypatch.setattr(wide.web_panels, "land", lambda *a: None)
         wide.file_panel.setFixedWidth(560)
         wide.chat_area.tell_layout()
         spin(lambda: wide.file_panel.content.geometry() == wide.file_panel.content_rect(), 1000, "窗口被挡住时网页不画")
@@ -199,7 +200,7 @@ class TestTabs:
     def test_a_click_that_comes_late(self, wide):
         """标签关掉以后才到的点击不算；重新开的同一个文件还是同一个编号，别的文件不会顶上它。"""
         open_files(wide, "a.py", "b.py", "c.py")
-        part, fp = wide.chat_area.panels, wide.file_panel
+        part, fp = wide.web_panels, wide.file_panel
         key = fp._keys["b.py"]
         fp.close_file("b.py")
         part._got_pickTab(key)
@@ -303,7 +304,7 @@ class TestDragging:
         wide._set_browser_expanded(True)
         settled(wide)
         assert js(wide, "document.querySelector('#file .edge')") is None
-        wide.chat_area.panels._got_grabEdge(100.0)       # 放大前按下、放大后才到
+        wide.web_panels._got_grabEdge("file", 100.0)       # 放大前按下、放大后才到
         assert not wide.file_panel.is_dragging()
 
     def test_a_drag_cut_short_does_not_stick(self, wide):
@@ -344,7 +345,7 @@ class TestExpanded:
         assert (region(big), region(big, "#file")) == (chat, panel) and js(big, "document.getElementById('chat').inert") is False
 
     def test_a_second_click_does_not_undo_the_first(self, big):
-        part = big.chat_area.panels
+        part = big.web_panels
         part._got_expandBrowser(True)
         part._got_expandBrowser(True)
         assert big._browser_expanded
@@ -427,6 +428,360 @@ class TestBrowser:
         assert tabs(web) == ["a.py"] and web.chat_area.isVisible() and js(web, "document.querySelector('#file .fnew')") is None
 
 
+def with_plan(w, plan="[x] 读懂 <i>登录</i>\n[~] 修复\n[ ] 补测试", **kw):
+    tools.update_plan.func(plan, **kw)
+    w._render_plan_panel()
+    js(w, "1")
+    return session.get_active()
+
+
+def button(text, where="#task"):
+    return f"[...document.querySelectorAll('{where} button')].find(b => b.textContent.trim().startsWith({text!r}))"
+
+
+@pytest.fixture()
+def task(ui, monkeypatch):  # noqa: F811
+    """宽窗口，任务面板停靠着。"""
+    ui.resize(1500, 800)
+    ui._task_panel_open = True
+    sess = session.get_active()
+    sess.current_plan, sess.current_task, sess.last_task_switch = [], None, None
+    sess.verification = verification.new_verification()
+    ui._render_plan_panel()
+    settled(ui)
+    yield ui
+    ui.file_panel.close_all()
+    ui.plan_panel.setFixedWidth(360)
+    sess.current_plan, sess.current_task, sess.last_task_switch = [], None, None
+    ui._task_panel_overlay_open = False
+    ui.resize(1100, 760)
+    ui._render_plan_panel()
+    settled(ui)
+
+
+class TestTaskPanel:
+    def test_an_empty_one_offers_limits(self, task, monkeypatch):
+        opened = []
+        monkeypatch.setattr("src.ui.web_task.edit_constraints", opened.append)
+        assert region(task, "#task") == place(task, task.plan_panel) and texts(task, "#task .tempty b") == ["还没有任务"]
+        click(task, button("添加固定限制"))
+        assert opened == [task.plan_panel]
+
+    def test_what_it_says(self, task):
+        sess = with_plan(task)
+        sess.current_task["pinned_constraints"] = ["- 兼容 <b>Windows</b>"]
+        verification.record_evidence(sess.verification, kind="check", checker="ruff", path="a.py", status="failed", exit_code=1, argv=["ruff"], cwd="C:/p")
+        sess.is_generating = True
+        try:
+            task._render_plan_panel()
+            assert texts(task, "#task .ttop span") == ["1/3 完成"]
+            assert texts(task, "#task .tstep") == ["读懂 <i>登录</i>", "修复", "补测试"], "步骤按纯文本画"
+            assert "• - 兼容 <b>Windows</b>" in texts(task, "#task .ttext")[1]
+            assert texts(task, "#task .tproof") == ["ruff a.py失败"]
+            assert js(task, "document.querySelectorAll('#task .run').length") == 1, "在跑：进行中那一步的圆环转"
+        finally:
+            sess.is_generating = False
+        task.plan_panel._refresh()
+        assert js(task, "document.querySelectorAll('#task .run').length") == 0
+        assert js(task, "document.querySelectorAll('#task b i, #task .tstep i i').length") == 0
+
+    def test_steps_files_and_undo_do_what_they_did(self, task, monkeypatch):
+        with_plan(task)
+        with_plan(task, "[ ] 另一件事", explanation="换一件事", new_task=True)
+        seen = []
+        monkeypatch.setattr(task.chat_area, "scroll_to_step", lambda n, title: seen.append((n, title)) or True)
+        monkeypatch.setattr(task, "_open_file_in_panel", lambda path, **k: seen.append(path))
+        task.plan_panel.on_undo_request = lambda: seen.append("撤销")
+        real, task.plan_panel.files_provider = task.plan_panel.files_provider, lambda _s: [("src/a.py", 3, 1, False), ("n.py", 9, 0, True)]
+        try:
+            task.plan_panel._refresh()
+            assert texts(task, "#task .tfile") == ["src/a.py+3−1", "n.py新文件+9"]
+            click(task, "document.querySelector('#task .tstep')")
+            click(task, "document.querySelectorAll('#task .tfile')[1]")
+            click(task, button("撤销任务切换"))
+        finally:
+            task.plan_panel.files_provider = real
+            task.plan_panel.on_undo_request = task._on_undo_task_switch
+        assert seen == [(1, "另一件事"), "n.py", "撤销"]
+        assert "已开始新任务（原因：换一件事）" in texts(task, "#task .tswitch")[0]
+
+    def test_a_click_that_comes_after_the_chat_changed_does_nothing(self, task, monkeypatch):
+        """撤销任务切换、点步骤、点文件：换过会话才到的，不能落到刚换过来的那个会话上。"""
+        sess = with_plan(task, "[ ] 甲")
+        with_plan(task, "[ ] 乙", explanation="换", new_task=True)
+        panel, seen = task.plan_panel, []
+        panel.files_provider = lambda _s: [("a.py", 1, 0, False)]
+        panel._refresh()
+        (step,), (file,), undo, scene = panel._steps, panel._files, panel._undo, panel._scene
+        panel.on_undo_request = lambda: seen.append("撤销")
+        monkeypatch.setattr(task, "_on_task_panel_step_clicked", lambda *a: seen.append(a))
+        monkeypatch.setattr("src.ui.web_task.edit_constraints", lambda p: seen.append("限制"))
+        panel.step_clicked.connect(lambda *a: seen.append(a))
+        panel.file_clicked.connect(seen.append)
+
+        def late():
+            panel._got_taskStep(step)
+            panel._got_taskFile(file)
+            panel._got_taskUndo(undo)
+            panel._got_taskLimits(scene)
+        other = session.Session()
+        try:
+            session.set_active(other)
+            late()                                       # 前台换了，面板还没来得及重画
+            task._render_plan_panel()
+            late()
+            session.set_active(sess)
+            task._render_plan_panel()
+            late()                                       # 换回来了：说的也不是现在画的这一份
+            assert seen == []
+            panel._got_taskUndo(panel._undo)
+            assert seen == ["撤销"]
+        finally:
+            session.set_active(sess)
+            panel.files_provider, panel.on_undo_request = task._task_panel_files, task._on_undo_task_switch
+            panel.step_clicked.disconnect()
+            panel.file_clicked.disconnect()
+            panel.step_clicked.connect(task._on_task_panel_step_clicked)
+            panel.file_clicked.connect(task._on_task_panel_file_clicked)
+
+    def test_the_same_chat_object_reused_for_a_new_chat(self, task):
+        """「新对话」会把会话对象回收再用：对象没换，上面的点击也不算。"""
+        sess = with_plan(task, "[ ] 甲")
+        (step,), seen = task.plan_panel._steps, []
+        task.plan_panel.step_clicked.connect(lambda *a: seen.append(a))
+        was, sess.background_owner_id = sess.background_owner_id, "renewed"
+        try:
+            task.plan_panel._got_taskStep(step)
+            assert seen == []
+        finally:
+            sess.background_owner_id = was
+
+    def test_undo_belongs_to_the_switch_on_the_banner(self, task):
+        """横幅刷新之前模型又切了一次任务：点的是上一次的「撤销」，不能把这一次撤掉。"""
+        sess = with_plan(task, "[ ] 甲")
+        with_plan(task, "[ ] 乙", explanation="一", new_task=True)
+        panel, seen = task.plan_panel, []
+        panel.on_undo_request = lambda: seen.append(1)
+        key = panel._undo
+        sess.last_task_switch = {**sess.last_task_switch, "new_task_id": "task-3", "switch_version": 99}
+        try:
+            panel._got_taskUndo(key)
+            assert seen == []
+        finally:
+            panel.on_undo_request = task._on_undo_task_switch
+
+    def test_a_replaced_plan_ignores_clicks_on_the_old_one(self, task):
+        with_plan(task, "[ ] 甲\n[ ] 乙")
+        old, seen = list(task.plan_panel._steps), []
+        task.plan_panel.step_clicked.connect(lambda *a: seen.append(a))
+        with_plan(task, "[ ] 丙\n[ ] 乙", explanation="换第一步")
+        for key in old:
+            task.plan_panel._got_taskStep(key)
+        assert seen == [(2, "乙")], "还在原位的那一步照算，换掉的不算"
+
+    def test_nothing_changed_nothing_sent(self, task, monkeypatch):
+        with_plan(task)
+        told, real = [], task.chat_area._send
+        monkeypatch.setattr(task.chat_area, "_send", lambda *op: (told.append(op[0]), real(*op)))
+        task._render_plan_panel()
+        task.plan_panel._refresh()
+        assert told == []
+
+    def test_hidden_it_stops_looking(self, task):
+        panel = task.plan_panel
+        assert panel._timer.isActive()
+        task._toggle_task_panel()
+        settled(task)
+        assert not panel._timer.isActive() and js(task, "document.getElementById('task').hidden") is True
+        task._toggle_task_panel()
+        assert panel._timer.isActive()
+
+    def test_dragging_its_edge(self, task):
+        open_files(task, "a.py")
+        task.resize(1800, 800)
+        settled(task)
+        x, y, w, _h = region(task, "#task")
+        mouse(task, x + 2, y + 300, kinds=("Press",))
+        held(task, x - 58, y + 300)
+        settled(task)
+        assert task.plan_panel.width() == w + 60 and region(task, "#task") == place(task, task.plan_panel)
+        assert region(task, "#file") == place(task, task.file_panel) and task.file_panel.content.geometry() == task.file_panel.content_rect(), "文件面板跟着挪"
+        held(task, 700, y + 300)
+        assert task.plan_panel.width() == task.plan_panel.MAX_WIDTH
+        mouse(task, 700, y + 300, kinds=("Release",))
+        assert _load_ui_prefs()["task_panel_width"] == 560
+
+    def test_a_session_switch_puts_the_other_chats_task_up(self, task):
+        sess = with_plan(task, "[ ] 甲")
+        other = session.Session()
+        other.current_plan = [{"text": "别处的", "status": "pending"}]
+        try:
+            session.set_active(other)
+            task._reset_render_state()
+            assert texts(task, "#task .tstep") == ["别处的"]
+        finally:
+            session.set_active(sess)
+            task._reset_render_state()
+
+
+class TestOverlay:
+    """窗口放不下时任务面板盖在上面。网页在最底层，盖不住 Qt 控件：被压住的那一截由 Qt 这边剪掉。"""
+
+    @pytest.fixture()
+    def over(self, task):
+        task.resize(1250, 760)
+        open_files(task, "a.py")
+        assert not task._task_panel_docked and not task.plan_panel.isVisible()
+        task._toggle_task_panel()
+        settled(task)
+        return task
+
+    def test_qt_content_under_it_is_cut_not_squeezed(self, over):
+        fp, left = over.file_panel, over.width() - 360
+        full = fp.content_rect()
+        assert region(over, "#task") == [left, 56, 360, 704] and region(over, "#file") == place(over, fp), "不占别人的地方"
+        assert fp.content.geometry().getRect() == (full.x(), full.y(), left - full.x(), full.height())
+        assert fp.stack.width() == full.width(), "里面不重排，只是露得少了"
+        x, y = left + 100, 400
+        assert over.childAt(QPoint(x, y)) is over.chat_area.view.focusProxy(), "浮层上的点击归网页"
+        over._toggle_task_panel()
+        settled(over)
+        assert fp.content.geometry() == full
+
+    def test_the_line_under_the_chat_gives_way_too(self, over):
+        over.file_panel.close_all()
+        over.resize(1000, 760)
+        settled(over)
+        if not over.plan_panel.isVisible():
+            over._toggle_task_panel()
+            settled(over)
+        footer = over.footer_layout.parentWidget()
+        assert footer.mask().boundingRect().width() == over.width() - 360 - footer.x()
+        assert over.childAt(QPoint(over.width() - 100, over.height() - 10)) is over.chat_area.view.focusProxy()
+        over._toggle_task_panel()
+        settled(over)
+        assert footer.mask().isEmpty()
+
+    def test_nothing_of_the_chat_shows_through(self, over):
+        """输入框、消息旁的按钮在对话区里都有自己的层次，不能压到浮层上面来（走查时看见过输入框盖在它上面）。"""
+        over.file_panel.close_all()
+        over.resize(640, 500)
+        settled(over)
+        if not over.plan_panel.isVisible():
+            over._toggle_task_panel()
+            settled(over)
+        assert over.web_panels.covers_chat()
+        mine = js(over, "(r => { let n = 0, bad = []; for (let x = r.left + 4; x < r.right; x += 12) for (let y = r.top + 4; y < r.bottom; y += 12) "
+                        "{ n++; const e = document.elementFromPoint(x, y); if (!e.closest('#task')) bad.push(e.className || e.id); } return [n, bad.slice(0, 5)]; })"
+                        "(document.getElementById('task').getBoundingClientRect())")
+        assert mine[0] > 500 and mine[1] == []
+
+    def test_covered_altogether_it_comes_back_as_it_was(self, over):
+        over.plan_panel.setFixedWidth(560)
+        over._position_task_panel_overlay()
+        over.chat_area.tell_layout()
+        settled(over)
+        fp = over.file_panel
+        assert fp.content.width() == 0 and fp.content.isVisible() and fp.stack.currentWidget().isVisible(), "藏起来会让浏览器里的网页以为自己不可见"
+        over._close_task_overlay()
+        settled(over)
+        assert fp.content.geometry() == fp.content_rect()
+
+    @pytest.mark.parametrize("chars", ["\x1b", ""])
+    def test_esc_puts_it_away(self, over, chars):
+        """真键盘的 Esc 带着一个控制字符，QtWebEngine 不把这种往外传（实测），网页自己报上来。"""
+        over.chat_area.view.setFocus()
+        press(over, Qt.Key.Key_Escape, chars)
+        js(over, "1")
+        spin(lambda: not over.plan_panel.isVisible(), 2000, "Esc 从网页传到窗口")
+
+    def test_dragging_its_edge_keeps_it_on_the_right(self, over):
+        x, y, w, _h = region(over, "#task")
+        mouse(over, x + 2, y + 300, kinds=("Press",))
+        held(over, x - 98, y + 300)
+        settled(over)
+        assert region(over, "#task") == [x - 100, y, w + 100, 704]
+        assert over.file_panel.content.width() == 0, "整个盖住了"
+        mouse(over, x - 98, y + 300, kinds=("Release",))
+
+    def test_a_card_under_it_never_gets_the_keyboard(self, over):
+        """看不见（或只露一截）的确认卡，盲按 1、回车都不能放行；Esc 是收起浮层，不是替它做决定。"""
+        import threading
+        import time
+        over.file_panel.close_all()
+        over.resize(1000, 760)
+        settled(over)
+        if not over.plan_panel.isVisible():
+            over._toggle_task_panel()
+            settled(over)
+        assert over.web_panels.covers_chat()
+        holder, done = {"_session": session.get_active(), "kind": "command", "remember_key": "git"}, threading.Event()
+        over._on_confirm_request("git status", holder, done)
+        try:
+            time.sleep(0.6)
+            js(over, "1")
+            assert js(over, "document.activeElement.closest('.gate')") is None
+            js(over, "(document.querySelector('.gate').focus(), 1)")          # 点了露出来的那一截
+            for key, ch in ((Qt.Key.Key_1, "1"), (Qt.Key.Key_Return, "\r"), (Qt.Key.Key_3, "3")):
+                press(over, key, ch)
+            js(over, "1")
+            assert not done.is_set() and "allow" not in holder
+            press(over, Qt.Key.Key_Escape)
+            js(over, "1")
+            spin(lambda: not over.plan_panel.isVisible(), 2000, "先收起浮层")
+            assert not done.is_set(), "卡还在等"
+        finally:
+            over._cards.release_all()
+
+    def test_python_does_not_hand_it_the_keyboard_either(self, over):
+        import threading
+        over.file_panel.close_all()
+        over.resize(1150, 760)
+        settled(over)
+        if not over.plan_panel.isVisible():
+            over._toggle_task_panel()
+            settled(over)
+        over._toggle_search()
+        box = over._search_widget._input
+        assert place(over, over._search_widget)[0] + over._search_widget.width() <= over.width() - 360, "搜索框让到浮层左边"
+        box.clearFocus()
+        over.project_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        over.project_btn.setFocus()
+        over._on_confirm_request("git status", {"_session": session.get_active(), "kind": "command"}, threading.Event())
+        try:
+            assert over.focusWidget() is over.project_btn
+        finally:
+            over._cards.release_all()
+            over._toggle_search()
+            over.project_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def test_it_survives_the_page_starting_over(self, over):
+        before = region(over, "#task"), over.file_panel.content.geometry()
+        over.chat_area._crashes.clear()
+        over.chat_area._recover()
+        spin(lambda: over.chat_area._ready, 30000)
+        settled(over)
+        assert (region(over, "#task"), over.file_panel.content.geometry()) == before
+        assert js(over, "document.getElementById('task').classList.contains('over')") is True
+
+    def test_when_the_page_is_gone_nothing_is_cut(self, over):
+        view = over.chat_area
+        view.lost = True
+        view.page_lost.emit("页面反复崩溃")
+        try:
+            over._refresh_responsive_layout()
+            settled_quietly(over)
+            assert over.footer_layout.parentWidget().mask().isEmpty(), "浮层没画出来，底下那行不能还缺一截"
+        finally:
+            view.reload()
+            spin(lambda: view._ready, 30000)
+        settled(over)
+
+
+def settled_quietly(w):
+    QTest.qWait(300)
+
+
 class TestPageGone:
     def test_starting_over_puts_everything_back(self, wide):
         open_files(wide, "src/a.py", "b.py")
@@ -437,6 +792,15 @@ class TestPageGone:
         settled(wide)
         assert (region(wide, "#file"), tabs(wide), wide.file_panel.content.geometry()) == before
         assert texts(wide, "#file .cur") == ["b.py"] and wide.file_panel.content.isVisible()
+
+    def test_it_scrolls_back(self, task):
+        with_plan(task, "\n".join(f"[ ] 第 {i} 步，说明长一点" for i in range(40)))
+        js(task, "(document.querySelector('#task .tscroll').scrollTop = 300, 1)")
+        spin(lambda: task.web_panels.scrolled.get("task") == 300, 3000)
+        task.chat_area._crashes.clear()
+        task.chat_area._recover()
+        spin(lambda: task.chat_area._ready, 30000)
+        assert abs(js(task, "document.querySelector('#task .tscroll').scrollTop") - 300) < 4 and len(texts(task, "#task .tstep")) == 40
 
     def test_without_a_shell_the_content_is_not_left_hanging(self, wide):
         """页面反复崩、不再重来：标签条和 × 都没了，浮着的内容也收起来，不然盖在那儿关不掉。"""

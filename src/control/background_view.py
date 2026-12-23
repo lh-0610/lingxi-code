@@ -129,7 +129,7 @@ class BackgroundDesk:
             code = "—" if s["exit_code"] is None else str(s["exit_code"])
             out.append({"id": bg_id, "command": " ".join(s["command"].split())[:250], "status": status, "color": color,
                         "badge": _BADGES[color], "source": where, "project": project, "elapsed": f"{s['elapsed_s']} s", "code": code,
-                        "tip": s["command"][:2000] + f"\n来源：{where}\n项目：{project}\n退出码：{code}"})
+                        "full": s["command"][:2000], "about": f"\n来源：{where}\n项目：{project}\n退出码：{code}"})
         return out
 
     def detail(self) -> dict:

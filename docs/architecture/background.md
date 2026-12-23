@@ -17,6 +17,7 @@
 - **测试**：`scripts/test_background.py` 的真实输出/自然退出/Windows 子进程树，`scripts/test_background_manager.py` 的跨会话/子 Agent 控制、保存与重置、失败重试、共享停止预算、读取失败、无换行与 UTF-8/GBK 分段、真实发送层。只在仓库外副本与仓库外 basetemp 跑；Windows 子 Agent 命令用 PATH 中的 Python，显式引用隔离区外解释器路径应被沙箱拒绝，不能为测试放宽权限。
 
 ## 后台任务面板（B10b，src/ui/background_panel.py）
+- 列什么、能不能停、停的先后在 `src/control/background_view.py`，两版共用；网页版的画法和点击见 [web-ui.md](web-ui.md)「右侧面板」。下面写的控件是默认的 Qt 版。
 - **入口与范围**：侧栏底部「后台任务」打开对话区右侧停靠栏的「后台」标签（文件面板 `open_widget_tab`，原来是独立的非模态窗口；标签上带还在运行的命令数，`running_count_changed` 信号），支持全部会话 / 当前会话筛选。面板只建一次、由 ChatUI 持有，收起标签只是摘下来隐藏，再开还是同一个（选中项还在）。它是用户主动操作的应用级入口，可以查看和停止本次启动中其他会话或子 Agent 的后台命令；不改变 active/bound Session，不放宽模型工具的 owner_id 约束。
 - **同源状态**：直接消费 background.list_snapshots/get_snapshot，不解析工具文案、不持有 Popen。显示命令、创建时的来源/项目/cwd/run_id/task_id、真实主进程状态、耗时和退出码；无退出码显示「—」。来源列显示发起会话的当前标题（按 owner_id 找，会话已关闭/重置时退回会话 id；id 始终在「任务信息」里）。正常退出与任务验证分开，不生成检查通过证据。
 - **停止与迟到回执**：点击时重新核对并捕获 bg_id，在 daemon Python 线程调用 background.stop；只通过带 bg_id 的 Qt 队列 Signal 更新主线程。重复操作由面板 busy 与管理器 stop_lock 共同约束。切会话、切筛选、改选择、隐藏或销毁面板都不会把停止请求改指向其他进程；状态仍从最新快照读取，失败/超时可重试，进程树诊断单独保留。

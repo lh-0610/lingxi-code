@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QObject, QPoint, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
     QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
@@ -67,7 +67,8 @@ def _file_icons() -> dict:
              "flask-conical", "file-pen", "image_lucide", "folder_lucide", "plus_lucide", "copy_lucide", "trash_lucide",
              "circle-help", "clipboard-list", "anchor", "check", "triangle-alert",
              "book-open", "book", "square-pen", "search", "chevron-right-sm", "chevron-down-sm", "ellipsis", "settings_lucide",
-             "terminal", "panel-left", "undo-2", "lock", "unlock", "user", "moon", "sun", "globe", "panel-right")
+             "terminal", "panel-left", "undo-2", "lock", "unlock", "user", "moon", "sun", "globe", "panel-right",
+             "refresh_cw_lucide", "square-stop")
     return {f"{n}.svg": Path(BASE_DIR, "icons", f"{n}.svg").read_text(encoding="utf-8") for n in names}
 
 
@@ -236,7 +237,7 @@ def _page_html() -> str:
     csp = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:"
     return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
-            f'<style>{css}</style></head><body><nav id="side"></nav><header id="top"></header><section id="file" hidden></section><div id="chat"><div id="scroll"><main id="col"></main></div><div id="composer"></div></div>'
+            f'<style>{css}</style></head><body><nav id="side"></nav><header id="top"></header><section id="file" hidden></section><aside id="task" hidden></aside><div id="chat"><div id="scroll"><main id="col"></main></div><div id="composer"></div></div>'
             f'<script nonce="{nonce}">{script}</script></body></html>')
 
 
@@ -482,7 +483,7 @@ class WebMessageView(QWidget):
                            "bottom": size.height() - at.y() - self.height()}
         if self._edges is None:
             return
-        placed = (self._edges, shown, self.side_width(), self.buttons_width, *(self.panels.places() if self.panels else (None,)))
+        placed = (self._edges, shown, self.side_width(), self.buttons_width, *(self.panels.places() if self.panels else (None, None)))
         if placed != self._placed:
             if self._placed is None or placed[2:4] != self._placed[2:4]:
                 self.strip += 1
@@ -587,7 +588,9 @@ class WebMessageView(QWidget):
                and isinstance(v, str)}
         css.update({k.replace("_", "-"): pal[k] for k in ("warn", "ai_label", "del_btn_hover_bg", "text", "text_dim", "history_label",
                                                          "scrollbar_handle", "scrollbar_handle_hover", "dlg_nav_active_text",
-                                                         "dlg_hover_bg", "dlg_ok_bg", "dlg_input_focus")})
+                                                         "dlg_hover_bg", "dlg_ok_bg", "dlg_input_focus", "win_bg", "text_subtle",
+                                                         "new_chat_bg", "history_active_bg", "history_active_border", "history_active_text",
+                                                         "history_hover_bg", "badge_run_text", "think_on_bg")})
         css.update({f"tok-{cat}": pal[token] for cat, token in TOKEN_BY_CATEGORY.items()})
         css.update({"sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
                     "side": f"{_mb.COLUMN_SIDE}px", "gutter": f"{_mb.GUTTER}px"})
@@ -607,6 +610,9 @@ class WebMessageView(QWidget):
 
     def _got_openSettings(self):
         self.settings_requested.emit()
+
+    def _got_escape(self):
+        QApplication.sendEvent(self.window(), QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
 
     # ── 清空 / 轮次 ──
     def clear(self):
@@ -1001,7 +1007,8 @@ class WebMessageView(QWidget):
         try:
             msg = json.loads(raw)
             name = "_got_" + msg.pop("t")
-            parts = (self, self.composer, getattr(self.composer, "cards", None), self.sidebar, self.header, self.panels)
+            parts = (self, self.composer, getattr(self.composer, "cards", None), self.sidebar, self.header, self.panels,
+                     getattr(self.panels, "task", None), getattr(self.panels, "background", None))
             getattr(next((x for x in parts if hasattr(x, name)), None), name)(**msg)
         except Exception:
             logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")

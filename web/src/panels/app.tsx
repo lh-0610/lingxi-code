@@ -1,19 +1,38 @@
-/** 右侧面板：文件面板的外壳（标签条、提示条、路径、左边缘的拖动条）。标签里的内容大多是 Qt 控件，浮在留出来的那块上。
-    只画、只报「点了哪个编号」；摆在哪、多宽由 shell/layout 按 Python 说的放。标题、路径、网址一律按纯文本画。 */
+/** 右侧面板：任务面板、「后台任务」页，和文件面板的外壳（标签条、提示条、路径）。别的标签里是 Qt 控件，浮在外壳留出来的那块上。
+    只画、只报「点了哪个编号」；摆在哪、多宽由 shell/layout 按 Python 说的放。所有文字一律按纯文本画。 */
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import type { FileShell, PanelOp, Setup } from '../protocol.gen';
-import type { Op } from '../shared/bridge';
+import type { BgDetail, BgPage, FileShell, PanelOp, Setup, TaskEvidence, TaskFile, TaskView } from '../protocol.gen';
+import { send, type Op } from '../shared/bridge';
 import { createStore } from '../shared/store';
 import { Config, Contain } from '../shared/ui';
+import { Background, selectAll } from './Background';
+import { Edge } from './Edge';
+import { output } from './output';
+import { scrollBack } from './scrolled';
 import { Shell } from './Shell';
+import { Task } from './Task';
 
 type Args<K extends PanelOp[0]> = Extract<PanelOp, [op: K, ...unknown[]]> extends [op: K, ...infer A] ? A : never;
 
-const store = createStore({ config: { css: {}, icons: {}, hint: '', hintAfter: 0, clockAfter: 0 } as Setup, shell: null as FileShell | null });
+const store = createStore({
+  config: { css: {}, icons: {}, hint: '', hintAfter: 0, clockAfter: 0 } as Setup, shell: null as FileShell | null,
+  scene: 0, task: null as TaskView | null, evidence: { rows: [] as TaskEvidence[], more: '' }, files: { rows: [] as TaskFile[], total: 0, more: '' }, running: false,
+  bg: null as BgPage | null, detail: null as BgDetail | null,
+});
 
+const later: (() => void)[] = [];       // 要看着画面做的：这一批画完再做
 const does: { [K in PanelOp[0]]: (...args: Args<K>) => void } = {
   fileShell: shell => store.set({ shell }),
+  taskPanel: (scene, task) => store.set({ scene, task }),
+  taskEvidence: (rows, more) => store.set({ evidence: { rows, more } }),
+  taskFiles: (rows, total, more) => store.set({ files: { rows, total, more } }),
+  taskRunning: running => store.set({ running }),
+  bgPage: bg => store.set({ bg }),
+  bgDetail: detail => store.set({ detail }),
+  bgOutput: (cut, text) => { later.push(() => output.patch(cut, text)); },
+  bgSelectAll: selectAll,
+  panelScroll: (name, top) => { later.push(() => scrollBack(name, top)); },
 };
 
 export const isMine = (op: Op): op is PanelOp => op[0] in does;
@@ -21,23 +40,36 @@ export const configure = (config: Setup) => store.set({ config });
 
 export function apply(batch: PanelOp[]) {
   if (!batch.length) return;
-  flushSync(() => {
-    for (const [name, ...args] of batch) {
-      try {
-        (does[name] as (...a: unknown[]) => void)(...args);
-      } catch (e) {
-        console.error(`${name}: ${(e as Error).stack ?? e}`);        // 一条坏了不连累后面的
-      }
-    }
-  });
+  const attempt = (name: string, run: () => void) => {
+    try { run(); } catch (e) { console.error(`${name}: ${(e as Error).stack ?? e}`); }       // 一条坏了不连累后面的
+  };
+  flushSync(() => { for (const [name, ...args] of batch) attempt(name, () => (does[name] as (...a: unknown[]) => void)(...args)); });
+  for (const run of later.splice(0)) attempt('画完以后', run);
 }
 
 function Files() {
-  const { config, shell } = store.use();
-  return <Config value={config}>{shell && <Contain what="文件面板" watch={shell}><Shell view={shell} /></Contain>}</Config>;
+  const { config, shell, bg, detail } = store.use();
+  return <Config value={config}>
+    {shell && <Contain what="文件面板" watch={shell}><Shell view={shell} /></Contain>}
+    {bg && detail && <Contain what="后台任务" watch={detail}><Background page={bg} detail={detail} shown={!!shell?.background} /></Contain>}
+  </Config>;
 }
 
-export function mount(file: HTMLElement) {
-  const root = createRoot(file, { onUncaughtError: e => console.error(`文件面板出错: ${(e as Error)?.stack ?? e}`) });
-  flushSync(() => root.render(<Contain what="文件面板" watch={0}><Files /></Contain>));
+function Tasks() {
+  const s = store.use();
+  return <Config value={s.config}><Edge panel="task" /><Contain what="任务面板" watch={s.task}><Task {...s} /></Contain></Config>;
+}
+
+export function mount(file: HTMLElement, task: HTMLElement) {
+  const parts = [[file, '文件面板', <Files />], [task, '任务面板', <Tasks />]] as const;
+  for (const [at, what, part] of parts) {
+    const root = createRoot(at, { onUncaughtError: e => console.error(`${what}出错: ${(e as Error)?.stack ?? e}`) });
+    flushSync(() => root.render(<Contain what={what} watch={0}>{part}</Contain>));
+    at.addEventListener('contextmenu', e => {
+      const pick = (e.target as Element).closest('[data-pick]');
+      e.stopPropagation();
+      e.preventDefault();
+      if (pick) selectAll.last = pick, send({ t: 'bgMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), text: getSelection()?.toString() ?? '' });
+    });
+  }
 }

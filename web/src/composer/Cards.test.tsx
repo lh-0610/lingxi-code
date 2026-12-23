@@ -1,5 +1,5 @@
 import { act, fireEvent } from '@testing-library/react';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardButton, CardEvent, CardOp, ComposerOp, WaitCard } from '../protocol.gen';
 
 const told: { t: string }[] = [];
@@ -50,8 +50,8 @@ beforeEach(() => {
   told.length = 0;
 });
 
-it('正用键盘在侧栏、顶栏里走：新来的卡不抢，接下来的回车是给那儿的', () => {
-  for (const id of ['side', 'top']) {
+it('正用键盘在侧栏、顶栏、右侧面板里走：新来的卡不抢，接下来的回车是给那儿的', () => {
+  for (const id of ['side', 'top', 'file', 'task']) {
     const area = document.body.appendChild(Object.assign(document.createElement('div'), { id }));
     const row = area.appendChild(document.createElement('button'));
     row.focus();
@@ -214,6 +214,58 @@ describe('键盘给谁', () => {
     wait(510);
     key('1');
     expect(said()).toEqual([{ t: 'cardPress', id: 'a', action: 'allow' }]);
+  });
+});
+
+describe('任务面板的浮层压着它', () => {
+  let cover: (on: boolean) => void;
+  beforeAll(async () => { const m = await import('./Cards'); cover = on => act(() => m.cover(on)); });
+  afterEach(() => cover(false));
+
+  it('新来的不拿键盘；本来拿着的也交出来，接着按的 1、回车都不算', () => {
+    cover(true);
+    show([command()]);
+    expect(document.activeElement).toBe(input());
+    cover(false);
+    show([command('b')]);
+    expect(document.activeElement).toBe(card('b'));
+    cover(true);
+    expect(card('b').contains(document.activeElement)).toBe(false);
+    wait(600);
+    card('b').focus();
+    for (const k of ['1', 'Enter', '2', '3', ' ']) key(k, card('b'));
+    expect(said()).toEqual([]);
+  });
+
+  it('意见框里照样能写，回车不提交', () => {
+    show([command()]);
+    cover(true);
+    const field = card('a').querySelector<HTMLInputElement>('.cfield')!;
+    field.focus();
+    expect(key('Enter', field), '也不落到别处').toBe(false);
+    expect(key('x', field)).toBe(true);
+    expect(said()).toEqual([]);
+  });
+
+  it('Esc 不归卡管，传出去收起浮层；露出来以后重新等半秒', () => {
+    show([command()]);
+    cover(true);
+    card('a').focus();
+    expect(key('Escape', card('a')), '没被拦下').toBe(true);
+    expect(said()).toEqual([]);
+    cover(false);
+    fireEvent.click(button('允许'));
+    expect(said(), '按钮刚露出来').toEqual([]);
+    wait(600);
+    fireEvent.click(button('允许'));
+    expect(said()).toEqual([{ t: 'cardPress', id: 'a', action: 'allow' }]);
+  });
+
+  it('看得见的那截照样能点', () => {
+    show([command()]);
+    cover(true);
+    fireEvent.click(button('拒绝'));
+    expect(said()).toEqual([{ t: 'cardPress', id: 'a', action: 'deny' }]);
   });
 });
 

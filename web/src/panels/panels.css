@@ -1,5 +1,5 @@
 /* 右侧面板。尺寸和 Qt 版（ui/file_panel.py）对齐；外壳几行的高矮 Python 也要用（web_panels.py 的 _TABS 那几个数），改一边两边都要改。
-   规则一律带 #file 前缀：几份样式拼在一起，短名字会和别处撞。 */
+   规则一律带 #file / #task 前缀：几份样式拼在一起，短名字会和别处撞。 */
 #file { position: absolute; z-index: 1; inset: var(--chat-top, 56px) var(--file-right, 0) 0 var(--file-left, 0); padding: 4px 12px 0 13px;
         overflow: hidden; background: var(--sidebar-bg); user-select: none; }
 #file::before { content: ""; position: absolute; inset: 0 auto 0 0; border-left: 1px solid var(--sidebar-border); }
@@ -28,5 +28,71 @@
 
 #file .fhead { margin-bottom: 6px; }
 #file .fpath { display: flex; height: 16px; padding-top: 2px; font: 12px/14px var(--mono); color: var(--text); user-select: text; }
-#file .fdir { min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; } #file .fname { flex: none; max-width: 100%; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 #file .fhint { height: 18px; padding-top: 2px; font-size: 12px; line-height: 16px; color: var(--mv-text-sec); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#file .mhead, #task .mhead { min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; } #file .mtail, #task .mtail { flex: none; max-width: 100%; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── 任务面板（尺寸同 ui/task_panel.py）。停靠时在自己的一栏里，窗口放不下时盖在对话区和文件面板上（.over） ── */
+#task { position: absolute; z-index: 2; inset: var(--chat-top, 56px) 0 0 var(--task-left, 100%); display: flex; flex-direction: column; gap: 8px; padding: 16px 18px 16px 19px;
+        font-size: 12px; line-height: 16px; color: var(--text); background: var(--sidebar-bg); user-select: none; }
+#task::before { content: ""; position: absolute; inset: 0 auto 0 0; border-left: 1px solid var(--sidebar-border); } #task.over::before { border-left: 2px solid var(--mv-chip-border); }
+#task .edge { position: absolute; z-index: 1; inset: 0 auto 0 0; width: 6px; cursor: ew-resize; touch-action: none; }
+#task .ttop { flex: none; display: flex; align-items: center; justify-content: space-between; height: 24px; } #task h2 { margin: 0; font-size: 14px; font-weight: 600; } #task .ttop span { color: var(--text-dim); }
+#task .tbar { flex: none; height: 5px; border-radius: 2px; overflow: hidden; background: var(--mv-chip-border); } #task .tbar i { display: block; height: 100%; border-radius: 2px; background: var(--mv-indigo); }
+#task .tscroll { flex: 1; min-height: 0; margin: 0 -9px 0 0; padding: 4px 9px 4px 0; overflow: hidden auto; }
+#task .tscroll::-webkit-scrollbar { width: 5px; } #task .tscroll::-webkit-scrollbar-thumb { border: 0; border-radius: 2px; background: var(--mv-chip-border); }
+#task .tscroll > * + * { margin-top: 12px; }
+#task .pbtn { flex: none; height: 22px; padding: 0 10px; border: 1px solid var(--mv-chip-border); border-radius: 8px; background: var(--mv-card-bg); } #task .pbtn:hover { border-color: var(--mv-chip-hover); }
+#task .tempty { padding-top: 18px; } #task .tempty b { font-size: 14px; line-height: 19px; font-weight: 600; } #task .tempty p { margin: 8px 0; font-size: 13px; line-height: 18px; color: var(--mv-text-sec); } #task .tempty .pbtn { height: 26px; padding: 0 12px; }
+#task .tswitch { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; background: var(--mv-indigo-soft); } #task .tswitch span { flex: 1; min-width: 0; }
+#task section { display: flex; flex-direction: column; gap: 6px; padding: 12px 0 4px; border-top: 1px solid var(--sidebar-border); }
+#task section header { display: flex; align-items: center; justify-content: space-between; min-height: 18px; } #task section header span { color: var(--mv-text-sec); }
+#task h3 { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; }
+#task .tmuted { color: var(--mv-muted); } #task .twarn { color: var(--mv-orange); } #task .tok { color: var(--mv-ok); } #task .tbad { color: var(--mv-bad); } #task .tstrong { font-weight: 600; }
+#task .ttext div, #task .tstatus div { white-space: pre-wrap; }
+#task .tsteps { display: flex; flex-direction: column; gap: 8px; padding: 2px 0; }
+#task .tstep { display: flex; gap: 10px; padding: 2px 4px 2px 2px; border-radius: 6px; font-size: 13px; line-height: 18px; text-align: left; } #task .tstep span { min-width: 0; }
+#task .tstep:hover, #task .tfile:hover { background: var(--mv-indigo-soft); } #task .done span { color: var(--mv-text-sec); }
+#task .tstep i { flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; border: 1.5px solid var(--mv-muted); }
+#task .done i { border: 0; background: var(--mv-ok); } #task .done svg { display: block; fill: none; stroke: var(--sidebar-bg); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#task .in_progress i { border: 2px solid var(--mv-indigo); border-right-color: transparent; } #task .in_progress .run { animation: spin 1s linear infinite; }
+#task .tchange { padding: 4px 8px; border-radius: 6px; color: var(--text-dim); background: var(--mv-header-bg); }
+#task .tfiles { padding-top: 2px; margin-top: -2px; } #task .tfile { display: flex; align-items: center; gap: 10px; width: 100%; height: 22px; padding: 0 4px; border-radius: 6px; font: 12px/16px var(--mono); text-align: left; }
+#task .tpath { flex: 1; min-width: 0; display: flex; } #task .tstat { flex: none; display: flex; gap: 7px; }
+#task .tmore { align-self: flex-start; padding: 2px 4px; color: var(--mv-indigo); }
+#task .tproof { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; margin: -3px 0; } #task .tproof code { min-width: 0; font: 12px/16px var(--mono); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } #task .tproof span { flex: none; }
+
+/* ── 「后台任务」页（尺寸同 ui/background_panel.py） ── */
+#file .bg { display: flex; flex-direction: column; height: calc(100% - 40px - 8px); padding: 4px 0; overflow: hidden auto; font-size: 13px; line-height: 18px; color: var(--text); }
+#file .bg > * { flex: none; }
+#file .btools { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 12px; }
+#file .bscope { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--input-border); border-radius: 8px; background: var(--win-bg); }
+#file .bscope button { padding: 0 10px; border-radius: 5px; font-size: 12px; color: var(--text-dim); } #file .bscope [aria-pressed=true] { color: var(--history-active-text); background: var(--history-active-bg); }
+#file .bbtn { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 34px; padding: 0 12px; border: 1px solid var(--input-border); border-radius: 7px; font-size: 12px; color: var(--text-dim); background: var(--new-chat-bg); }
+#file .bbtn .ic { width: 14px; height: 14px; } #file .bbtn:hover { border-color: var(--history-active-border); background: var(--history-hover-bg); }
+#file .bbtn[aria-pressed=true] { color: var(--history-active-text); background: var(--history-active-bg); }
+#file .bstop { color: var(--badge-warn-text); background: var(--badge-warn-bg); border-color: var(--badge-warn-border); }
+#file .bbtn:disabled { color: var(--text-subtle); background: var(--sidebar-bg); border-color: var(--header-border); cursor: default; }
+#file .bsum { display: flex; justify-content: space-between; margin-bottom: 12px; font-size: 12px; line-height: 16px; color: var(--text-dim); white-space: pre; } #file .blive { color: var(--badge-run-text); }
+#file .bempty { margin-bottom: 12px; padding: 8px; font-size: 13px; color: var(--badge-warn-text); }
+#file .blist { min-height: 120px; padding: 3px; overflow: hidden auto; border: 1px solid var(--input-border); border-radius: 10px; background: var(--win-bg); }
+#file .brow { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 11px; border-bottom: 1px solid var(--header-border); cursor: pointer; } #file .brow:hover { background: var(--history-hover-bg); } #file .brow.on { background: var(--history-active-bg); }
+#file .brow code { flex: 1; min-width: 0; font: 12px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#file .bstate { flex: none; width: 122px; } #file .bstate span { display: block; width: fit-content; max-width: 100%; padding: 0 10px; border-radius: 6px; font-size: 12px; line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } #file .brow time { flex: none; width: 46px; }
+#file .bsplit { height: 12px; cursor: ns-resize; touch-action: none; }
+#file .bdetail { flex: 1 0 auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; height: 330px; padding: 14px 16px; border: 1px solid var(--input-border); border-radius: 10px; background: var(--win-bg); }
+#file .bdetail > * { flex: none; }
+#file .bhead { display: flex; align-items: center; gap: 8px; } #file .bhead b { flex: 1; min-width: 0; font-weight: 600; }
+#file [data-pick] { user-select: text; outline: 0; } #file [data-pick]::selection { color: var(--input-sel-text); background: var(--input-sel-bg); }
+#file .bcmd { height: 46px; padding: 0 4px; overflow-y: auto; font: 12px/16px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } #file .btip { color: var(--mv-muted2); }
+#file .bcwd { display: flex; height: 16px; font-size: 12px; line-height: 16px; color: var(--text-dim); }
+#file .binfo { max-height: 120px; padding: 6px 8px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--input-border); border-radius: 6px; }
+#file .bnote { font-size: 12px; line-height: 16px; color: var(--text-dim); overflow-wrap: anywhere; }
+#file .blog { flex: 1; min-height: 150px; display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 12px; border: 1px solid var(--input-border); border-radius: 8px; background: var(--sidebar-bg); }
+#file .blogtop { display: flex; align-items: center; justify-content: space-between; font-size: 12px; line-height: 16px; color: var(--text-dim); } #file .blogtop b { font-weight: 600; }
+#file .bfollow { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); } #file .bfollow i { display: inline-flex; width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--input-border); background: var(--win-bg); }
+#file .bfollow[aria-checked=true] i { border-color: var(--mv-indigo); background: var(--mv-indigo); } #file .bfollow svg { width: 14px; height: 14px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#file .bwarn { flex: none; max-height: 85px; padding: 9px 12px; overflow-y: auto; border-radius: 5px; font-size: 12px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); } #file .bwarn.on { color: var(--badge-warn-text); background: var(--badge-warn-bg); }
+/* 输出不折行。滚动位置由 output.ts 管：开头去掉几行时浏览器自己也想补一次，会补两遍 */
+#file .bout { flex: 1; min-height: 90px; padding: 0 4px; overflow: auto; overflow-anchor: none; font: 12px/16px var(--mono); } #file .bout > div { width: max-content; min-width: 100%; white-space: pre; }
+#file .bout::-webkit-scrollbar-corner { background: transparent; }
+#file .bfoot { margin-top: 12px; font-size: 12px; line-height: 16px; color: var(--text-dim); }

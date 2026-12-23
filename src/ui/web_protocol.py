@@ -181,6 +181,7 @@ class HostEvents:
     def menu(x: int, y: int, text: str = "", href: str = "", label: str = "", body: str = ""): ...
     def suggest(index: int): "点了空白页的第几条建议"
     def openSettings(): ...
+    def escape(): "按了 Esc，网页里没人接：交给窗口"
 
 
 # ── 窗口的摆法 ──
@@ -200,8 +201,14 @@ class FilePlace(TypedDict):
     top: int                                 # 外壳顶上那几行一共多高，再往下是内容
 
 
+class TaskPlace(TypedDict):
+    """任务面板：同上，贴着窗口右边。"""
+    width: int
+    over: bool                               # 窗口放不下：浮在对话区和文件面板上面，不占它们的地方
+
+
 class ShellOps:
-    def layout(n: int, chat: Edges, shown: bool, side: int, buttons: int, seq: int, file: FilePlace | None):
+    def layout(n: int, chat: Edges, shown: bool, side: int, buttons: int, seq: int, file: FilePlace | None, task: TaskPlace | None):
         """chat：对话区（消息和输入区）摆在哪，其余地方是侧栏、顶栏、右侧面板。shown：露着；放大浏览器时
         整块盖在底下，里面的东西不许收键盘。side：侧栏多宽，0 收着。buttons：右上角的窗口按钮（Qt 的）占多宽。
         n：第几次动最上面那一条，clickable 报回来的带着它。seq：第几次说摆法，painted 报回来的带着它。"""
@@ -322,8 +329,15 @@ class HeaderEvents:
 
 # ── 右侧面板 ──
 #
-# 外壳（标签条、提示条、路径、左边缘的拖动条）归网页画；标签里的内容大多还是 Qt 控件，浮在外壳留出来的那块上面。
-# 每个标签有一个编号，由 Python 发、只认它自己；路径和网址是哪个由 Python 查。
+# 文件面板的外壳（标签条、提示条、路径、左边缘的拖动条）归网页画；标签里的内容大多还是 Qt 控件，浮在外壳留出来的那块上面。
+# 任务面板和「后台任务」页整个归网页画。
+#
+# 每个标签、步骤、文件、命令、「撤销任务切换」各有一个编号，由 Python 发、只认它自己；路径、网址、停的是哪条命令由
+# Python 查。color 是主题里的键（CSS 变量名把下划线换成短横）。
+
+PanelName = Literal["file", "task"]
+ScrollName = Literal["task", "bgList", "bgOutput"]
+
 
 class PanelTab(TypedDict):
     key: str
@@ -343,10 +357,113 @@ class FileShell(TypedDict):
     said: str
     path: str                                # 空：看的不是文件，没有路径和说明这两行
     hint: str
+    background: bool                         # 看的是「后台任务」页：内容也归网页画
+
+
+class TaskRequest(TypedDict):
+    label: str
+    id: str
+    note: str                                # 来源说不清时的提醒
+    text: str
+    full: str                                # 太长被截短了：悬停看的全文；空：没截
+
+
+class TaskStep(TypedDict):
+    key: str
+    text: str
+    status: StepStatus
+
+
+class TaskChange(TypedDict):
+    summary: str
+    reason: str
+
+
+class TaskStatus(TypedDict):
+    text: str
+    color: str
+    bold: bool
+    rest: str
+    items: list[str]
+    more: str
+
+
+class TaskView(TypedDict):
+    progress: str
+    percent: int | None                      # null：还没有步骤，不画进度条
+    switched: str                            # 已开始新任务的提示；空：没有
+    undo: str                                # 「撤销任务切换」的编号
+    requests: list[TaskRequest]
+    limits: list[str]
+    steps: list[TaskStep]
+    change: TaskChange
+    status: TaskStatus
+
+
+class TaskEvidence(TypedDict):
+    name: str
+    label: str
+    color: str
+
+
+class TaskFile(TypedDict):
+    key: str
+    path: str
+    added: int | None
+    removed: int | None
+    fresh: bool                              # 新文件
+
+
+class BgRow(TypedDict):
+    key: str
+    command: str
+    status: str
+    color: str
+    badge: str
+    elapsed: str
+    tip: str
+
+
+class BgPage(TypedDict):
+    mine: bool                               # 只看当前会话的
+    counts: str
+    stale: bool                              # 刷新失败，列着的是旧数据
+    note: str                                # 没有任务，或者刷新失败的说明
+    tip: str
+    rows: list[BgRow]
+    current: str                             # 选着哪一条
+    split: int                               # 列表多高（中间那条可以拖）
+
+
+class BgDetail(TypedDict):
+    key: str                                 # 空：没选，或者选的那条已经不在了
+    title: str
+    command: str
+    cwd: str
+    info: str
+    expanded: bool                           # 「任务信息」展开着
+    feedback: str
+    receipt: str                             # 回执太长被截短时，悬停看的全文
+    stop: str
+    can_stop: bool
+    can_open: bool
+    open_tip: str
+    note: str
+    warn: bool
+    follow: bool                             # 跟着新输出滚
 
 
 class PanelOps:
     def fileShell(view: FileShell): ...
+    def taskPanel(scene: int, view: TaskView | None): "没有任务时是 null，画空状态。scene：第几次换会话"
+    def taskEvidence(rows: list[TaskEvidence], more: str): "more：底下「展开全部 / 收起」上写什么，空就没有"
+    def taskFiles(rows: list[TaskFile], total: int, more: str): ...
+    def taskRunning(on: bool): "这一轮在跑：进行中的圆环转起来"
+    def bgPage(view: BgPage): ...
+    def bgDetail(view: BgDetail): ...
+    def bgOutput(cut: int, text: str): "输出：开头去掉 cut 个字（按 UTF-16 数），后面接上 text；cut 是 -1 就整个换掉"
+    def bgSelectAll(): "全选刚才点了右键的那一框字"
+    def panelScroll(name: ScrollName, top: int): "页面重新加载后滚回原来的地方"
 
 
 class PanelEvents:
@@ -355,9 +472,26 @@ class PanelEvents:
     def newWebTab(): ...
     def expandBrowser(on: bool): "放大 / 还原，说的是要变成哪样：连点两下不会又变回去"
     def collapsePanel(): "收起 ×：标签都留着"
-    def grabEdge(x: float): "按住了文件面板的左边缘"
-    def dragEdge(x: float): ...
-    def dropEdge(): "松手了，或者没法再拖下去（窗口失去焦点）"
+    def grabEdge(panel: PanelName, x: float): "按住了面板的左边缘"
+    def dragEdge(panel: PanelName, x: float): ...
+    def dropEdge(panel: PanelName): "松手了，或者没法再拖下去（窗口失去焦点）"
+    def panelScrolled(name: ScrollName, top: int): ...
+    # 任务面板
+    def taskUndo(key: str): "撤销任务切换"
+    def taskStep(key: str): "在对话里找到这一步"
+    def taskFile(key: str): "看这个文件的改动"
+    def taskLimits(scene: int): "编辑固定限制"
+    def taskMore(what: Literal["files", "evidence"]): "展开全部 / 收起"
+    # 后台任务
+    def bgScope(mine: bool): ...
+    def bgRefresh(): ...
+    def bgPick(key: str): ...
+    def bgInfo(on: bool): ...
+    def bgFollow(on: bool): ...
+    def bgSplit(height: int): ...
+    def bgMenu(x: int, y: int, text: str): "在能选的字上点了右键，text 是选中的"
+    def bgStop(key: str): "停这一条：编号是按钮画出来时看着的那条"
+    def bgOpen(key: str): "在侧栏浏览器里打开它起的本机服务"
 
 
 # ── 输入区 ──

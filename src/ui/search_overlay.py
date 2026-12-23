@@ -85,7 +85,10 @@ class SearchOverlayMixin:
             return
         from PySide6.QtCore import QPoint
         top_left = self.chat_area.mapTo(self, QPoint(0, 0))
-        x = top_left.x() + self.chat_area.width() - w.width() - 20
+        right = top_left.x() + self.chat_area.width()
+        if self.web_panels is not None and self.web_panels.covers_chat():
+            right = self.web_panels.cover()          # 任务面板的浮层是网页画的，盖不住它：让到浮层左边
+        x = right - w.width() - 20
         w.move(max(top_left.x(), x), top_left.y() + 10)
 
     def _style_search_widget(self):

@@ -30,6 +30,8 @@ class _Panels:
 class SidePanelsMixin:
     _TASK_PANEL_MIN_CHAT = _FILE_PANEL_MIN_CHAT = panels.MIN_CHAT
 
+    web_panels = None        # 网页版右侧面板（web_panels.WebPanels）；None 就是下面这套 Qt 控件
+
     _task_panel_open = _Panels("task_open")
     _task_panel_overlay_open = _Panels("overlay_open")
     _task_panel_plan_open = _Panels("plan_open")
@@ -40,8 +42,14 @@ class SidePanelsMixin:
 
     def _build_plan_panel(self):
         # 最右侧的一栏（B05 三段式 + 验证证据），由 _build_ui 放进主布局
-        from .task_panel import TaskPanel
-        self.plan_panel = TaskPanel(None, theme_lookup=self._t)
+        if self.web_composer is not None:
+            from .web_panels import WebPanels
+            from .web_task import WebTaskPanel
+            self.web_panels = WebPanels(self.chat_area, self)
+            self.plan_panel = WebTaskPanel(self.web_panels)
+        else:
+            from .task_panel import TaskPanel
+            self.plan_panel = TaskPanel(None, theme_lookup=self._t)
         self._changed_files = task_view.ChangedFiles()
         self.plan_panel.setFixedWidth(control_of(self).panels.load())
         self.plan_panel.max_width_fn = self._task_panel_max_width
@@ -52,6 +60,8 @@ class SidePanelsMixin:
         # 面板出现 / 消失 / 变宽会改变对话栏宽度：输入框宽度和顶栏折叠档位要跟着重算
         self.plan_panel.installEventFilter(self)
         self.plan_panel.on_undo_request = self._on_undo_task_switch
+        if self.web_composer is not None:
+            return
         # 兼容旧属性别名
         self.plan_title_icon = self.plan_panel.plan_title_icon
         self.plan_title = self.plan_panel.plan_title
@@ -275,7 +285,7 @@ class SidePanelsMixin:
     def _build_file_panel(self):
         if self.web_composer is not None:
             from .web_panels import WebFilePanel
-            self.file_panel = WebFilePanel(self.chat_area, self, self._t)
+            self.file_panel = WebFilePanel(self.web_panels, self._t)
         else:
             from .file_panel import FilePanel
             self.file_panel = FilePanel(None, theme_lookup=self._t)

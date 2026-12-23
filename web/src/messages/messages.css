@@ -19,9 +19,9 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
 [hidden] { display: none !important; }
 
 /* 网页铺满整个窗口，对话区只占其中一块，边距由 Qt 的布局给（shell/layout.ts）。里面要按「对话区多高多宽」算的用 cqh / cqw，
-   别用 vh / vw：那是整个窗口的 */
+   别用 vh / vw：那是整个窗口的。isolation：里面的 z-index 只在里面比，不然输入框会压到任务面板的浮层上面 */
 #chat { position: absolute; inset: var(--chat-top, 0) var(--chat-right, 0) var(--chat-bottom, 0) var(--chat-left, 0);
-        display: flex; flex-direction: column; overflow: hidden; container-type: size; }
+        display: flex; flex-direction: column; overflow: hidden; container-type: size; isolation: isolate; }
 #scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges;
           padding: 0 calc(var(--side) - 8px); }     /* 两侧滚动条槽各占 8，合起来还是 --side，和输入框对齐 */
 #col { max-width: var(--column); margin: 0 auto; padding: 28px 0; }

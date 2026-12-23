@@ -105,6 +105,11 @@ export interface FilePlace {
   top: number;
 }
 
+export interface TaskPlace {
+  width: number;
+  over: boolean;
+}
+
 export interface SessionRow {
   key: string;
   title: string;
@@ -186,6 +191,100 @@ export interface FileShell {
   said: string;
   path: string;
   hint: string;
+  background: boolean;
+}
+
+export interface TaskRequest {
+  label: string;
+  id: string;
+  note: string;
+  text: string;
+  full: string;
+}
+
+export interface TaskStep {
+  key: string;
+  text: string;
+  status: "pending" | "in_progress" | "done";
+}
+
+export interface TaskChange {
+  summary: string;
+  reason: string;
+}
+
+export interface TaskStatus {
+  text: string;
+  color: string;
+  bold: boolean;
+  rest: string;
+  items: string[];
+  more: string;
+}
+
+export interface TaskView {
+  progress: string;
+  percent: number | null;
+  switched: string;
+  undo: string;
+  requests: TaskRequest[];
+  limits: string[];
+  steps: TaskStep[];
+  change: TaskChange;
+  status: TaskStatus;
+}
+
+export interface TaskEvidence {
+  name: string;
+  label: string;
+  color: string;
+}
+
+export interface TaskFile {
+  key: string;
+  path: string;
+  added: number | null;
+  removed: number | null;
+  fresh: boolean;
+}
+
+export interface BgRow {
+  key: string;
+  command: string;
+  status: string;
+  color: string;
+  badge: string;
+  elapsed: string;
+  tip: string;
+}
+
+export interface BgPage {
+  mine: boolean;
+  counts: string;
+  stale: boolean;
+  note: string;
+  tip: string;
+  rows: BgRow[];
+  current: string;
+  split: number;
+}
+
+export interface BgDetail {
+  key: string;
+  title: string;
+  command: string;
+  cwd: string;
+  info: string;
+  expanded: boolean;
+  feedback: string;
+  receipt: string;
+  stop: string;
+  can_stop: boolean;
+  can_open: boolean;
+  open_tip: string;
+  note: string;
+  warn: boolean;
+  follow: boolean;
 }
 
 export interface Attachment {
@@ -366,7 +465,7 @@ export type PageOp =
 
 /** 窗口的摆法 */
 export type ShellOp =
-  | [op: "layout", n: number, chat: Edges, shown: boolean, side: number, buttons: number, seq: number, file: FilePlace | null];
+  | [op: "layout", n: number, chat: Edges, shown: boolean, side: number, buttons: number, seq: number, file: FilePlace | null, task: TaskPlace | null];
 
 /** Python → 侧栏 */
 export type SideOp =
@@ -384,7 +483,16 @@ export type HeaderOp =
 
 /** Python → 右侧面板 */
 export type PanelOp =
-  | [op: "fileShell", view: FileShell];
+  | [op: "fileShell", view: FileShell]
+  | [op: "taskPanel", scene: number, view: TaskView | null]
+  | [op: "taskEvidence", rows: TaskEvidence[], more: string]
+  | [op: "taskFiles", rows: TaskFile[], total: number, more: string]
+  | [op: "taskRunning", on: boolean]
+  | [op: "bgPage", view: BgPage]
+  | [op: "bgDetail", view: BgDetail]
+  | [op: "bgOutput", cut: number, text: string]
+  | [op: "bgSelectAll"]
+  | [op: "panelScroll", name: "task" | "bgList" | "bgOutput", top: number];
 
 /** Python → 输入区 */
 export type ComposerOp =
@@ -425,7 +533,8 @@ export type HostEvent =
   | { t: "find"; n: number; total: number }
   | { t: "menu"; x: number; y: number; text?: string; href?: string; label?: string; body?: string }
   | { t: "suggest"; index: number }
-  | { t: "openSettings" };
+  | { t: "openSettings" }
+  | { t: "escape" };
 
 /** 窗口的摆法 */
 export type ShellEvent =
@@ -456,9 +565,24 @@ export type PanelEvent =
   | { t: "newWebTab" }
   | { t: "expandBrowser"; on: boolean }
   | { t: "collapsePanel" }
-  | { t: "grabEdge"; x: number }
-  | { t: "dragEdge"; x: number }
-  | { t: "dropEdge" };
+  | { t: "grabEdge"; panel: "file" | "task"; x: number }
+  | { t: "dragEdge"; panel: "file" | "task"; x: number }
+  | { t: "dropEdge"; panel: "file" | "task" }
+  | { t: "panelScrolled"; name: "task" | "bgList" | "bgOutput"; top: number }
+  | { t: "taskUndo"; key: string }
+  | { t: "taskStep"; key: string }
+  | { t: "taskFile"; key: string }
+  | { t: "taskLimits"; scene: number }
+  | { t: "taskMore"; what: "files" | "evidence" }
+  | { t: "bgScope"; mine: boolean }
+  | { t: "bgRefresh" }
+  | { t: "bgPick"; key: string }
+  | { t: "bgInfo"; on: boolean }
+  | { t: "bgFollow"; on: boolean }
+  | { t: "bgSplit"; height: number }
+  | { t: "bgMenu"; x: number; y: number; text: string }
+  | { t: "bgStop"; key: string }
+  | { t: "bgOpen"; key: string };
 
 /** 输入区 → Python */
 export type ComposerEvent =

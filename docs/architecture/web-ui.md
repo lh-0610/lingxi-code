@@ -1,8 +1,8 @@
 # 网页界面（web/ + src/ui/web_*.py）
 
 > Qt 界面正在一块块换成 React + TypeScript。Qt 窗口先留着当外壳，每换一块，旧的留开关能切回。
-> 已换：侧栏、顶栏、消息区、输入区（含空白页、排队面板）、等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任），都在同一个网页里，网页铺满整个窗口。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
-> 还是 Qt 的：右上角的窗口按钮、任务面板、文件面板里的内容（外壳是网页的）、对话框、右键和「⋯」菜单、对话区底下那行项目和用量。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
+> 已换：侧栏、顶栏、消息区、输入区（含空白页、排队面板）、等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任）、任务面板、文件面板的外壳、「后台任务」页，都在同一个网页里，网页铺满整个窗口。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
+> 还是 Qt 的：右上角的窗口按钮、文件面板标签里的文件差异、文档预览、浏览器和调试、对话框、右键和「⋯」菜单、对话区底下那行项目和用量。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
 
 ## 工程
 ```
@@ -13,7 +13,7 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/shell/               # 窗口的摆法：各块离窗口四边多远（layout）、最上面那一条哪儿能点（clickable）
   src/side/                # 侧栏：app 应用操作和整块布局 · List 会话列表 · SearchBox
   src/header/              # 顶栏
-  src/panels/              # 右侧面板：Shell 文件面板的外壳 · Edge 左边缘的拖动条
+  src/panels/              # 右侧面板：app 应用操作 · Shell 文件面板的外壳 · Task 任务面板 · Background 后台任务页 · output 命令输出 · Edge 左边缘的拖动条
   src/messages/            # 消息区：state 状态推导 → app 应用操作 → Round / blocks / Tools / ResultCard / Welcome 画
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
@@ -23,7 +23,9 @@ src/ui/web_message_view.py # Python 端：接口同 MessageView；页面、通�
 src/ui/web_composer.py     # Python 端的输入区：接在 WebMessageView 上（view.composer）
 src/ui/web_sidebar.py      # Python 端的侧栏（view.sidebar）
 src/ui/web_header.py       # Python 端的顶栏（view.header）；哪儿能拖窗口也在这里
-src/ui/web_panels.py       # Python 端的右侧面板（view.panels）：外壳发给网页，标签里的 Qt 内容浮在留出来的那块上
+src/ui/web_panels.py       # Python 端的右侧面板（view.panels，窗口上是 web_panels）：摆在哪、文件面板的外壳，标签里的 Qt 内容浮在留出来的那块上
+src/ui/web_task.py         # Python 端的任务面板（window.plan_panel）
+src/ui/web_background.py   # Python 端的「后台任务」页（文件面板的一个标签）
 src/ui/web_cards.py        # Python 端的卡：接在输入区上（composer.cards）；网页画不了时退回 Qt 卡也在这里
 src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式切分
 ```
@@ -32,7 +34,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **依赖**：版本写死、`npm ci` 按 lock 装、安装脚本一律不跑（`web/.npmrc`）；新加的包至少发布一周以上
 
 ## 网页铺满整个窗口
-一个 `QWebEngineView` 铺满主窗口的 central widget、垫在最底层；还是 Qt 的面板（任务、文件正文、浏览器、备用确认卡……）浮在上面。不要每块开一个网页：每个多占几十 MB，菜单也会被各自的边界裁掉。见 `ChatUI._build_over_page`、`WebMessageView(host=…)`。
+一个 `QWebEngineView` 铺满主窗口的 central widget、垫在最底层；还是 Qt 的面板（文件正文、浏览器、备用确认卡……）浮在上面。不要每块开一个网页：每个多占几十 MB，菜单也会被各自的边界裁掉。见 `ChatUI._build_over_page`、`WebMessageView(host=…)`。
 - **几何照旧由 Qt 的布局算**：换成网页的区域在布局里留一个占位控件（`WA_TransparentForMouseEvents`，什么都不画）。`chat_area` 就是占位的，坐标和尺寸照旧能用，搜索框、提示、遮罩、看大图都按它定位
 - **中间不能有容器控件**，用嵌套布局：普通 QWidget 盖在网页上会把鼠标接走，设成穿透的话里面的按钮也点不了。代价是空了的嵌套布局照样按伸展系数占地方（`_ChatColumn` 藏的时候要清零）
 - **告诉网页的是边距，不是大小**（`ShellOps.layout`）：拖窗口边时边距不变，不用一帧一帧追。网页写成 CSS 变量，`#chat` 用它摆；`shell/layout.ts` 按屏幕像素取整，取法和 Qt 一样，不然 150% 缩放时整块字偏一个像素
@@ -64,8 +66,18 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **样式一律带 `#side` / `#top` 前缀**：几份 CSS 拼在一起，短名字会和别处撞
 - 和 Qt 版有意不同的几处：搜索结果的标题按宽度省略（Qt 版截 16 个字）；切会话时「撤销」跟着换（Qt 版要等跑完一轮才更新）；知识库说明很长时在卡片里滚；最窄的窗口里窗口按钮总是完整的（Qt 版会被挤出去）
 
-## 右侧面板（web_panels.py + web/src/panels）
-两块各多宽、停靠还是浮层、谁让位由 `control/panels.py` 定（两版同一份），见 [core.md](core.md)「控制逻辑」。
+## 右侧面板（web_panels.py、web_task.py、web_background.py + web/src/panels）
+两块各多宽、停靠还是浮层、谁让位由 `control/panels.py` 定，任务面板写什么由 `control/task_view.py`、后台任务页和停一条命令的先后由 `control/background_view.py` 定（两版同一份），见 [core.md](core.md)「控制逻辑」。
+- **点击要落在画出来的那一份上**：每条命令、每个标签、步骤、文件、「撤销任务切换」各有一个编号，由 Python 发、只认它自己、不给别人用。
+  - **停命令**停的是按钮画出来时看着的那条：列表刷新、选了别的、换了会话或筛选都一样；停之前按编号重新核对，已经不在列表里的整个不算。网页那边换看一条就把那排按钮整个重建，按下和松开之间换了人不算点
+  - 任务面板的编号带着「第几次换会话」（按会话的运行期令牌认，「新对话」会把会话对象回收再用），换过会话才到的不算；「撤销任务切换」还要再核对一遍切换记录——横幅刷新之前模型可能又切了一次
+  - 要打开的网址、路径都由 Python 查自己那份，网页不传
+- **命令输出只发新增的那一截**（`bgOutput(cut, text)`）：注册表最多留二十万字、边跑边丢开头。按「总共读到第几个字」算出开头丢了多少、后面多了多少，再和手里那份逐字核对，对不上就整份重发，不丢段。网页那边（`output.ts`）这块 DOM 不归 React 管：按行切成一段段，添字只动最后一段，选中的字才留得住。二十万字时界面线程每次刷新约 1.5 毫秒
+- **跟随到底**：往上翻了才停，框变矮、重新排版不算；翻着的时候开头丢掉几行，眼前的不动（自己补滚动位置，关了浏览器的 `overflow-anchor`，不然补两遍）
+- **看不见就停刷新、不停命令**：`WebBackground` 是文件面板里一个空的 Qt 标签页，跟着露出来、藏起来；内容区这时看得穿、点得穿，底下的网页画它
+- **浮层盖不住 Qt 控件**（网页在最底层）：任务面板当浮层时，被压住的 Qt 内容（文件正文、浏览器、对话区底下那行）只露浮层左边那一截。剪的办法是外面套一层更窄的 `content`、里面不重排，看上去和真盖着一样；`setMask` 对网页控件不管用（实测，它的画面按父控件的矩形剪、不看蒙版）
+- **浮层压着对话区时确认卡不收键盘**（`Cards.cover`，Python 这边是 `WebCards._take_keyboard`）：卡可能只露一条边，盲按 1、回车不能放行；Esc 往外传，先收起浮层，露出来以后重新等半秒。看得见的那截照样能点
+- `#chat` 上有 `isolation: isolate`：里面的 z-index 只在里面比。少了它，输入框会压到浮层上面
 - **外壳归网页，标签里的内容多半还是 Qt 控件**（文件差异、文档预览、浏览器、调试），浮在外壳留出来的那块上。浏览器永远是单独的 Qt 网页控件，不放进我们这一页；它只有标题（纯文本）和图标的像素（Qt 重新编码成 PNG）到外壳上
 - **`WebFilePanel` 是 `FilePanel` 的子类**：标签怎么开关、浏览器标签怎么跟着走都用它的，只换掉画外壳的那几个方法；`tabs` 换成 `_Tabs`（接口取用到的那几个 QTabBar 方法，换位、关掉以后停在哪都和它一样，有测试逐步对着比）。它在布局里是占位的，内容放在 `content` 里、直接挂在中心控件上
 - **内容区等网页说画好了再挪**：Qt 控件一挪就上屏，网页要晚一两帧。每次说摆法带一个序号（`layout` 的 `seq`），网页画出来报 `painted(seq, 窗口大小)`，内容就挪到**那一次**该在的地方（`WebPanels.aim` / `land`）。不再该占的地方马上让开，绝不伸到外壳外面。网页一直不报（窗口被挡住）就 120 毫秒后照挪
@@ -84,7 +96,8 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **列表要问 Python 才有**（命令每次重读文件，目录由它列）：回答没到时按的 Enter / 方向键先记着，到了再按顺序做，不然打得快会把 `/pl` 当消息发出去；回答带着问的是什么，对不上就不用
 - **菜单里有什么、排队面板画什么**，两版用同一份描述：`ModelMenuMixin._menu_content`、`queue_panel.describe`。窗口的 `_refresh_model_btn`、`_update_btn_state` 这类方法算好内容，按 `self.web_composer` 是不是 None 决定画到哪边
 - **别贴着网页底边画线**：缩放 150% 时网页高度可能差半个物理像素，最底下一行会被裁掉（最大化时输入框的下边框就这样没过）。`.composer` 底下留了 3px
-- **按钮不留焦点**（`mousedown` 里拦下）：留着的话之后按空格会再点一次，运行中就是误停。菜单开着时键盘归它，收起后还给输入框；列表和菜单接了的 Esc 不再往外传，没接的回到主窗口（停止、关搜索）
+- **按钮不留焦点**（`mousedown` 里拦下）：留着的话之后按空格会再点一次，运行中就是误停。菜单开着时键盘归它，收起后还给输入框；列表和菜单接了的 Esc 不再往外传，没接的回到主窗口（停止、关搜索、收起浮层）
+- **Esc 要自己报**（`main.tsx` 的 `escape`）：网页没接的键 QtWebEngine 会往外传，唯独真键盘的 Esc 不传——它带着一个控制字符（实测；测试里不带字的那种传得出去，所以以前没发现）
 - **粘贴、拖放、选文件都由 Python 读**：网页只说「要粘贴」；拖放由主窗口接（网页和里面收事件的那层都关掉 `acceptDrops`）；`@` 列表选中时只报名字，而且必须是刚列出来的那一层里的（`_Files.pick`）
 - **页面重新加载**：`WebComposer._shown` 记着每样东西上次发的，照着再发一遍；草稿等新页面就绪才填，免得漏掉旧页面最后报的几个字
 - 和 Qt 版有意不同的几处：进了文件夹再打字只按新打的筛选、默认选第一个匹配的（Qt 版连前面的字一起筛、停在「..」上）；@文件 是垫底色不是改字色；排队消息就地改，不弹对话框

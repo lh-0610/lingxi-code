@@ -1,6 +1,7 @@
 /** 整个窗口这一页：侧栏、顶栏、右侧面板、对话区（上面消息，下面输入），各块各画各的（打字不重画消息，来消息不重画侧栏）。 */
-import { connect } from './shared/bridge';
+import { connect, send } from './shared/bridge';
 import * as composer from './composer/app';
+import { isComposing } from './composer/editor';
 import * as header from './header/app';
 import * as messages from './messages/app';
 import * as panels from './panels/app';
@@ -14,7 +15,7 @@ import './panels/panels.css';
 
 side.mount(document.getElementById('side')!);
 header.mount(document.getElementById('top')!);
-panels.mount(document.getElementById('file')!);
+panels.mount(document.getElementById('file')!, document.getElementById('task')!);
 messages.mount(document.getElementById('col')!);
 composer.mount(document.getElementById('composer')!);
 connect(batch => {
@@ -24,4 +25,12 @@ connect(batch => {
   panels.apply(batch.filter(panels.isMine));
   composer.apply(batch.filter(composer.isMine));
   messages.apply(batch.filter(messages.isMine));
+});
+
+/** 没人接的 Esc 交给窗口：收起浮层、关搜索、停下这一轮。网页没接的键 QtWebEngine 本来会往外传，唯独真键盘的 Esc 不传
+    （它带着一个控制字符，实测），所以自己报。 */
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.defaultPrevented || isComposing(e)) return;
+  e.preventDefault();
+  if (!e.repeat) send({ t: 'escape' });
 });
