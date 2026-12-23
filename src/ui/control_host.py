@@ -236,7 +236,7 @@ class QtControlUI(ControlUI):
 
     # ── 任务面板、排队面板 ──
 
-    def show_plan(self, items):
+    def render_plan(self, items):
         return bool(self._w._render_plan_panel(items))
 
     def open_task_panel(self, titles):

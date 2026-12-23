@@ -177,7 +177,7 @@ class ControlUI(ABC):
     # ── 任务面板、排队面板 ──
 
     @abstractmethod
-    def show_plan(self, items) -> bool:
+    def render_plan(self, items) -> bool:
         """画当前会话的计划；步骤标题和上次画的不一样（是份新计划）返回 True。"""
 
     @abstractmethod

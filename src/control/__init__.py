@@ -6,15 +6,18 @@
 """
 from .admission import AdmissionControl
 from .queue_dispatch import QueueControl
+from .results import ResultControl
 from .send import SendControl
+from .task_switch import TaskSwitchControl
 from .ui_port import ControlUI
 
 __all__ = ["ChatControl", "ControlUI"]
 
 
-class ChatControl(SendControl, AdmissionControl, QueueControl):
+class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, TaskSwitchControl):
     """一个窗口一个。各部分按文件分开写，互相用 self.xxx() 调用；状态都在这里初始化。"""
 
     def __init__(self, ui: ControlUI):
         self.ui = ui
         self.pending_runs = {}      # Session → PendingRunRequest（admission.py）
+        self.resume_cards = {}      # Session → 点了「继续任务」的那张卡（results.py）
