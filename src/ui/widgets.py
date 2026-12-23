@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from .dialogs import ThemedDialog
+from .layouts import layout_widgets
 
 
 class SignalBridge(QObject):
@@ -687,9 +688,8 @@ class GroupHeader(_HoverRevealMixin, ElidedButton):
 
     def _elide(self):
         reserve = 0
-        for i in range(self._right.count() if hasattr(self, "_right") else 0):
-            w = self._right.itemAt(i).widget()
-            if w is not None and not w.isHidden():
+        for w in layout_widgets(self._right) if hasattr(self, "_right") else []:
+            if not w.isHidden():
                 reserve += w.sizeHint().width() + 4
         if not reserve:
             super()._elide()

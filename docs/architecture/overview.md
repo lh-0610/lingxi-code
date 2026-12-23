@@ -172,6 +172,7 @@ src/                     # 主代码
     titlebar.py          # 自绘标题栏（Windows）：FramelessWindowHint + 把原生窗框样式加回来，nativeEvent 处理 NCCALCSIZE / NCHITTEST / 最大化键；三个窗口按钮是顶栏最后一项（顶栏横跨对话区和右侧面板）；config native_title_bar 退回系统标题栏（也不再设 QT_WIDGETS_RHI）
     context_menus.py     # 中文、跟随主题的右键菜单：QApplication 级过滤器把文本类控件（输入框 / 只读文本 / 聊天记录的 QLabel）的默认英文菜单换掉；make_menu / add_item 给网页菜单等复用
     main_thread_gc.py    # 垃圾回收只在主线程做：关自动回收，主线程定时器按阈值回收新生代、每 2 分钟完整回收（后台线程回收会销毁正在画的 Qt 对象，进程崩）
+    layouts.py           # 看布局里有哪些控件 / 子布局，代替 QLayout.itemAt()（用它会随机闪退，原因见文件开头）
     theme.py             # THEMES dict（mv_* 是新界面用的 token，mv_gate_* 是"需要你处理"的琥珀色，dlg_* 是主题弹窗的）+ build_stylesheet + color()/set_active_theme + load/save_theme_choice
     widgets.py           # SignalBridge / DragDrop（粘贴强制纯文本）/ HistoryRow（悬停显隐）/ GroupHeader / ElidedButton（按宽度省略）/ QuitConfirmDialog（危险样式主题弹窗）/ FileCompleter（@ 补全）/ DescribedMenuItem（带说明的菜单项）
     settings_dialog.py   # 设置弹窗（CardDialog 800×620：左侧分类导航 + 可滚动表单 + 底部取消 / 保存；provider 卡片式 API key + 自定义模型增删改）

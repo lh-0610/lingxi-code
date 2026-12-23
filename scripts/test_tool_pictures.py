@@ -166,7 +166,7 @@ class TestInTheMessageFlow:
         side = img.pixelColor(int(img.width() * 0.12), img.height() // 2)
         assert side.alpha() == 255 and side.blue() > 150 > side.red(), "长图也铺满（左右不留空）"
         lay = row.header.layout()
-        assert lay.itemAt(lay.count() - 1).widget() is thumb, "在这一行最右端"
+        assert lay.indexOf(thumb) == lay.count() - 1, "在这一行最右端"
         assert thumb.geometry().right() > row.header.width() - 20
         got = []
         mv.image_clicked.connect(lambda pm: got.append((pm.width(), pm.height())))

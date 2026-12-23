@@ -18,6 +18,7 @@ from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from src import config, memory, paths, session as _session, state
+from src.ui.layouts import layout_widgets
 from src.ui.widgets import HistoryRow
 
 
@@ -122,16 +123,9 @@ def _make_sessions(n, *, project=None, kind="code", tag="sess"):
 def _layout_widgets(ui):
     """侧栏列表布局里的控件序列（顺序即显示顺序）。
 
-    末尾的 stretch 是 QSpacerItem（.widget() 为 None），在这里自然被跳过；
-    不能按"去掉最后一个"的方式处理，那会把末组真实的「加载更多」按钮一起丢掉。
+    末尾的 stretch 不是控件，在这里自然被跳过；不能按"去掉最后一个"的方式处理，那会把末组真实的「加载更多」按钮一起丢掉。
     """
-    lay = ui.history_layout
-    out = []
-    for i in range(lay.count()):
-        w = lay.itemAt(i).widget()
-        if w is not None:
-            out.append(w)
-    return out
+    return layout_widgets(ui.history_layout)
 
 
 def _groups(ui):
