@@ -8,6 +8,7 @@
 - `HostEvents`：网页 → Python 的事件，发成 `{"t": 方法名, 参数名: 值, …}`，有默认值的参数可以不带。
 - `ShellOps` / `ShellEvents`：整个窗口的摆法（哪块区域在哪），由主窗口的 Qt 布局算（web_message_view.py）；
 - `SideOps` / `SideEvents`：侧栏（web_sidebar.py）；`HeaderOps` / `HeaderEvents`：顶栏（web_header.py）；
+  `PanelOps` / `PanelEvents`：右侧面板（web_panels.py）；
 - `ComposerOps` / `ComposerEvents`：同样两种，管的是同一页下面的输入区（web_composer.py）；
   `CardOps` / `CardEvents`：输入框上方等用户点的卡（web_cards.py）。都走同一条通道，名字不能重。
 
@@ -165,7 +166,7 @@ class PageOps:
 
 class HostEvents:
     def ready(): ...
-    def painted(width: int, height: int): "窗口变大变小以后，这么大的画面画出来了"
+    def painted(seq: int, width: int, height: int): "窗口这么大、按第 seq 次说的摆法，画面画出来了"
     def scroll(v: int, max: int): ...
     def link(href: str): ...
     def file(path: str): ...
@@ -192,11 +193,18 @@ class Edges(TypedDict):
     bottom: int
 
 
+class FilePlace(TypedDict):
+    """文件面板摆在哪：从顶栏下面到窗口底，贴着右边量。"""
+    right: int                               # 离窗口右边多远
+    width: int                               # 0：放大着，左边一直铺到侧栏
+    top: int                                 # 外壳顶上那几行一共多高，再往下是内容
+
+
 class ShellOps:
-    def layout(n: int, chat: Edges, shown: bool, side: int, buttons: int):
-        """chat：对话区（消息和输入区）摆在哪，其余地方是侧栏、顶栏，或者盖着 Qt 的面板。shown：露着；放大浏览器时
+    def layout(n: int, chat: Edges, shown: bool, side: int, buttons: int, seq: int, file: FilePlace | None):
+        """chat：对话区（消息和输入区）摆在哪，其余地方是侧栏、顶栏、右侧面板。shown：露着；放大浏览器时
         整块盖在底下，里面的东西不许收键盘。side：侧栏多宽，0 收着。buttons：右上角的窗口按钮（Qt 的）占多宽。
-        n：第几次动最上面那一条，clickable 报回来的带着它。"""
+        n：第几次动最上面那一条，clickable 报回来的带着它。seq：第几次说摆法，painted 报回来的带着它。"""
 
 
 class ShellEvents:
@@ -310,6 +318,46 @@ class HeaderOps:
 
 class HeaderEvents:
     def headerClick(scene: int, key: HeaderKey, x: int, y: int): "(x, y) 是按钮的左下角，菜单贴着它弹"
+
+
+# ── 右侧面板 ──
+#
+# 外壳（标签条、提示条、路径、左边缘的拖动条）归网页画；标签里的内容大多还是 Qt 控件，浮在外壳留出来的那块上面。
+# 每个标签有一个编号，由 Python 发、只认它自己；路径和网址是哪个由 Python 查。
+
+class PanelTab(TypedDict):
+    key: str
+    text: str
+    tip: str
+    close: str                               # × 上的悬停说明
+    icon: str                                # 网页的图标（data:）
+    busy: bool                               # 灵犀正在操作这个网页
+    current: bool
+
+
+class FileShell(TypedDict):
+    tabs: list[PanelTab]
+    web: bool                                # 开着网页：有「新建网页」和放大键
+    expanded: bool
+    banner: Literal["", "confirm", "done"]   # 放大时顶上的提示条：在等确认 / 回复完了
+    said: str
+    path: str                                # 空：看的不是文件，没有路径和说明这两行
+    hint: str
+
+
+class PanelOps:
+    def fileShell(view: FileShell): ...
+
+
+class PanelEvents:
+    def pickTab(key: str): ...
+    def closeTab(key: str): ...
+    def newWebTab(): ...
+    def expandBrowser(on: bool): "放大 / 还原，说的是要变成哪样：连点两下不会又变回去"
+    def collapsePanel(): "收起 ×：标签都留着"
+    def grabEdge(x: float): "按住了文件面板的左边缘"
+    def dragEdge(x: float): ...
+    def dropEdge(): "松手了，或者没法再拖下去（窗口失去焦点）"
 
 
 # ── 输入区 ──

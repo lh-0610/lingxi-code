@@ -232,8 +232,8 @@ def test_every_composer_event_has_a_handler_with_the_same_arguments():
 def test_names_are_not_shared_between_the_parts_of_the_page():
     """同一条通道、按名字分给谁：重名的会悄悄送错地方。"""
     P = web_protocol
-    for parts in ((P.PageOps, P.ShellOps, P.SideOps, P.HeaderOps, P.ComposerOps, P.CardOps),
-                  (P.HostEvents, P.ShellEvents, P.SideEvents, P.HeaderEvents, P.ComposerEvents, P.CardEvents)):
+    for parts in ((P.PageOps, P.ShellOps, P.SideOps, P.HeaderOps, P.PanelOps, P.ComposerOps, P.CardOps),
+                  (P.HostEvents, P.ShellEvents, P.SideEvents, P.HeaderEvents, P.PanelEvents, P.ComposerEvents, P.CardEvents)):
         names = [n for cls in parts for n, _fn in gen_web_protocol.members(cls)]
         assert len(names) == len(set(names))
 
@@ -265,6 +265,7 @@ def test_every_shell_side_and_header_op_python_sends_fits_the_protocol(monkeypat
         v.side_place = QWidget()
         v.resize(300, 200)
         v.show()
+        v.tell_layout()
         v.hide()
         side, top = WebSidebar(v, w), WebHeader(v, w)
         side.set_workspace(True)
@@ -307,6 +308,55 @@ def test_every_side_and_header_event_has_a_handler_with_the_same_arguments():
         for name, fn in events.items():
             got = [p for p in inspect.signature(getattr(cls, "_got_" + name)).parameters if p != "self"]
             assert got == list(inspect.signature(fn).parameters), name
+
+
+# ── 右侧面板 ──
+
+def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_memory):
+    from PySide6.QtWidgets import QApplication, QWidget
+    app = QApplication.instance() or QApplication([])
+    from src.ui import web_message_view as wmv
+    from src.ui.theme import THEMES
+    from src.ui.web_panels import WebFilePanel
+    monkeypatch.setattr(wmv.WebMessageView, "_load", lambda self: None)
+    host = QWidget()
+    v = wmv.WebMessageView(host=host)
+    sent = []
+    monkeypatch.setattr(v, "_send", lambda *op: sent.append(json.loads(json.dumps(op))))
+    try:
+        fp = WebFilePanel(v, None, THEMES["light"].__getitem__)
+        host.show()
+        v.setParent(host)
+        v.show()
+        fp.setParent(host)
+        fp.open_file("src/a.py", [(1, "ctx", "x")])
+        v.tell_layout()
+        fp.open_widget_tab("lingxi:background", "后台", QWidget(), header="h", hint="h", tooltip="t")
+        fp.set_tab_badge("lingxi:background", 2)
+        fp.set_expanded(True)
+        fp.show_banner("confirm", "等你")
+        v.tell_layout()
+        v.panels.restore()
+    finally:
+        monkeypatch.undo()
+        for x in (v, host):
+            x.deleteLater()
+        app.processEvents()
+    ops = {n: fn for part in (web_protocol.PanelOps, web_protocol.ShellOps) for n, fn in gen_web_protocol.members(part)}
+    for op in sent:
+        if op[0] != "setup":
+            _fits(op, ops)
+    assert set(ops) <= {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
+    assert any(op[0] == "layout" and op[-1] for op in sent)
+
+
+def test_every_panel_event_has_a_handler_with_the_same_arguments():
+    from src.ui.web_panels import WebPanels
+    events = dict(gen_web_protocol.members(web_protocol.PanelEvents))
+    assert {n.removeprefix("_got_") for n in vars(WebPanels) if n.startswith("_got_")} == set(events)
+    for name, fn in events.items():
+        got = [p for p in inspect.signature(getattr(WebPanels, "_got_" + name)).parameters if p != "self"]
+        assert got == list(inspect.signature(fn).parameters), name
 
 
 # ── 等用户点的卡 ──

@@ -10,7 +10,7 @@ import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QInputMethodEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication, QMenu, QPushButton
+from PySide6.QtWidgets import QApplication, QMenu
 
 from src import agent, background, config, file_history, memory, projects, session, state, task_state
 from src.paths import memory_dir, memory_index
@@ -756,7 +756,7 @@ class TestHiddenChat:
         import threading
         ui = expanded
         ui._set_browser_expanded(True)
-        holding = next(b for b in ui.file_panel.findChildren(QPushButton) if b.isVisible())
+        holding = ui.file_panel._panes["a.py"]          # 浮在外壳上的 Qt 内容（外壳自己在网页里）
         holding.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         holding.setFocus()
         assert ui.focusWidget() is holding

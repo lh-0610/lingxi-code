@@ -2,7 +2,7 @@
 
 > Qt 界面正在一块块换成 React + TypeScript。Qt 窗口先留着当外壳，每换一块，旧的留开关能切回。
 > 已换：侧栏、顶栏、消息区、输入区（含空白页、排队面板）、等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任），都在同一个网页里，网页铺满整个窗口。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
-> 还是 Qt 的：右上角的窗口按钮、右侧面板、对话框、右键和「⋯」菜单、对话区底下那行项目和用量。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
+> 还是 Qt 的：右上角的窗口按钮、任务面板、文件面板里的内容（外壳是网页的）、对话框、右键和「⋯」菜单、对话区底下那行项目和用量。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
 
 ## 工程
 ```
@@ -13,6 +13,7 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/shell/               # 窗口的摆法：各块离窗口四边多远（layout）、最上面那一条哪儿能点（clickable）
   src/side/                # 侧栏：app 应用操作和整块布局 · List 会话列表 · SearchBox
   src/header/              # 顶栏
+  src/panels/              # 右侧面板：Shell 文件面板的外壳 · Edge 左边缘的拖动条
   src/messages/            # 消息区：state 状态推导 → app 应用操作 → Round / blocks / Tools / ResultCard / Welcome 画
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
@@ -22,6 +23,7 @@ src/ui/web_message_view.py # Python 端：接口同 MessageView；页面、通�
 src/ui/web_composer.py     # Python 端的输入区：接在 WebMessageView 上（view.composer）
 src/ui/web_sidebar.py      # Python 端的侧栏（view.sidebar）
 src/ui/web_header.py       # Python 端的顶栏（view.header）；哪儿能拖窗口也在这里
+src/ui/web_panels.py       # Python 端的右侧面板（view.panels）：外壳发给网页，标签里的 Qt 内容浮在留出来的那块上
 src/ui/web_cards.py        # Python 端的卡：接在输入区上（composer.cards）；网页画不了时退回 Qt 卡也在这里
 src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式切分
 ```
@@ -30,7 +32,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **依赖**：版本写死、`npm ci` 按 lock 装、安装脚本一律不跑（`web/.npmrc`）；新加的包至少发布一周以上
 
 ## 网页铺满整个窗口
-一个 `QWebEngineView` 铺满主窗口的 central widget、垫在最底层；还是 Qt 的面板（文件、任务、浏览器、备用确认卡……）浮在上面。不要每块开一个网页：每个多占几十 MB，菜单也会被各自的边界裁掉。见 `ChatUI._build_over_page`、`WebMessageView(host=…)`。
+一个 `QWebEngineView` 铺满主窗口的 central widget、垫在最底层；还是 Qt 的面板（任务、文件正文、浏览器、备用确认卡……）浮在上面。不要每块开一个网页：每个多占几十 MB，菜单也会被各自的边界裁掉。见 `ChatUI._build_over_page`、`WebMessageView(host=…)`。
 - **几何照旧由 Qt 的布局算**：换成网页的区域在布局里留一个占位控件（`WA_TransparentForMouseEvents`，什么都不画）。`chat_area` 就是占位的，坐标和尺寸照旧能用，搜索框、提示、遮罩、看大图都按它定位
 - **中间不能有容器控件**，用嵌套布局：普通 QWidget 盖在网页上会把鼠标接走，设成穿透的话里面的按钮也点不了。代价是空了的嵌套布局照样按伸展系数占地方（`_ChatColumn` 藏的时候要清零）
 - **告诉网页的是边距，不是大小**（`ShellOps.layout`）：拖窗口边时边距不变，不用一帧一帧追。网页写成 CSS 变量，`#chat` 用它摆；`shell/layout.ts` 按屏幕像素取整，取法和 Qt 一样，不然 150% 缩放时整块字偏一个像素
@@ -61,6 +63,16 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **窗口按钮还是 Qt 的**（Win11 分屏布局认 `HTMAXBUTTON`），和顶栏的占位控件叠在同一格、靠右上角；顶栏按 `--window-buttons` 让出地方，最窄的窗口（600）开着侧栏时按钮挤一挤也不伸到它底下
 - **样式一律带 `#side` / `#top` 前缀**：几份 CSS 拼在一起，短名字会和别处撞
 - 和 Qt 版有意不同的几处：搜索结果的标题按宽度省略（Qt 版截 16 个字）；切会话时「撤销」跟着换（Qt 版要等跑完一轮才更新）；知识库说明很长时在卡片里滚；最窄的窗口里窗口按钮总是完整的（Qt 版会被挤出去）
+
+## 右侧面板（web_panels.py + web/src/panels）
+两块各多宽、停靠还是浮层、谁让位由 `control/panels.py` 定（两版同一份），见 [core.md](core.md)「控制逻辑」。
+- **外壳归网页，标签里的内容多半还是 Qt 控件**（文件差异、文档预览、浏览器、调试），浮在外壳留出来的那块上。浏览器永远是单独的 Qt 网页控件，不放进我们这一页；它只有标题（纯文本）和图标的像素（Qt 重新编码成 PNG）到外壳上
+- **`WebFilePanel` 是 `FilePanel` 的子类**：标签怎么开关、浏览器标签怎么跟着走都用它的，只换掉画外壳的那几个方法；`tabs` 换成 `_Tabs`（接口取用到的那几个 QTabBar 方法，换位、关掉以后停在哪都和它一样，有测试逐步对着比）。它在布局里是占位的，内容放在 `content` 里、直接挂在中心控件上
+- **内容区等网页说画好了再挪**：Qt 控件一挪就上屏，网页要晚一两帧。每次说摆法带一个序号（`layout` 的 `seq`），网页画出来报 `painted(seq, 窗口大小)`，内容就挪到**那一次**该在的地方（`WebPanels.aim` / `land`）。不再该占的地方马上让开，绝不伸到外壳外面。网页一直不报（窗口被挡住）就 120 毫秒后照挪
+- **外壳顶上几行的高矮两边都写了**（`web_panels._TABS` 那几个数、`panels.css`），改一边要改两边，`test_the_qt_content_fits_the_hole_in_every_state` 量着核对
+- **拖宽**：网页只报鼠标在哪（`grabEdge` / `dragEdge` / `dropEdge`），多宽由 Python 定。按住以后指针归那条边（`setPointerCapture`），拖到 Qt 内容上面也不断；用 `pointerrawupdate` 而不是 `pointermove`，后者攒到下一帧才发，来回就多一帧
+- **没有容器控件的一行里有几块占位的**，一块块摆：摆到一半就告诉网页会先错一次。占位控件动了只叫 `place_soon`，这一轮过完说一次（画面在这之后才画，不晚一帧）
+- **页面反复崩、不再重来时内容一起藏起来**（`show_content`）：标签条和 × 都没了，浮着的内容会盖在那儿关不掉。标签都留着，重新加载就回来
 
 ## 输入区
 消息在 `#scroll` 里滚（不是整页滚），输入区在它下面，两块一起在 `#chat` 里，滚动条只在消息旁边。菜单、`/` 和 `@` 列表从输入框往上弹、盖住消息，所以两块必须在同一页，**盖在网页上面的 Qt 控件会挡住它们**——空白页和「回到底部」因此也画在网页里。

@@ -99,6 +99,12 @@ export interface Edges {
   bottom: number;
 }
 
+export interface FilePlace {
+  right: number;
+  width: number;
+  top: number;
+}
+
 export interface SessionRow {
   key: string;
   title: string;
@@ -160,6 +166,26 @@ export interface HeaderButton {
   tip: string;
   on: boolean;
   enabled: boolean;
+}
+
+export interface PanelTab {
+  key: string;
+  text: string;
+  tip: string;
+  close: string;
+  icon: string;
+  busy: boolean;
+  current: boolean;
+}
+
+export interface FileShell {
+  tabs: PanelTab[];
+  web: boolean;
+  expanded: boolean;
+  banner: "" | "confirm" | "done";
+  said: string;
+  path: string;
+  hint: string;
 }
 
 export interface Attachment {
@@ -340,7 +366,7 @@ export type PageOp =
 
 /** 窗口的摆法 */
 export type ShellOp =
-  | [op: "layout", n: number, chat: Edges, shown: boolean, side: number, buttons: number];
+  | [op: "layout", n: number, chat: Edges, shown: boolean, side: number, buttons: number, seq: number, file: FilePlace | null];
 
 /** Python → 侧栏 */
 export type SideOp =
@@ -355,6 +381,10 @@ export type SideOp =
 /** Python → 顶栏 */
 export type HeaderOp =
   | [op: "header", n: number, scene: number, buttons: HeaderButton[]];
+
+/** Python → 右侧面板 */
+export type PanelOp =
+  | [op: "fileShell", view: FileShell];
 
 /** Python → 输入区 */
 export type ComposerOp =
@@ -381,7 +411,7 @@ export type CardOp =
 /** 网页 → Python */
 export type HostEvent =
   | { t: "ready" }
-  | { t: "painted"; width: number; height: number }
+  | { t: "painted"; seq: number; width: number; height: number }
   | { t: "scroll"; v: number; max: number }
   | { t: "link"; href: string }
   | { t: "file"; path: string }
@@ -418,6 +448,17 @@ export type SideEvent =
 /** 顶栏 → Python */
 export type HeaderEvent =
   | { t: "headerClick"; scene: number; key: "sidebar" | "undo" | "isolation" | "role" | "search" | "theme" | "browser" | "task_panel"; x: number; y: number };
+
+/** 右侧面板 → Python */
+export type PanelEvent =
+  | { t: "pickTab"; key: string }
+  | { t: "closeTab"; key: string }
+  | { t: "newWebTab" }
+  | { t: "expandBrowser"; on: boolean }
+  | { t: "collapsePanel" }
+  | { t: "grabEdge"; x: number }
+  | { t: "dragEdge"; x: number }
+  | { t: "dropEdge" };
 
 /** 输入区 → Python */
 export type ComposerEvent =

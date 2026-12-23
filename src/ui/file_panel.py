@@ -66,6 +66,7 @@ _RESTORE_GLYPH = '<path d="M13.5 6.5h-4v-4M9.5 6.5L14 2M2.5 9.5h4v4M6.5 9.5L2 14
 _WARN_GLYPH = '<circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11v.2"/>'
 _DONE_GLYPH = '<path d="M3.5 8.5l3 3 6-7"/>'
 _DONE_BANNER_MS = 8000          # 「回复完了」那条自己收起
+_BROWSER_TIP = "模型可操作的侧边栏浏览器（F12 开发者工具）"
 
 
 class _TabBar(QTabBar):
@@ -211,7 +212,10 @@ class FilePanel(QFrame):
         self._bviews: dict[int, tuple] = {}
         self._user_collapsed = False            # 用户点「收起 ×」藏的：响应式布局别自动弹回来
         self._expanded = False                  # 浏览器放大着（对话区让出来了），见 set_expanded
-        self._banner_kind = ""                  # 放大时顶上的提示：""（没有）/ confirm / done
+        self._banner_kind = self._banner_said = ""   # 放大时顶上的提示：""（没有）/ confirm / done，和写着什么
+        self._banner_timer = QTimer(self)
+        self._banner_timer.setSingleShot(True)
+        self._banner_timer.timeout.connect(lambda: self.hide_banner("done"))
         self._widget_tabs: dict[str, dict] = {}  # 后台 / 调试这类常驻控件标签：key → 控件与文案
         self._build_ui()
         self.apply_theme()
@@ -258,6 +262,18 @@ class FilePanel(QFrame):
 
     def apply_theme(self):
         """面板、标签条、正文都按当前主题重新上色（正文要重画：行底色是逐块格式）。"""
+        self._paint_shell()
+        for view in self._panes.values():
+            view.apply_theme(self._t("mv_view_bg"), self._t("mv_text"))
+            self._fill(view, self._rows.get(self._path_of(view)) or [])
+        for view, _label in self._bviews.values():
+            if shiboken6.isValid(view):
+                view.apply_theme()
+        for view in self._docs.values():
+            view.apply_theme()
+        self._sync_header()
+
+    def _paint_shell(self):
         bg = self._t("sidebar_bg")
         line = self._t("sidebar_border")
         text = self._t("text")
@@ -313,15 +329,6 @@ class FilePanel(QFrame):
         self._paint_expand_btn()
         if self._banner_kind:
             self._paint_banner_icon()
-        for view in self._panes.values():
-            view.apply_theme(self._t("mv_view_bg"), self._t("mv_text"))
-            self._fill(view, self._rows.get(self._path_of(view)) or [])
-        for view, _label in self._bviews.values():
-            if shiboken6.isValid(view):
-                view.apply_theme()
-        for view in self._docs.values():
-            view.apply_theme()
-        self._sync_header()
 
     # ── 搭建 ──
     def _build_ui(self):
@@ -419,9 +426,6 @@ class FilePanel(QFrame):
         bl.addWidget(self.banner_text, 1, Qt.AlignVCenter)
         bl.addWidget(self.banner_back, 0, Qt.AlignVCenter)
         self.banner.setVisible(False)
-        self._banner_timer = QTimer(self)
-        self._banner_timer.setSingleShot(True)
-        self._banner_timer.timeout.connect(lambda: self.hide_banner("done"))
         lay.addWidget(self.banner)
 
         # 文件标签才有的路径 + 说明
@@ -494,16 +498,23 @@ class FilePanel(QFrame):
     def _add_file_tab(self, key: str, rel_path: str, view: QWidget):
         self.stack.addWidget(view)
         name = key.rsplit("/", 1)[-1] or key
-        index = self.tabs.addTab(name)
-        self.tabs.setTabData(index, rel_path)
-        self.tabs.setTabToolTip(index, key)
-        btn = self._tab_close_button(f"关闭 {name}", lambda _checked=False, p=key: self.close_file(p))
-        self.tabs.setTabButton(index, QTabBar.RightSide, btn)
-        self.tabs.setCurrentIndex(index)
+        self.tabs.setCurrentIndex(self._insert_tab(self.tabs.count(), rel_path, name, key, f"关闭 {name}"))
         # addTab 就会发 currentChanged，那时 tabData 还没设上（_sync_header 读到空路径就退出了）；
         # 这里补一次，否则第一个标签的顶部路径会一直是空的。
         self._sync_header()
         self._show_self()
+
+    def _insert_tab(self, index: int, data: str, text: str, tip: str, close_tip: str, label: QWidget | None = None) -> int:
+        """标签条上加一个。label：字和图标放在标签上的小控件里，不用 QTabBar 自己画的字。"""
+        index = self.tabs.insertTab(index, text)
+        if label is not None:
+            self.tabs.setTabButton(index, QTabBar.LeftSide, label)
+        self.tabs.setTabData(index, data)
+        if tip:
+            self.tabs.setTabToolTip(index, tip)
+        btn = self._tab_close_button(close_tip, lambda _checked=False, k=_norm(data): self.close_file(k))
+        self.tabs.setTabButton(index, QTabBar.RightSide, btn)
+        return index
 
     def open_browser(self, url: str = ""):
         """开浏览器（已开就切到当前那个网页标签）；url 非空则在当前标签导航。
@@ -535,19 +546,11 @@ class FilePanel(QFrame):
         # 新网页标签排在最后一个网页标签后面（文件标签不夹在中间）
         last = max((i for i in range(self.tabs.count()) if is_browser_key(self.tabs.tabData(i))),
                    default=self.tabs.count() - 1)
-        index = self.tabs.insertTab(last + 1, "")
+        label = self._browser_label()
+        index = self._insert_tab(last + 1, key, "", _BROWSER_TIP, "关闭这个网页", label)
         # insertTab 的位置和 stack 的顺序要一致：stack 按标签下标切
         self.stack.removeWidget(view)
         self.stack.insertWidget(index, view)
-        # 标签内容走 LeftSide 按钮而非 tabText：ElideMiddle 对 CJK 会误判余量截成"..."
-        # （原生字体下实测）。设计稿：页面图标 + 页面标题 + 模型操作中的小圆点
-        label = _BrowserTabLabel(self.tabs)
-        self.tabs.setTabButton(index, QTabBar.LeftSide, label)
-        self.tabs.setTabData(index, key)
-        self.tabs.setTabToolTip(index, "模型可操作的侧边栏浏览器（F12 开发者工具）")
-        btn = self._tab_close_button("关闭这个网页",
-                                     lambda _checked=False, k=key: self.close_file(k))
-        self.tabs.setTabButton(index, QTabBar.RightSide, btn)
         self._bviews[tab_id] = (view, label)
         view.closed.connect(lambda t=tab_id: self._drop_browser_view(t))
         view.tab_state_changed.connect(lambda t=tab_id: self._refresh_browser_tab(t))
@@ -558,6 +561,11 @@ class FilePanel(QFrame):
         self._refresh_browser_tab(tab_id)
         self._sync_new_tab_btn()
         return True
+
+    def _browser_label(self):
+        """标签内容走 LeftSide 按钮而非 tabText：ElideMiddle 对 CJK 会误判余量截成"..."
+        （原生字体下实测）。设计稿：页面图标 + 页面标题 + 模型操作中的小圆点"""
+        return _BrowserTabLabel(self.tabs)
 
     def _drop_browser_view(self, tab_id):
         """浏览器那边已经关了这个标签：只拆面板上的标签和视图（不再去关一次）。"""
@@ -628,22 +636,19 @@ class FilePanel(QFrame):
         index = self._tab_index(key)
         if index < 0:
             self.stack.addWidget(widget)
-            index = self.tabs.addTab("")
-            # 文字走 LeftSide 按钮：同浏览器标签，ElideMiddle 对 CJK 会误判余量截成"..."
-            label = QLabel(label_text, self.tabs)
-            label.setStyleSheet(self._tab_label_qss(False))
-            self.tabs.setTabButton(index, QTabBar.LeftSide, label)
-            self.tabs.setTabData(index, key)
-            if tooltip:
-                self.tabs.setTabToolTip(index, tooltip)
-            btn = self._tab_close_button(f"收起「{label_text}」标签",
-                                         lambda _checked=False, k=key: self.close_file(k))
-            self.tabs.setTabButton(index, QTabBar.RightSide, btn)
-            self._widget_tabs[key] = {"widget": widget, "label": label, "text": label_text,
+            label = self._text_label(label_text)
+            index = self._insert_tab(self.tabs.count(), key, "", tooltip, f"收起「{label_text}」标签", label)
+            self._widget_tabs[key] = {"widget": widget, "label": label, "text": label_text, "tip": tooltip,
                                       "header": header, "hint": hint, "badge": 0}
         self.tabs.setCurrentIndex(index)
         self._on_tab_changed(index)
         self._show_self()
+
+    def _text_label(self, text):
+        """文字走 LeftSide 按钮：同浏览器标签，ElideMiddle 对 CJK 会误判余量截成"..." """
+        label = QLabel(text, self.tabs)
+        label.setStyleSheet(self._tab_label_qss(False))
+        return label
 
     def set_tab_badge(self, key: str, count: int):
         """标签文字后面的数字（后台标签：还在运行的命令数）；0 不显示。"""
@@ -651,6 +656,9 @@ class FilePanel(QFrame):
         if entry is None:
             return
         entry["badge"] = max(0, int(count or 0))
+        self._draw_badge(key, entry)
+
+    def _draw_badge(self, key, entry):
         label = entry["label"]
         if shiboken6.isValid(label):
             label.setText(f"{entry['text']} {entry['badge']}" if entry["badge"] else entry["text"])
@@ -834,10 +842,13 @@ class FilePanel(QFrame):
         self._show_self()
 
     def _sync_new_tab_btn(self):
-        self.new_tab_btn.setVisible(bool(self._bviews))
-        self.expand_btn.setVisible(bool(self._bviews))
+        self._draw_browser_btns()
         if self._expanded and not self._bviews:
             self.expand_requested.emit(False)    # 网页都关了：没东西可放大，对话区回来
+
+    def _draw_browser_btns(self):
+        self.new_tab_btn.setVisible(bool(self._bviews))
+        self.expand_btn.setVisible(bool(self._bviews))
 
     # ── 放大浏览器（设计稿「浏览器面板 · 放大与还原」）──
     def is_expanded(self) -> bool:
@@ -873,15 +884,8 @@ class FilePanel(QFrame):
         （8 秒后自己收起）。同一时间只出一条；没放大时不出（对话区本来就看得见）。"""
         if not self._expanded or (kind == "done" and self._banner_kind == "confirm"):
             return
-        self._banner_kind = kind
-        self.banner.setProperty("kind", kind)
-        self.banner.style().unpolish(self.banner)
-        self.banner.style().polish(self.banner)
-        self.banner_text.style().unpolish(self.banner_text)
-        self.banner_text.style().polish(self.banner_text)
-        self.banner_text.setText(text)
-        self._paint_banner_icon()
-        self.banner.setVisible(True)
+        self._banner_kind, self._banner_said = kind, text
+        self._draw_banner()
         if kind == "done":
             self._banner_timer.start(_DONE_BANNER_MS)
         else:
@@ -893,7 +897,17 @@ class FilePanel(QFrame):
             return
         self._banner_kind = ""
         self._banner_timer.stop()
-        self.banner.setVisible(False)
+        self._draw_banner()
+
+    def _draw_banner(self):
+        if self._banner_kind:
+            self.banner.setProperty("kind", self._banner_kind)
+            for part in (self.banner, self.banner_text):
+                part.style().unpolish(part)
+                part.style().polish(part)
+            self.banner_text.setText(self._banner_said)
+            self._paint_banner_icon()
+        self.banner.setVisible(bool(self._banner_kind))
 
     def _paint_banner_icon(self):
         from .dialogs import _svg_pixmap
@@ -931,13 +945,15 @@ class FilePanel(QFrame):
                         failed=view.failed)
         index = self._tab_index(browser_key(tab_id))
         if index >= 0:
-            p = view.page_url()
-            tip = (view.tab_title() + "\n" + p) if p and p != "about:blank" \
-                else "模型可操作的侧边栏浏览器（F12 开发者工具）"
-            self.tabs.setTabToolTip(index, plain_tip(tip))
+            self.tabs.setTabToolTip(index, plain_tip(self._browser_tip(view)))
             # 宽度跟着标题变：重挂一次让标签栏重排（setTabButton 会先藏"旧按钮"，就是它自己）
             self.tabs.setTabButton(index, QTabBar.LeftSide, label)
             label.show()
+
+    @staticmethod
+    def _browser_tip(view) -> str:
+        url = view.page_url()
+        return f"{view.tab_title()}\n{url}" if url and url != "about:blank" else _BROWSER_TIP
 
     def _tab_label_qss(self, selected: bool) -> str:
         """浏览器 / 后台 / 调试标签的文字是 LeftSide 上的 QLabel，不吃 QTabBar::tab 的颜色，

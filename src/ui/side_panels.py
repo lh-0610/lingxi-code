@@ -273,8 +273,12 @@ class SidePanelsMixin:
     # ── 文件面板（对话区右边的停靠面板）──────────────────────────
 
     def _build_file_panel(self):
-        from .file_panel import FilePanel
-        self.file_panel = FilePanel(None, theme_lookup=self._t)
+        if self.web_composer is not None:
+            from .web_panels import WebFilePanel
+            self.file_panel = WebFilePanel(self.chat_area, self, self._t)
+        else:
+            from .file_panel import FilePanel
+            self.file_panel = FilePanel(None, theme_lookup=self._t)
         self.file_panel.setFixedWidth(self._file_panel_wanted_width)
         self.file_panel.max_width_fn = self._file_panel_max_width
         self.file_panel.width_changed.connect(self._on_file_panel_width_changed)

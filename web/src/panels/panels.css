@@ -1,0 +1,32 @@
+/* 右侧面板。尺寸和 Qt 版（ui/file_panel.py）对齐；外壳几行的高矮 Python 也要用（web_panels.py 的 _TABS 那几个数），改一边两边都要改。
+   规则一律带 #file 前缀：几份样式拼在一起，短名字会和别处撞。 */
+#file { position: absolute; z-index: 1; inset: var(--chat-top, 56px) var(--file-right, 0) 0 var(--file-left, 0); padding: 4px 12px 0 13px;
+        overflow: hidden; background: var(--sidebar-bg); user-select: none; }
+#file::before { content: ""; position: absolute; inset: 0 auto 0 0; border-left: 1px solid var(--sidebar-border); }
+#file .edge { position: absolute; z-index: 1; inset: 0 auto 0 0; width: 6px; cursor: ew-resize; touch-action: none; }
+#file svg { flex: none; width: 14px; height: 14px; }
+
+#file .frow { display: flex; align-items: center; gap: 4px; height: 34px; margin-bottom: 6px; border-bottom: 1px solid var(--sidebar-border); }
+#file .ftabs { flex: 0 1 auto; min-width: 0; display: flex; align-self: stretch; margin-bottom: -1px; overflow: hidden; }
+#file .ftab { flex: none; display: flex; align-items: center; max-width: 240px; margin-right: 2px; padding: 0 2px 0 6px; font-size: 13px; line-height: 18px; color: var(--mv-text-sec); border-bottom: 2px solid transparent; }
+#file .ftab:hover { color: var(--text); } #file .ftab.cur { font-weight: 600; color: var(--dlg-nav-active-text); border-bottom-color: var(--dlg-nav-active-text); }
+#file .ftab > button:first-child { display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; }
+#file .ftab span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#file .ftab img { flex: none; width: 14px; height: 14px; } #file .ftab i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dlg-input-focus); }
+#file .fclose, #file .fnew, #file .ftool, #file .fmore { flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--mv-text-sec); }
+#file .fclose { width: 22px; height: 22px; margin-left: 6px; } #file .fclose svg { width: 12px; height: 12px; }
+#file .fnew { width: 26px; height: 26px; } #file .fmore { width: 18px; height: 26px; }
+#file :is(.fclose, .fnew, .fmore):hover { background: var(--dlg-hover-bg); }
+#file .fgap { flex: 1; } #file .ftool { width: 28px; height: 28px; } #file .ftool:hover, #file .ftool[aria-pressed=true] { color: var(--text); background: var(--mv-indigo-soft); }
+#file .ftool[aria-pressed=true] { color: var(--dlg-nav-active-text); }
+
+#file .fbanner { display: flex; align-items: center; gap: 10px; height: 40px; margin-bottom: 6px; padding: 0 10px 0 12px; font-size: 12px; line-height: 16px; }
+#file .fbanner span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#file .confirm { color: var(--mv-gate-text); background: var(--mv-gate-bg); border-bottom: 1px solid var(--mv-gate-border); }
+#file .done { color: var(--mv-ok); background: var(--dlg-ok-bg); border-bottom: 1px solid var(--mv-card-border); }
+#file .fbanner button { flex: none; height: 28px; padding: 0 12px; border-radius: 7px; font-weight: 600; color: #fff; background: var(--mv-indigo); }
+
+#file .fhead { margin-bottom: 6px; }
+#file .fpath { display: flex; height: 16px; padding-top: 2px; font: 12px/14px var(--mono); color: var(--text); user-select: text; }
+#file .fdir { min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; } #file .fname { flex: none; max-width: 100%; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+#file .fhint { height: 18px; padding-top: 2px; font-size: 12px; line-height: 16px; color: var(--mv-text-sec); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
