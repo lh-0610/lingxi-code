@@ -103,6 +103,15 @@ it('几百行里只有变了的那一行重画', async () => {
   expect([...touched]).toEqual([rowOf('s7')]);
 });
 
+it('开始搜索就从头看结果', () => {
+  show([group('g', [row('s1')])]);
+  $('.slist').scrollTop = 300;
+  show([group('g', [row('s1'), row('s2')])]);
+  expect($('.slist').scrollTop, '平常刷新不动它').toBe(300);
+  apply(['sessions', { groups: [], note: '', empty: '', found: [{ key: 's1', title: 'x', current: false, sub: '', tip: '' }] }]);
+  expect($('.slist').scrollTop).toBe(0);
+});
+
 const input = () => $<HTMLInputElement>('.ssearch input');
 const type = (text: string, isComposing = false) => fireEvent(Object.assign(input(), { value: text }), new InputEvent('input', { bubbles: true, isComposing }));
 

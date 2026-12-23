@@ -430,7 +430,9 @@ class WebMessageView(QWidget):
         if obj is self._host and event.type() == QEvent.Resize and not self._closed:
             self.view.setGeometry(self._host.rect())
             self._edge.host_resized(event.size())
-            self.tell_layout()
+            # 布局这时还没轮到摆占位控件，现在说的话会先说错一次。它摆好了自己会说（resizeEvent）；
+            # 大小没变、只是离边远了的，等这一轮过完再说
+            QTimer.singleShot(0, self, self.tell_layout)
         return False
 
     def side_width(self) -> int:
@@ -987,6 +989,8 @@ class WebMessageView(QWidget):
         if self.composer is not None:
             self.composer.page_ready()
         self._flush()
+        if self._host is not None:
+            self._edge.painted(self._host.width(), self._host.height())
         self.ready.emit()
 
     def _got_painted(self, width, height):

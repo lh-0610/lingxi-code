@@ -1,5 +1,5 @@
 /** 会话列表：分组视图，或者搜索结果。几百行也不能卡：每一行只有自己的内容变了才重画（memo），行都是固定高。 */
-import { memo, useLayoutEffect, useState, type MouseEvent } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { send } from '../shared/bridge';
 import { since, useTicker } from '../shared/clock';
 import { createStore } from '../shared/store';
@@ -81,6 +81,13 @@ function Group({ group: g, empty }: { group: SessionGroup; empty: string }) {
 }
 
 export function List({ list }: { list: SideList }) {
+  const top = useRef<HTMLSpanElement>(null), searching = !!list.found;
+  // 开始搜索时从头看结果，别停在分组列表刚才翻到的地方
+  useLayoutEffect(() => { if (searching) top.current!.parentElement!.scrollTop = 0; }, [searching]);
+  return <><span ref={top} hidden /><Rows list={list} /></>;
+}
+
+function Rows({ list }: { list: SideList }) {
   if (list.found) return <>{list.note && <div className="snote">{list.note}</div>}{list.found.map(({ key, ...r }) => <Found key={key} key_={key} {...r} />)}</>;
   return <>{list.groups.map(g => <section key={g.key} className={g.section ? 'flat' : ''}><Group group={g} empty={list.empty} /></section>)}</>;
 }

@@ -5,6 +5,7 @@
 import pytest
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QSize, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QMouseEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from test_web_composer import CHAT, js, laid_out, spin, typing, ui, value, window  # noqa: F401 - 夹具
@@ -57,6 +58,27 @@ class TestPlacement:
         try:
             lined_up(ui, f"窗口 {width}")
             assert ui.chat_area.view.size() == ui.centralWidget().size()
+        finally:
+            ui.resize(1100, 760)
+
+    def test_the_page_is_never_told_a_wrong_place_on_the_way(self, ui, monkeypatch):  # noqa: F811
+        """窗口变宽、侧栏收展：只说最后的位置，中间状态说出去的话会闪一下。"""
+        ui.resize(1500, 760)                             # 够宽：收展侧栏时任务面板一直停靠着
+        lined_up(ui)
+        spin(lambda: ui._task_panel_docked, 2000)
+        QTest.qWait(200)                                 # 收展面板之后还会补两次（30、120 毫秒）
+        told, real = [], ui.chat_area._send
+        monkeypatch.setattr(ui.chat_area, "_send", lambda *op: (told.append(op) if op[0] == "layout" else None, real(*op)))
+        try:
+            ui.resize(1560, 790)
+            lined_up(ui)
+            assert told == [], "窗口变大，各块离四边多远没变：一次都不用说"
+            ui._toggle_sidebar()
+            lined_up(ui)
+            assert [(op[2]["left"], op[4]) for op in told] == [(0, 0)]
+            ui._toggle_sidebar()
+            lined_up(ui)
+            assert [(op[2]["left"], op[4]) for op in told] == [(0, 0), (260, 260)]
         finally:
             ui.resize(1100, 760)
 
