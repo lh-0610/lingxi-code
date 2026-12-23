@@ -12,6 +12,16 @@
 - **思考要原文回传**（`responses_reasoning.py`）：DeepSeek 的 Responses 端点把思考原文按 `response.reasoning_text.delta` 流出来，langchain-openai 不认这个事件，流式拼出来的思考块原本是空的。灵犀每轮尾部都有一条运行态提醒（user 消息），DeepSeek 这时只用我们回传的思考、不接它自己存的那份——空块等于模型看不到上一轮想过什么，每轮从头再想（2026-11-30 实测：同一个 4 步任务，空块时后面每轮思考 238–1295 token，带原文 0–13 token；第三次簿记复测 86 轮思考 61 万 token 大半耗在这）。`install()` 给 langchain 的流事件转换函数包一层，只补它丢掉的这一种事件（它自己处理了的、增量不属于正在流的那一项的都不碰），拼成和非流式一样的 `{"type": "reasoning_text", "text": ...}`；两个 Responses 分支建模型时装，私有函数找不到就记日志退回原行为。回传的原文服务端照算输入，`_estimate_tokens` 按字数算 reasoning 块（空块仍按 200）。判断思考有没有接上要直接测模型记不记得（让它在思考里想个数、下一轮交出来），**别看 token 用量**：没有尾部 user 消息时服务端会按工具调用 id 自己接回去，这时带不带原文用量一样
 - **Markdown 渲染**：流式过程显示纯文本，完成后用 `markdown` 库一次性转 HTML 替换（QTextBrowser 不支持 `<style>` 标签，所有样式必须 inline）。复制/重新生成按钮用 `<table cellpadding=0 height=18>` spacer 撑开（QTextBrowser 对 `<div margin>` 支持差）
 
+## 控制逻辑（src/control/）
+「能不能发、要不要排队、什么时候派发、结果归哪个会话」和界面分开写：`src/control/` 是纯 Python，Qt 窗口和以后的网页输入区用同一套规则，不各写一遍（2026-12-23 从 `ui/` 的六个 mixin 搬出来，行为没变）。
+- **方向只有两个**。控制逻辑 → 界面：只通过 `self.ui`（`ui_port.ControlUI`，消息区在 `self.ui.messages`），说的是「提示这句话」「发送键换成停止」，不碰控件。界面 → 控制逻辑：用户操作和 worker 事件转成 `ChatControl` 的方法调用
+- **延时和切线程由界面提供**：等旧 worker 退出用 `ui.later(ms, fn)`（Qt 是带 receiver 的 `QTimer.singleShot`，窗口没了自动取消）；worker 线程要让界面做事用 `ui.post(事件, …)`，事件和界面该怎么处理都列在 `ui_port.EVENTS`（Qt 是 `SignalBridge` 的信号）。除 `post` 外，接口方法只在界面线程调
+- **Qt 这边**（`ui/control_host.py`）：`QtControlUI` 实现接口，只画不判；`control_of(窗口)` 取这个窗口的控制对象。窗口上原来的方法名都在，各剩一行：`_do_send` 就是 `ChatControl.do_send(control_of(self), …)`
+  - 名字的对应：控制逻辑的 `foo` 是窗口的 `_foo`；给 agent 线程和遥控用的公开方法（`show_message`、`submit_from_remote` 等，`control_host._PUBLIC`）两边同名。文档里写的 `_gate_new_run_request` 这类名字两种都指
+  - **控制逻辑内部互相调用会绕回窗口上的同名方法**（`WindowControl`）：窗口方法仍是唯一入口，侧栏 / 顶栏调的、测试换掉的，和控制逻辑自己调的是同一个。所以窗口方法里要写 `ChatControl.xxx(control_of(self), …)`，写成 `control_of(self).xxx()` 会绕回自己、无限递归
+- **加规则往哪放**：判断放 `src/control/`，需要新的界面能力就先在 `ui_port` 加一个方法、两边都实现；给 `ChatControl` 加对外方法，窗口也要有同名入口、参数一致
+- **测试**：`scripts/test_chat_control.py` 前半守着不 import Qt / `src.ui`（函数里的也算）、用到的能力都在接口里、窗口入口齐全；后半用假界面不起窗口走发送、排队、准入、结果归属。要换掉起线程用的 `threading`，替换 `src.control.send`；要手动推进等待，替换 `src.ui.control_host.QTimer`
+
 ## 网页版消息区
 `main.py --web-chat` 把消息区换成网页（React + TypeScript），默认仍是下面的 Qt 版。工程、协议、构建、安全见 [web-ui.md](web-ui.md)
 
@@ -41,7 +51,7 @@
 - **样式一张表**（`mv_qss()`，挂在 MessageView 上，`apply_theme` 时按当前主题生成）：控件只打 objectName 或 `mv` 属性，不各自 setStyleSheet——每次都要解析 CSS、重算这一枝，一张卡十几次。范围用 `QScrollArea[mvRoot="true"]` 限定，**不用 `#messageView`**：ChatUI 把它的 objectName 改成了 chatArea，按 objectName 写的规则一条都不生效（实测：气泡没底色、按钮成了默认样式）。内容区原来挂着一条不带选择器的 `background`，会级联到每个子控件，于是每个子控件又写 `background:transparent` 盖回去——一并去掉。改前改后逐像素比对过（浅色 / 深色、收起 / 展开 / 底部），完全一致
 - **一轮里各块的分寸**（设计稿「消息区：消息流整理」）：
   - 用户消息的编辑 / 回退 / 分叉放在气泡右边同一行（`UserTurn.set_actions`），鼠标移到这条消息上才出现；回答下面的复制 / 重新生成**只有最新一条常显**（`MessageView._latest_actions`），更早的移到那段回复上才出现；**过渡回复不挂**——一段文字后面又接了工具调用 / 思考 / 提示，就把它底下那排拿掉（`AssistantTurn._drop_dangling_actions`，实时中间轮和重绘历史都会先挂上），不然藏着也占位的那排成了中间回复和工具行之间的一块空白（用户实测）。显隐都走 `_HoverButtons`：按钮藏起来也占着位置（`setRetainSizeWhenHidden`）——不然长消息折行时按钮一出现气泡就被挤窄重排，回答下面那排一出现后面的内容就往下跳
-  - 继续任务 / 中断恢复的说明走 `recovery_note` 消息（`run_results` 的「继续任务 · 使用模型…」、`recovery.prepare_and_apply` 的说明、重画时 `_recovery_note_text`），画成 `RecoveryNote`：线上一个小圆点 + 一行灰字，现场变化这些细节收进「详情」。实时继续时这两段紧挨着到，并成一条（标题相同的那句不重复）。以前是通栏灰底的程序提示，比用户自己的消息还显眼。其它程序提示（重试、拒绝调用）仍是 `Notice`
+  - 继续任务 / 中断恢复的说明走 `recovery_note` 消息（`control/results.py` 的「继续任务 · 使用模型…」、`recovery.prepare_and_apply` 的说明、重画时 `control/replay.py` 的 `recovery_note_text`），画成 `RecoveryNote`：线上一个小圆点 + 一行灰字，现场变化这些细节收进「详情」。实时继续时这两段紧挨着到，并成一条（标题相同的那句不重复）。以前是通栏灰底的程序提示，比用户自己的消息还显眼。其它程序提示（重试、拒绝调用）仍是 `Notice`
   - 收起的过程是一行（`_ProcessSummary`，整行是按钮），行尾箭头朝右 = 收着
   - **展开 / 收起当场排完版**（`_settle_layout`，组头、过程摘要、单条工具、思考块、恢复说明的「详情」点完都调）：Qt 从里往外排，里层先按外层还没变的旧高度排——收起时多出来的那截平均分给兄弟块，用户气泡瞬间被拉高几百像素再缩回（用户实测「闪一下」）；展开时最后那段回答先被挤扁。做法：由里往外 `updateGeometry`（清父布局里缓存的子块尺寸、标成要重排，光 `invalidate` 不清这份缓存，`activate` 会原样返回），消息列表直接改到新高度，再由外往里 `activate`。测试看「点完返回之后各块尺寸不再变」，Qt 在 `setVisible` 里同步出现的中间态画不出来，不算。**宽度变化：列表限宽、由滚动区居中摆，尺寸自己定**（`MessageView.fit_content`）。原来按视口宽度改左右边距：先排版后改边距，收起右侧面板那一帧整列按旧边距铺到右边、打开时被挤成窄条（用户实测「闪一下」）；而且每次缩放都把整列重排一遍——长会话开关侧栏 / 浏览器卡顿（用户实测「帧数很低」），同一段对话 12 轮一次 66ms、40 轮 203ms。现在：边距固定 `COLUMN_SIDE`，列表宽 = min(视口, `COLUMN_MAX` + 两侧)，`setAlignment(AlignHCenter)` 居中；窗口比栏宽时缩放只是平移、不重排（约 4ms，与对话长短无关）。不用 `widgetResizable`：它定高时按**视口宽度**算排版高度（列表比视口窄，算出来差十几像素，下一轮才补，贴底时跳一下）。`_Content.sizeHint` 直接报当前尺寸：默认实现按「建议宽度」把整列高度再算一遍，滚动区每次缩放都问，布局只缓存一个宽度的高度，两个宽度来回算互相冲掉（单这一项 4ms → 12ms）。`fit_content` 在视口 Resize（含滚动条出现 / 消失）和列表 LayoutRequest 时当场调
   - 线上的节点：用户消息空心圆、**最终回答实心圆**（`_Round.answer_body`，绘制时现找：最后一段回复的最后一个正文块，跳过那排按钮；这一轮不是以回答收尾——停在工具上、后面还有提示——就不画，过渡回复不能标成回答）。竖线从第一个节点画到这一轮内容的底（`_content_bottom`，不算藏着也占位的按钮排），离最后一个节点够远（≥24）时底端收一个小空心圆

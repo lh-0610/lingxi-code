@@ -118,22 +118,36 @@ src/                     # 主代码
   single_instance.py     # 只开一个：临时目录锁文件（QLockFile）定谁是那一个，本地服务传「把窗口拿出来」；名字按数据目录区分，源码版和安装版可同时开；设置里重启前先 release()
   win_subprocess.py      # 没有控制台时（pythonw / 打包版）启动即给 subprocess.Popen 默认补 CREATE_NO_WINDOW：起 git、命令、测试等控制台程序不再闪黑框；有控制台（终端运行、-p）不装；调用方要新控制台 / DETACHED 的不动
 
+  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
+    __init__.py          # ChatControl：把下面几块合成一个对象，一个窗口一个；状态都在这里初始化
+    ui_port.py           # 控制逻辑要界面提供的能力（ControlUI / MessagesUI）和 worker 推给界面线程的事件表 EVENTS
+    send.py              # 发送入口（按钮/回车/遥控）、知识库拦截、起 worker 跑 agent_loop、视觉桥接、一轮结束后的收尾、强制停止
+    admission.py         # 待启动请求的准入（B09a 统一退出屏障）+ PendingRunRequest
+    queue_dispatch.py    # 运行中输入队列的入队、派发与收尾（B09b）
+    results.py           # 运行结果卡（B06）归谁、画不画；「继续任务」（B04）前的归属检查与项目重定位
+    task_switch.py       # 撤销任务切换（等旧 worker 真正退出再撤）
+    replay.py            # 重画历史：哪些消息不画、工具卡配哪条结果、计划推演，正在生成的那一轮怎么接上
+    push.py              # worker 线程推界面的入口：后台会话 / 正在重画时只记不推
+    input_text.py        # 用户输入 → 发给模型的内容：图片块、追加的 @ 引用 / 图片路径提示，以及剥掉它们
+    usage_text.py        # 底栏 Token 用量的文字
+
   ui/                    # UI 包（chat_window.py 用 mixin 拆分）
     __init__.py          # 导出 ChatUI / SettingsDialog
     chat_window.py       # ChatUI 主窗口：__init__ / _build_ui、对话区与「回到底部」、窗口事件（按键 / 缩放 / 关闭 / 标题栏 / 托盘退出）、轻提示、调试面板、重试；组装下列 mixin（方法互不重名，顺序不影响生效）
     window_theme.py      # WindowThemeMixin：取主题色 _t、切主题、全局 QSS、提示框配色、设置弹窗入口、SVG 图标（缓存挂在具体窗口类上）
-    history_replay.py    # HistoryReplayMixin：切会话 / 重画时把历史按实时那一套画回消息流（_replay_history）、清渲染状态
+    control_host.py      # Qt 窗口和 control/ 之间的转接：QtControlUI / QtMessagesUI 实现 ui_port，control_of(窗口) 取控制对象
+    history_replay.py    # HistoryReplayMixin：换会话时清渲染状态；重画历史的入口（规则在 control/replay.py）
     empty_state.py       # EmptyStateMixin：没有消息时的欢迎页与建议卡片
     side_panels.py       # SidePanelsMixin：右侧任务面板 / 文件面板的停靠与浮层、宽度分配、浏览器放大；点链接在哪个面板打开
     input_area.py        # InputAreaMixin：输入框与输入栏、底栏（项目指示 / Token 位置）、发送键状态、「+」菜单
     image_input.py       # ImageInputMixin：待发送图片与预览、点图看大图、拖放文件或图片
     mention.py           # MentionMixin：@文件名 补全
     model_menu.py        # ModelMenuMixin：底栏模型按钮（模型 + 思考强度）与权限模式菜单
-    worker_bridge.py     # WorkerBridgeMixin：后台线程推界面的入口（show_message / show_plan / show_retry / 等待提示 / Token 用量）、任务面板渲染、撤销任务切换
-    send.py              # SendMixin：发送入口（按钮/回车/遥控）、起 worker 跑 agent_loop、视觉桥接、结束回调、强制停止
-    run_admission.py     # RunAdmissionMixin + _PendingRunRequest：待启动请求的准入（B09a 统一退出屏障）
-    queue_dispatch.py    # QueueDispatchMixin：运行中输入队列的入队、派发与收尾（B09b）
-    run_results.py       # RunResultMixin：运行结果卡（B06）与「继续任务」（B04）的 UI 侧
+    worker_bridge.py     # WorkerBridgeMixin：后台线程推界面的入口（show_message / show_plan / show_retry / 等待提示 / Token 用量，规则在 control/push.py）、任务面板与底栏用量的渲染
+    send.py              # SendMixin：发送、起 worker、停止在窗口上的入口；和下面三个一样每个方法只有一行，转给 control/ 里的同名实现
+    run_admission.py     # RunAdmissionMixin：待启动请求（B09a）的入口
+    queue_dispatch.py    # QueueDispatchMixin：输入队列（B09b）的入口 + 编辑排队消息的对话框
+    run_results.py       # RunResultMixin：结果卡（B06）与「继续任务」（B04）的入口
     browser_dialogs.py   # 侧栏浏览器里网页弹的框、下载、Basic 登录：问用户的主题卡片（browser/page.py 同步调）
     config_watch.py      # ConfigWatchMixin：监视 config.json、设置保存后刷新界面并提示（热更新的界面一半）
     timeline.py          # TimelineMixin：用户气泡的编辑/回退/分叉（后端在 memory.truncate_history/rewind_session/fork_session；回退可选连文件一起恢复：file_history.plan_rewind/rewind_files）
@@ -177,7 +191,7 @@ src/                     # 主代码
     theme.py             # THEMES dict（mv_* 是新界面用的 token，mv_gate_* 是"需要你处理"的琥珀色，dlg_* 是主题弹窗的）+ build_stylesheet + color()/set_active_theme + load/save_theme_choice
     widgets.py           # SignalBridge / DragDrop（粘贴强制纯文本）/ HistoryRow（悬停显隐）/ GroupHeader / ElidedButton（按宽度省略）/ QuitConfirmDialog（危险样式主题弹窗）/ FileCompleter（@ 补全）/ DescribedMenuItem（带说明的菜单项）
     settings_dialog.py   # 设置弹窗（CardDialog 800×620：左侧分类导航 + 可滚动表单 + 底部取消 / 保存；provider 卡片式 API key + 自定义模型增删改）
-    helpers.py           # _make_button_icon / _build_image_content_block / _escape
+    helpers.py           # _make_button_icon / _escape
     prefs.py             # UI 偏好持久化（关闭按钮选择等）
     _base.py             # 共享 BASE_DIR / CONFIG_PATH 常量（chat_memory 下的文件路径走 paths 的函数、调用时取，别在这里拼常量）
 

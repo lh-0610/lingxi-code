@@ -13,9 +13,9 @@ Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG �
 | 文档 | 内容 | 改这些之前先读 |
 |---|---|---|
 | [overview.md](docs/architecture/overview.md) | 目录与模块一览；支持的模型、自定义模型 | 找文件在哪、加模型 |
-| [core.md](docs/architecture/core.md) | 对话核心、项目（工作区）、`agent` facade、多会话并发、Prompt 缓存分层与前缀断裂检测、设置热更新、主循环边界与错误恢复、命令行无界面运行（`-p`：审批、输出、退出码、Ctrl+C） | `agent.py` `streaming.py` `session.py` `state.py` `roles.py` `cache_fingerprints.py` `llm_errors.py` `projects.py` `config.py` `config_apply.py` `ui/config_watch.py` `cli.py` `headless.py` |
-| [runs-and-recovery.md](docs/architecture/runs-and-recovery.md) | 运行记录与中断恢复（B03）、运行账本（用量/费用/工具统计）、工具边界 inflight sidecar、运行结果卡（B06）、恢复检查与继续任务（B04） | `run_records.py` `run_ledger.py` `result_view.py` `ui/result_card.py` `ui/run_results.py` `recovery.py` `workspace_anchor.py` |
-| [tasks-and-input-queue.md](docs/architecture/tasks-and-input-queue.md) | 任务身份与要求/计划分离（B05）、统一退出屏障（B09a）、运行中输入队列（B09b） | `task_state.py` `ui/task_panel.py` `input_queue.py` `ui/queue_panel.py` `ui/send.py` `ui/run_admission.py` `ui/queue_dispatch.py` |
+| [core.md](docs/architecture/core.md) | 对话核心、控制逻辑和界面的分工、项目（工作区）、`agent` facade、多会话并发、Prompt 缓存分层与前缀断裂检测、设置热更新、主循环边界与错误恢复、命令行无界面运行（`-p`：审批、输出、退出码、Ctrl+C） | `agent.py` `streaming.py` `session.py` `state.py` `roles.py` `cache_fingerprints.py` `llm_errors.py` `projects.py` `config.py` `config_apply.py` `ui/config_watch.py` `cli.py` `headless.py` `control/` `ui/control_host.py` |
+| [runs-and-recovery.md](docs/architecture/runs-and-recovery.md) | 运行记录与中断恢复（B03）、运行账本（用量/费用/工具统计）、工具边界 inflight sidecar、运行结果卡（B06）、恢复检查与继续任务（B04） | `run_records.py` `run_ledger.py` `result_view.py` `ui/result_card.py` `control/results.py` `recovery.py` `workspace_anchor.py` |
+| [tasks-and-input-queue.md](docs/architecture/tasks-and-input-queue.md) | 任务身份与要求/计划分离（B05）、统一退出屏障（B09a）、运行中输入队列（B09b） | `task_state.py` `ui/task_panel.py` `input_queue.py` `ui/queue_panel.py` `control/send.py` `control/admission.py` `control/queue_dispatch.py` `control/task_switch.py` |
 | [background.md](docs/architecture/background.md) | 后台进程管理（B10a）、后台任务面板（B10b，右侧停靠栏的「后台」标签） | `background.py` `ui/background_panel.py` |
 | [undo-and-verification.md](docs/architecture/undo-and-verification.md) | 文件改动的安全撤销（B11a）、验证闭环与自动修复 | `file_history.py` `file_transaction.py` `verification.py`，以及写盘工具 |
 | [tools.md](docs/architecture/tools.md) | 工具列表、文档看一眼（转页面图、核对表格）、老格式、公式结果写进文件、列宽、计划稳定性、改后自我校验 | `tools*.py`：新增或修改工具；`doc_convert.py` `office_host.py` `doc_sanitize.py` `sheet_check.py` `sheet_values.py` `sheet_formulas.py` `sheet_widths.py` `doc_upgrade.py` `ui/doc_preview.py` |

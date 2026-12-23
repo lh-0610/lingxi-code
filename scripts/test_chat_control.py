@@ -56,7 +56,7 @@ def test_importing_it_does_not_bring_in_the_ui():
     code = ("import sys, src.control; print([m for m in sys.modules if m.startswith('src.ui') "
             "or m in ('PySide6.QtWidgets', 'PySide6.QtGui')])")
     env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONUTF8="1")
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+    out = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                          encoding="utf-8", errors="replace", env=env, cwd=ROOT, timeout=60)
     assert out.returncode == 0, out.stderr[-800:]
     assert out.stdout.strip().splitlines()[-1] == "[]"

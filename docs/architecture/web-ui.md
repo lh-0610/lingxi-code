@@ -22,6 +22,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 ## Python 和网页怎么分工
 - **Python 定，网页画**。工具成败（直接借用 `ToolCallCard._command_outcome`）、摘要、Markdown、恢复说明拆分都在 Python 算好，网页不重写规则
 - **通道是 QWebChannel，不开本机端口**：操作攒成一批 JSON 发过去（`_Channel.ops`），点击发回来（`_Channel.post` → `_got_<事件名>`）。页面没就绪时排队。每条操作、每个事件都写在 `web_protocol.py`，`test_every_op_python_sends_fits_the_protocol` 把真发出去的逐条核对
+- **规则在 `src/control/`**（发送、排队、准入、继续任务）：换输入区、确认卡时实现 `ui_port.ControlUI` 里对应的几个方法，不重写判断，见 [core.md](core.md)「控制逻辑」
 - **接口和被换掉的 Qt 控件一样**，宿主照常 `chat_area.xxx()`。例外由宿主认能力、不认类：`semantic_html`、`result_card_class`、`find_text_async`（网页里搜索是异步的）。`test_has_everything_the_host_uses` 扫 `src/ui` 核对，给消息区加方法两版都要加
 
 ## 页面里
