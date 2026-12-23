@@ -156,7 +156,7 @@ class PlanCardMixin:
         self._plan_feedback.setText(card.form.feedback)
         self._plan_sync_buttons()
         self.plan_bar.setVisible(True)
-        self.plan_bar.setFocus()
+        self._give_keyboard(self.plan_bar)
 
     def _fold_plan_card(self):
         self.plan_bar.setVisible(False)

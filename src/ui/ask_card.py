@@ -298,7 +298,7 @@ class AskCardMixin:
     def _draw_ask_card(self, card):
         self._ask_rebuild()
         self.ask_user_bar.setVisible(True)
-        self.ask_user_bar.setFocus()
+        self._give_keyboard(self.ask_user_bar)
 
     def _fold_ask_card(self):
         self.ask_user_bar.setVisible(False)

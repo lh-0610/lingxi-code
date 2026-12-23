@@ -82,7 +82,6 @@ export function rightClick(e: MouseEvent<HTMLTextAreaElement | HTMLInputElement>
 
 export function setDraft(n: number, text: string, was: string) {
   version = n;
-  if (!text) keyAt = -Infinity;         // 清空：话已经发出去，不算还在打字
   if (!field) return;
   const next = replaced(field.value, field.selectionEnd, text, was);
   if (field.value !== next.text) {

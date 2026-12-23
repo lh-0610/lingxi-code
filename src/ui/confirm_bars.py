@@ -278,7 +278,7 @@ class ConfirmBarsMixin(CardHostMixin):
         self._offer(self._cmd_remember_btn, _button(view, "remember"))
         self.command_confirm_bar.setVisible(True)
         self.command_confirm_feedback.setText(card.form.feedback)
-        self.command_confirm_bar.setFocus()
+        self._give_keyboard(self.command_confirm_bar)
 
     @staticmethod
     def _offer(widget, button):
@@ -496,7 +496,7 @@ class ConfirmBarsMixin(CardHostMixin):
                                        + " " + _html.escape(view["path"]))
         self.edit_confirm_diff.setHtml(self._rewrite_notice_html(view["rewrite"]) + self._diff_html(view["body"]))
         self.edit_confirm_bar.setVisible(True)
-        self.edit_confirm_bar.setFocus()
+        self._give_keyboard(self.edit_confirm_bar)
         self.edit_confirm_feedback.setText(card.form.feedback)
 
     def _fold_edit_card(self):

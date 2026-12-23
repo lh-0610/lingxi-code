@@ -118,7 +118,7 @@ class HookTrustCardMixin:
         self._hook_trust_hint.setText(view["hint"])
         self._fill_hook_trust_rows(view["rows"], view["more"])
         self.hook_trust_bar.setVisible(True)
-        self.hook_trust_bar.setFocus()
+        self._give_keyboard(self.hook_trust_bar)
 
     def _fold_hooks_trust_card(self):
         self.hook_trust_bar.setVisible(False)

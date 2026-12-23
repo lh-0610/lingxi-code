@@ -148,11 +148,18 @@ describe('键盘给谁', () => {
     expect(document.activeElement).toBe(input());
   });
 
-  it('刚按回车发出去、输入框清空了：不算还在打字', () => {
+  it('刚按回车发出去：两秒内照样算在打字，接着打的下一句开头是 1 也不会落到卡上', () => {
+    draft('第一句');
     key('Enter', input());
     draft('');
-    show([command()]);
-    expect(document.activeElement).toBe(card('a'));
+    show([command('a')]);
+    expect(document.activeElement).toBe(input());
+    key('1', input());
+    expect(said().filter(e => e.t === 'cardPress')).toEqual([]);
+    show([]);
+    wait(2100);
+    show([command('b')]);
+    expect(document.activeElement, '停手两秒以后才让').toBe(card('b'));
   });
 
   it.each<[string, () => void]>([

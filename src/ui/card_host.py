@@ -163,6 +163,12 @@ class CardHostMixin:
         if web is not None:
             self._sync_expand_banner()
 
+    def _give_keyboard(self, bar):
+        """刚弹出来的 Qt 卡要键盘。网页版的备用卡不要：页面可能只是慢，用户还在里面打字，正打着的 1 会变成
+        「允许」；点一下卡才给它。"""
+        if getattr(self, "web_composer", None) is None:
+            bar.setFocus()
+
     def _use_spare_cards(self, on: bool):
         """网页版：页面画不了（on）就在它下面放一条说明和一套 Qt 卡，页面好了（off）收起。第一次用到才建。"""
         if not hasattr(self, "page_lost_bar"):

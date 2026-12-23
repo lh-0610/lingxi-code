@@ -295,6 +295,19 @@ class TestTypingWhenItPops:
         key(ui, K.Key_1, "1")
         assert not done.is_set() and text(ui) == "1"
 
+    def test_a_card_right_after_sending_waits_for_a_click(self, ui):  # noqa: F811
+        """刚按回车发出去、输入框空着，卡就来了：接着打的下一句（开头是 1）进输入框，不会变成放行。"""
+        typing(ui, "go")
+        press(ui, K.Key_Return, "\r")
+        js(ui, "1")
+        assert sent() == ["go"] and text(ui) == ""
+        _holder, done = pop(ui, "command")
+        assert not has_keyboard(ui)
+        key(ui, K.Key_1, "1")
+        assert not done.is_set() and text(ui) == "1"
+        ui._cards.release_all()
+        finish_run(ui)
+
     def test_clicking_the_card_gives_it_the_keyboard(self, ui):  # noqa: F811
         typing(ui, "half")
         holder, done = pop(ui, "command")
@@ -468,8 +481,11 @@ class TestPageTrouble:
         holder, done = show(ui, kind, session.get_active())
         QApplication.processEvents()
         bar = {"command": "command_confirm_bar", "edit": "edit_confirm_bar", "ask": "ask_user_bar", "plan": "plan_bar", "hooks_trust": "hook_trust_bar"}[kind]
-        assert getattr(ui, bar).isVisible() and ui.focusWidget() is getattr(ui, bar)
-        QTest.keyClick(getattr(ui, bar), K.Key_Escape)
+        bar = getattr(ui, bar)
+        assert bar.isVisible() and ui.focusWidget() is not bar, "备用卡也不抢键盘：页面可能只是慢，用户还在打字"
+        QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, QPointF(4, 4).toPoint())
+        assert ui.focusWidget() is bar, "点一下卡就归它"
+        QTest.keyClick(ui.focusWidget(), K.Key_Escape)
         assert done.is_set() and not holder.get("allow") and holder.get("decision") in (None, "cancel", "skip")
 
     def test_you_can_stop_without_a_page(self, ui):  # noqa: F811
