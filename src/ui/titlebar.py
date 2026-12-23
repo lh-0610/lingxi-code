@@ -233,6 +233,12 @@ def hit_test(window: QWidget, local: QPoint, *, maximized: bool, buttons: Window
     child = window.childAt(local)
     if child is not None and child.property("lxOverlay"):
         return HTCAPTION          # 弹窗的遮罩盖着顶栏：空白处照样能拖窗口（下面的按钮点不到）
+    page = child
+    while page is not None and page is not window and getattr(page, "blank_at", None) is None:
+        page = page.parentWidget()
+    if page is not None and page is not window:
+        # 顶栏画在网页里：哪儿是空的问它（web_header.blank_at），拿不准的它会说能点
+        return HTCAPTION if page.blank_at(page.mapFrom(window, local)) else HTCLIENT
     node = child
     while node is not None and node is not window:
         if node.property("lxOverlay"):

@@ -3,7 +3,9 @@ import { Fragment, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { configure, isMine as isComposers } from '../composer/app';
+import { configure as configureHeader, isMine as isHeaders } from '../header/app';
 import { isMine as isShells } from '../shell/layout';
+import { configure as configureSide, isMine as isSides } from '../side/app';
 import { send, type Op } from '../shared/bridge';
 import { Config, Contain } from '../shared/ui';
 import { RoundView } from './Round';
@@ -39,7 +41,7 @@ function App() {
   );
 }
 
-export const isMine = (op: Op): op is PageOp => !isComposers(op) && !isShells(op);
+export const isMine = (op: Op): op is PageOp => !isComposers(op) && !isShells(op) && !isSides(op) && !isHeaders(op);
 
 export function apply(batch: PageOp[]) {
   let next = store;
@@ -51,6 +53,8 @@ export function apply(batch: PageOp[]) {
           for (const [k, v] of Object.entries(op[1].css)) document.documentElement.style.setProperty(`--${k}`, v);
           next = { ...next, config: op[1] };
           configure(op[1]);
+          configureSide(op[1]);
+          configureHeader(op[1]);
           break;
         case 'toEnd': draw(); toEnd(); break;
         case 'toStep': draw(); toStep(op[1], op[2]); break;
@@ -89,6 +93,7 @@ export function mount(col: HTMLElement) {
   addEventListener('dragstart', e => e.preventDefault());
   addEventListener('contextmenu', e => {
     e.preventDefault();
+    if (!(e.target as Element).closest?.('#chat')) return;       // 侧栏和顶栏上的右键它们自己管，空白处什么都没有
     hideBar();
     const at = e.target as Element, a = at.closest?.('a[href]'), body = at.closest?.<HTMLElement>('.md');
     send({ t: 'menu', x: e.clientX, y: e.clientY, text: picked(), href: a?.getAttribute('href') ?? '', label: a?.textContent ?? '', body: body?.dataset.id ?? '' });

@@ -277,6 +277,8 @@ class InputAreaMixin:
                 self.project_btn.setText("当前知识库：未配置")
                 self.project_btn.setToolTip("知识库模式：请在左侧「选择目录」并重建索引")
             self._style_project_indicator()
+            if self.web_header is not None:
+                self.web_header.refresh()
             if hasattr(self, "isolation_btn"):
                 self.isolation_btn.setVisible(False)
             return
@@ -295,6 +297,8 @@ class InputAreaMixin:
             self.project_btn.setText("无项目 · 全局工作区")
             self.project_btn.setToolTip("当前不在任何项目中\n（点击选择 / 添加项目）")
         self._style_project_indicator()
+        if self.web_header is not None:
+            self.web_header.refresh()
         # 隔离按钮可见性跟随"有无项目"(隔离=git worktree,必须有项目)。本方法在 __init__、
         # 切项目、切隔离时都会调,所以启动恢复了默认项目时这里就让隔离按钮出现——修"启动有
         # 默认项目却没有隔离按钮,要切一次会话才冒出来"。

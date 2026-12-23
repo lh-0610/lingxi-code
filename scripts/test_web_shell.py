@@ -3,7 +3,7 @@
 鼠标事件发给整个窗口，由 Qt 自己找落在谁身上，和真鼠标走同一条路。
 """
 import pytest
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QSize, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -139,6 +139,57 @@ class TestPlacement:
         ui.chat_area._recover()
         spin(lambda: ui.chat_area._ready, 30000, "页面重新加载")
         assert region(ui) == before
+
+
+class TestFreshEdge:
+    """拖大窗口时新露出来的边：网页过一两帧才画到，这之前是黑的（实测），盖一层底色等着。"""
+
+    def test_it_covers_only_what_is_new_until_the_page_catches_up(self, ui):  # noqa: F811
+        from src.ui.theme import THEMES
+        edge, pal = ui.chat_area._edge, THEMES[ui.theme]
+        spin(edge.isHidden, 3000, "先安静下来")
+        try:
+            ui.resize(1160, 800)
+            assert edge.isVisible() and edge.geometry() == ui.centralWidget().rect()
+            img = edge.grab().toImage()
+            r = img.devicePixelRatio()
+            at = lambda x, y: img.pixelColor(int(x * r), int(y * r)).name()  # noqa: E731
+            assert (at(1150, 20), at(1150, 400), at(100, 790)) == (pal["header_bg"], pal["mv_view_bg"], pal["sidebar_bg"])
+            assert at(1150, 55) == pal["header_border"], "顶栏下面那条线接得上"
+            kids = [c for c in ui.centralWidget().children() if isinstance(c, QWidget)]
+            assert kids[0] is ui.chat_area.view and kids[1] is edge, "在网页上面、Qt 的面板下面"
+            spin(edge.isHidden, 3000, "网页画到新大小就收起")
+            ui.resize(1100, 760)
+            assert edge.isHidden(), "变小没有新露出来的地方"
+            ui.resize(1160, 800)
+            assert edge.isVisible(), "变小过以后再拖大，照样要重画"
+        finally:
+            ui.resize(1100, 760)
+
+    def test_a_late_report_of_a_smaller_size_does_not_uncover_too_much(self, ui):  # noqa: F811
+        edge = ui.chat_area._edge
+        spin(edge.isHidden, 3000)
+        try:
+            ui.resize(1300, 800)
+            edge._settle(QSize(1200, 780))           # 拖到一半那次画好了
+            assert edge.isVisible() and (edge._drawn.width(), edge._drawn.height()) == (1200, 780)
+            edge._settle(QSize(1300, 800))
+            assert edge.isHidden()
+        finally:
+            ui.resize(1100, 760)
+
+    def test_it_never_stays_when_the_page_says_nothing(self, ui, monkeypatch):  # noqa: F811
+        edge = ui.chat_area._edge
+        spin(edge.isHidden, 3000)
+        monkeypatch.setattr(edge, "painted", lambda w, h: None)
+        edge._over.setInterval(80)
+        try:
+            ui.resize(1160, 800)
+            assert edge.isVisible()
+            spin(edge.isHidden, 3000, "网页一直不报（窗口被挡住）也要收起")
+        finally:
+            edge._over.setInterval(edge.GIVE_UP_MS)
+            ui.resize(1100, 760)
 
 
 class TestMouse:

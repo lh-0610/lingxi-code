@@ -233,10 +233,10 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         row = QHBoxLayout(central)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        self._build_sidebar()
-        row.addWidget(self.sidebar)
+        self.chat_area = page            # 侧栏、顶栏和它在同一页里
+        self._build_web_sidebar(row)
         column = nested(QVBoxLayout, row, 1)
-        self._build_header(column)
+        self._build_web_header(column)
         body = nested(QHBoxLayout, column, 1)
         chat = nested(QVBoxLayout, body, 1)
         self._build_chat_area(chat, page)
@@ -466,6 +466,10 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
     def _toggle_sidebar(self):
         self._sidebar_visible = not self._sidebar_visible
         self.sidebar.setVisible(self._sidebar_visible)
+        if self.web_sidebar is not None:
+            # 当场重排、只告诉网页一次：等下一轮的话侧栏先没了、对话区过一帧才挪过去
+            self.centralWidget().layout().activate()
+            self.chat_area.tell_layout()
         for delay in (0, 30, 120):
             QTimer.singleShot(delay, self, self._refresh_responsive_layout)
 

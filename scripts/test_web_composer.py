@@ -484,7 +484,7 @@ class TestDraft:
 
     def test_focus_comes_back_to_the_box(self, ui):
         js(ui, "document.activeElement.blur() || 1")
-        ui.settings_btn.setFocus()
+        ui.project_btn.setFocus()
         ui.entry.setFocus()
         js(ui, "1")
         typing(ui, "x")

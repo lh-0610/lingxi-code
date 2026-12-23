@@ -154,10 +154,10 @@ def test_every_event_has_a_handler_with_the_same_arguments():
 COMPOSER_OPS = dict(gen_web_protocol.members(web_protocol.ComposerOps))
 
 
-def _fits(op):
+def _fits(op, ops=COMPOSER_OPS):
     name, *args = op
-    assert name in COMPOSER_OPS, f"协议里没有这个操作: {name}"
-    params, hints = list(inspect.signature(COMPOSER_OPS[name]).parameters), typing.get_type_hints(COMPOSER_OPS[name])
+    assert name in ops, f"协议里没有这个操作: {name}"
+    params, hints = list(inspect.signature(ops[name]).parameters), typing.get_type_hints(ops[name])
     assert len(args) == len(params), f"{name} 的参数个数不对: {args}"
     for p, value in zip(params, args):
         assert _matches(value, hints[p]), f"{name} 的 {p} 不符合协议: {value!r}"
@@ -232,9 +232,81 @@ def test_every_composer_event_has_a_handler_with_the_same_arguments():
 def test_names_are_not_shared_between_the_parts_of_the_page():
     """同一条通道、按名字分给谁：重名的会悄悄送错地方。"""
     P = web_protocol
-    for parts in ((P.PageOps, P.ShellOps, P.ComposerOps, P.CardOps), (P.HostEvents, P.ComposerEvents, P.CardEvents)):
+    for parts in ((P.PageOps, P.ShellOps, P.SideOps, P.HeaderOps, P.ComposerOps, P.CardOps),
+                  (P.HostEvents, P.ShellEvents, P.SideEvents, P.HeaderEvents, P.ComposerEvents, P.CardEvents)):
         names = [n for cls in parts for n, _fn in gen_web_protocol.members(cls)]
         assert len(names) == len(set(names))
+
+
+# ── 窗口的摆法、侧栏、顶栏 ──
+
+def test_every_shell_side_and_header_op_python_sends_fits_the_protocol(monkeypatch, isolated_memory):
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from src import file_history, session, state
+    from src.control import kb_view
+    app = QApplication.instance() or QApplication([])
+    from src.ui import web_message_view as wmv
+    from src.ui.web_header import WebHeader
+    from src.ui.web_sidebar import WebSidebar
+    monkeypatch.setattr(wmv.WebMessageView, "_load", lambda self: None)
+    index = [{"id": s, "title": t, "project": p, "session_kind": k, "updated": "2026-01-01T00:00:00"}
+             for s, t, p, k in (("1", "甲", "C:/p", "code"), ("2", "乙", None, "code"), ("3", "丙", None, "rag"))]
+    monkeypatch.setattr("src.agent.list_sessions", lambda *a, kind=None: [e for e in index if e["session_kind"] == kind])
+    monkeypatch.setattr(state, "current_project", "C:/p")
+    monkeypatch.setattr(file_history, "latest_undoable", lambda *a: None)
+    host = QWidget()
+    v = wmv.WebMessageView(host=host)
+    sent = []
+    monkeypatch.setattr(v, "_send", lambda *op: sent.append(json.loads(json.dumps(op))))
+    bar = QWidget()
+    w = types.SimpleNamespace(theme="light", _header_bar=bar, plan_panel=None, _browser_shown=lambda: False)
+    try:
+        v.side_place = QWidget()
+        v.resize(300, 200)
+        v.show()
+        v.hide()
+        side, top = WebSidebar(v, w), WebHeader(v, w)
+        side.set_workspace(True)
+        for state_ in ("none", "reading", "ok", "stale", "indexing", "error"):
+            side.set_kb(kb_view.describe(state_, "说明"), state_ == "indexing")
+        s = session.Session()
+        s.key, s.is_generating = "2", True
+        monkeypatch.setitem(session.sessions, "2", s)
+        side.refresh_sessions()
+        box = side._w._chat_control.sidebar
+        box.query, box.results = "词", [{"id": "1", "title": "甲", "project": "C:/p", "snippet": "…"}]
+        side.refresh_sessions()
+        box.query = ""
+        session.get_active().session_kind = "rag"
+        side.refresh_sessions()
+        side.clear_search()
+        side.set_running(2, "两个")
+        side._pop(None, 0, 0)
+        top.refresh()
+        side.restore()
+        top.restore()
+    finally:
+        monkeypatch.undo()
+        for x in (v, host, bar):
+            x.deleteLater()
+        app.processEvents()
+    ops = {n: fn for part in (web_protocol.ShellOps, web_protocol.SideOps, web_protocol.HeaderOps) for n, fn in gen_web_protocol.members(part)}
+    for op in sent:
+        _fits(op, ops)
+    assert set(ops) == {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
+
+
+def test_every_side_and_header_event_has_a_handler_with_the_same_arguments():
+    from src.ui.web_header import WebHeader
+    from src.ui.web_sidebar import WebSidebar
+    P = web_protocol
+    for cls, parts in ((WebSidebar, (P.SideEvents,)), (WebHeader, (P.HeaderEvents, P.ShellEvents))):
+        events = {n: fn for part in parts for n, fn in gen_web_protocol.members(part)}
+        assert {n.removeprefix("_got_") for n in vars(cls) if n.startswith("_got_")} == set(events)
+        for name, fn in events.items():
+            got = [p for p in inspect.signature(getattr(cls, "_got_" + name)).parameters if p != "self"]
+            assert got == list(inspect.signature(fn).parameters), name
 
 
 # ── 等用户点的卡 ──

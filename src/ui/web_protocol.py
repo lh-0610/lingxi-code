@@ -6,7 +6,8 @@
 - `PageOps`：Python → 网页的操作。方法名是操作名，参数就是发过去的参数；一批操作是
   `[["user"], ["userText", [], [[0, "你好"]]], …]`，网页按顺序做。
 - `HostEvents`：网页 → Python 的事件，发成 `{"t": 方法名, 参数名: 值, …}`，有默认值的参数可以不带。
-- `ShellOps`：整个窗口的摆法（哪块区域在哪），由主窗口的 Qt 布局算（web_message_view.py）；
+- `ShellOps` / `ShellEvents`：整个窗口的摆法（哪块区域在哪），由主窗口的 Qt 布局算（web_message_view.py）；
+- `SideOps` / `SideEvents`：侧栏（web_sidebar.py）；`HeaderOps` / `HeaderEvents`：顶栏（web_header.py）；
 - `ComposerOps` / `ComposerEvents`：同样两种，管的是同一页下面的输入区（web_composer.py）；
   `CardOps` / `CardEvents`：输入框上方等用户点的卡（web_cards.py）。都走同一条通道，名字不能重。
 
@@ -164,6 +165,7 @@ class PageOps:
 
 class HostEvents:
     def ready(): ...
+    def painted(width: int, height: int): "窗口变大变小以后，这么大的画面画出来了"
     def scroll(v: int, max: int): ...
     def link(href: str): ...
     def file(path: str): ...
@@ -191,7 +193,123 @@ class Edges(TypedDict):
 
 
 class ShellOps:
-    def layout(chat: Edges): "对话区（消息和输入区）摆在哪；其余地方盖着 Qt 的面板"
+    def layout(n: int, chat: Edges, shown: bool, side: int, buttons: int):
+        """chat：对话区（消息和输入区）摆在哪，其余地方是侧栏、顶栏，或者盖着 Qt 的面板。shown：露着；放大浏览器时
+        整块盖在底下，里面的东西不许收键盘。side：侧栏多宽，0 收着。buttons：右上角的窗口按钮（Qt 的）占多宽。
+        n：第几次动最上面那一条，clickable 报回来的带着它。"""
+
+
+class ShellEvents:
+    def clickable(n: int, width: int, rects: list[tuple[int, int, int, int]]):
+        """窗口最上面那一条里能点的地方（左, 上, 右, 下），其余能拖着窗口走。按第 n 次的摆法、窗口宽 width 时量的。"""
+
+
+# ── 侧栏 ──
+#
+# 每个会话、每个分组有一个编号，由 Python 发、只认它自己；网页只报点了哪个编号，路径和会话是谁由 Python 查。
+
+RowMark = Literal["", "generating", "pending", "done"]
+
+
+class SessionRow(TypedDict):
+    key: str
+    title: str
+    current: bool
+    mark: RowMark
+    elapsed: float                           # 生成了多少秒（mark 是 generating 时）
+    time: str
+    tip: str                                 # 时间的悬停说明
+
+
+class SessionGroup(TypedDict):
+    key: str
+    name: str
+    tip: str
+    active: bool
+    current: bool                            # 挂「当前」
+    listed: bool                             # 登记过的项目：有「⋯」菜单
+    section: bool                            # 不折叠的小标题
+    collapsed: bool
+    count: int
+    rows: list[SessionRow]
+    hidden: int                              # 还有几条没露出来
+
+
+class FoundRow(TypedDict):
+    key: str
+    title: str
+    current: bool
+    sub: str
+    tip: str
+
+
+class SideList(TypedDict):
+    groups: list[SessionGroup]
+    found: list[FoundRow] | None             # 在搜索：换成这份结果
+    note: str                                # 「搜索中…」「无匹配会话」
+    empty: str                               # 知识库还没有对话时的说明
+
+
+class KbCard(TypedDict):
+    state: Literal["none", "reading", "ok", "stale", "indexing", "error"]
+    name: str
+    name_tip: str
+    icon: str
+    word: str
+    text: str
+    tip: str
+    busy: bool
+    reindex: str                             # 按钮上的字；空：不露
+    reindex_main: bool
+    pick_main: bool
+    locked: bool                             # 正在重建：两个按钮都不能点
+
+
+class SideOps:
+    def brand(src: str): "左上角的图标（data:）"
+    def workspace(kb: bool, newChat: str): "选中编码还是知识库；「新对话」按钮上写什么"
+    def kbCard(card: KbCard): "只在知识库工作区露出来"
+    def sessions(view: SideList): ...
+    def searchBox(n: int, text: str): "搜索框改成 text。n 是第几版，之后报上来的都带着它"
+    def running(n: int, tip: str): "底栏「后台任务」上的数字，0 不露"
+    def sideMenuClosed(): "侧栏上弹的菜单收起了"
+
+
+class SideEvents:
+    def pickWorkspace(kb: bool): ...
+    def kbPick(): ...
+    def kbReindex(): ...
+    def newChat(): ...
+    def searchSessions(n: int, text: str, now: bool): "搜索框里的字变了（选字期间不报）；now：按了回车，不等停手"
+    def openSession(key: str): ...
+    def sessionMenu(key: str, x: int, y: int): "点了会话的「⋯」或右键：菜单的右上角贴着 (x, y)"
+    def foldGroup(key: str): ...
+    def groupMenu(key: str, x: int, y: int): ...
+    def moreSessions(key: str): ...
+    def openBackground(): ...
+
+
+# ── 顶栏 ──
+
+HeaderKey = Literal["sidebar", "undo", "isolation", "role", "search", "theme", "browser", "task_panel"]
+
+
+class HeaderButton(TypedDict):
+    key: HeaderKey
+    icon: str
+    text: str
+    tip: str
+    on: bool
+    enabled: bool
+
+
+class HeaderOps:
+    def header(n: int, scene: int, buttons: list[HeaderButton]):
+        """scene：第几次换会话，点击带着它回来——别让迟到的「撤销」落到刚换过来的会话上。n 同 layout 的。"""
+
+
+class HeaderEvents:
+    def headerClick(scene: int, key: HeaderKey, x: int, y: int): "(x, y) 是按钮的左下角，菜单贴着它弹"
 
 
 # ── 输入区 ──

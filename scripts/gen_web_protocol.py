@@ -57,7 +57,8 @@ def generate(P=None) -> str:
                 hint = typing.get_args(hint)[0]
             out.append(f"  {field}{'?' if optional else ''}: {_ts(hint)};")
         out += ["}", ""]
-    for comment, name, cls in (("Python → 网页", "PageOp", P.PageOps), ("窗口的摆法", "ShellOp", P.ShellOps), ("Python → 输入区", "ComposerOp", P.ComposerOps),
+    for comment, name, cls in (("Python → 网页", "PageOp", P.PageOps), ("窗口的摆法", "ShellOp", P.ShellOps), ("Python → 侧栏", "SideOp", P.SideOps),
+                               ("Python → 顶栏", "HeaderOp", P.HeaderOps), ("Python → 输入区", "ComposerOp", P.ComposerOps),
                                ("Python → 等用户点的卡", "CardOp", P.CardOps)):
         out += [f"/** {comment} */", f"export type {name} ="]
         for op, fn in members(cls):
@@ -66,7 +67,8 @@ def generate(P=None) -> str:
             out.append(f'  | [op: "{op}"{args}]')
         out[-1] += ";"
         out.append("")
-    for comment, name, cls in (("网页 → Python", "HostEvent", P.HostEvents), ("输入区 → Python", "ComposerEvent", P.ComposerEvents),
+    for comment, name, cls in (("网页 → Python", "HostEvent", P.HostEvents), ("窗口的摆法", "ShellEvent", P.ShellEvents), ("侧栏 → Python", "SideEvent", P.SideEvents),
+                               ("顶栏 → Python", "HeaderEvent", P.HeaderEvents), ("输入区 → Python", "ComposerEvent", P.ComposerEvents),
                                ("等用户点的卡 → Python", "CardEvent", P.CardEvents)):
         out += [f"/** {comment} */", f"export type {name} ="]
         for event, fn in members(cls):

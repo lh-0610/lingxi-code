@@ -29,7 +29,7 @@ def _coding() -> bool:
     return getattr(_session.get_active(), "session_kind", "code") != "rag"
 
 
-def undo(level=0) -> Button:
+def undo() -> Button:
     """当前会话 + 当前实际工作区有可撤销记录时能点。
 
     只做便宜检查（记录存在、材料文件在）；完整的现场核对在点击后的 precheck / execute_undo 里做。"""
@@ -44,7 +44,7 @@ def undo(level=0) -> Button:
         name = (cand.get("path") or "").split("/")[-1].split("\\")[-1]
         tip = (f"撤销 AI 最近一次有完整记录的文件修改（恢复写前内容）\n上次：{cand.get('tool', '')} → {name}\n"
                "执行前会再次核对现场；文件在写入后又被改过时会拒绝")
-    return Button("undo-2.svg", "" if level else "撤销", tip, enabled=cand is not None, shown=_coding())
+    return Button("undo-2.svg", "撤销", tip, enabled=cand is not None, shown=_coding())
 
 
 def isolation(level=0) -> Button:
@@ -87,9 +87,11 @@ SIDEBAR = Button("panel-left.svg", "", "收起 / 展开侧栏")
 SEARCH = Button("search.svg", "", "在对话中搜索（Ctrl+F）")
 
 
-def describe(width, theme_name, browser_shown, task_panel_shown) -> dict:
-    """整条顶栏：按钮名 → Button，按从左到右的顺序。width 是顶栏自己的宽度（连同窗口按钮）。"""
+def describe(width, theme_name, browser_shown, task_panel_shown, undo_button=None) -> dict:
+    """整条顶栏：按钮名 → Button，按从左到右的顺序。width 是顶栏自己的宽度（连同窗口按钮）。
+    undo_button：先前算好的 undo()，它要翻磁盘，不必每次都算。"""
     level = level_for(width)
-    return {"sidebar": SIDEBAR, "undo": undo(level), "isolation": isolation(level), "role": role(level),
+    u = undo_button or undo()
+    return {"sidebar": SIDEBAR, "undo": u._replace(text="" if level else u.text, shown=_coding()), "isolation": isolation(level), "role": role(level),
             "search": SEARCH, "theme": theme(theme_name), "browser": browser(browser_shown),
             "task_panel": task_panel(task_panel_shown)}

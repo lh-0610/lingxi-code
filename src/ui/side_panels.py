@@ -119,6 +119,8 @@ class SidePanelsMixin:
         btn = getattr(self, "task_panel_btn", None)
         if btn is not None:
             btn.setChecked(not collapsed)
+        elif self.web_header is not None:
+            self.web_header.refresh()
 
     def _dock_task_panel(self, dock):
         if dock == getattr(self, "_task_panel_docked", True):

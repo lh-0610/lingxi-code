@@ -17,7 +17,7 @@ import os
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLabel, QMenu,
+    QFileDialog, QGridLayout, QHBoxLayout, QLabel, QMenu,
     QPushButton, QWidget,
 )
 
@@ -32,7 +32,26 @@ from .helpers import _make_upload_icon
 class HeaderMixin:
     """顶栏 + 全部按钮样式 + 角色卡 UI。"""
 
+    web_header = None        # 网页版顶栏（web_header.WebHeader）；None 就是下面这套 Qt 按钮
+
     # ── 顶栏构造 ──
+
+    def _build_web_header(self, column):
+        """网页版：按钮画在网页里，布局里只留占位的控件。窗口按钮还是 Qt 的，和占位的叠在同一格里、靠右上角。"""
+        from .web_header import WebHeader
+        self._header_bar = QWidget()
+        self._header_bar.setFixedHeight(56)
+        self._header_bar.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row = QGridLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        column.addLayout(row)
+        row.addWidget(self._header_bar, 0, 0)
+        fc = getattr(self, "_frameless", None)
+        if fc is not None:
+            row.addWidget(fc.buttons, 0, 0, Qt.AlignRight | Qt.AlignTop)
+            self.chat_area.buttons_width = fc.buttons.width()
+        self.web_header = WebHeader(self.chat_area, self)
 
     def _build_header(self, parent_layout):
         """顶栏（设计稿 A5）：左边侧栏开关；右边一排不带边框的图标按钮——
@@ -146,6 +165,9 @@ class HeaderMixin:
 
     def _sync_browser_btn(self):
         """地球按钮的按下态跟着面板走：模型拉起浏览器、点「收起 ×」、切标签、关标签都会变。"""
+        if self.web_header is not None:
+            self.web_header.refresh()
+            return
         btn = getattr(self, "browser_btn", None)
         if btn is None:
             return
@@ -214,6 +236,9 @@ class HeaderMixin:
 
         用【顶栏自己的宽度】判断，不用整窗宽度：侧栏和任务面板开着时，顶栏的可用宽度
         比窗口窄得多，按整窗算会判成"宽"而不折叠，按钮挤成一团。"""
+        if self.web_header is not None:
+            self.web_header.refresh()
+            return
         w = self.width()
         _hdr = getattr(self, "_header_bar", None)
         if _hdr is not None and _hdr.width() > 0:
@@ -295,6 +320,8 @@ class HeaderMixin:
             _w = getattr(self, _attr, None)
             if _w is not None:
                 _w.setVisible(not is_rag)
+        if self.web_header is not None:
+            self.web_header.refresh(undo=True)
         # 隔离按钮：知识库模式恒隐藏；编码模式跟随"有无项目"+ worktree 高亮
         if hasattr(self, "isolation_btn"):
             self.isolation_btn.setVisible(header_view.isolation().shown)
@@ -308,7 +335,9 @@ class HeaderMixin:
     def _restore_role_card_ui(self):
         """启动时恢复角色卡按钮状态"""
         name = agent.get_current_role_name()
-        if name:
+        if self.web_header is not None:
+            self.web_header.refresh()
+        elif name:
             self._style_role_btn(active=True)
         else:
             self._style_role_btn(active=False)
@@ -325,7 +354,8 @@ class HeaderMixin:
     def _reset_role_card(self):
         ChatControl.reset_role_card(control_of(self))
 
-    def _load_role_card(self):
+    def _load_role_card(self, at=None):
+        """角色菜单。at：弹在屏幕哪里（网页版给按钮的左下角），默认贴着角色按钮。"""
         # 弹出菜单：roles/ 快捷切换 / 导入 / 清除
         menu = QMenu(self)
         role_actions = {}
@@ -348,7 +378,7 @@ class HeaderMixin:
             info = menu.addAction(f"当前: {current}")
             info.setEnabled(False)
 
-        action = menu.exec(self.role_btn.mapToGlobal(self.role_btn.rect().bottomLeft()))
+        action = menu.exec(at or self.role_btn.mapToGlobal(self.role_btn.rect().bottomLeft()))
 
         if action in role_actions:
             self._apply_role_card(role_actions[action])
@@ -375,6 +405,9 @@ class HeaderMixin:
 
     def _style_undo_btn(self):
         """撤销按钮配色：当前会话 + 当前实际工作区有可撤销记录时高亮，否则灰禁。"""
+        if self.web_header is not None:
+            self.web_header.refresh(undo=True)
+            return
         v = header_view.undo()
         self.undo_btn.setEnabled(v.enabled)
         # 能撤时是正常的次要色，不能撤时灰掉（QSS :disabled）；图标跟着现画

@@ -34,6 +34,11 @@ from .control_host import control_of
 class RagSidebarMixin:
     """侧栏模式入口 + 知识库管理卡片 + RAG 模式切换/重建索引逻辑。"""
 
+    web_sidebar = None       # 网页版侧栏；None 就是下面这套 Qt 控件（同 SidebarMixin）
+
+    def _has_kb_card(self) -> bool:
+        return self.web_sidebar is not None or hasattr(self, "kb_status_label")
+
     @property
     def _last_ws_key(self):
         return control_of(self).last_ws_key
@@ -148,6 +153,9 @@ class RagSidebarMixin:
     def _set_kb_status(self, state_key: str, text: str, tooltip: str = "", *, word: str = ""):
         """更新知识库卡片：kbState 属性驱动配色（卡片和说明行都挂），画什么在 control/kb_view.py。"""
         v = kb_view.describe(state_key, text, tooltip, word=word)
+        if self.web_sidebar is not None:
+            self.web_sidebar.set_kb(v, getattr(self, "_kb_reindexing", False))
+            return
         card = self.kb_card
         for w in (card, self.kb_status_label):
             w.setProperty("kbState", state_key)
@@ -177,7 +185,7 @@ class RagSidebarMixin:
         显示「需要重建」而不是把当前目录名和旧索引块数拼在一起误导用户。
 
         读取在后台线程（见模块说明）：先显示「读取中…」，结果回来再更新。"""
-        if not hasattr(self, "kb_status_label"):
+        if not self._has_kb_card():
             return
         from .. import config
         kb = config.RAG_KB_DIR
@@ -223,13 +231,13 @@ class RagSidebarMixin:
         """启动后空闲时读一次（加载向量库），第一次切到知识库就不用等。界面不在知识库也照样
         读——结果只是落到隐藏的状态行上。"""
         from .. import config
-        if config.RAG_KB_DIR and hasattr(self, "kb_status_label") \
+        if config.RAG_KB_DIR and self._has_kb_card() \
                 and not getattr(self, "_kb_status_seq", 0):
             self._refresh_kb_status()
 
     def _on_kb_status_read(self, seq, kb, st):
         """bridge.kb_status_read 槽（主线程）：只认最新一次请求的结果。"""
-        if not hasattr(self, "kb_status_label") or seq != getattr(self, "_kb_status_seq", 0):
+        if not self._has_kb_card() or seq != getattr(self, "_kb_status_seq", 0):
             return
         if getattr(self, "_kb_reindexing", False):
             return
@@ -274,13 +282,16 @@ class RagSidebarMixin:
     def _apply_rag_mode_to_ui(self, is_kb: bool):
         """把 rag_mode 落到侧栏控件：段控选中态 / 卡片可见性 / 新对话文案。
         （纯 UI 状态更新，切工作区与切会话同步共用，不复制业务逻辑）"""
-        self.code_mode_btn.setChecked(not is_kb)
-        self.kb_mode_btn.setChecked(is_kb)
-        self.kb_card.setVisible(is_kb)
-        if hasattr(self, "new_chat_btn"):
-            self.new_chat_btn.setText("新知识库对话" if is_kb else "新对话")
-        if hasattr(self, "_t"):
-            self._style_mode_seg_icons()
+        if self.web_sidebar is not None:
+            self.web_sidebar.set_workspace(is_kb)
+        else:
+            self.code_mode_btn.setChecked(not is_kb)
+            self.kb_mode_btn.setChecked(is_kb)
+            self.kb_card.setVisible(is_kb)
+            if hasattr(self, "new_chat_btn"):
+                self.new_chat_btn.setText("新知识库对话" if is_kb else "新对话")
+            if hasattr(self, "_t"):
+                self._style_mode_seg_icons()
         # 附件入口：知识库模式暂不支持附件（未做摄取），禁用并提示，绝不静默忽略
         tip = ("知识库模式暂不支持附件，请先把资料加入知识库目录并重建索引"
                if is_kb else "上传图片 / 导入项目")
@@ -296,7 +307,7 @@ class RagSidebarMixin:
     def _sync_rag_sidebar_from_session(self):
         """切会话后把侧栏模式入口/卡片同步到当前会话（按 session_kind，会话级）。"""
         from .. import session as _session
-        if not hasattr(self, "code_mode_btn"):
+        if not self._has_kb_card():
             return
         sess = _session.get_active()
         self._apply_rag_mode_to_ui(getattr(sess, "session_kind", "code") == "rag")
@@ -339,8 +350,7 @@ class RagSidebarMixin:
                     chunk_overlap=config.RAG_CHUNK_OVERLAP)
         self._kb_reindexing = True
         self._kb_status_seq = getattr(self, "_kb_status_seq", 0) + 1   # 作废在途的状态读取
-        self.kb_reindex_btn.setEnabled(False)
-        self.kb_dir_btn.setEnabled(False)   # 重建期间禁止切换目录
+        self._lock_kb_buttons(True)         # 重建期间禁止切换目录
         self._set_kb_status("indexing", "切走也不会中断，完成后会提示。", snap["kb_dir"])
         import threading
 
@@ -373,15 +383,19 @@ class RagSidebarMixin:
 
         threading.Thread(target=_work, daemon=True).start()
 
+    def _lock_kb_buttons(self, locked):
+        if self.web_sidebar is None:         # 网页版跟着下一次 _set_kb_status 一起画
+            self.kb_reindex_btn.setEnabled(not locked)
+            self.kb_dir_btn.setEnabled(not locked)
+
     def _on_kb_status(self, state_key, text, done):
         """bridge.kb_status 槽（主线程）：更新状态行 + 结束时恢复按钮。"""
-        if not hasattr(self, "kb_status_label"):
+        if not self._has_kb_card():
             return
         if done:
             self._kb_reindexing = False
             self._kb_status_cache = None     # 索引变了：缓存的块数作废
-            self.kb_reindex_btn.setEnabled(True)
-            self.kb_dir_btn.setEnabled(True)
+            self._lock_kb_buttons(False)
         if done and state_key == "ok":
             # 成功：统计进 toast，状态行用 index_status 重新校验后的真实状态
             self._show_toast(text)

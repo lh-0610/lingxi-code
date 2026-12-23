@@ -99,6 +99,69 @@ export interface Edges {
   bottom: number;
 }
 
+export interface SessionRow {
+  key: string;
+  title: string;
+  current: boolean;
+  mark: "" | "generating" | "pending" | "done";
+  elapsed: number;
+  time: string;
+  tip: string;
+}
+
+export interface SessionGroup {
+  key: string;
+  name: string;
+  tip: string;
+  active: boolean;
+  current: boolean;
+  listed: boolean;
+  section: boolean;
+  collapsed: boolean;
+  count: number;
+  rows: SessionRow[];
+  hidden: number;
+}
+
+export interface FoundRow {
+  key: string;
+  title: string;
+  current: boolean;
+  sub: string;
+  tip: string;
+}
+
+export interface SideList {
+  groups: SessionGroup[];
+  found: FoundRow[] | null;
+  note: string;
+  empty: string;
+}
+
+export interface KbCard {
+  state: "none" | "reading" | "ok" | "stale" | "indexing" | "error";
+  name: string;
+  name_tip: string;
+  icon: string;
+  word: string;
+  text: string;
+  tip: string;
+  busy: boolean;
+  reindex: string;
+  reindex_main: boolean;
+  pick_main: boolean;
+  locked: boolean;
+}
+
+export interface HeaderButton {
+  key: "sidebar" | "undo" | "isolation" | "role" | "search" | "theme" | "browser" | "task_panel";
+  icon: string;
+  text: string;
+  tip: string;
+  on: boolean;
+  enabled: boolean;
+}
+
 export interface Attachment {
   key: string;
   name: string;
@@ -277,7 +340,21 @@ export type PageOp =
 
 /** 窗口的摆法 */
 export type ShellOp =
-  | [op: "layout", chat: Edges];
+  | [op: "layout", n: number, chat: Edges, shown: boolean, side: number, buttons: number];
+
+/** Python → 侧栏 */
+export type SideOp =
+  | [op: "brand", src: string]
+  | [op: "workspace", kb: boolean, newChat: string]
+  | [op: "kbCard", card: KbCard]
+  | [op: "sessions", view: SideList]
+  | [op: "searchBox", n: number, text: string]
+  | [op: "running", n: number, tip: string]
+  | [op: "sideMenuClosed"];
+
+/** Python → 顶栏 */
+export type HeaderOp =
+  | [op: "header", n: number, scene: number, buttons: HeaderButton[]];
 
 /** Python → 输入区 */
 export type ComposerOp =
@@ -304,6 +381,7 @@ export type CardOp =
 /** 网页 → Python */
 export type HostEvent =
   | { t: "ready" }
+  | { t: "painted"; width: number; height: number }
   | { t: "scroll"; v: number; max: number }
   | { t: "link"; href: string }
   | { t: "file"; path: string }
@@ -318,6 +396,28 @@ export type HostEvent =
   | { t: "menu"; x: number; y: number; text?: string; href?: string; label?: string; body?: string }
   | { t: "suggest"; index: number }
   | { t: "openSettings" };
+
+/** 窗口的摆法 */
+export type ShellEvent =
+  | { t: "clickable"; n: number; width: number; rects: [number, number, number, number][] };
+
+/** 侧栏 → Python */
+export type SideEvent =
+  | { t: "pickWorkspace"; kb: boolean }
+  | { t: "kbPick" }
+  | { t: "kbReindex" }
+  | { t: "newChat" }
+  | { t: "searchSessions"; n: number; text: string; now: boolean }
+  | { t: "openSession"; key: string }
+  | { t: "sessionMenu"; key: string; x: number; y: number }
+  | { t: "foldGroup"; key: string }
+  | { t: "groupMenu"; key: string; x: number; y: number }
+  | { t: "moreSessions"; key: string }
+  | { t: "openBackground" };
+
+/** 顶栏 → Python */
+export type HeaderEvent =
+  | { t: "headerClick"; scene: number; key: "sidebar" | "undo" | "isolation" | "role" | "search" | "theme" | "browser" | "task_panel"; x: number; y: number };
 
 /** 输入区 → Python */
 export type ComposerEvent =

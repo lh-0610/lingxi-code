@@ -51,7 +51,34 @@ class SidebarMixin:
     _sidebar_search_results = _Side("results")
     _sidebar_search_pending = _Side("pending")
 
+    web_sidebar = None       # 网页版侧栏（web_sidebar.WebSidebar）；None 就是下面这套 Qt 控件
+
     # ── 构造 ──
+
+    def _build_web_sidebar(self, row):
+        """网页版：侧栏画在网页里，布局里只留占位的控件（什么都不画、鼠标穿过去），宽度照旧由它定。"""
+        from .web_sidebar import WebSidebar
+        self.sidebar = QWidget()
+        self.sidebar.setFixedWidth(260)
+        self.sidebar.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self.sidebar)
+        self.chat_area.side_place = self.sidebar
+        self.web_sidebar = WebSidebar(self.chat_area, self)
+        self._start_sidebar_timers(lambda: self.web_sidebar.search_text)
+        self._apply_rag_mode_to_ui(False)
+        self._refresh_bg_badge()
+
+    def _start_sidebar_timers(self, search_text):
+        # 搜索框停手 250ms 才搜（回车立即搜）
+        self._sidebar_search_timer = QTimer(self)
+        self._sidebar_search_timer.setSingleShot(True)
+        self._sidebar_search_timer.setInterval(250)
+        self._sidebar_search_timer.timeout.connect(lambda: self._start_sidebar_search(search_text()))
+        # 后台任务运行中数量：读后台注册表（加锁拷快照，很便宜），变了才改徽章
+        self._bg_badge_timer = QTimer(self)
+        self._bg_badge_timer.setInterval(2000)
+        self._bg_badge_timer.timeout.connect(self._refresh_bg_badge)
+        self._bg_badge_timer.start()
 
     def _build_sidebar(self):
         """左侧栏（设计稿「左侧栏：编码与知识库两个工作区」）：品牌 → 编码/知识库切换（+ 知识库
@@ -111,11 +138,7 @@ class SidebarMixin:
         search_input.setClearButtonEnabled(True)
         self._sidebar_search_icon = search_input.addAction(QIcon(), QLineEdit.LeadingPosition)
         self._sidebar_search_input = search_input
-        self._sidebar_search_timer = QTimer(self)
-        self._sidebar_search_timer.setSingleShot(True)
-        self._sidebar_search_timer.setInterval(250)
-        self._sidebar_search_timer.timeout.connect(
-            lambda: self._start_sidebar_search(self._sidebar_search_input.text()))
+        self._start_sidebar_timers(search_input.text)
         search_input.textChanged.connect(lambda _t: self._sidebar_search_timer.start())
         search_input.returnPressed.connect(
             lambda: self._start_sidebar_search(search_input.text()))
@@ -177,18 +200,16 @@ class SidebarMixin:
         footer_layout.addWidget(self.background_btn, 1)
         layout.addWidget(footer)
 
-        # 后台任务运行中数量：读后台注册表（加锁拷快照，很便宜），变了才改徽章
-        self._bg_badge_timer = QTimer(self)
-        self._bg_badge_timer.setInterval(2000)
-        self._bg_badge_timer.timeout.connect(self._refresh_bg_badge)
-        self._bg_badge_timer.start()
         self._style_sidebar_scroll()
         self._refresh_bg_badge()
 
     def _refresh_bg_badge(self):
+        running, tip = sidebar_view.running_commands()
+        if self.web_sidebar is not None:
+            self.web_sidebar.set_running(running, tip)
+            return
         if not hasattr(self, "_bg_badge"):
             return
-        running, tip = sidebar_view.running_commands()
         text = str(running) if running else ""
         if self._bg_badge.text() != text:
             self._bg_badge.setText(text)
@@ -222,6 +243,9 @@ class SidebarMixin:
     def _refresh_session_list(self):
         """重新列一遍会话。列什么（分组、排序、折叠、露出几条、每行的标记、搜索结果）在
         control/sidebar_view.py 算好，这里只画。"""
+        if self.web_sidebar is not None:
+            self.web_sidebar.refresh_sessions()
+            return
         while self.history_layout.count() > 1:
             item = self.history_layout.takeAt(0)
             if item.widget():
@@ -428,10 +452,15 @@ class SidebarMixin:
         return lbl
 
     def _show_project_header_menu(self, anchor_widget, project_path):
-        """项目标题右键菜单：移除项目（仅注册项目可移除）。"""
+        menu = self._project_header_menu(project_path)
+        if menu is not None:
+            self._exec_sidebar_menu(menu, anchor_widget)
+
+    def _project_header_menu(self, project_path):
+        """项目标题的「⋯」和右键共用的菜单：移除项目（仅注册项目可移除，别的返回 None）。"""
         from .. import projects as _projects
         if project_path not in [p["path"] for p in _projects.list_projects()]:
-            return
+            return None
         from .context_menus import make_menu
         menu = make_menu(self)
         a_remove = QAction("从列表移除此项目", menu)
@@ -439,7 +468,7 @@ class SidebarMixin:
 
         a_remove.triggered.connect(lambda: self._remove_listed_project(project_path))
         menu.addAction(a_remove)
-        self._exec_sidebar_menu(menu, anchor_widget)
+        return menu
 
     # ── 会话重命名 ──
 
@@ -497,6 +526,10 @@ class SidebarMixin:
 
     def _clear_search_box(self):
         """清空搜索框里的字，不触发搜索。"""
+        if self.web_sidebar is not None:
+            self._sidebar_search_timer.stop()
+            self.web_sidebar.clear_search()
+            return
         if not hasattr(self, "_sidebar_search_input"):
             return
         self._sidebar_search_timer.stop()

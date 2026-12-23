@@ -46,8 +46,9 @@ export function waitCards(cards: WaitCard[], keyboard: boolean) {
   store.set({ cards });
 }
 
-// 放大浏览器时对话区藏着，回来那一刻也重新等半秒
-document.addEventListener('visibilitychange', () => { if (!document.hidden && store.get().cards.length) settle(); });
+/** 对话区藏过（放大浏览器）又露出来，或者窗口收起过：回来那一刻也重新等半秒，按钮刚出现在鼠标底下。 */
+export const again = () => { if (store.get().cards.length) settle(); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) again(); });
 
 /** 一行字：意见、「其他」。选字期间不报，选定了才报；动作和字走同一条通道，先报的先到。 */
 function Field({ cls, text, tip, say }: { cls: string; text: string; tip: string; say: (text: string) => void }) {

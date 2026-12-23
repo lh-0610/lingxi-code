@@ -172,7 +172,7 @@ class QtControlUI(ControlUI):
         self._w._refresh_session_list()
 
     def refresh_undo_button(self):
-        if hasattr(self._w, "undo_btn"):
+        if hasattr(self._w, "undo_btn") or self._w.web_header is not None:
             self._w._style_undo_btn()
 
     def refresh_role(self):

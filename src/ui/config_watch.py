@@ -74,7 +74,7 @@ class ConfigWatchMixin:
             self._refresh_model_btn()
         if any(k.startswith("RAG_") for k in res.changed) and hasattr(self, "_refresh_kb_status"):
             from .. import config
-            if config.RAG_KB_DIR and hasattr(self, "kb_status_label"):
+            if config.RAG_KB_DIR and self._has_kb_card():
                 self._refresh_kb_status()
         from .. import session as _session
         active = _session.get_active()

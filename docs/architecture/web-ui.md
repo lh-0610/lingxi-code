@@ -1,8 +1,8 @@
 # 网页界面（web/ + src/ui/web_*.py）
 
 > Qt 界面正在一块块换成 React + TypeScript。Qt 窗口先留着当外壳，每换一块，旧的留开关能切回。
-> 已换：消息区、输入区（含空白页、排队面板）、等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任），在同一个网页里，对话这一列全是网页了。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
-> 还是 Qt 的：侧栏、顶栏、右侧面板、对话框。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
+> 已换：侧栏、顶栏、消息区、输入区（含空白页、排队面板）、等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任），都在同一个网页里，网页铺满整个窗口。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
+> 还是 Qt 的：右上角的窗口按钮、右侧面板、对话框、右键和「⋯」菜单、对话区底下那行项目和用量。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
 
 ## 工程
 ```
@@ -10,7 +10,9 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/protocol.gen.ts      # 生成的，不手改
   src/shared/              # 各块共用：bridge 通道、html 不可信内容、ui 图标 / 按钮 / 展开收起、clock 走秒、format
   src/main.tsx             # 入口：一批操作按名字分给下面几块
-  src/shell/               # 窗口的摆法：各块离窗口四边多远（layout）
+  src/shell/               # 窗口的摆法：各块离窗口四边多远（layout）、最上面那一条哪儿能点（clickable）
+  src/side/                # 侧栏：app 应用操作和整块布局 · List 会话列表 · SearchBox
+  src/header/              # 顶栏
   src/messages/            # 消息区：state 状态推导 → app 应用操作 → Round / blocks / Tools / ResultCard / Welcome 画
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
@@ -18,6 +20,8 @@ src/ui/web/messages.{js,css}   # 构建产物，一起提交（逐字节比对�
 src/ui/web_protocol.py     # 两边消息的唯一定义
 src/ui/web_message_view.py # Python 端：接口同 MessageView；页面、通道、崩溃恢复都在这里
 src/ui/web_composer.py     # Python 端的输入区：接在 WebMessageView 上（view.composer）
+src/ui/web_sidebar.py      # Python 端的侧栏（view.sidebar）
+src/ui/web_header.py       # Python 端的顶栏（view.header）；哪儿能拖窗口也在这里
 src/ui/web_cards.py        # Python 端的卡：接在输入区上（composer.cards）；网页画不了时退回 Qt 卡也在这里
 src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式切分
 ```
@@ -32,7 +36,8 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **告诉网页的是边距，不是大小**（`ShellOps.layout`）：拖窗口边时边距不变，不用一帧一帧追。网页写成 CSS 变量，`#chat` 用它摆；`shell/layout.ts` 按屏幕像素取整，取法和 Qt 一样，不然 150% 缩放时整块字偏一个像素
 - **对话区里别用 `vh` / `vw` / `position: fixed`**：那是整个窗口的。用 `cqh` / `cqw`（`#chat` 是容器）和 `absolute`
 - **浮在网页上面的 Qt 控件自己垫底色**（`#chatFooter`）：直接把字画在透明的地方，边缘会比原来糊
-- 放大浏览器时占位控件藏着、不参加布局：不告诉网页，留着原来的位置，露出来再说
+- **放大浏览器时对话区盖在底下**，留着原来的位置，`shown` 是 false：网页把 `#chat` 设成 `inert`、`WebCards._take_keyboard` 不给键盘。整页还露着（侧栏要用），不像以前那样连同网页一起藏掉、焦点自己走开——不拦的话，盲按一下 1 就放行了看不见的确认卡。露出来那一刻卡片重新等半秒（`Cards.again`）
+- **拖大窗口时新露出来的边先盖一层底色**（`_FreshEdge`）：网页的画面要过一两帧才跟上，这之前那里是黑的（QtWebEngine 自己填的，页面底色、里面那层的清屏色都管不到，实测）。网页说新大小画出来了（`painted`）再收起，一直没说就一秒后收
 - 拖文件：网页那层关了 `acceptDrops`，Qt 往上找到主窗口；焦点、滚轮、右键照常归网页
 - 测试 `scripts/test_web_shell.py`，鼠标事件发给整个窗口、由 Qt 自己找落在谁身上
 
@@ -42,6 +47,20 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **网页发来的事件排队处理**（`QueuedConnection`），不在通道的调用里直接做：处理时弹了对话框（嵌套事件循环），堵在里面的话网页后面的消息一条也到不了（实测）
 - **规则在 `src/control/`**（发送、排队、准入、继续任务）：换输入区、确认卡时实现 `ui_port.ControlUI` 里对应的几个方法，不重写判断，见 [core.md](core.md)「控制逻辑」
 - **接口和被换掉的 Qt 控件一样**，宿主照常 `chat_area.xxx()`。例外由宿主认能力、不认类：`semantic_html`、`result_card_class`、`find_text_async`（网页里搜索是异步的）。`test_has_everything_the_host_uses` 扫 `src/ui` 核对，给消息区加方法两版都要加
+
+## 侧栏和顶栏（web_sidebar.py、web_header.py + web/src/side、web/src/header）
+列什么、按钮什么样由 `control/` 的 `sidebar_view` / `header_view` / `kb_view` 算（两版同一份），换会话、删除、搜索的规则在 `control/sessions.py`，见 [core.md](core.md)「控制逻辑」。
+- **网页只报点了哪个编号**。每个会话、分组第一次列出来时由 Python 发一个编号，之后一直是它、不给别人用（`WebSidebar._key`），所以列表重排过，迟到的点击还落在原来那个会话上；已经不在列表里的整个当没点。路径和会话编号不进网页
+- **顶栏的点击带着「第几次换会话」**（`scene`）：换过会话才到的「撤销」「隔离」不算，不能撤掉刚换过来的那个会话的改动。灰着的、没露出来的按钮也不认
+- **删除**：菜单和确认框里说的、最后删的，都是弹菜单那一刻的那个会话，中间列表怎么变都一样
+- **菜单还是 Qt 的**（`context_menus.make_menu`，和 Qt 版同一份），右上角贴着那一行。弹着的时候鼠标在菜单上，那一行要自己保持悬停的样子（`held`），收起后 Python 发 `sideMenuClosed`
+- **没变就不发**（`PagePart.show`、`WebSidebar.refresh_sessions` 比对）：刷新的地方很多，大多数时候什么都没变。网页那边每行用 `memo`，几百行里只重画变了的
+- **搜索框**的字归网页管，停手 250 毫秒才搜由 Python 的定时器定（和 Qt 版同一个）；Python 清空时版本号加一，之前打的字迟到了不算
+- **有没有可撤销的要翻磁盘**（一百条记录约 10 毫秒）：只在换会话、跑完一轮、撤销之后算，改窗口大小不算
+- **拖窗口**：最上面 56 像素里，网页把能点的地方量好报上来（`clickable`，每边多算 2 像素），`titlebar.hit_test` 问 `WebHeader.blank_at`。**拿不准的一律当能点**：页面还没画好、刚动过摆法或按钮还没重新量（`view.strip` 对不上）、按别的窗口宽度量的。页面没了例外，上面什么都没有，窗口总得能挪走。空白处的拖动、双击最大化、右键系统菜单都是系统的
+- **窗口按钮还是 Qt 的**（Win11 分屏布局认 `HTMAXBUTTON`），和顶栏的占位控件叠在同一格、靠右上角；顶栏按 `--window-buttons` 让出地方，最窄的窗口（600）开着侧栏时按钮挤一挤也不伸到它底下
+- **样式一律带 `#side` / `#top` 前缀**：几份 CSS 拼在一起，短名字会和别处撞
+- 和 Qt 版有意不同的几处：搜索结果的标题按宽度省略（Qt 版截 16 个字）；切会话时「撤销」跟着换（Qt 版要等跑完一轮才更新）；知识库说明很长时在卡片里滚；最窄的窗口里窗口按钮总是完整的（Qt 版会被挤出去）
 
 ## 输入区
 消息在 `#scroll` 里滚（不是整页滚），输入区在它下面，两块一起在 `#chat` 里，滚动条只在消息旁边。菜单、`/` 和 `@` 列表从输入框往上弹、盖住消息，所以两块必须在同一页，**盖在网页上面的 Qt 控件会挡住它们**——空白页和「回到底部」因此也画在网页里。
@@ -88,6 +107,10 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 5. 网页发回来的只当「用户点了哪个」：图片、生成的文档、结果卡、按钮、菜单项都按编号查 Python 自己存的那份；会带路径的只有「在右侧看这个文件」和正文链接，走的是和 Qt 版同一个入口（只在文件面板 / 浏览器里打开，不执行）
 
 退出时 `shutdown` 按「页面 → 视图 → profile」的顺序拆，Qt 要求 profile 活得比页面久。
+
+## 实测（2026-12-24，侧栏和顶栏换成网页以后，真窗口、缩放 150%、600 个会话）
+- 切会话，点下去到画完：露出 30 条时中位 100 → 42 ms，600 条全露出来时 1301 → 51 ms；主线程占用 73 → 15 ms、925 → 19 ms；重列一次 139 → 1.6 ms、2136 → 3.7 ms（箭头左边是侧栏还是 Qt 的时候）
+- 快速拖窗口边：网页的内容照旧慢一两帧（和以前一样），新露出来的地方不再闪黑
 
 ## 实测（2026-12-23，真主窗口、真实会话副本）
 - 原型对 Qt 版（各两遍，当时机器上有别的测试在跑）：空闲内存 403~405 → 524 MB，建窗口 1.9~2.1 → 2.4~2.5 秒，切长会话看到内容 312~1008 → 325~718 ms；流式九千字主线程间隔 p95 两版都在 18~20 ms

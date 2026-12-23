@@ -97,6 +97,8 @@ class WindowThemeMixin:
         # 顶栏图标是按主题色现画的单色图（深浅色按钮还要换成月亮 / 太阳）
         if hasattr(self, "theme_btn"):
             self._refresh_header_icons()
+        if self.web_header is not None:
+            self.web_header.refresh()          # 图标颜色跟着页面的 CSS 变量走，只有月亮 / 太阳要换
         # 品牌字符在白天主题里隐藏，夜间显示
         if hasattr(self, "header_brand"):
             visible = self._t("brand_visible") == "true"

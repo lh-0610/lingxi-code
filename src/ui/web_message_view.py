@@ -27,8 +27,8 @@ import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QObject, QPoint, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QObject, QPoint, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
     QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
@@ -45,7 +45,7 @@ from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoj
 from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
 from .theme import THEMES, active_theme
 from .theme import color as theme_color
-from .web_protocol import CardOps, CardView, ComposerOps, ShellOps
+from .web_protocol import CardOps, CardView, ComposerOps, HeaderOps, ShellOps, SideOps
 
 _ASSETS = Path(__file__).with_name("web")
 _ICONS = {
@@ -56,16 +56,18 @@ _ICONS = {
     "globe": _mb.SVG_GLOBE, "clipboard": _mb.SVG_CLIPBOARD, "question": _mb.SVG_QUESTION,
 }
 _ICON_NAME = {svg: name for name, svg in _ICONS.items()}
-# 清空消息区时不能跟着丢的：窗口的摆法、输入区和等用户点的卡
-_NOT_MESSAGES = {n for part in (ShellOps, ComposerOps, CardOps) for n in vars(part) if not n.startswith("_")}
+# 清空消息区时不能跟着丢的：窗口的摆法、侧栏、顶栏、输入区和等用户点的卡
+_NOT_MESSAGES = {n for part in (ShellOps, SideOps, HeaderOps, ComposerOps, CardOps) for n in vars(part) if not n.startswith("_")}
 
 
 @functools.cache
 def _file_icons() -> dict:
-    """空白页、菜单、文件列表、确认卡用的图标：程序自带的 icons/*.svg，名字就是文件名。"""
+    """空白页、菜单、文件列表、确认卡、侧栏和顶栏用的图标：程序自带的 icons/*.svg，名字就是文件名。"""
     names = ("code_lucide", "file_text_lucide", "sparkles_lucide", "wand-sparkles", "folder_open_lucide", "scan-search",
              "flask-conical", "file-pen", "image_lucide", "folder_lucide", "plus_lucide", "copy_lucide", "trash_lucide",
-             "circle-help", "clipboard-list", "anchor", "check", "triangle-alert")
+             "circle-help", "clipboard-list", "anchor", "check", "triangle-alert",
+             "book-open", "book", "square-pen", "search", "chevron-right-sm", "chevron-down-sm", "ellipsis", "settings_lucide",
+             "terminal", "panel-left", "undo-2", "lock", "unlock", "user", "moon", "sun", "globe", "panel-right")
     return {f"{n}.svg": Path(BASE_DIR, "icons", f"{n}.svg").read_text(encoding="utf-8") for n in names}
 
 
@@ -136,6 +138,81 @@ class _Page(QWebEnginePage):
         log(f"消息区网页: {message}（第 {line} 行）")
 
 
+class _PageView(QWebEngineView):
+    blank_at = None              # 顶栏（web_header）给的：窗口最上面那一条里，这个位置能不能拖着窗口走。titlebar.hit_test 问它
+
+
+class _FreshEdge(QWidget):
+    """窗口拖大时盖在新露出来的边上，画成页面的底色。
+
+    网页的画面要过一两帧才跟上窗口，这段时间里新露出来的地方是黑的（QtWebEngine 自己填的，设页面底色、里面
+    那层的清屏色都管不到，实测）：顶栏右边、侧栏底下会闪黑条。等网页说新大小画出来了（painted）再收起。"""
+
+    LATE_MS = 40                 # 网页说画好了到真上屏还差一两帧
+    GIVE_UP_MS = 1000            # 窗口被挡住时网页不画、也就不报：不一直盖着
+
+    def __init__(self, view, host):
+        super().__init__(host)
+        self._view = view
+        self._drawn = host.size()            # 网页画到多大了
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.hide()
+        self._over = QTimer(self, singleShot=True, interval=self.GIVE_UP_MS)
+        self._over.timeout.connect(lambda: self._settle(self.parentWidget().size()))
+
+    def host_resized(self, size):
+        self.setGeometry(0, 0, size.width(), size.height())
+        if size.width() <= self._drawn.width() and size.height() <= self._drawn.height():
+            self._drawn = size               # 只变小：露不出新的地方。之后再拖大，这么大以内的都还得重画
+            self.hide()
+            return
+        self._drawn = self._drawn.boundedTo(size)
+        self.show()
+        self._over.start()
+
+    def painted(self, width, height):
+        QTimer.singleShot(self.LATE_MS, self, lambda: self._settle(QSize(width, height)))
+
+    def _settle(self, size):
+        self._drawn = size.boundedTo(self.size())
+        self.update()
+        if self._drawn == self.size():
+            self._over.stop()
+            self.hide()
+
+    def paintEvent(self, _event):
+        w, h, dw, dh = self.width(), self.height(), self._drawn.width(), self._drawn.height()
+        side = self._view.side_width()
+        p = QPainter(self)
+        page = QColor(theme_color("mv_view_bg"))
+        if dw < w:
+            p.fillRect(dw, 0, w - dw, h, page)
+            p.fillRect(dw, 55, w - dw, 1, QColor(theme_color("header_border")))
+        if dh < h:
+            p.fillRect(0, dh, w, h - dh, page)
+            p.fillRect(0, dh, side, h - dh, QColor(theme_color("sidebar_bg")))
+            p.fillRect(side - 1, dh, 1 if side else 0, h - dh, QColor(theme_color("sidebar_border")))
+        p.end()
+
+
+class PagePart(QObject):
+    """网页里的一块（侧栏、顶栏）在 Python 这边的一半：每样东西发过什么记着，没变就不再发，页面重来照着再发一遍。"""
+
+    def __init__(self, view, window):
+        super().__init__(view)
+        self._view, self._w = view, window
+        self._shown = {}                 # 操作名 → 上次发的
+
+    def show(self, *op):
+        if self._shown.get(op[0]) != op:
+            self._shown[op[0]] = op
+            self._view._send(*op)
+
+    def restore(self):
+        for op in self._shown.values():
+            self._view._send(*op)
+
+
 class _Channel(QObject):
     ops = Signal(str)            # Python → 网页：一批操作（JSON）
     posted = Signal(str)
@@ -156,7 +233,7 @@ def _page_html() -> str:
     csp = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:"
     return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
-            f'<style>{css}</style></head><body><div id="chat"><div id="scroll"><main id="col"></main></div><div id="composer"></div></div>'
+            f'<style>{css}</style></head><body><nav id="side"></nav><header id="top"></header><div id="chat"><div id="scroll"><main id="col"></main></div><div id="composer"></div></div>'
             f'<script nonce="{nonce}">{script}</script></body></html>')
 
 
@@ -211,6 +288,8 @@ _CARD_KEYS = tuple(k for k in CardView.__annotations__ if k != "resume_lines")  
 class WebMessageView(QWidget):
     semantic_html = True              # 宿主的 _md_to_html 据此改出语义化 HTML
     result_card_class = WebResultCard
+    side_place = None                 # 侧栏的占位控件；窗口按钮占多宽由顶栏给
+    buttons_width = 0
 
     image_clicked = Signal(QPixmap)
     file_clicked = Signal(str)
@@ -235,6 +314,7 @@ class WebMessageView(QWidget):
         self.render_markdown = to_html
         self.replaying = False
         self.composer = None              # 同一页里的输入区（web_composer.WebComposer），宿主要才有
+        self.sidebar = self.header = None    # 同一页里的侧栏、顶栏（web_sidebar / web_header），同上
         self.bottom_inset = 0             # 输入区占了底下多高
         self.meta_provider = None
         self._queue = []
@@ -245,8 +325,11 @@ class WebMessageView(QWidget):
         self._reset_state()
 
         self._host = host
-        self._edges = None                # 上次告诉网页的：对话区离窗口四边多远
-        self.view = QWebEngineView(host or self)
+        self._edges = None                # 对话区离窗口四边多远
+        self._placed = None               # 上次告诉网页的摆法
+        self.strip = 0                    # 窗口最上面那一条动过几次（摆法、顶栏按钮）
+        self.lost = False                 # 页面没了、不会自己再重来
+        self.view = _PageView(host or self)
         self.view.setAcceptDrops(False)                          # 拖文件进来归主窗口管
         self.view.setContextMenuPolicy(Qt.NoContextMenu)         # 右键菜单自己画（_show_menu）
         self._page = _Page(_get_profile(), self.view)
@@ -273,7 +356,9 @@ class WebMessageView(QWidget):
         else:
             self.setAttribute(Qt.WA_TransparentForMouseEvents)
             self.view.setGeometry(host.rect())
-            self.view.lower()
+            self._edge = _FreshEdge(self, host)
+            self._edge.lower()
+            self.view.lower()                # 网页在最底下，盖边的在它上面，Qt 的面板又在上面
             host.installEventFilter(self)
 
         # 宿主照旧看滚动条决定要不要露「回到底部」：放一根看不见的，数值跟着网页走
@@ -302,6 +387,7 @@ class WebMessageView(QWidget):
         if loading:
             if not ok:
                 logger.error("网页版消息区加载失败")
+                self.lost = True
                 self.page_lost.emit("页面加载失败")
         elif ok:
             # 不是我们发起的却加载成了：页面被换掉了（跳 about:blank 时 Qt 不问 acceptNavigationRequest，
@@ -314,7 +400,9 @@ class WebMessageView(QWidget):
         now = time.monotonic()
         self._crashes = [t for t in self._crashes if now - t < 60] + [now]
         logger.error(f"消息区渲染进程退出（{status}，代码 {code}），第 {len(self._crashes)} 次")
+        self._ready = False
         if len(self._crashes) > _MAX_CRASHES:
+            self.lost = True
             self.page_lost.emit("页面反复崩溃")
             return                       # 一分钟里反复崩：不再重来，免得刷屏
         self._queue.clear()
@@ -327,39 +415,60 @@ class WebMessageView(QWidget):
         self._recover()
 
     def _recover(self):
+        self.lost = False
         self._load()
         self._send_theme()
-        if self._edges is not None:
-            self._send("layout", self._edges)
-        if self.composer is not None:
-            self.composer.restore()
+        if self._placed is not None:
+            self._send("layout", self.strip, *self._placed)
+        for part in (self.sidebar, self.header, self.composer):
+            if part is not None:
+                part.restore()
         self.content_lost.emit()
 
     # ── 铺满窗口时：网页跟着窗口大小，对话区摆在哪由这个控件在 Qt 布局里的位置说了算 ──
     def eventFilter(self, obj, event):
         if obj is self._host and event.type() == QEvent.Resize and not self._closed:
             self.view.setGeometry(self._host.rect())
-            self._tell_layout()
+            self._edge.host_resized(event.size())
+            self.tell_layout()
         return False
+
+    def side_width(self) -> int:
+        side = self.side_place
+        return 0 if side is None or side.isHidden() else side.width()
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        self._tell_layout()
+        self.tell_layout()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._tell_layout()
+        self.tell_layout()
 
-    def _tell_layout(self):
-        """对话区换了地方就告诉网页，当场送出去：Qt 的面板这时已经到位了，等下一轮就多错开一帧。"""
-        if self._host is None or self.isHidden():
-            return                           # 放大浏览器时藏着、不参加布局：留着原来的位置，露出来再说
-        at, size = self.mapTo(self._host, QPoint(0, 0)), self._host.size()
-        edges = {"left": at.x(), "top": at.y(), "right": size.width() - at.x() - self.width(),
-                 "bottom": size.height() - at.y() - self.height()}
-        if edges != self._edges:
-            self._edges = edges
-            self._send("layout", edges)
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.tell_layout()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.tell_layout()
+
+    def tell_layout(self):
+        """哪块区域换了地方就告诉网页，当场送出去：Qt 的面板这时已经到位了，等下一轮就多错开一帧。"""
+        if self._host is None:
+            return
+        shown = not self.isHidden()
+        if shown:                            # 放大浏览器时藏着、不参加布局：留着原来的位置
+            at, size = self.mapTo(self._host, QPoint(0, 0)), self._host.size()
+            self._edges = {"left": at.x(), "top": at.y(), "right": size.width() - at.x() - self.width(),
+                           "bottom": size.height() - at.y() - self.height()}
+        if self._edges is None:
+            return
+        placed = (self._edges, shown, self.side_width(), self.buttons_width)
+        if placed != self._placed:
+            self._placed = placed
+            self.strip += 1
+            self._send("layout", self.strip, *placed)
             self._flush()
 
     def shutdown(self):
@@ -381,8 +490,8 @@ class WebMessageView(QWidget):
         _drop_profile()
 
     def _send(self, *op):
-        if self._closed:
-            return
+        if self._closed or self.lost:
+            return                           # 页面没了：重新加载时从头发一遍，攒着只会越积越多
         q = self._queue
         if q and op[0] in ("thinkText", "toolOut") and q[-1][0] == op[0] and q[-1][1:-1] == list(op[1:-1]):
             q[-1][-1] += ("\n" if op[0] == "toolOut" else "") + op[-1]     # 连着来的同类小段并成一条
@@ -448,9 +557,11 @@ class WebMessageView(QWidget):
         from .syntax_highlight import TOKEN_BY_CATEGORY
         pal = THEMES[active_theme()]
         css = {k.replace("_", "-"): v for k, v in pal.items()
-               if k.startswith(("mv_", "md_", "chat_scroll_", "scroll_btn_", "input_", "send_", "badge_done_", "badge_warn_", "ask_"))
+               if k.startswith(("mv_", "md_", "chat_scroll_", "scroll_btn_", "input_", "send_", "badge_done_", "badge_warn_", "ask_",
+                                "sb_", "kb_", "sidebar_", "header_b"))
                and isinstance(v, str)}
-        css.update({k.replace("_", "-"): pal[k] for k in ("warn", "ai_label", "del_btn_hover_bg")})
+        css.update({k.replace("_", "-"): pal[k] for k in ("warn", "ai_label", "del_btn_hover_bg", "text", "text_dim", "history_label",
+                                                         "scrollbar_handle", "scrollbar_handle_hover")})
         css.update({f"tok-{cat}": pal[token] for cat, token in TOKEN_BY_CATEGORY.items()})
         css.update({"sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
                     "side": f"{_mb.COLUMN_SIDE}px", "gutter": f"{_mb.GUTTER}px"})
@@ -864,19 +975,23 @@ class WebMessageView(QWidget):
         try:
             msg = json.loads(raw)
             name = "_got_" + msg.pop("t")
-            cards = getattr(self.composer, "cards", None)
-            getattr(next((x for x in (self, self.composer, cards) if hasattr(x, name)), None), name)(**msg)
+            parts = (self, self.composer, getattr(self.composer, "cards", None), self.sidebar, self.header)
+            getattr(next((x for x in parts if hasattr(x, name)), None), name)(**msg)
         except Exception:
             logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")
 
     def _got_ready(self):
-        self._ready = True
+        self._ready, self.lost = True, False
         for inner in self.view.findChildren(QWidget):
             inner.setAcceptDrops(False)          # 真正收事件的是它里面那层，加载后才有
         if self.composer is not None:
             self.composer.page_ready()
         self._flush()
         self.ready.emit()
+
+    def _got_painted(self, width, height):
+        if self._host is not None:
+            self._edge.painted(width, height)
 
     def _got_scroll(self, v, max):
         self._bar.setRange(0, int(max))

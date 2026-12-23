@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest';
-import { apply, snapped } from './layout';
+import { expect, it, vi } from 'vitest';
+
+vi.mock('../shared/bridge', () => ({ send: () => {} }));
+const { apply, snapped } = await import('./layout');
 
 const edges = { left: 260, top: 56, right: 300, bottom: 31 };
 
@@ -18,7 +20,7 @@ it('落在半个像素上的往外取整，网页实际多大也算进去：和 
 
 it('只说边距：窗口大小变了不用 Python 再说一遍，自己重新取整', () => {
   const at = (side: string) => document.documentElement.style.getPropertyValue(`--chat-${side}`);
-  apply([['layout', { ...edges, left: 0 }], ['layout', edges]]);
+  apply([['layout', 1, { ...edges, left: 0 }, true, 260, 138], ['layout', 2, edges, true, 260, 138]]);
   expect(at('left')).toBe('260px');
   document.documentElement.style.setProperty('--chat-left', '');
   dispatchEvent(new Event('resize'));

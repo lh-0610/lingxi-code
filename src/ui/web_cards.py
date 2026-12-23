@@ -74,6 +74,8 @@ class WebCards(QObject):
         """新来的卡能不能要键盘：用户正在别处打字（搜索框、侧栏浏览器里的网页）就不抢。能要的话先把
         键盘交给网页，在网页里打着字的话由网页自己再判一次（Cards.tsx）。"""
         from PySide6.QtWebEngineWidgets import QWebEngineView
+        if not self._w.chat_area.isVisible():
+            return False                     # 放大浏览器时对话区盖在底下：看不见的卡不能收键盘
         view, at = self._composer._view.view, self._w.focusWidget()
         inside = at
         while inside is not None and not isinstance(inside, QWebEngineView):
