@@ -98,6 +98,21 @@ class TestOpeningASession:
         assert memory.load_session(a.current_session_id, session=again)
         assert again.chat_history[-1].content == "刚写完"
 
+    def test_the_message_waiting_to_go_out_is_cancelled_at_once(self, win):
+        """旧 worker 还没退出、消息登记着等它：切走当场取消并说一声，不等到要发的时候才发现。"""
+        a, b, gate = win.new_session(), win.new_session(), threading.Event()
+        session.set_active(a)
+        a.last_worker = threading.Thread(target=gate.wait, args=(10,), daemon=True)
+        a.last_worker.start()
+        try:
+            assert win._gate_new_run_request(a, "send", text="等着") == "queued"
+            win._load_session(b.current_session_id)
+            assert win._pending_run_for(a) is None
+            assert "已切换到其它会话，待发送的消息已取消（输入保留在输入框）" in win.toasts
+        finally:
+            gate.set()
+            a.last_worker.join(5)
+
     def test_the_project_follows_the_session(self, win, tmp_path):
         p, q = project(tmp_path, "p"), project(tmp_path, "q")
         projects.set_current(p)

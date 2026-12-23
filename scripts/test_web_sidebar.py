@@ -10,7 +10,7 @@ import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QInputMethodEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton
 
 from src import agent, background, config, file_history, memory, projects, session, state, task_state
 from src.paths import memory_dir, memory_index
@@ -742,6 +742,18 @@ class TestHiddenChat:
         spin(lambda: js(ui, "!document.querySelector('.settling')"), 3000, "过了半秒")
         click(ui, ".gate .cbtn")
         assert done.is_set() and holder["allow"] is True
+
+    def test_a_card_nobody_can_see_does_not_ask_for_the_keyboard(self, expanded):
+        """Python 这边也不把键盘交给网页：两道都要有，网页那道没来得及生效时靠这一道。"""
+        import threading
+        ui = expanded
+        ui._set_browser_expanded(True)
+        holding = next(b for b in ui.file_panel.findChildren(QPushButton) if b.isVisible())
+        holding.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        holding.setFocus()
+        assert ui.focusWidget() is holding
+        ui._on_confirm_request("git status", {"_session": session.get_active(), "kind": "command"}, threading.Event())
+        assert ui.focusWidget() is holding
 
     def test_the_sidebar_keeps_working(self, expanded):
         ui = expanded

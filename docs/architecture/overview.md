@@ -118,7 +118,8 @@ src/                     # 主代码
   single_instance.py     # 只开一个：临时目录锁文件（QLockFile）定谁是那一个，本地服务传「把窗口拿出来」；名字按数据目录区分，源码版和安装版可同时开；设置里重启前先 release()
   win_subprocess.py      # 没有控制台时（pythonw / 打包版）启动即给 subprocess.Popen 默认补 CREATE_NO_WINDOW：起 git、命令、测试等控制台程序不再闪黑框；有控制台（终端运行、-p）不装；调用方要新控制台 / DETACHED 的不动
 
-  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
+  prefs.py               # 界面偏好持久化（面板宽度、上次的权限模式等），不碰 Qt
+  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话；换会话 / 项目 / 工作区的先后顺序（sessions）、撤销和隔离（undo）；侧栏、顶栏、知识库卡片画什么（*_view）。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
     __init__.py          # ChatControl：把下面几块合成一个对象，一个窗口一个；状态都在这里初始化
     ui_port.py           # 控制逻辑要界面提供的能力（ControlUI / MessagesUI）和 worker 推给界面线程的事件表 EVENTS
     send.py              # 发送入口（按钮/回车/遥控）、知识库拦截、起 worker 跑 agent_loop、视觉桥接、一轮结束后的收尾、强制停止
@@ -162,6 +163,8 @@ src/                     # 主代码
     web_message_view.py  # 网页版消息区（`main.py --web-chat` 才用）：WebMessageView，对外接口同 MessageView；说明见 web-ui.md
     web_composer.py      # 网页版输入区（和消息区同一页）：WebComposer / WebEntry（窗口上的 entry）/ 排队面板 / @ 逐层列文件；说明见 web-ui.md
     web_cards.py         # 网页版等用户点的卡：发给网页、把点击按编号转给确认台、网页画不了时退回 Qt 卡
+    web_sidebar.py       # 网页版侧栏：会话列表和编号、菜单、搜索框、知识库卡片
+    web_header.py        # 网页版顶栏；窗口最上面那一条哪儿能拖（blank_at）
     web_protocol.py      # 网页和 Python 之间消息的唯一定义，web/src/protocol.gen.ts 由它生成
     web_markdown.py      # 网页版用的 Markdown → 语义化 HTML（预处理复用 markdown_render）、代码着色、流式时切出已写定的部分
     web/                 # 网页界面的构建产物（源码在仓库根的 web/，由 scripts/web_build.py 构建；加文件要同步写进 lingxi.spec）
@@ -199,7 +202,7 @@ src/                     # 主代码
     widgets.py           # SignalBridge / DragDrop（粘贴强制纯文本）/ HistoryRow（悬停显隐）/ GroupHeader / ElidedButton（按宽度省略）/ QuitConfirmDialog（危险样式主题弹窗）/ FileCompleter（@ 补全）/ DescribedMenuItem（带说明的菜单项）
     settings_dialog.py   # 设置弹窗（CardDialog 800×620：左侧分类导航 + 可滚动表单 + 底部取消 / 保存；provider 卡片式 API key + 自定义模型增删改）
     helpers.py           # _make_button_icon / _escape
-    prefs.py             # UI 偏好持久化（关闭按钮选择等）
+    prefs.py             # 界面偏好的旧入口，实现在 src/prefs.py
     _base.py             # 共享 BASE_DIR / CONFIG_PATH 常量（chat_memory 下的文件路径走 paths 的函数、调用时取，别在这里拼常量）
 
 web/                     # 网页界面的 React + TypeScript 源码（见 web-ui.md）
