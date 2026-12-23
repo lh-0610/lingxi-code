@@ -120,6 +120,15 @@ def js(w, code):
     return json.loads(out[0]) if out[0] else None
 
 
+CHAT = "document.getElementById('chat').getBoundingClientRect()"
+
+
+def laid_out(w, ms=3000):
+    """网页铺满窗口，对话区只占一块：等它和 Qt 布局里占位的那块一样大。"""
+    a = w.chat_area
+    spin(lambda: js(w, f"(r => [r.width, r.height].map(Math.round))({CHAT})") == [a.width(), a.height()], ms, "对话区到位")
+
+
 def finish_run(w):
     """放行正在跑的这一轮（下一轮用新的闸）。"""
     gate, w.gate = w.gate, threading.Event()
@@ -915,7 +924,7 @@ class TestAround:
         ui.chat_area.finalize_markdown("<p>" + "很长的一段。" * 60 + "</p>")
         try:
             js(ui, "1")
-            spin(lambda: js(ui, "innerWidth") == ui.chat_area.width(), 3000, "网页跟着窗口变宽")
+            laid_out(ui)
             edges = js(ui, "['.md', '.frame'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.right]; })")
             assert max(abs(a - b) for a, b in zip(*edges)) <= 1, edges
         finally:
@@ -936,8 +945,8 @@ class TestAround:
         """缩放 150% 时网页高度可能差半个物理像素：边框贴着网页底边画就整条被裁掉（最大化时用户实测）。"""
         ui.resize(1100, height)
         try:
-            spin(lambda: js(ui, "innerHeight") == ui.chat_area.height(), 2000, "网页跟着窗口变高")
-            assert js(ui, "innerHeight - document.querySelector('.frame').getBoundingClientRect().bottom") >= 2
+            laid_out(ui)
+            assert js(ui, CHAT + ".bottom - document.querySelector('.frame').getBoundingClientRect().bottom") >= 2
         finally:
             ui.resize(1100, 760)
 
@@ -949,8 +958,8 @@ class TestAround:
         full = js(ui, "document.querySelector('.queue').offsetHeight")
         ui.chat_area.setMaximumHeight(200)
         try:
-            spin(lambda: js(ui, "innerHeight") == 200, 2000, "网页被挤矮")
-            frame = js(ui, "(r => [r.top, r.bottom])(document.querySelector('.frame').getBoundingClientRect())")
+            laid_out(ui)
+            frame = js(ui, f"((r, c) => [r.top - c.top, r.bottom - c.top])(document.querySelector('.frame').getBoundingClientRect(), {CHAT})")
             assert frame[0] >= 0 and frame[1] <= 200 and js(ui, "document.querySelector('.queue').offsetHeight") < full
         finally:
             ui.chat_area.setMaximumHeight(16777215)

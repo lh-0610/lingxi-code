@@ -22,7 +22,7 @@ export function MenuView({ menu }: { menu: Menu }) {
     const el = ref.current!;
     if (!el.contains(document.activeElement)) came = document.activeElement;
     el.focus({ preventScroll: true });
-    const { left } = el.getBoundingClientRect();
+    const left = el.getBoundingClientRect().left - (el.closest('#chat')?.getBoundingClientRect().left ?? 0);
     if (left < 8) el.style.transform = `translateX(${8 - left}px)`;        // 窄窗口里别顶出左边
     return () => { if (!menus.get().menu && came instanceof HTMLElement) came.focus({ preventScroll: true }); };
   }, []);

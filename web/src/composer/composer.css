@@ -1,8 +1,8 @@
 /* 输入区：贴在消息下面，和消息正文的左右边对齐（左边让出时间线那条槽）。颜色来自 theme.py 的 input_* / send_* / mv_*。 */
 #composer { flex: none; position: relative; z-index: 5; padding: 0 var(--side); }
 /* 网页被挤得很矮时先压排队面板，再压确认卡中间那块（在里面滚），卡上的按钮和输入框总是完整的。
-   底下留 3px：缩放不是整数倍时网页的高度可能差半个物理像素，贴着底边画的线会被裁掉（150% 下最大化就是这样） */
-.composer { display: flex; flex-direction: column; justify-content: flex-end; max-height: 100vh; max-width: var(--column); margin: 0 auto; padding: 8px 0 3px var(--gutter); }
+   多出来的 .02px 补上取整的零头，少了它上面会漏出百分之一像素、整块字跟着发虚。底下留 3px：缩放不是整数倍时网页的高度可能差半个物理像素，贴着底边画的线会被裁掉（150% 下最大化就是这样） */
+.composer { display: flex; flex-direction: column; justify-content: flex-end; max-height: calc(100cqh + .02px); max-width: var(--column); margin: 0 auto; padding: 8px 0 3px var(--gutter); }
 .frame { flex: none; position: relative; padding: 10px 10px 8px 12px; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: 14px; }
 
 /* 两行起，跟着内容长到约七行，再多在框里滚。后面那层影子（.behind）的字体、宽度、换行必须和它一模一样 */
@@ -34,7 +34,7 @@
 
 /* ── 从输入框弹上来的列表和菜单 ── */
 .pop { position: absolute; z-index: 6; bottom: calc(100% + 6px); display: flex; flex-direction: column; padding: 4px; border-radius: 10px;
-       max-height: calc(100vh - var(--composer-height, 120px) - 12px); outline: 0;
+       max-height: calc(100cqh - var(--composer-height, 120px) - 12px); outline: 0;
        background: var(--mv-card-bg); border: 1px solid var(--mv-chip-border); box-shadow: 0 6px 20px rgb(0 0 0 / .12); user-select: none; }
 .list.commands { left: 0; width: min(460px, 100%); } .list.files { width: min(320px, 100%); }
 .rows-box { overflow-y: auto; min-height: 0; } .files .rows-box { max-height: 340px; }
@@ -50,7 +50,7 @@
 .cgroup { padding: 6px 10px 2px; font-size: 11px; line-height: 16px; color: var(--mv-text-sec); }
 .cnone { padding: 6px 10px; font-size: 12.5px; color: var(--mv-text-sec); } .cnew { font-size: 12.5px; color: var(--mv-indigo); }
 .hint { margin-top: 4px; padding: 6px 10px 2px; font-size: 12px; line-height: 18px; color: var(--mv-text-sec); border-top: 1px solid var(--mv-card-border); }
-.menu { width: max-content; min-width: 200px; max-width: min(520px, calc(100vw - 24px)); overflow-y: auto; }
+.menu { width: max-content; min-width: 200px; max-width: min(520px, calc(100cqw - 24px)); overflow-y: auto; }
 .left > .menu { left: 0; } .right > .menu { right: 0; }
 .mtitle { padding: 6px 10px 2px; font-size: 12px; line-height: 18px; color: var(--mv-text-sec); } .mtitle.note { padding-bottom: 8px; }
 .mrow { display: flex; align-items: center; gap: 10px; padding: 7px 16px 7px 10px; border-radius: 8px; cursor: pointer; }
@@ -114,8 +114,8 @@
 .cbadge { flex: none; padding: 0 9px; border-radius: 9px; font-size: 12px; line-height: 18px; color: var(--badge-warn-text); background: var(--badge-warn-bg); border: 1px solid var(--badge-warn-border); }
 .cdesc-long, .cdim, .cpath { font-size: 12px; line-height: 18px; color: var(--mv-text-sec); } .cdesc-long { white-space: pre-wrap; }
 .cpath { font-family: var(--mono); }
-.cbody { max-height: min(280px, 42vh); padding: 9px 13px; border-radius: 8px; color: var(--md-pre-text); background: var(--md-pre-bg); border: 1px solid var(--input-border); }
-.cbody.diff { max-height: min(360px, 48vh); }
+.cbody { max-height: min(280px, 42cqh); padding: 9px 13px; border-radius: 8px; color: var(--md-pre-text); background: var(--md-pre-bg); border: 1px solid var(--input-border); }
+.cbody.diff { max-height: min(360px, 48cqh); }
 .cbody pre { margin: 0; font: 12.5px/19px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .crewrite { font-size: 12.5px; font-weight: 600; color: var(--mv-orange); } .cbody .cwas { margin: 2px 0 8px; } .cbody .cdim { margin-top: 8px; }
 .calert { width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; color: var(--mv-bad); }
@@ -133,16 +133,16 @@
 .cbtn.danger { color: var(--warn); border-color: var(--warn); } .cbtn.danger:hover { background: var(--del-btn-hover-bg); }
 .cbtn kbd { font: 600 11px/1 var(--sans); opacity: .75; } .gate:not(:focus-within) .cbtn kbd { opacity: .35; }
 .settling .cbtn, .settling .aopt, .settling .atab, .settling .cmode { opacity: .5; cursor: default; }      /* 刚出来的半秒点了不算，也看得出来 */
-.crows { display: flex; flex-direction: column; gap: 6px; max-height: 42vh; } .crow { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 5px 12px; border: 1px solid var(--input-border); border-radius: 8px; font-size: 12.5px; }
+.crows { display: flex; flex-direction: column; gap: 6px; max-height: 42cqh; } .crow { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 5px 12px; border: 1px solid var(--input-border); border-radius: 8px; font-size: 12.5px; }
 .crow span { flex: none; } .crow code { flex: 1; min-width: 0; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } .cevent { padding: 0 6px; border-radius: 5px; font-size: 11px; line-height: 17px; color: var(--mv-indigo); background: var(--ask-sel-bg); }
-.cplan { max-height: min(300px, 42vh); padding: 4px 13px; border-radius: 9px; font-size: 13px; background: var(--md-pre-bg); border: 1px solid var(--input-border); }
+.cplan { max-height: min(300px, 42cqh); padding: 4px 13px; border-radius: 9px; font-size: 13px; background: var(--md-pre-bg); border: 1px solid var(--input-border); }
 .cmodes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .cmode, .atab { min-height: 24px; padding: 0 11px; border-radius: 12px; border: 1px solid var(--input-border); font-size: 12.5px; color: var(--mv-text-sec); }
 .cmode.on, .atab.cur { font-weight: 600; color: var(--mv-indigo); border-color: var(--mv-indigo); background: var(--ask-sel-bg); }
 .atabs { display: flex; flex-wrap: wrap; gap: 6px; } .atab { display: inline-flex; align-items: center; gap: 5px; } .atab .ic { width: 11px; height: 11px; }
 .atab.done { color: var(--badge-done-text); background: var(--badge-done-bg); border-color: var(--badge-done-border); }
 .aq { font-size: 13.5px; font-weight: 600; } .aq small { font-size: 12.5px; font-weight: 400; color: var(--mv-text-sec); }
-.aopts { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; }
+.aopts { display: flex; flex-direction: column; gap: 6px; max-height: 46cqh; }
 .aopt, .aother { flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 7px 12px; border-radius: 9px; border: 1px solid var(--input-border); text-align: left; }
 .aopt.on, .aother.on { border-color: var(--mv-indigo); background: var(--ask-sel-bg); } .aother { align-items: center; border-style: dashed; padding: 5px 12px; } .aother.on { border-style: solid; }
 .num, .ck { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: var(--mv-text-sec); background: var(--ask-num-bg); }

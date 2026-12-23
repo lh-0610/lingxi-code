@@ -1,7 +1,8 @@
 /* 网页版消息区。颜色全部来自当前主题（theme.py 的 mv_* / md_* / syn_*，由 setup 写进 :root）。
    尺寸和 Qt 版（mv_base.mv_qss / mv_turns）对齐：正文栏 820、线槽 38、正文 14px。 */
 *, ::before, ::after { box-sizing: border-box; }
-body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+html { height: 100%; }
+body { margin: 0; height: 100vh; overflow: hidden;
        font: 14px/1.7 var(--sans); color: var(--mv-text2);
        background: var(--mv-view-bg); overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -17,6 +18,10 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
 .ic svg { width: 100%; height: 100%; }
 [hidden] { display: none !important; }
 
+/* 网页铺满整个窗口，对话区只占其中一块，边距由 Qt 的布局给（shell/layout.ts）。里面要按「对话区多高多宽」算的用 cqh / cqw，
+   别用 vh / vw：那是整个窗口的 */
+#chat { position: absolute; inset: var(--chat-top, 0) var(--chat-right, 0) var(--chat-bottom, 0) var(--chat-left, 0);
+        display: flex; flex-direction: column; overflow: hidden; container-type: size; }
 #scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges;
           padding: 0 calc(var(--side) - 8px); }     /* 两侧滚动条槽各占 8，合起来还是 --side，和输入框对齐 */
 #col { max-width: var(--column); margin: 0 auto; padding: 28px 0; }
@@ -171,7 +176,7 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
 .hook-h { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 8px; font-size: 12px; border-left: 2px solid var(--mv-card-border); color: var(--mv-muted); }
 .hook-h.can { cursor: pointer; } .hook-h .ic { width: 13px; height: 13px; } .hook-h b { color: var(--mv-indigo); font-weight: 600; }
 .hook.failed .hook-h { background: var(--mv-err-bg); border-color: var(--mv-err-border); border-radius: 0 6px 6px 0; } .hook.failed b, .hook.failed .ic { color: var(--mv-bad); }
-.hook .box { margin: 2px 0 4px 8px; max-height: 60vh; font-size: 11px; } .hook:not(.open) .box { display: none; } .tool .hook { margin-left: 26px; }
+.hook .box { margin: 2px 0 4px 8px; max-height: 60cqh; font-size: 11px; } .hook:not(.open) .box { display: none; } .tool .hook { margin-left: 26px; }
 
 /* ── 结果卡 ── */
 .card { border: 1px solid var(--bd, var(--mv-card-border)); background: var(--bg, var(--mv-result-bg)); border-radius: 10px; font-size: 12px; color: var(--mv-text-sec); }
@@ -216,6 +221,6 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
   .tips { grid-template-columns: 140px 140px; gap: 8px; } .tip { min-height: 36px; padding: 7px 14px; }
   .tip .long { display: none; } .tip .short { display: inline; }
 }
-#toEnd { position: fixed; right: 20px; bottom: calc(var(--composer-height, 0px) + 20px); z-index: 4; width: 36px; height: 36px; border-radius: 18px;
+#toEnd { position: absolute; right: 20px; bottom: calc(var(--composer-height, 0px) + 20px); z-index: 4; width: 36px; height: 36px; border-radius: 18px;
          font: 600 16px/1 var(--sans); color: var(--scroll-btn-icon); background: var(--scroll-btn-bg); border: 1px solid var(--scroll-btn-border); }
 #toEnd:hover { background: var(--scroll-btn-hover-bg); }

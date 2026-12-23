@@ -1,5 +1,7 @@
 """网页版消息区：QWebEngineView + web/messages.{css,js}，对外接口和 MessageView 一样。
 
+主窗口里网页铺满整个内容区、垫在最底层，还是 Qt 的面板浮在上面；这个控件在布局里只占着对话区那块地方。
+
 页面是 React + TypeScript，源码在仓库根的 web/src/messages，由 scripts/web_build.py 构建成这两个文件；
 两边来回的消息定义在 web_protocol.py。
 
@@ -25,7 +27,7 @@ import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, QObject, QPoint, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QObject, QPoint, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
@@ -43,7 +45,7 @@ from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoj
 from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
 from .theme import THEMES, active_theme
 from .theme import color as theme_color
-from .web_protocol import CardOps, CardView, ComposerOps
+from .web_protocol import CardOps, CardView, ComposerOps, ShellOps
 
 _ASSETS = Path(__file__).with_name("web")
 _ICONS = {
@@ -54,8 +56,8 @@ _ICONS = {
     "globe": _mb.SVG_GLOBE, "clipboard": _mb.SVG_CLIPBOARD, "question": _mb.SVG_QUESTION,
 }
 _ICON_NAME = {svg: name for name, svg in _ICONS.items()}
-# 清空消息区时不能跟着丢的：输入区和等用户点的卡
-_COMPOSER_OPS = {n for part in (ComposerOps, CardOps) for n in vars(part) if not n.startswith("_")}
+# 清空消息区时不能跟着丢的：窗口的摆法、输入区和等用户点的卡
+_NOT_MESSAGES = {n for part in (ShellOps, ComposerOps, CardOps) for n in vars(part) if not n.startswith("_")}
 
 
 @functools.cache
@@ -154,7 +156,7 @@ def _page_html() -> str:
     csp = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:"
     return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
-            f'<style>{css}</style></head><body><div id="scroll"><main id="col"></main></div><div id="composer"></div>'
+            f'<style>{css}</style></head><body><div id="chat"><div id="scroll"><main id="col"></main></div><div id="composer"></div></div>'
             f'<script nonce="{nonce}">{script}</script></body></html>')
 
 
@@ -225,7 +227,9 @@ class WebMessageView(QWidget):
     page_lost = Signal(str)           # 页面没了、不会自己再重来（反复崩、加载不出来）：参数是原因
     ready = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, host=None):
+        """host：网页铺满它、放在最底层，这个控件自己只在布局里占着对话区那块地方（鼠标穿过去），搜索框、
+        提示、遮罩照旧按它定位；不给就是网页装在这个控件里（测试、单独用）。"""
         super().__init__(parent)
         from .web_markdown import to_html
         self.render_markdown = to_html
@@ -240,9 +244,9 @@ class WebMessageView(QWidget):
         self._suggestions = []
         self._reset_state()
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        self.view = QWebEngineView(self)
+        self._host = host
+        self._edges = None                # 上次告诉网页的：对话区离窗口四边多远
+        self.view = QWebEngineView(host or self)
         self.view.setAcceptDrops(False)                          # 拖文件进来归主窗口管
         self.view.setContextMenuPolicy(Qt.NoContextMenu)         # 右键菜单自己画（_show_menu）
         self._page = _Page(_get_profile(), self.view)
@@ -262,7 +266,15 @@ class WebMessageView(QWidget):
         self._page.setWebChannel(wc)
         self._page.loadFinished.connect(self._on_loaded)
         self._page.renderProcessTerminated.connect(self._on_crash)
-        lay.addWidget(self.view)
+        if host is None:
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.addWidget(self.view)
+        else:
+            self.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self.view.setGeometry(host.rect())
+            self.view.lower()
+            host.installEventFilter(self)
 
         # 宿主照旧看滚动条决定要不要露「回到底部」：放一根看不见的，数值跟着网页走
         self._bar = QScrollBar(Qt.Vertical, self)
@@ -317,9 +329,38 @@ class WebMessageView(QWidget):
     def _recover(self):
         self._load()
         self._send_theme()
+        if self._edges is not None:
+            self._send("layout", self._edges)
         if self.composer is not None:
             self.composer.restore()
         self.content_lost.emit()
+
+    # ── 铺满窗口时：网页跟着窗口大小，对话区摆在哪由这个控件在 Qt 布局里的位置说了算 ──
+    def eventFilter(self, obj, event):
+        if obj is self._host and event.type() == QEvent.Resize and not self._closed:
+            self.view.setGeometry(self._host.rect())
+            self._tell_layout()
+        return False
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._tell_layout()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._tell_layout()
+
+    def _tell_layout(self):
+        """对话区换了地方就告诉网页，当场送出去：Qt 的面板这时已经到位了，等下一轮就多错开一帧。"""
+        if self._host is None or self.isHidden():
+            return                           # 放大浏览器时藏着、不参加布局：留着原来的位置，露出来再说
+        at, size = self.mapTo(self._host, QPoint(0, 0)), self._host.size()
+        edges = {"left": at.x(), "top": at.y(), "right": size.width() - at.x() - self.width(),
+                 "bottom": size.height() - at.y() - self.height()}
+        if edges != self._edges:
+            self._edges = edges
+            self._send("layout", edges)
+            self._flush()
 
     def shutdown(self):
         """退出前按「页面 → 视图 → profile」的顺序当场拆掉：Qt 要求 profile 活得比页面久，留给解释器
@@ -433,8 +474,8 @@ class WebMessageView(QWidget):
     # ── 清空 / 轮次 ──
     def clear(self):
         setup = [op for op in self._queue if op[0] == "setup"][-1:]
-        # 还没送出去的内容反正要清掉；输入区的不归这儿清
-        self._queue = setup + [op for op in self._queue if op[0] in _COMPOSER_OPS]
+        # 还没送出去的内容反正要清掉；别处的不归这儿清
+        self._queue = setup + [op for op in self._queue if op[0] in _NOT_MESSAGES]
         self._reset_state()
         self._stream_timer.stop()
         self._send("clear")

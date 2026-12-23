@@ -232,7 +232,7 @@ def test_every_composer_event_has_a_handler_with_the_same_arguments():
 def test_names_are_not_shared_between_the_parts_of_the_page():
     """同一条通道、按名字分给谁：重名的会悄悄送错地方。"""
     P = web_protocol
-    for parts in ((P.PageOps, P.ComposerOps, P.CardOps), (P.HostEvents, P.ComposerEvents, P.CardEvents)):
+    for parts in ((P.PageOps, P.ShellOps, P.ComposerOps, P.CardOps), (P.HostEvents, P.ComposerEvents, P.CardEvents)):
         names = [n for cls in parts for n, _fn in gen_web_protocol.members(cls)]
         assert len(names) == len(set(names))
 

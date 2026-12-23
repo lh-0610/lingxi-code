@@ -57,6 +57,22 @@ from .model_menu import ModelMenuMixin
 from .worker_bridge import WorkerBridgeMixin
 
 
+class _ChatColumn:
+    """网页版没有「对话区」这个容器控件，这一列的几个控件一起藏、一起露，用起来像一个。"""
+
+    def __init__(self, row, column, *widgets):
+        self._row, self._column, self._widgets = row, column, widgets
+
+    def setVisible(self, on):
+        # 空了的嵌套布局照样按伸展系数分地方（空了的控件不会，实测），不清零右边的面板铺不开
+        self._row.setStretchFactor(self._column, int(on))
+        for w in self._widgets:
+            w.setVisible(on)
+
+    def isVisible(self):
+        return any(w.isVisible() for w in self._widgets)
+
+
 class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, DesktopNotifyMixin, SlashCommandsMixin,
              MarkdownRenderMixin, SearchOverlayMixin,
              SidebarMixin, HeaderMixin, RagSidebarMixin,
@@ -161,6 +177,11 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
     def _build_ui(self):
         central = QWidget()
         self.setCentralWidget(central)
+        self._browser_expanded = False
+        view = self._make_message_view(central)
+        if hasattr(view, "composer"):
+            self._build_over_page(central, view)
+            return
         main_layout = QHBoxLayout(central)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
@@ -189,31 +210,56 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
-        self._build_chat_area(right_layout)
+        self._build_chat_area(right_layout, view)
         self._build_input_area(right_layout)
         self._build_footer(right_layout)
         body_layout.addWidget(right, 1)
         self._chat_column = right          # 放大浏览器时藏起来（对话区让出来），见 _set_browser_expanded
-        self._browser_expanded = False
 
         main_layout.addWidget(main_col, 1)
+        self._build_right_panels(body_layout)
 
+    def _build_over_page(self, central, page):
+        """网页版：网页铺满整个窗口、垫在最底层；已经换成网页的区域在布局里只留占位的（鼠标穿过去），
+        还是 Qt 的面板照旧由布局摆，浮在网页上面。
+
+        布局和 _build_ui 一样，只是中间那几层用嵌套布局、不用容器控件：容器会盖住网页、把鼠标都接走。"""
+        def nested(kind, parent, stretch=0):
+            lay = kind()
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(0)
+            parent.addLayout(lay, stretch)
+            return lay
+        row = QHBoxLayout(central)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        self._build_sidebar()
+        row.addWidget(self.sidebar)
+        column = nested(QVBoxLayout, row, 1)
+        self._build_header(column)
+        body = nested(QHBoxLayout, column, 1)
+        chat = nested(QVBoxLayout, body, 1)
+        self._build_chat_area(chat, page)
+        self._build_input_area(chat)
+        self._chat_column = _ChatColumn(body, chat, self.chat_area, self.input_wrapper, self._build_footer(chat))
+        self._build_right_panels(body)
+
+    def _build_right_panels(self, body_layout):
         # 任务面板在最右侧，像 Claude / Codex 的侧栏一样由顶栏按钮开关；
         # 窗口放不下时改成盖在对话区上的浮层（见 _apply_task_panel_collapse）
-        main_layout = body_layout
         self._main_layout = body_layout
         self._build_plan_panel()
         self._task_panel_docked = True
         # 文件面板紧挨着对话区（在任务面板左边），默认收起；点"改动的文件"才出来
         self._build_file_panel()
-        main_layout.addWidget(self.file_panel)
-        main_layout.addWidget(self.plan_panel)
+        body_layout.addWidget(self.file_panel)
+        body_layout.addWidget(self.plan_panel)
         self._apply_task_panel_collapse()
 
-    def _build_chat_area(self, parent_layout):
+    def _build_chat_area(self, parent_layout, view):
         # 消息流改成真控件渲染（MessageView：QScrollArea + 每轮控件树），
         # 圆角卡/思考块/工具卡走 message_view.py 的组件（QTextBrowser 画不了圆角/阴影）。
-        self.chat_area = self._make_message_view()
+        self.chat_area = view
         self.chat_area.setObjectName("chatArea")
         self.chat_area.image_clicked.connect(self._show_image_dialog)   # 点击图片 → 放大遮罩
         # 命令卡上"改动了 N 个文件"里的文件名：和任务面板的改动文件一样，在文件面板里开
@@ -246,13 +292,13 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         sb.valueChanged.connect(self._on_scroll_changed)
         sb.rangeChanged.connect(self._on_scroll_changed)
 
-    def _make_message_view(self):
-        """消息区：默认是 Qt 控件版；`main.py --web-chat` 换成网页版（web_message_view）。
+    def _make_message_view(self, host=None):
+        """消息区：默认是 Qt 控件版；`main.py --web-chat` 换成网页版（web_message_view），网页铺满 host。
         网页版起不来（没装 WebEngine 之类）就退回 Qt 版，不能让主窗口开不了。"""
         if os.environ.get("LINGXI_WEB_CHAT") == "1":
             try:
                 from .web_message_view import WebMessageView
-                view = WebMessageView()
+                view = WebMessageView(host=host)
                 view.content_lost.connect(self._redraw_chat_live)      # 渲染进程崩了：重画当前会话
                 view.toast_requested.connect(self._show_toast)
                 view.suggestion_picked.connect(self._use_suggestion)

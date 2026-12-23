@@ -3,6 +3,7 @@ import { Fragment, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { configure, isMine as isComposers } from '../composer/app';
+import { isMine as isShells } from '../shell/layout';
 import { send, type Op } from '../shared/bridge';
 import { Config, Contain } from '../shared/ui';
 import { RoundView } from './Round';
@@ -38,7 +39,7 @@ function App() {
   );
 }
 
-export const isMine = (op: Op): op is PageOp => !isComposers(op);
+export const isMine = (op: Op): op is PageOp => !isComposers(op) && !isShells(op);
 
 export function apply(batch: PageOp[]) {
   let next = store;
@@ -74,7 +75,7 @@ export function apply(batch: PageOp[]) {
 
 export function mount(col: HTMLElement) {
   createRoot(col, { onUncaughtError: e => console.error(`画面出错: ${(e as Error)?.stack ?? e}`) }).render(<App />);
-  const overlay = document.body.appendChild(document.createElement('div'));
+  const overlay = (col.closest('#chat') ?? document.body).appendChild(document.createElement('div'));
   createRoot(overlay).render(<><SelectionBar /><ToBottom /></>);
   watchScroll(col, hideBar);
 

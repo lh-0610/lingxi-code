@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 
 from src import config, permission_modes as pm, permission_rules, session
 from test_card_window_rules import HOOKS, KINDS, PLAN, assert_let_go, show
-from test_web_composer import finish_run, js, press, sent, spin, text, texts, typing, ui, value, window  # noqa: F401
+from test_web_composer import CHAT, finish_run, js, laid_out, press, sent, spin, text, texts, typing, ui, value, window  # noqa: F401
 
 K = Qt.Key
 CARD = "document.querySelector('.gate')"
@@ -568,11 +568,11 @@ class TestAround:
              "ask": lambda: ui._on_ask_user_request([{"question": "？", "header": "h", "options": [{"label": "很长" * 60, "description": "说明" * 80}] * 6}],
                                                     {"_session": sess}, done)}[kind]()
             settled(ui)
-            spin(lambda: js(ui, "innerHeight") == ui.chat_area.height(), 3000, "网页跟着窗口")
+            laid_out(ui)
             box = {"command": ".cbody", "edit": ".cbody", "plan": ".cplan", "hooks_trust": ".crows", "ask": ".aopts"}[kind]
-            got = js(ui, f"""(() => {{ const e = document.querySelector({box!r}); e.scrollTop = 1e9; const last = e.lastElementChild.getBoundingClientRect(), r = e.getBoundingClientRect();
+            got = js(ui, f"""(() => {{ const c = {CHAT}, e = document.querySelector({box!r}); e.scrollTop = 1e9; const last = e.lastElementChild.getBoundingClientRect(), r = e.getBoundingClientRect();
                 return {{scrolls: e.scrollHeight > e.clientHeight, end: last.bottom <= r.bottom + 14,
-                         inside: [...document.querySelectorAll('.gate .cbtn, .chead, .frame')].every(x => {{ const b = x.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight && b.right <= innerWidth; }})}}; }})()""")
+                         inside: [...document.querySelectorAll('.gate .cbtn, .chead, .frame')].every(x => {{ const b = x.getBoundingClientRect(); return b.top >= c.top && b.bottom <= c.bottom && b.right <= c.right; }})}}; }})()""")
             assert got == {"scrolls": True, "end": True, "inside": True}
         finally:
             ui._cards.release_all()

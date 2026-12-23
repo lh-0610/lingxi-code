@@ -1203,6 +1203,8 @@ QPushButton[class="historyItemActive"] {{
     background-color: {p['send_active_hover']};
 }}
 
+#chatFooter {{ background-color: {p['win_bg']}; }}
+
 /* 顶栏 */
 #header {{
     background-color: {p['header_bg']};

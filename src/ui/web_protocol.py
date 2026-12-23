@@ -6,6 +6,7 @@
 - `PageOps`：Python → 网页的操作。方法名是操作名，参数就是发过去的参数；一批操作是
   `[["user"], ["userText", [], [[0, "你好"]]], …]`，网页按顺序做。
 - `HostEvents`：网页 → Python 的事件，发成 `{"t": 方法名, 参数名: 值, …}`，有默认值的参数可以不带。
+- `ShellOps`：整个窗口的摆法（哪块区域在哪），由主窗口的 Qt 布局算（web_message_view.py）；
 - `ComposerOps` / `ComposerEvents`：同样两种，管的是同一页下面的输入区（web_composer.py）；
   `CardOps` / `CardEvents`：输入框上方等用户点的卡（web_cards.py）。都走同一条通道，名字不能重。
 
@@ -177,6 +178,20 @@ class HostEvents:
     def menu(x: int, y: int, text: str = "", href: str = "", label: str = "", body: str = ""): ...
     def suggest(index: int): "点了空白页的第几条建议"
     def openSettings(): ...
+
+
+# ── 窗口的摆法 ──
+
+class Edges(TypedDict):
+    """一块区域离窗口四边各多远（像素）。说边距不说大小：拖窗口边时边距不变，不用一帧一帧追着改。"""
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+class ShellOps:
+    def layout(chat: Edges): "对话区（消息和输入区）摆在哪；其余地方盖着 Qt 的面板"
 
 
 # ── 输入区 ──

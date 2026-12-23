@@ -138,6 +138,14 @@ class SidePanelsMixin:
         host = self.plan_panel.parentWidget()
         if host is None:
             return
+        if self.web_composer is not None:
+            # 网页版没有「对话区那一行」的容器控件，面板直接挂在中心控件上：按那一行布局占的地方摆
+            row = self._main_layout.geometry()
+            width = min(self.plan_panel.width(), max(self.plan_panel.MIN_WIDTH, row.width() - 120))
+            self.plan_panel.setFixedWidth(width)
+            self.plan_panel.setGeometry(row.right() + 1 - width, row.top(), width, row.height())
+            self.plan_panel.raise_()
+            return
         header = getattr(self, "_header_bar", None)
         # 顶栏现在在面板宿主（对话区那一行）的上面，不在宿主里：宿主的 0 就是顶栏下沿
         if header is not None and host.isAncestorOf(header):

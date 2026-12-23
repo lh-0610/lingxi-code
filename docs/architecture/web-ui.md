@@ -9,7 +9,8 @@
 web/                       # 只有改界面时才需要 Node；跑灵犀、跑 pytest、打包都不用
   src/protocol.gen.ts      # 生成的，不手改
   src/shared/              # 各块共用：bridge 通道、html 不可信内容、ui 图标 / 按钮 / 展开收起、clock 走秒、format
-  src/main.tsx             # 入口：一批操作按名字分给下面两块
+  src/main.tsx             # 入口：一批操作按名字分给下面几块
+  src/shell/               # 窗口的摆法：各块离窗口四边多远（layout）
   src/messages/            # 消息区：state 状态推导 → app 应用操作 → Round / blocks / Tools / ResultCard / Welcome 画
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
@@ -24,6 +25,17 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **改了协议**：改 `web_protocol.py`，跑 `python scripts/gen_web_protocol.py`，再构建
 - **依赖**：版本写死、`npm ci` 按 lock 装、安装脚本一律不跑（`web/.npmrc`）；新加的包至少发布一周以上
 
+## 网页铺满整个窗口
+一个 `QWebEngineView` 铺满主窗口的 central widget、垫在最底层；还是 Qt 的面板（文件、任务、浏览器、备用确认卡……）浮在上面。不要每块开一个网页：每个多占几十 MB，菜单也会被各自的边界裁掉。见 `ChatUI._build_over_page`、`WebMessageView(host=…)`。
+- **几何照旧由 Qt 的布局算**：换成网页的区域在布局里留一个占位控件（`WA_TransparentForMouseEvents`，什么都不画）。`chat_area` 就是占位的，坐标和尺寸照旧能用，搜索框、提示、遮罩、看大图都按它定位
+- **中间不能有容器控件**，用嵌套布局：普通 QWidget 盖在网页上会把鼠标接走，设成穿透的话里面的按钮也点不了。代价是空了的嵌套布局照样按伸展系数占地方（`_ChatColumn` 藏的时候要清零）
+- **告诉网页的是边距，不是大小**（`ShellOps.layout`）：拖窗口边时边距不变，不用一帧一帧追。网页写成 CSS 变量，`#chat` 用它摆；`shell/layout.ts` 按屏幕像素取整，取法和 Qt 一样，不然 150% 缩放时整块字偏一个像素
+- **对话区里别用 `vh` / `vw` / `position: fixed`**：那是整个窗口的。用 `cqh` / `cqw`（`#chat` 是容器）和 `absolute`
+- **浮在网页上面的 Qt 控件自己垫底色**（`#chatFooter`）：直接把字画在透明的地方，边缘会比原来糊
+- 放大浏览器时占位控件藏着、不参加布局：不告诉网页，留着原来的位置，露出来再说
+- 拖文件：网页那层关了 `acceptDrops`，Qt 往上找到主窗口；焦点、滚轮、右键照常归网页
+- 测试 `scripts/test_web_shell.py`，鼠标事件发给整个窗口、由 Qt 自己找落在谁身上
+
 ## Python 和网页怎么分工
 - **Python 定，网页画**。工具成败（直接借用 `ToolCallCard._command_outcome`）、摘要、Markdown、恢复说明拆分都在 Python 算好，网页不重写规则
 - **通道是 QWebChannel，不开本机端口**：操作攒成一批 JSON 发过去（`_Channel.ops`），点击发回来（`_Channel.post` → `_got_<事件名>`）。页面没就绪时排队。每条操作、每个事件都写在 `web_protocol.py`，`test_every_op_python_sends_fits_the_protocol` 把真发出去的逐条核对
@@ -32,7 +44,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **接口和被换掉的 Qt 控件一样**，宿主照常 `chat_area.xxx()`。例外由宿主认能力、不认类：`semantic_html`、`result_card_class`、`find_text_async`（网页里搜索是异步的）。`test_has_everything_the_host_uses` 扫 `src/ui` 核对，给消息区加方法两版都要加
 
 ## 输入区
-消息在 `#scroll` 里滚（不是整页滚），输入区在它下面，滚动条只在消息旁边。菜单、`/` 和 `@` 列表从输入框往上弹、盖住消息，所以两块必须在同一页，**盖在网页上面的 Qt 控件会挡住它们**——空白页和「回到底部」因此也画在网页里。
+消息在 `#scroll` 里滚（不是整页滚），输入区在它下面，两块一起在 `#chat` 里，滚动条只在消息旁边。菜单、`/` 和 `@` 列表从输入框往上弹、盖住消息，所以两块必须在同一页，**盖在网页上面的 Qt 控件会挡住它们**——空白页和「回到底部」因此也画在网页里。
 - **草稿有两份，网页那份是真的**。窗口上的 `entry` 是 `WebEntry`：接口取宿主用到的那几个 QTextEdit 方法，内容是网页最近一次报上来的
   - Python 要改（发出去后清空、填建议）用 `setPlainText`：先改自己这份、**版本号加一**，把「以为的原文」一起发过去。网页比它多打的字留在后面，再按新版本号报一次；旧版本号的报告不收——不然刚清空又被路上那份旧草稿填回来
   - 插入（粘贴、拖进来的文件）用 `insertPlainText` / `insert_block`，由网页插在光标处，Ctrl+Z 能撤销

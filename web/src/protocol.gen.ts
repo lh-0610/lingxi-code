@@ -92,6 +92,13 @@ export interface Welcome {
   setup: boolean;
 }
 
+export interface Edges {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface Attachment {
   key: string;
   name: string;
@@ -267,6 +274,10 @@ export type PageOp =
   | [op: "retry", id: string, message: string]
   | [op: "card", id: string, view: CardView]
   | [op: "cardButton", id: string, text: string, enabled: boolean];
+
+/** 窗口的摆法 */
+export type ShellOp =
+  | [op: "layout", chat: Edges];
 
 /** Python → 输入区 */
 export type ComposerOp =

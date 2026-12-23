@@ -331,6 +331,8 @@ class InputAreaMixin:
         """底栏状态条：左=当前项目（可点切换），右=Token 占用。"""
         from PySide6.QtWidgets import QHBoxLayout, QWidget as _W
         footer_widget = _W()
+        if self.web_composer is not None:
+            footer_widget.setObjectName("chatFooter")        # 浮在网页上面：自己垫底色，字才和原来一样锐
         footer_widget.setFixedHeight(28)
         footer_layout = QHBoxLayout(footer_widget)
         footer_layout.setContentsMargins(18, 0, 18, 6)   # 左右由 _resize_input_container 对齐消息栏
@@ -355,6 +357,7 @@ class InputAreaMixin:
 
         parent_layout.addWidget(footer_widget)
         self._refresh_project_indicator()
+        return footer_widget
 
     def _on_input_change(self):
         self._check_input_state()

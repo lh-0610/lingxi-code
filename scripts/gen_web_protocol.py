@@ -57,7 +57,7 @@ def generate(P=None) -> str:
                 hint = typing.get_args(hint)[0]
             out.append(f"  {field}{'?' if optional else ''}: {_ts(hint)};")
         out += ["}", ""]
-    for comment, name, cls in (("Python → 网页", "PageOp", P.PageOps), ("Python → 输入区", "ComposerOp", P.ComposerOps),
+    for comment, name, cls in (("Python → 网页", "PageOp", P.PageOps), ("窗口的摆法", "ShellOp", P.ShellOps), ("Python → 输入区", "ComposerOp", P.ComposerOps),
                                ("Python → 等用户点的卡", "CardOp", P.CardOps)):
         out += [f"/** {comment} */", f"export type {name} ="]
         for op, fn in members(cls):

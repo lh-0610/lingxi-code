@@ -32,8 +32,9 @@ export function SelectionBar() {
     const bar = ref.current;
     if (!bar || !at) return;
     const { offsetWidth: w, offsetHeight: h } = bar;
-    bar.style.left = `${Math.max(4, Math.min(at.x - w / 2, innerWidth - w - 4))}px`;
-    bar.style.top = `${at.y - h - 10 > 4 ? at.y - h - 10 : at.y + 14}px`;
+    const room = bar.closest('#chat')?.getBoundingClientRect() ?? { left: 0, right: innerWidth, top: 0 };      // 别伸到 Qt 面板底下去
+    bar.style.left = `${Math.max(room.left + 4, Math.min(at.x - w / 2, room.right - w - 4))}px`;
+    bar.style.top = `${at.y - h - 10 > room.top + 4 ? at.y - h - 10 : at.y + 14}px`;
   }, [at]);
   if (!at) return null;
   return (
