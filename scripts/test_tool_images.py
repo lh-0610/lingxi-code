@@ -86,8 +86,8 @@ def test_switching_to_a_model_that_cannot_see_drops_the_pictures(monkeypatch):
 def test_redraw_shows_only_the_text_of_a_picture_result():
     """切回会话重画：工具卡的结果只画文字，不把 base64 画出来。"""
     import inspect
-    from src.ui import chat_window
-    src = inspect.getsource(chat_window.ChatUI._replay_history)
+    from src.control.replay import ReplayControl
+    src = inspect.getsource(ReplayControl.replay_history)
     assert "content_without_images(m.content" in src
     assert content_without_images(_img_msg("t").content, "") == \
         "[浏览器截图 · 980×600]\n截图是页面可见区域，直接看图"

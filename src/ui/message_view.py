@@ -725,34 +725,6 @@ class MessageView(_ViewRoot, QScrollArea):
         return card
 
 
-def replay_plan_change(plan, name, args, result):
-    """重绘历史时推演计划：只认被工具接受了的变化（结果里写着已更新）。
-
-    推演出的计划只用来画消息流里的步骤分段；任务面板仍以会话保存的计划为准。
-    返回新计划，这次调用没改计划时返回 None。"""
-    if name not in ("update_plan", "set_step_status") or not result:
-        return None
-    if not any(k in result for k in ("计划已更新", "已开启新任务", "已把第", "计划已清空")):
-        return None
-    if name == "update_plan":
-        from .. import state
-        text = re.split(r"\s*\[(?:历史摘要|之前已有摘要|新增对话)\]\s*:?",
-                        str(args.get("plan") or ""), maxsplit=1)[0]
-        return state.parse_plan(text)
-    from ..tools_plan import _auto_advance_plan, _normalize_step_status
-    try:
-        idx = int(args.get("step"))
-    except (TypeError, ValueError):
-        return None
-    status = _normalize_step_status(args.get("status", ""))
-    if status is None or not 1 <= idx <= len(plan):
-        return None
-    new_plan = [dict(it) for it in plan]
-    new_plan[idx - 1]["status"] = status
-    _auto_advance_plan(new_plan)
-    return new_plan
-
-
 def _parse_tool_tag(text):
     """从 tool_tag 文本里拆出工具名和（同一行带来的）参数摘要：去掉开头的 emoji 图标。
 

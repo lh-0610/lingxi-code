@@ -326,11 +326,6 @@ class WindowControl(ChatControl):
     def wait_limit(self):
         return self._window._RESUME_WAIT_LIMIT
 
-    def __getattr__(self, name):        # 过渡：还没搬过来的那几块直接找窗口
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return getattr(self._window, window_name(name))
-
 
 def _through_window(name, impl):
     @functools.wraps(impl)

@@ -455,7 +455,7 @@ class TestPlanSteps:
         mv.close()
 
     def test_replay_follows_only_accepted_plan_changes(self):
-        from src.ui.message_view import replay_plan_change as replay
+        from src.control.replay import replay_plan_change as replay
         plan = replay([], "update_plan", {"plan": "[x] 读懂登录\n[~] 修复\n[ ] 测试"},
                       "计划已更新（1/3 完成）：…")
         assert [it["status"] for it in plan] == ["done", "in_progress", "pending"]

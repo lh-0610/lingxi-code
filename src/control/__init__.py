@@ -5,7 +5,9 @@
 「控制逻辑」一节；这里的文件不许 import PySide6 或 src.ui（scripts/test_chat_control.py 守着）。
 """
 from .admission import AdmissionControl
+from .push import PushControl
 from .queue_dispatch import QueueControl
+from .replay import ReplayControl
 from .results import ResultControl
 from .send import SendControl
 from .task_switch import TaskSwitchControl
@@ -14,7 +16,8 @@ from .ui_port import ControlUI
 __all__ = ["ChatControl", "ControlUI"]
 
 
-class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, TaskSwitchControl):
+class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, TaskSwitchControl,
+                  ReplayControl, PushControl):
     """一个窗口一个。各部分按文件分开写，互相用 self.xxx() 调用；状态都在这里初始化。"""
 
     def __init__(self, ui: ControlUI):
