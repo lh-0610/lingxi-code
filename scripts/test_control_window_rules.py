@@ -249,6 +249,25 @@ class TestBeforeSending:
         assert sess.is_generating is False and _sent(sess) == [] and ui.runs == []
 
 
+class TestAfterSending:
+    @pytest.mark.parametrize("with_picture", [False, True])
+    def test_the_button_is_stop_once_the_input_is_empty(self, ui, monkeypatch, tmp_path, with_picture):
+        """带图发送后输入框已经空了，发送键以前却停在「排队发送」的箭头，点下去其实是停止。"""
+        import base64
+        monkeypatch.setattr(agent, "current_model_supports_vision", lambda: True)
+        _type(ui, "看看")
+        if with_picture:
+            png = tmp_path / "a.png"
+            png.write_bytes(base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="))
+            ui._add_pending_image(str(png))
+        ui._on_send_click()
+        assert session.get_active().is_generating
+        assert ui.entry.toPlainText() == "" and ui._pending_images == []
+        assert ui.send_btn.property("state") == "stop"
+        assert ui.send_btn.toolTip() == "停止（Esc）"
+
+
 # ══════════════════════════════════════════════════════════════
 # 底栏的用量文字
 # ══════════════════════════════════════════════════════════════

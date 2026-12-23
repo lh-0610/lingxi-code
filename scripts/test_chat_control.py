@@ -194,7 +194,7 @@ class FakeUI(type("_U", (ControlUI,), _recorders(
     def pending_images(self):
         return list(self.images)
 
-    def clear_input(self, sync_button):
+    def clear_input(self):
         self.text, self.images = "", []
 
     def discard_sent(self, clear_text, images):

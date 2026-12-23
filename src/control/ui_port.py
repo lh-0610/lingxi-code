@@ -160,8 +160,8 @@ class ControlUI(ABC):
         """内置命令执行完：清掉打的字。"""
 
     @abstractmethod
-    def clear_input(self, sync_button):
-        """文字、引用、图片都已发出或入队：全部清空。sync_button：发送键也按空输入框重画。"""
+    def clear_input(self):
+        """文字、引用、图片都已发出或入队：全部清空，发送键跟着变（在跑就是停止）。"""
 
     @abstractmethod
     def discard_sent(self, clear_text, images):

@@ -157,7 +157,7 @@ class SendControl:
         # 失败时文字与附件原样保留（可重试）。
         if getattr(active, "is_generating", False):
             if self.enqueue_input(active, text, images, source="send"):
-                self.ui.clear_input(sync_button=True)     # 输入框空了：排队发送键变回停止
+                self.ui.clear_input()
             return
         # B09a 统一启动闸：旧 worker 真正退出前不开新一轮。排队 / 被拒时输入
         # 原样保留（不清空、不画成已发送、不提前进历史），接纳成功才清理。
@@ -166,7 +166,7 @@ class SendControl:
         if not self.do_send(text, images, command=command_label):
             return
         # 只有真的启动了新一轮才清理输入；等待接纳期间修改过的草稿不受影响
-        self.ui.clear_input(sync_button=False)
+        self.ui.clear_input()
 
     @staticmethod
     def _kb_problem(sess) -> str:

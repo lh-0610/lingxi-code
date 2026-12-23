@@ -205,15 +205,14 @@ class QtControlUI(ControlUI):
         w._has_input = False
         w._sync_send_btn()
 
-    def clear_input(self, sync_button):
+    def clear_input(self):
         w = self._w
         w.entry.clear()
         w._clear_quotes()
         w._pending_images.clear()
         w._refresh_image_preview()
         w._has_input = False
-        if sync_button:
-            w._sync_send_btn()
+        w._sync_send_btn()        # 清图片不会触发输入框的变化信号，按钮要自己重画
 
     def discard_sent(self, clear_text, images):
         w = self._w
