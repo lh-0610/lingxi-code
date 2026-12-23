@@ -177,7 +177,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
     def _build_ui(self):
         central = QWidget()
         self.setCentralWidget(central)
-        self._browser_expanded = False
         view = self._make_message_view(central)
         if hasattr(view, "composer"):
             self._build_over_page(central, view)
@@ -249,7 +248,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         # 窗口放不下时改成盖在对话区上的浮层（见 _apply_task_panel_collapse）
         self._main_layout = body_layout
         self._build_plan_panel()
-        self._task_panel_docked = True
         # 文件面板紧挨着对话区（在任务面板左边），默认收起；点"改动的文件"才出来
         self._build_file_panel()
         body_layout.addWidget(self.file_panel)
@@ -623,9 +621,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             if self._search_widget is not None and self._search_widget.isVisible():
                 self._close_search()
                 return
-            if getattr(self, "_task_panel_overlay_open", False) and not getattr(self, "_task_panel_docked", True):
-                self._task_panel_overlay_open = False     # 浮层打开时，Esc 收起它
-                self._apply_task_panel_collapse()
+            if self._close_task_overlay():
                 return
             # 都没有要收的：灵犀在干活就停下（运行中写了字时发送键是排队发送，停止靠它）
             from .. import session as _session

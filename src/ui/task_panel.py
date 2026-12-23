@@ -39,26 +39,13 @@ from PySide6.QtWidgets import (
 
 from .. import memory
 from .. import task_state as _ts
+from ..control import panels, task_view
 from . import dialogs as _dialogs
 from .fonts import MONO_CSS
 from .theme import color as _theme_color
 
-# 面板里每条要求只显示这么多字，超出的加"…"，全文放进悬停提示
-_REQUEST_PREVIEW_CHARS = 120
-
-_REQUEST_SOURCE_NOTES = {   # 画的时候按当前主题上色
-    "legacy_unknown": "；来源未确认",
-    "missing": "；原文已不在历史中",
-}
-
-_EVIDENCE_MAX = 6   # 验证证据默认列几行，其余折起来，点「展开全部」就地列出
-_EVIDENCE_COLORS = {"passed": "mv_ok", "failed": "mv_bad", "error": "mv_bad", "timeout": "mv_orange"}
-
-
-def _one_line(text: str, limit: int) -> str:
-    """压成单行并截断（义务说明可能多行，面板里每条只占一行）。"""
-    text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+_REQUEST_PREVIEW_CHARS = task_view.REQUEST_MAX
+_EVIDENCE_MAX = task_view.EVIDENCE_MAX
 
 
 class EditConstraintsDialog(_dialogs.CardDialog):
@@ -245,16 +232,14 @@ class TaskPanel(QFrame):
     与现有 `chat_window.py` 接口保持兼容（self.plan_panel / render_session 等）。
     """
 
-    MIN_WIDTH = 300
-    MAX_WIDTH = 560
-    DEFAULT_WIDTH = 360
+    MIN_WIDTH, DEFAULT_WIDTH, MAX_WIDTH = panels.TASK_MIN, panels.TASK_DEFAULT, panels.TASK_MAX
     _GRIP = 6                        # 左边缘这么宽的一条可以拖动改宽度
 
     width_changed = Signal(int)      # 拖完松手时发，ChatUI 记进界面偏好
     step_clicked = Signal(int, str)  # 点了计划里的第 n 步（步号, 步骤名）：ChatUI 在消息流里定位
     file_clicked = Signal(str)       # 点了改动文件（相对路径）：ChatUI 打开它的差异
 
-    _FILES_MAX = 8                   # 改动文件默认列几个，其余折起来，点「展开全部」就地列出
+    _FILES_MAX = task_view.FILES_MAX
 
     def __init__(self, parent: QWidget, theme_lookup: Callable[[str], str]):
         super().__init__(parent)
@@ -594,13 +579,7 @@ class TaskPanel(QFrame):
 
     # —— 拖左边缘改宽度 ——
     def _max_width(self) -> int:
-        limit = self.MAX_WIDTH
-        if self.max_width_fn is not None:
-            try:
-                limit = min(limit, int(self.max_width_fn()))
-            except Exception:
-                pass
-        return max(self.MIN_WIDTH, limit)
+        return self.MAX_WIDTH if self.max_width_fn is None else min(self.MAX_WIDTH, self.max_width_fn())
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.position().x() <= self._GRIP:
@@ -612,8 +591,7 @@ class TaskPanel(QFrame):
     def mouseMoveEvent(self, event):
         if self._drag_from is not None:
             start_x, start_w = self._drag_from
-            width = int(start_w + (start_x - event.globalPosition().x()))   # 往左拖变宽
-            self.setFixedWidth(max(self.MIN_WIDTH, min(self._max_width(), width)))
+            self.setFixedWidth(panels.dragged(start_w, start_x, event.globalPosition().x(), self.MIN_WIDTH, self._max_width()))
             event.accept()
             return
         self.setCursor(Qt.SizeHorCursor if event.position().x() <= self._GRIP else Qt.ArrowCursor)
@@ -790,144 +768,63 @@ class TaskPanel(QFrame):
                 self._plan_markers.append(marker)
 
     def render_session(self, sess: Any):
-        """核心渲染入口：由主线程调度渲染当前会话的任务面板。"""
+        """核心渲染入口：由主线程调度渲染当前会话的任务面板。写什么见 control/task_view.py。"""
         self.apply_theme()
-        task = getattr(sess, "current_task", None)
-        items = list(getattr(sess, "current_plan", None) or [])
-        self._plan_items = items
-
-        # 普通问答无任务且无计划：面板照常在（由用户开关），显示空状态说明
-        if not task and not items:
+        self._evidence_sess = sess
+        self._plan_items = list(getattr(sess, "current_plan", None) or [])
+        view = task_view.describe(sess)
+        if view is None:
             self._plan_spinner_timer.stop()
             self._has_content = False
-            self._evidence_sess = sess
             self._show_empty(True)
             self._render_files(sess)
             return
         self._show_empty(False)
-        muted = self._t("mv_muted")
-        warn = self._t("mv_orange")
 
-        # ── 1. 顶栏总体进度 ──
-        done = sum(1 for it in items if it.get("status") == "done")
-        total = len(items)
-        if total > 0:
-            self.plan_count.setText(f"{done}/{total} 完成")
-            self.plan_progress.setValue(round(done / total * 100))
-            self.plan_progress.setVisible(True)
+        self.plan_count.setText(view["progress"])
+        self.plan_progress.setValue(view["percent"] or 0)
+        self.plan_progress.setVisible(view["percent"] is not None)
+        self.banner_text.setText(view["switched"])
+        self.switch_banner.setVisible(bool(view["switched"]))
+        self._render_requests(view["requests"])
+        if view["limits"]:
+            self.constraints_label.setText("<br>".join(
+                ["<b>固定限制</b>（严格遵守）：", *(f"• {html.escape(c)}" for c in view["limits"])]))
         else:
-            self.plan_count.setText("准备中")
-            self.plan_progress.setValue(0)
-            self.plan_progress.setVisible(False)
+            self.constraints_label.setText(self._span("暂无固定限制（点击上方编辑添加）", "mv_muted"))
 
-        # ── 2. 新任务切换横幅 ──
-        last_switch = getattr(sess, "last_task_switch", None)
-        if isinstance(last_switch, dict) and last_switch.get("new_task_id") == (task.get("id") if task else None):
-            reason = last_switch.get("reason") or "未说明"
-            self.banner_text.setText(f"已开始新任务（原因：{reason}）")
-            self.switch_banner.setVisible(True)
-        else:
-            self.switch_banner.setVisible(False)
-
-        # ── 3. Section 1：要求与固定限制 ──
-        req_items = _ts.task_requests(sess, task) if task else []
-
-        req_lines = []
-        req_full = []           # 有被截短的：悬停提示里给全文
-        for it in req_items:
-            prefix = "原始要求" if it.get("is_initial") else "补充要求"
-            full = it.get("text", "")
-            short = full
-            if len(full) > _REQUEST_PREVIEW_CHARS:
-                short = full[:_REQUEST_PREVIEW_CHARS].rstrip() + "…"
-            req_full.append(f"<b>{prefix}</b>：" + html.escape(full).replace("\n", "<br>"))
-            txt = html.escape(short)
-            mid = html.escape(it.get("id", ""))
-            # 来源如实标注：旧会话里说不清是谁写的，原文不在历史里的，都不能画得和用户原话一样
-            note = _REQUEST_SOURCE_NOTES.get(it.get("kind"), "")
-            source_note = f"<span style='color:{warn};'>{note}</span>" if note else ""
-            req_lines.append(
-                f"<b>{prefix}</b>（<span style='color:{muted};'>{mid[:10]}</span>{source_note}）：{txt}")
-
-        if not req_lines:
-            req_lines.append(f"<span style='color:{muted};'>暂无关联的用户需求来源</span>")
-        self.requests_label.setText("<br>".join(req_lines))
-        truncated = any(len(it.get("text", "")) > _REQUEST_PREVIEW_CHARS for it in req_items)
-        self.requests_label.setToolTip("<p>" + "<br><br>".join(req_full) + "</p>" if truncated else "")
-
-        constraints = (task.get("pinned_constraints") or []) if task else []
-        if constraints:
-            c_html = ["<b>固定限制</b>（严格遵守）："]
-            for c in constraints:
-                c_html.append(f"• {html.escape(c)}")
-            self.constraints_label.setText("<br>".join(c_html))
-        else:
-            self.constraints_label.setText(f"<span style='color:{muted};'>暂无固定限制（点击上方编辑添加）</span>")
-
-        # ── 4. Section 2：计划步骤与变动 ──
-        if items:
-            self.sec2_frame.setVisible(True)
-            self._render_plan_rows(items)
-        else:
-            self.sec2_frame.setVisible(False)
-            self._render_plan_rows([])
+        self.sec2_frame.setVisible(bool(view["steps"]))
+        self._render_plan_rows(self._plan_items)
         self._sync_spinner(sess)
+        change = [f"<b>{name}</b>：{html.escape(view['change'][key])}"
+                  for key, name in (("summary", "变化"), ("reason", "原因")) if view["change"][key]]
+        self.plan_change_note.setText("；".join(change))
+        self.plan_change_note.setVisible(bool(change))
 
-        reason = (task.get("last_plan_change_reason") or "") if task else ""
-        summary = (task.get("last_plan_change_summary") or "") if task else ""
-        if reason or summary:
-            parts = []
-            if summary:
-                parts.append(f"<b>变化</b>：{html.escape(summary)}")
-            if reason:
-                parts.append(f"<b>原因</b>：{html.escape(reason)}")
-            self.plan_change_note.setText("；".join(parts))
-            self.plan_change_note.setVisible(True)
-        else:
-            self.plan_change_note.setVisible(False)
-
-        # ── 5. Section 3：执行与验证状态 ──
-        # 只陈述有证据的事实。义务是否仍未解除以 verification_status 的 gaps 为准
-        # （复用现有验证体系的缺口判定，与模型上下文同一结论）；dirty / 盲区只是
-        # "本轮涉及过"的记录，记录还在不等于义务没解除，不据此画"待验证"。
-        st = _ts.verification_status(sess)
-        gaps = st.get("gaps") or []
-        v_status_lines = []
-        if gaps:
-            v_status_lines.append(
-                f"<span style='color:{warn}; font-weight:600;'>待完成的验证（{len(gaps)} 项）：</span>")
-            for g in gaps[:4]:
-                v_status_lines.append(
-                    f"• <span style='color:{warn};'>{html.escape(_one_line(g, 90))}</span>")
-            if len(gaps) > 4:
-                v_status_lines.append(f"（另有 {len(gaps) - 4} 项）")
-        elif st["state"] == "failed":
-            v_status_lines.append(
-                f"<span style='color:{self._t('mv_bad')}; font-weight:600;'>最近的检查有 {st['failed']} 项未通过</span>")
-        elif st["state"] == "checked":
-            v_status_lines.append(
-                f"<span style='color:{self._t('mv_ok')};'>已执行的检查通过（{st['passed']} 项）</span>"
-                f"<span style='color:{muted};'>；不代表所有要求都已满足</span>")
-        elif st["inconclusive"]:
-            # 跑过但结论是未执行/已取消/结果未知：说成"尚未执行检查"就抹掉了跑过这件事
-            v_status_lines.append(
-                f"<span style='color:{warn};'>已尝试 {st['inconclusive']} 项检查，但没有得到通过结论"
-                "（未执行、已取消或结果未知）</span>")
-        elif st.get("stale"):
-            # 跑过、只是之后又改了代码：照实说过期，"尚未执行检查"会抹掉跑过这件事
-            v_status_lines.append(
-                f"<span style='color:{warn};'>跑过的 {st['stale']} 项检查都在之后的代码改动之前，"
-                "已过期，需要重新跑</span>")
-        else:
-            v_status_lines.append(f"<span style='color:{muted};'>尚未执行检查，没有验证证据</span>")
-        self.verification_status_label.setText("<br>".join(v_status_lines))
-
-        # ── 6. Section 4：验证证据 ──
-        self._evidence_sess = sess
+        self._render_status(view["status"])
         self._render_evidence(sess)
         self._render_files(sess)
-
         self._has_content = True
+
+    def _span(self, text: str, color: str, extra: str = "") -> str:
+        return f"<span style='color:{self._t(color)};{extra}'>{html.escape(text)}</span>"
+
+    def _render_requests(self, requests: list[dict]):
+        lines, full = [], []
+        for r in requests:
+            note = self._span(r["note"], "mv_orange") if r["note"] else ""
+            lines.append(f"<b>{r['label']}</b>（{self._span(r['id'], 'mv_muted')}{note}）：{html.escape(r['text'])}")
+            full.append(f"<b>{r['label']}</b>：" + html.escape(r["full"]).replace("\n", "<br>"))
+        self.requests_label.setText("<br>".join(lines) or self._span("暂无关联的用户需求来源", "mv_muted"))
+        cut = any(r["text"] != r["full"] for r in requests)
+        self.requests_label.setToolTip("<p>" + "<br><br>".join(full) + "</p>" if cut else "")
+
+    def _render_status(self, st: dict):
+        head = self._span(st["text"], st["color"], " font-weight:600;" if st["bold"] else "")
+        if st["rest"]:
+            head += self._span(st["rest"], "mv_muted")
+        items = [f"• {self._span(it, st['color'])}" for it in st["items"]]
+        self.verification_status_label.setText("<br>".join([head, *items, *([st["more"]] if st["more"] else [])]))
 
     def _show_empty(self, empty: bool):
         """空状态和三段内容二选一；计划段是否显示由 render_session 按有没有计划再定。"""
@@ -948,48 +845,18 @@ class TaskPanel(QFrame):
             self._render_evidence(self._evidence_sess)
 
     def _render_evidence(self, sess: Any):
-        """每项检查只列最后一次的结论——和结果卡共用 result_view.effective_rows 的归并，
-        两边对同一项检查不会说出不同的话；过期的照实标出。再列本会话还在跑的后台命令。
-        没有记录就说没有，不编一条"通过"。"""
-        from .. import background, result_view, run_records
-        try:
-            _rows, latest = result_view.effective_rows(
-                {"evidence": run_records.collect_evidence(getattr(sess, "verification", None))})
-        except Exception:
-            latest = []
-        try:
-            sid = getattr(sess, "current_session_id", None)
-            running = [s for s in background.list_snapshots()
-                       if sid and s.get("running") and s.get("session_id") == sid]
-        except Exception:
-            running = []
-
-        rows = []
-        for snap in running:
-            mins, secs = divmod(int(snap.get("elapsed_s") or 0), 60)
-            rows.append((snap.get("command") or "", f"运行中 {mins} 分 {secs:02d} 秒", self._t("mv_indigo")))
-        for row in reversed(latest):   # 最近的在上
-            name = row.get("command") or " ".join(
-                x for x in (row.get("checker"), row.get("path")) if x) or "检查"
-            if row.get("stale"):
-                rows.append((name, f"{row.get('label') or ''}（已过期）", self._t("mv_muted")))
-            else:
-                key = _EVIDENCE_COLORS.get(row.get("status"), "mv_muted")
-                rows.append((name, row.get("label") or "", self._t(key)))
-
+        rows = task_view.evidence(sess)
         if not rows:
-            self.evidence_label.setText(
-                f"<span style='color:{self._t('mv_muted')};'>还没有检查记录</span>")
+            self.evidence_label.setText(self._span("还没有检查记录", "mv_muted"))
             return
         dim = self._t("text_dim")
         cells = []
-        shown = rows if self._evidence_expanded else rows[:_EVIDENCE_MAX]
-        for name, label, color in shown:
+        for row in rows if self._evidence_expanded else rows[:_EVIDENCE_MAX]:
             cells.append(
                 "<tr>"
                 f"<td style=\"font-family:{MONO_CSS}; color:{dim}; padding:2px 10px 2px 0;\">"
-                f"{html.escape(_one_line(name, 40))}</td>"
-                f"<td align=\"right\" style=\"color:{color}; padding:2px 0;\">{html.escape(label)}</td>"
+                f"{html.escape(row['name'])}</td>"
+                f"<td align=\"right\" style=\"color:{self._t(row['color'])}; padding:2px 0;\">{html.escape(row['label'])}</td>"
                 "</tr>")
         more = ""
         extra = len(rows) - _EVIDENCE_MAX

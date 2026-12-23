@@ -1,12 +1,11 @@
 """B10b 后台任务面板：只消费管理器快照，不持有 Popen 或会话执行权。
 
 这是用户主动打开的应用级管理入口；模型工具仍受各自会话令牌约束。现在停靠在对话区右侧
-（文件面板的「后台」标签，不再是独立窗口）。停止在 Python 工作线程执行，完成信号按 bg_id
-回到主线程；标签切走 / 面板收起 / 主窗口藏进托盘都只是隐藏，只停刷新，不停止命令。
-控件销毁后的回执可以丢弃，实际进程状态仍由 background 管理。
+（文件面板的「后台」标签，不再是独立窗口）。列什么、能不能停、停的先后在 control/background_view.py，
+这里只画。停止在 Python 工作线程执行，完成信号按 bg_id 回到主线程；标签切走 / 面板收起 /
+主窗口藏进托盘都只是隐藏，只停刷新，不停止命令。
 """
 import os
-import threading
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot, QSize, QRectF
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
@@ -16,93 +15,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QStyledItemDelegate, QStyleOptionViewItem, QStyle, QLayout,
 )
 
-from langchain_core.messages import HumanMessage
-
-from .. import background, session
+from .. import session
+from ..control.background_view import BackgroundDesk, owner_session, process_status  # noqa: F401 - process_status 旧位置留着入口
 from .fonts import mono_font
 from ._base import BASE_DIR, plain_tip
 
 
-def process_status(snap, *, busy=False):
-    """只报告主进程事实；正常退出不等于代码验证或任务完成。"""
-    running = snap.get("running")
-    if running is None:
-        return "状态未知", "badge_warn_text"
-    if running is False:
-        if snap.get("end_kind") == background.END_STOPPED:
-            return "主进程已退出（停止请求后）", "text_dim"
-        if snap.get("exit_code") == 0:
-            return "主进程正常退出", "badge_done_text"
-        if snap.get("exit_code") is None:
-            return "主进程已退出（退出码未知）", "badge_warn_text"
-        return "主进程异常退出", "badge_warn_text"
-    if busy or snap.get("stop_in_progress"):
-        return "停止中，尚未确认退出", "badge_warn_text"
-    if snap.get("stop_error"):
-        return "停止未确认，仍在运行", "badge_warn_text"
-    if snap.get("stop_dispatched"):
-        return "已请求停止，仍在运行", "badge_warn_text"
-    return "运行中", "badge_run_text"
-
-
-def output_notes(snap):
-    notes = []
-    if snap.get("output_truncated"):
-        notes.append(f"仅保留最新输出；较早的 {snap.get('output_dropped_chars', 0):,} "
-                     "字符已从缓冲区丢弃，无法补读。")
-    if snap.get("read_error"):
-        notes.append("输出读取失败（已读内容仍保留）：" + snap["read_error"])
-    elif not snap.get("output_complete"):
-        notes.append("输出仍在读取，当前内容可能不完整。")
-    elif not snap.get("output_tail"):
-        notes.append("未捕获到输出。")
-    for field, label in (("process_error", "无法核对主进程状态"),
-                         ("stop_error", "停止问题"), ("tree_error", "进程树请求问题")):
-        if snap.get(field):
-            notes.append(f"{label}：{snap[field]}")
-    return "\n".join(notes)
-
-
-def _session_title(snap):
-    """发起命令的会话现在叫什么（和侧栏一致：有标题用标题，没有就用第一句用户消息）；
-    会话已关掉、重置或装载了别的对话时返回空串。
-
-    按 owner_id 找而不是 session_key：新会话第一次存盘会把 key 从 _new_N 换成正式 id，
-    owner_id 存盘不变，重置 / 装载另一个对话时才换——正好不会把旧命令标成新对话。"""
-    owner = snap.get("owner_id")
-    sess = next((s for s in session.live_sessions() if s.background_owner_id == owner), None)
-    if sess is None:
-        return ""
-    if sess.current_session_title:
-        return sess.current_session_title
-    for msg in list(sess.chat_history or []):
-        if isinstance(msg, HumanMessage) and isinstance(msg.content, str):
-            return " ".join(msg.content.split())[:30]
-    return ""
-
-
-def _source(snap):
-    # 显示会话标题而不是持久化 id：用户认不出 20261028_173054_… 是哪个对话
-    kind = "子 Agent" if snap.get("is_subagent") else "会话"
-    return f"{kind} · {_session_title(snap) or snap['session_id']}"
-
-
 class _StopEvents(QObject):
     completed = Signal(str, object)
-
-
-def _stop_in_thread(bg_id, events):
-    # 不捕获 panel/active Session；即使用户换了会话、选择或关闭面板也只停止此 id。
-    try:
-        result = background.stop(bg_id, wait_timeout=5.0)
-    except Exception as exc:
-        result = {"found": True, "confirmed": False,
-                  "stop_error": f"{type(exc).__name__}: {exc}"}
-    try:
-        events.completed.emit(bg_id, result)
-    except RuntimeError:
-        # QObject 随窗口销毁后已经断开连接；停止本身已完成，不再访问控件。
-        pass
 
 
 class _TaskTree(QTreeWidget):
@@ -156,11 +76,9 @@ class BackgroundPanel(QFrame):
     def __init__(self, color_getter, parent=None):
         super().__init__(parent)
         self._color = color_getter
-        self._snapshots = {}
-        self._selected_id = None
-        self._busy = set()
-        self._feedback = {}
-        self._refresh_error = ""
+        self._events = _StopEvents(self)
+        self._events.completed.connect(self._stop_finished, Qt.QueuedConnection)
+        self._desk = BackgroundDesk(self._events.completed.emit)
         self._output_id = None
         self._last_running = None
         self.setObjectName("backgroundPanel")
@@ -351,8 +269,6 @@ class BackgroundPanel(QFrame):
         hint.setWordWrap(True)
         bottom.addWidget(hint, 1)
         layout.addLayout(bottom)
-        self._events = _StopEvents(self)
-        self._events.completed.connect(self._stop_finished, Qt.QueuedConnection)
         self._timer = QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self.refresh)
@@ -451,71 +367,54 @@ class BackgroundPanel(QFrame):
         self._timer.stop()
         super().hideEvent(event)
 
+    # 旧名字：读写的都是控制逻辑里那一份
+    _snapshots = property(lambda self: self._desk.snapshots)
+    _busy = property(lambda self: self._desk.busy)
+    _feedback = property(lambda self: self._desk.feedback)
+    _selected_id = property(lambda self: self._desk.selected)
+
     @Slot()
     def refresh(self):
-        owner = (session.get_active().background_owner_id
-                 if self.scope_combo.currentIndex() == 1 else None)
-        try:
-            snapshots = background.list_snapshots(owner_id=owner)
-        except Exception as exc:
-            self._refresh_error = f"刷新失败，以下为旧数据：{type(exc).__name__}: {exc}"
-            self.list_note.setText(self._refresh_error[:250])
-            self.list_note.setToolTip(plain_tip(self._refresh_error))
+        desk = self._desk
+        desk.mine = self.scope_combo.currentIndex() == 1
+        if not desk.refresh():
+            self.list_note.setText(desk.error[:250])
+            self.list_note.setToolTip(plain_tip(desk.error))
             self.list_note.show()
             self.live_label.setText("暂未取得最新状态")
             self.stop_btn.setEnabled(False)
             return
-        self._refresh_error = ""
         self.list_note.setToolTip("")
-        self._snapshots = {snap["bg_id"]: snap for snap in snapshots}
-        # 仅保留仍可见或刚被清理的选中项回执；面板不再攒另一份无上限历史。
-        self._feedback = {key: text for key, text in self._feedback.items()
-                          if key in self._snapshots or key == self._selected_id}
-        running = sum(s["running"] is True for s in snapshots)
-        unknown = sum(s["running"] is None for s in snapshots)
-        ended = sum(s["running"] is False for s in snapshots)
-        counts = f"{len(snapshots)} 个任务    {running} 运行中    {ended} 已退出"
-        self.count_label.setText(counts + (f"    {unknown} 状态未知" if unknown else ""))
+        self.count_label.setText(desk.counts())
+        running = desk.running()
         if running != self._last_running:
             self._last_running = running
             self.running_count_changed.emit(running)      # 停靠栏「后台」标签上的数字
         self.live_label.setText("● 每 0.5 秒刷新")
-        empty_note = ("当前会话没有后台任务，可切换到“全部会话”查看其他来源。"
-                      if owner else "还没有后台任务。让灵犀在后台运行命令后，即可在这里查看。")
-        self.list_note.setText("" if snapshots else empty_note)
-        self.list_note.setVisible(not snapshots)
+        self.list_note.setText(desk.empty_note())
+        self.list_note.setVisible(bool(desk.empty_note()))
         items = {self.tree.topLevelItem(i).data(0, Qt.UserRole): self.tree.topLevelItem(i)
                  for i in range(self.tree.topLevelItemCount())}
         self.tree.blockSignals(True)
         for bg_id, item in items.items():
-            if bg_id not in self._snapshots:
+            if bg_id not in desk.snapshots:
                 self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(item))
-        for index, snap in enumerate(sorted(snapshots, key=lambda s: s["started_at"], reverse=True)):
-            bg_id = snap["bg_id"]
-            item = items.get(bg_id)
+        for index, row in enumerate(desk.rows()):
+            item = items.get(row["id"])
             if item is None:
                 item = QTreeWidgetItem()
-                item.setData(0, Qt.UserRole, bg_id)
+                item.setData(0, Qt.UserRole, row["id"])
                 self.tree.insertTopLevelItem(index, item)
-            status, color = process_status(snap, busy=bg_id in self._busy)
-            project = snap.get("project") or "无项目"
-            source = _source(snap)
-            values = [" ".join(snap["command"].split())[:250], status,
-                      source + " / " + project, f"{snap['elapsed_s']} s",
-                      "—" if snap["exit_code"] is None else str(snap["exit_code"])]
-            for column, value in enumerate(values):
+            for column, value in enumerate((row["command"], row["status"], row["source"] + " / " + row["project"],
+                                            row["elapsed"], row["code"])):
                 item.setText(column, value)
-            exit_text = "—" if snap["exit_code"] is None else str(snap["exit_code"])
-            item.setToolTip(0, plain_tip(snap["command"][:2000] + f"\n来源：{source}\n项目：{project}"
-                                      f"\n退出码：{exit_text}"))
-            item.setToolTip(1, status)
-            item.setToolTip(2, source + "\n项目：" + project)
-            item.setForeground(1, QColor(self._color(color)))
-            badge_bg = {"badge_warn_text": "badge_warn_bg", "badge_done_text": "badge_done_bg",
-                        "badge_run_text": "think_on_bg", "text_dim": "sidebar_bg"}[color]
-            item.setData(1, Qt.UserRole + 1, (self._color(color), self._color(badge_bg)))
+            item.setToolTip(0, plain_tip(row["tip"]))
+            item.setToolTip(1, row["status"])
+            item.setToolTip(2, row["source"] + "\n项目：" + row["project"])
+            item.setForeground(1, QColor(self._color(row["color"])))
+            item.setData(1, Qt.UserRole + 1, (self._color(row["color"]), self._color(row["badge"])))
             item.setFont(0, mono_font(12))
-            if bg_id == self._selected_id and not item.isSelected():
+            if row["id"] == desk.selected and not item.isSelected():
                 item.setSelected(True)
         self.tree.blockSignals(False)
         self._render_selected()
@@ -523,62 +422,35 @@ class BackgroundPanel(QFrame):
     @Slot()
     def _select(self):
         items = self.tree.selectedItems()
-        self._selected_id = items[0].data(0, Qt.UserRole) if items else None
+        self._desk.selected = items[0].data(0, Qt.UserRole) if items else None
         self._render_selected()
 
     def _render_selected(self):
-        bg_id = self._selected_id
-        snap = self._snapshots.get(bg_id)
-        feedback = self._feedback.get(bg_id, "")
-        self.stop_note.setText(feedback if len(feedback) <= 160 else
-                               feedback[:160] + "…（悬停查看完整回执）")
-        self.stop_note.setToolTip(plain_tip(feedback))
-        self.stop_note.setVisible(bool(feedback))
-        if snap is None:
-            self.detail_title.setText("该任务不在当前列表中" if bg_id else "选择任务以查看输出")
-            self.metadata.clear()
-            self.metadata.hide()
-            self.command_view.clear()
-            self.location_label.clear()
-            self.info_btn.setEnabled(False)
-            self.output.clear()
-            self._output_id = None
-            self._set_output_note("记录可能已被清理或不属于当前筛选范围；不能据此判断进程是否退出。" if bg_id else "", warning=True)
-            self.stop_btn.setEnabled(False)
-            self.open_browser_btn.setEnabled(False)
-            self._dev_url = ""
-            return
-        status, _ = process_status(snap, busy=bg_id in self._busy)
-        self.detail_title.setText(status)
-        self.info_btn.setEnabled(True)
-        self.metadata.setVisible(self.info_btn.isChecked())
-        if self.command_view.toPlainText() != snap["command"]:
-            self.command_view.setPlainText(snap["command"])
-        location = "工作目录：" + (snap.get("cwd") or "未知")
-        self.location_label.setToolTip(plain_tip(location))
+        v = self._desk.detail()
+        self.stop_note.setText(v["feedback"])
+        self.stop_note.setToolTip(plain_tip(v["receipt"]))
+        self.stop_note.setVisible(bool(v["feedback"]))
+        self.detail_title.setText(v["title"])
+        self.info_btn.setEnabled(bool(v["id"]))
+        self.metadata.setVisible(bool(v["id"]) and self.info_btn.isChecked())
+        for box, text in ((self.command_view, v["command"]), (self.metadata, v["info"])):
+            if box.toPlainText() != text:
+                box.setPlainText(text)
+        self.location_label.setToolTip(plain_tip(v["cwd"]))
         self.location_label.setText(self.location_label.fontMetrics().elidedText(
-            location, Qt.ElideMiddle, max(100, self.width() - 84)))
-        meta = (f"命令：{snap['command']}\n来源：{_source(snap)}（会话 id：{snap['session_id']}）\n"
-                f"项目：{snap.get('project') or '无项目'}\n工作目录：{snap.get('cwd') or '未知'}\n"
-                f"开始：{snap['started_iso']}   后台 id：{bg_id}\n"
-                f"运行 id：{snap.get('run_id') or '未记录'}   任务 id：{snap.get('task_id') or '未建立'}")
-        if self.metadata.toPlainText() != meta:
-            self.metadata.setPlainText(meta)
-        busy = bg_id in self._busy or snap.get("stop_in_progress")
-        # 停过但没停下来才叫"重试停止"；已经退出了按钮只是置灰，不再提示重试
-        retry = snap.get("stop_requested") and snap["running"] is not False
-        self.stop_btn.setText("停止中…" if busy else ("重试停止" if retry else "停止此任务"))
-        self.stop_btn.setEnabled(snap["running"] is not False and not busy and not self._refresh_error)
-        self._dev_url = background.dev_server_url(snap)
+            v["cwd"], Qt.ElideMiddle, max(100, self.width() - 84)))
+        if v["id"]:
+            self.stop_btn.setText(v["stop"])
+        self.stop_btn.setEnabled(v["can_stop"])
+        self._dev_url = v["url"]
         self.open_browser_btn.setEnabled(bool(self._dev_url) and self.open_browser_fn is not None)
-        self.open_browser_btn.setToolTip(
-            f"在侧栏浏览器打开 {self._dev_url}（并信任此来源）" if self._dev_url
-            else "未从任务输出识别到 localhost 地址")
-        warning = any(snap.get(key) for key in
-                      ("output_truncated", "read_error", "process_error", "stop_error", "tree_error"))
-        self._set_output_note(output_notes(snap), warning=warning)
-        text = "".join(snap["output_tail"])
-        changed_id = self._output_id != bg_id
+        if v["id"]:
+            self.open_browser_btn.setToolTip(
+                f"在侧栏浏览器打开 {self._dev_url}（并信任此来源）" if self._dev_url
+                else "未从任务输出识别到 localhost 地址")
+        self._set_output_note(v["note"], warning=v["warn"])
+        text = self._desk.output()
+        changed_id = self._output_id != v["id"]
         if changed_id or self.output.toPlainText() != text:
             bar = self.output.verticalScrollBar()
             old_value = bar.value()
@@ -587,7 +459,7 @@ class BackgroundPanel(QFrame):
             self.output.setPlainText(text)  # 原样纯文本，不把工具输出当作 HTML。
             bar.setValue(bar.maximum() if self.follow_box.isChecked() else
                          (0 if changed_id else old_value))
-        self._output_id = bg_id
+        self._output_id = v["id"]
 
     def _set_output_note(self, text, *, warning=False):
         if self.output_note.toPlainText() != text:
@@ -626,47 +498,16 @@ class BackgroundPanel(QFrame):
         snap = self._snapshots.get(self._selected_id)
         if snap is None or not self._dev_url or self.open_browser_fn is None:
             return
-        owner = snap.get("owner_id")
-        sess = next((s for s in session.live_sessions()
-                     if s.background_owner_id == owner), None) or session.get_active()
-        self.open_browser_fn(self._dev_url, sess)
+        self.open_browser_fn(self._dev_url, owner_session(snap) or session.get_active())
 
     def _stop_selected(self):
-        bg_id = self._selected_id
-        if not bg_id or bg_id in self._busy or self._refresh_error:
-            return
-        # 点击时重新核对，不使用上次轮询的运行态；后台管理器再做一次最终核对。
-        try:
-            snap = background.get_snapshot(bg_id)
-        except Exception as exc:
-            self._feedback[bg_id] = f"无法核对任务，未请求停止：{type(exc).__name__}: {exc}"
+        if self._desk.stop(self._selected_id):
             self._render_selected()
-            return
-        if snap is None or snap["running"] is False or snap.get("stop_in_progress"):
+        else:
             self.refresh()
-            return
-        self._busy.add(bg_id)
-        self._feedback[bg_id] = "正在请求停止并核对主进程退出…"
-        self._render_selected()
-        try:
-            threading.Thread(target=_stop_in_thread, args=(bg_id, self._events),
-                             name=f"bg-stop-{bg_id}", daemon=True).start()
-        except Exception as exc:
-            self._stop_finished(bg_id, {"found": True, "confirmed": False,
-                                       "stop_error": f"无法启动停止线程：{exc}"})
 
     @Slot(str, object)
     def _stop_finished(self, bg_id, result):
-        self._busy.discard(bg_id)
-        if not result.get("found"):
-            note = "任务记录已不在管理器中，无法核对停止结果。"
-        elif result.get("confirmed"):
-            note = "已确认主进程退出。"
-        else:
-            note = "尚未确认主进程退出，可刷新或重试。"
-        for key in ("stop_error", "tree_error"):
-            if result.get(key):
-                note += " " + result[key]
-        self._feedback[bg_id] = note
-        # 只更新这个 id 的回执，展示以当前快照为准，迟到回执不会覆盖新选择。
+        # 只更新这个 id 的回执，展示以当前快照为准，迟到回执不会覆盖新选择
+        self._desk.stopped(bg_id, result)
         self.refresh()

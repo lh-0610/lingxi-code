@@ -119,7 +119,7 @@ src/                     # 主代码
   win_subprocess.py      # 没有控制台时（pythonw / 打包版）启动即给 subprocess.Popen 默认补 CREATE_NO_WINDOW：起 git、命令、测试等控制台程序不再闪黑框；有控制台（终端运行、-p）不装；调用方要新控制台 / DETACHED 的不动
 
   prefs.py               # 界面偏好持久化（面板宽度、上次的权限模式等），不碰 Qt
-  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话；换会话 / 项目 / 工作区的先后顺序（sessions）、撤销和隔离（undo）；侧栏、顶栏、知识库卡片画什么（*_view）。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
+  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话；换会话 / 项目 / 工作区的先后顺序（sessions）、撤销和隔离（undo）；侧栏、顶栏、知识库卡片、任务面板、后台任务页画什么（*_view），右侧面板怎么摆（panels）。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
     __init__.py          # ChatControl：把下面几块合成一个对象，一个窗口一个；状态都在这里初始化
     ui_port.py           # 控制逻辑要界面提供的能力（ControlUI / MessagesUI）和 worker 推给界面线程的事件表 EVENTS
     send.py              # 发送入口（按钮/回车/遥控）、知识库拦截、起 worker 跑 agent_loop、视觉桥接、一轮结束后的收尾、强制停止

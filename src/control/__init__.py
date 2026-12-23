@@ -6,6 +6,7 @@
 """
 from .admission import AdmissionControl
 from .cards import CardDesk
+from .panels import RightPanels
 from .push import PushControl
 from .queue_dispatch import QueueControl
 from .replay import ReplayControl
@@ -31,4 +32,5 @@ class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, Ta
         self.queue_edit = None      # 正在编辑的排队消息：(会话, 条目 id, 编辑前是不是已经暂停)（queue_dispatch.py）
         self.sidebar = SidebarState()                       # 哪些组收着、露出几条、在搜什么（sidebar_view.py）
         self.last_ws_key = {"code": None, "rag": None}      # 两个工作区各自最近的会话，切回去时先找它（sessions.py）
+        self.panels = RightPanels()                         # 右侧两块怎么摆：停靠、浮层、各多宽、放大浏览器（panels.py）
         self.cards = CardDesk(ui)   # 等用户点的卡：谁能放行、能不能记住、归哪个会话（cards.py）

@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..control import panels
 from . import syntax_highlight
 from ._base import plain_tip
 from .fonts import CAPTION, MONO_CSS, mono_font
@@ -179,9 +180,7 @@ class _BrowserTabLabel(QWidget):
 class FilePanel(QFrame):
     """停靠在对话区右侧的文件面板（见模块说明）。"""
 
-    MIN_WIDTH = 320
-    MAX_WIDTH = 680
-    DEFAULT_WIDTH = 460
+    MIN_WIDTH, DEFAULT_WIDTH, MAX_WIDTH = panels.FILE_MIN, panels.FILE_DEFAULT, panels.FILE_MAX
     _GRIP = 6                      # 左边缘这么宽的一条可以拖动改宽度
     DEFAULT_HINT = "此刻相对上次提交的差异（当前状态，不是哪一轮保存下来的历史）"
 
@@ -1080,13 +1079,7 @@ class FilePanel(QFrame):
         return self._drag_from is not None
 
     def _max_width(self) -> int:
-        limit = self.MAX_WIDTH
-        if self.max_width_fn is not None:
-            try:
-                limit = min(limit, int(self.max_width_fn()))
-            except Exception:
-                pass
-        return max(self.MIN_WIDTH, limit)
+        return self.MAX_WIDTH if self.max_width_fn is None else min(self.MAX_WIDTH, self.max_width_fn())
 
     def mousePressEvent(self, event):
         if (event.button() == Qt.LeftButton and event.position().x() <= self._GRIP
@@ -1099,8 +1092,7 @@ class FilePanel(QFrame):
     def mouseMoveEvent(self, event):
         if self._drag_from is not None:
             start_x, start_w = self._drag_from
-            width = int(start_w + (start_x - event.globalPosition().x()))   # 往左拖变宽
-            self.setFixedWidth(max(self.MIN_WIDTH, min(self._max_width(), width)))
+            self.setFixedWidth(panels.dragged(start_w, start_x, event.globalPosition().x(), self.MIN_WIDTH, self._max_width()))
             event.accept()
             return
         grip = event.position().x() <= self._GRIP and not self._expanded

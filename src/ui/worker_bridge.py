@@ -61,9 +61,7 @@ class WorkerBridgeMixin:
         if not sess:
             return False
         plan = items if items is not None else (getattr(sess, "current_plan", None) or [])
-        titles = tuple((it or {}).get("text", "") for it in plan)
-        changed = titles != self._plan_step_titles
-        self._plan_step_titles = titles
+        changed = control_of(self).panels.saw_plan(plan)
         self.plan_panel.render_session(sess)
         self._apply_task_panel_collapse()
         return changed
