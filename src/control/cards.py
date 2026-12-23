@@ -22,7 +22,7 @@ from .. import session as _session
 from ..paths import logger
 from . import card_view
 from .card_forms import new_form
-from .remote_confirm import _finish_remote_confirm, _push_remote_confirm, _register_remote_confirm
+from .remote_confirm import _finish_remote_confirm, _pending_lock, _push_remote_confirm, _register_remote_confirm
 
 
 class Card:
@@ -331,12 +331,17 @@ class CardDesk:
             return
         feedback = card.form.feedback.strip()
         origin = card.holder.get("_session")
-        if origin is not None:                      # 归属只认卡上带的会话，没有就谁也不停、什么也不记
-            if not allow and not feedback:
-                origin.stop_flag = True             # 只有不写意见的拒绝才停掉本轮；写了就让模型据此调整
-            elif allow and remember:
-                _remember(kind, card.args, card.holder, origin)
-        self._settle(card, allow=allow, feedback=feedback)
+        with _pending_lock:                         # 和手机先点先到：同一刻只有一边能写结果
+            if card.holder.get("by_remote"):
+                return                              # 手机已经决出，这张卡只是还没来得及收
+            if origin is not None:                  # 归属只认卡上带的会话，没有就谁也不停、什么也不记
+                if not allow and not feedback:
+                    origin.stop_flag = True         # 只有不写意见的拒绝才停掉本轮；写了就让模型据此调整
+                elif allow and remember:
+                    _remember(kind, card.args, card.holder, origin)
+            card.holder.update(allow=allow, feedback=feedback)
+            card.done.set()
+        self._close(card)
 
     def answer(self, skipped: bool) -> None:
         """提问卡交了。skipped：整张跳过（每题都是 None）。"""

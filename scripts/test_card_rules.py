@@ -9,7 +9,8 @@ import pytest
 
 from src import config, permission_modes as pm, permission_rules, session
 from src.control import card_view, cards
-from src.control.remote_confirm import _pending_remote_confirms, _resolve_remote_confirm
+from src.control.remote_confirm import (
+    _finish_remote_confirm, _pending_remote_confirms, _register_remote_confirm, _resolve_remote_confirm)
 from test_chat_control import FakeUI
 
 ORIGIN = "http://localhost:5173"
@@ -392,6 +393,29 @@ class TestPhone:
         assert _resolve_remote_confirm(self._cid(a), False)
         ta.join(5)
         assert ui.until(lambda: not ui.desk.open) and ra == [(False, "")] and a.stop_flag and not b.stop_flag
+
+    def test_whoever_comes_first_wins(self, phone):
+        """手机和电脑几乎同时点：先到的算，后到的一点都不改——包括「记住」和停不停这一轮。"""
+        ui, a, _b, _offered = phone
+        t, out = in_worker(ui, a, lambda d: d.confirm_command("git status"))
+        card = ui.desk.open["command"]
+        assert _resolve_remote_confirm(self._cid(a), False)
+        ui.desk.confirm("command", True, remember=True)        # 收卡的通知还没处理，卡还在
+        t.join(5)
+        assert out == [(False, "")] and card.holder["allow"] is False and not a.command_prefix_allowlist
+        assert permission_rules.list_rules() == []
+        a.stop_flag = False
+        assert ui.until(lambda: not ui.desk.open)
+
+        holder, done = {"_session": a}, threading.Event()
+        said = []
+        cid = _register_remote_confirm(holder, done, lambda: said.append(1))
+        ui.desk.request("command", ("git log",), holder, done)
+        ui.shown[-1].form.feedback = "先别"
+        ui.desk.confirm("command", False)
+        assert not _resolve_remote_confirm(cid, True, remember=True), "电脑上先点了：手机上看到「已过期」"
+        assert holder["allow"] is False and "remember" not in holder and said == [] and cid in _pending_remote_confirms
+        _finish_remote_confirm(cid, holder)
 
     @pytest.mark.parametrize("call, given", [
         (lambda d: d.confirm_command("git status"), True), (lambda d: d.confirm_command("git reset --hard"), False),

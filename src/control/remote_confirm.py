@@ -84,30 +84,29 @@ def _resolve_remote_confirm(cid: str, allow: bool, remember: bool = False, msg_i
         entry = _pending_remote_confirms.get(cid)
         if entry is None or (msg_id and entry["msg_id"] and msg_id != entry["msg_id"]):
             return False
+        if entry["done"].is_set():
+            # 电脑上先点了（或者停了）：这一下不算，手机那条消息由 _finish_remote_confirm 改成电脑上的结果
+            return False
         del _pending_remote_confirms[cid]
-    # 只有 done 还没被设置时才写入结果（PC 端可能已经先处理了——先点先到）
-    won = not entry["done"].is_set()
-    if won:
-        entry["result"]["allow"] = allow
-        entry["result"]["by_remote"] = True  # 标记本次由手机决出，worker 清理时不再覆盖文案
+        result = entry["result"]
+        result["allow"] = allow
+        result["by_remote"] = True           # 手机先决出：电脑上那张卡这之后的点击不算（cards.confirm）
         if remember:
-            entry["result"]["remember"] = True
-        # 手机端明确拒绝 = 停掉本次生成（和电脑上不写意见的拒绝一样），
-        # 否则远程 agent 被拒后会继续往下试别的、反复弹手机确认。
-        # 关键：停的是【发起确认的那个会话】（result 里携带的 _session），不是当前 active——
-        # 否则在前台聊别的会话时，手机拒绝会误杀前台那个无辜会话。
-        if not allow:
-            _req_sess = entry["result"].get("_session")
-            if _req_sess is not None:
-                _req_sess.stop_flag = True
-        # 让主线程收掉这张卡（前台显示着的，或停靠在后台会话上的；靠 by_remote 认，只收这一张）。
-        # 必须在 done.set() 之前叫：收卡先入界面线程的队列，worker 唤醒后即便
-        # 立刻弹下一张卡，先进先出也保证收卡先处理、不会误清掉新卡。
-        if entry["on_decided"] is not None:
-            try:
-                entry["on_decided"]()
-            except Exception as e:
-                logger.warning(f"手机决出后没能通知界面收卡: {e}")
+            result["remember"] = True
+    # 手机端明确拒绝 = 停掉本次生成（和电脑上不写意见的拒绝一样），
+    # 否则远程 agent 被拒后会继续往下试别的、反复弹手机确认。
+    # 关键：停的是【发起确认的那个会话】（result 里携带的 _session），不是当前 active——
+    # 否则在前台聊别的会话时，手机拒绝会误杀前台那个无辜会话。
+    if not allow and result.get("_session") is not None:
+        result["_session"].stop_flag = True
+    # 让主线程收掉这张卡（前台显示着的，或停靠在后台会话上的；靠 by_remote 认，只收这一张）。
+    # 必须在 done.set() 之前叫：收卡先入界面线程的队列，worker 唤醒后即便
+    # 立刻弹下一张卡，先进先出也保证收卡先处理、不会误清掉新卡。
+    if entry["on_decided"] is not None:
+        try:
+            entry["on_decided"]()
+        except Exception as e:
+            logger.warning(f"手机决出后没能通知界面收卡: {e}")
     entry["done"].set()
     if allow and remember:
         label = "已记住同类并允许"
