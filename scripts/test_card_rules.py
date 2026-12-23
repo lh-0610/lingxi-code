@@ -378,6 +378,12 @@ class TestAskForm:
 # ── 从 worker 到结果，手机先点 ──
 
 class TestPhone:
+    @pytest.fixture(autouse=True)
+    def _leave_nothing_waiting(self):
+        """登记表是进程里共用的：留着没决出的，同一个进程里后面的测试会把它当成自己那条。"""
+        yield
+        _pending_remote_confirms.clear()
+
     @pytest.fixture
     def phone(self, two, monkeypatch):
         monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", True)
