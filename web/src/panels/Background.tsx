@@ -48,6 +48,7 @@ const MIN_LIST = 120, MIN_DETAIL = 330;
 function Split({ height }: { height: number }) {
   const from = useRef<[number, number] | null>(null);
   const move = (e: PointerEvent) => {
+    if (!(e.buttons & 1)) from.current = null;          // 松手那一下没收到
     if (!from.current) return;
     const room = e.currentTarget.parentElement!.clientHeight - MIN_DETAIL;
     send({ t: 'bgSplit', height: Math.round(Math.max(MIN_LIST, Math.min(Math.max(room, MIN_LIST), from.current[1] + e.clientY - from.current[0]))) });

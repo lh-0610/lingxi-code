@@ -454,6 +454,19 @@ class TestBrowser:
             web._task_panel_overlay_open = False
             web.plan_panel.setFixedWidth(360)
 
+    def test_lingxi_opening_a_page_brings_a_collapsed_panel_back(self, web, fp_server):  # noqa: F811
+        """收着的时候灵犀要开网页：弹回来让人看得见，页面也不处在隐藏状态。"""
+        from src import tools_browser as tb
+        from src.browser import security as sec
+        from test_file_panel import _fp_run
+        session.current_session().browser_origin_allowlist.add(sec.parse_origin(fp_server))
+        click(web, tool("收起面板"))
+        settled(web)
+        _fp_run(QApplication.instance(), tb.browser_open.func, fp_server + "/form.html?again")
+        settled(web)
+        assert web.file_panel.isVisible() and web.file_panel.content.width() > 300 and web.file_panel._browser_view.isVisible()
+        assert js(web, "document.getElementById('file').hidden") is False and len(tabs(web)) == 1
+
     def test_the_busy_dot(self, web):
         view = web.file_panel._browser_view
         view.model_active = True

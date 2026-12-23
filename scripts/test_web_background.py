@@ -63,10 +63,17 @@ def running(*ids):
 
 
 class TestPage:
-    def test_the_page_takes_the_place_of_the_qt_content(self, wide, page):
+    def test_the_page_takes_the_place_of_the_qt_content(self, wide, page, monkeypatch):
         x, y, w, h = region(wide, "#file .bg")
         assert (x, y, w) == wide.file_panel.content.geometry().getRect()[:3] and page.isVisible()
         assert wide.childAt(QPoint(x + w // 2, y + 40)) is wide.chat_area.view.focusProxy(), "点击穿过占位的，落在网页上"
+        assert y + h == wide.file_panel.content.geometry().bottom() + 1
+        monkeypatch.setattr(wide.file_panel, "has_browser", lambda: True)
+        wide._set_browser_expanded(True)
+        wide.file_panel.show_banner("confirm", "等你")
+        settled(wide)
+        assert region(wide, "#file .bg")[3] == wide.file_panel.content.height(), "多了提示条：让出一截，不伸到窗口外面"
+        wide._set_browser_expanded(False)
         open_files(wide, "a.py")
         assert js(wide, "document.querySelector('#file .bg').hidden") is True and not page.isVisible()
         assert wide.childAt(QPoint(x + w // 2, y + 80)) is wide.file_panel._panes["a.py"].viewport()

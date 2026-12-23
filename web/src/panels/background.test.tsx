@@ -118,12 +118,14 @@ it('两截之间那条缝能拖，两边都留得下', () => {
   Object.defineProperty($('.bg'), 'clientHeight', { value: 800, configurable: true });
   const captured = new Set<number>();
   Object.assign(Element.prototype, { setPointerCapture: (id: number) => captured.add(id) });
-  const go = (type: string, y: number) => fireEvent($('.bsplit'), new MouseEvent(type, { bubbles: true, cancelable: true, clientY: y }));
+  const go = (type: string, y: number, buttons = 1) => fireEvent($('.bsplit'), new MouseEvent(type, { bubbles: true, cancelable: true, clientY: y, buttons }));
   go('pointermove', 500);
   expect(told).toEqual([]);
   go('pointerdown', 300);
   go('pointermove', 350);
   go('pointermove', 0);
   go('pointermove', 5000);
+  go('pointermove', 400, 0);
+  go('pointermove', 410);
   expect(told).toEqual([270, 120, 470].map(height => ({ t: 'bgSplit', height })));
 });
