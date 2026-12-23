@@ -141,6 +141,9 @@ src/                     # 主代码
     mv_base.py           # 消息流底层：配色 _P、栏宽常量、样式表 mv_qss、图标渲染与缓存、正文 BodyText 等基础控件、展开 / 收起的布局同步（_ViewRoot 标记，免得反过来导入 message_view）
     mv_tool_cards.py     # 工具行 / 工具卡 ToolCallCard、钩子行 HookRow、工具折叠组 _ToolGroup
     mv_turns.py          # 一轮对话：圆角卡 _Round、UserTurn、AssistantTurn、思考块 ThinkingChip、步骤头、等待提示、恢复说明
+    web_message_view.py  # 网页版消息区（原型，`main.py --web-chat` 才用）：WebMessageView，对外接口同 MessageView；说明见 core.md「网页版消息区」
+    web_markdown.py      # 网页版用的 Markdown → 语义化 HTML（预处理复用 markdown_render）、代码着色、流式时切出已写定的部分
+    web/                 # 网页版的 messages.css / messages.js（加文件要同步写进 lingxi.spec）
     fonts.py             # 字体族与字号（界面 / 等宽），全界面唯一来源
     result_card.py       # 运行结果卡控件（只画 result_view 算好的结论；判断在那边、画在这边）
     queue_panel.py       # 输入队列面板（B09b）：排队 N 条 / 暂停横幅 / 编号列表 / 已发送折叠，只画不判

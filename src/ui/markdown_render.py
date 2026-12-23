@@ -515,8 +515,10 @@ def _list_indent(lines: list, i: int, indent: int) -> int:
     return 0
 
 
-def _stash_fences(md_text: str, blocks: list) -> str:
-    """围栏代码块换成占位，渲染好的 <pre> 放进 blocks。缩进的、没闭合的（到文末为止）都认。"""
+def _stash_fences(md_text: str, blocks: list, langs: dict | None = None) -> str:
+    """围栏代码块换成占位，渲染好的 <pre> 放进 blocks。缩进的、没闭合的（到文末为止）都认。
+
+    langs 给了就记下 {blocks 下标: (语言名, 代码原文)}（网页版消息区按语言着色用）。"""
     import html as _html
     lines = md_text.split("\n")
     out, i, unclosed = [], 0, set()
@@ -544,6 +546,8 @@ def _stash_fences(md_text: str, blocks: list) -> str:
             end = len(lines)
         body = [ln[min(indent, len(ln) - len(ln.lstrip(" "))):].rstrip("\r") for ln in lines[i + 1:end]]
         code = "\n".join(body)
+        if langs is not None:
+            langs[len(blocks)] = ((m.group(3).strip().split() or [""])[0], code)
         blocks.append(f"<pre><code>{_html.escape(code, quote=False)}\n</code></pre>")
         out += ["", f"{' ' * owner}\x0eB{len(blocks) - 1}\x0f", ""]
         i = end + 1
@@ -690,6 +694,9 @@ class MarkdownRenderMixin:
 
     def _md_to_html(self, md_text):
         """Markdown 转带内联样式的 HTML（QTextBrowser 不支持 <style> 标签）"""
+        if getattr(getattr(self, "chat_area", None), "semantic_html", False):
+            from .web_markdown import to_html        # 网页版消息区：语义化 HTML，样式在 CSS 里
+            return to_html(md_text)
         import re as _re
 
         # 注意：不要做 `md_text.replace('\n\n', '\n&nbsp;\n')` 这种"保留空行"的 hack——

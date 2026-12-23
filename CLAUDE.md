@@ -64,6 +64,7 @@ cp config.example.json config.json   # 编辑填入密钥
 ollama serve && ollama pull qwen3.5:latest
 
 python main.py
+python main.py --web-chat   # 消息区换成网页版原型（见 core.md「网页版消息区」），默认是 Qt 版
 
 # 无界面跑一个任务就退出（不开窗口；需要确认的操作默认拒绝，--mode 放宽；细节见 core.md「命令行无界面运行」）
 python main.py -p "修好 test_calc.py 里失败的用例" --project D:\some\repo --mode accept_edits --output json

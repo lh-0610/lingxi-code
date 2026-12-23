@@ -1,0 +1,856 @@
+"""网页版消息区（原型）：QWebEngineView + web/messages.{css,js}，对外接口和 MessageView 一样。
+
+`python main.py --web-chat`（或环境变量 LINGXI_WEB_CHAT=1）才用它，默认仍是 message_view.MessageView。
+
+分工：**Python 定，网页画**。工具成败、参数摘要、恢复说明拆分、Markdown 预处理这些规则都用现成的
+函数（mv_tool_cards / mv_turns / web_markdown），不在 JS 里重写一份；JS 只管搭 DOM、展开收起、
+走秒、贴底跟随、搜索高亮。
+
+通信：Python 把操作攒成一批 JSON 经 QWebChannel 发过去（_Channel.ops），网页的点击经
+_Channel.post 发回来。页面没加载好之前的操作先排队，加载好了一次送出。
+
+安全：回复正文是模型写的，等于不可信输入，进了网页就多了脚本注入这条路。四层挡着——
+Markdown 阶段原始 HTML 当文字；网页端按标签 / 属性白名单重建；CSP 只放行带 nonce 的那一段脚本、
+不许任何网络请求；页面本身禁止导航和开新窗口，请求拦截器只放 data:。
+"""
+import json
+import re
+import secrets
+import time
+import weakref
+from contextlib import contextmanager
+from pathlib import Path
+
+from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, QObject, QPoint, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import (
+    QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
+)
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QApplication, QScrollBar, QVBoxLayout, QWidget
+
+from ..paths import logger
+from . import mv_base as _mb
+from . import mv_tool_cards as _tc
+from .fonts import MONO_CSS, UI_CSS
+from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoji
+from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
+from .theme import THEMES, active_theme
+from .theme import color as theme_color
+
+_ASSETS = Path(__file__).with_name("web")
+_ICONS = {
+    "copy": _mb.SVG_COPY, "refresh": _mb.SVG_REFRESH, "undo": _mb.SVG_UNDO, "fork": _mb.SVG_FORK,
+    "pen": _mb.SVG_PEN, "bookmark": _mb.SVG_BOOKMARK, "right": _mb.SVG_CHEVRON_RIGHT,
+    "down": _mb.SVG_CHEVRON_DOWN, "anchor": _mb.SVG_ANCHOR, "star": _mb.SVG_STAR,
+    "terminal": _mb.SVG_TERMINAL, "search": _mb.SVG_SEARCH, "file": _mb.SVG_FILE, "tool": _mb.SVG_TOOL,
+    "globe": _mb.SVG_GLOBE, "clipboard": _mb.SVG_CLIPBOARD, "question": _mb.SVG_QUESTION,
+}
+_ICON_NAME = {svg: name for name, svg in _ICONS.items()}
+
+_STREAM_MS = 40              # 流式正文最多这么久刷一次
+_LIVE_HIGHLIGHT_MAX = 8000   # 还在写的那一截超过这么长就先不着色，写完再上
+_MAX_CRASHES = 3
+
+
+def _data_url(img: QImage, fmt: str = "PNG") -> str:
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, fmt, 88 if fmt == "JPG" else -1)
+    return f"data:image/{'jpeg' if fmt == 'JPG' else 'png'};base64," + bytes(data.toBase64()).decode("ascii")
+
+
+# ── 页面与通道 ────────────────────────────────────────────────
+
+class _OnlyData(QWebEngineUrlRequestInterceptor):
+    """消息区不联网：除了页面自己（data:）一律拦下。CSP 之外的第二道。"""
+
+    def interceptRequest(self, info):
+        if info.requestUrl().scheme() not in ("data", "about"):
+            info.block(True)
+
+
+_profile = None
+_interceptor = None
+
+
+def _get_profile() -> QWebEngineProfile:
+    """消息区自己的 profile（不落盘），和侧栏浏览器的分开。模块持有：页面要先于它销毁。"""
+    global _profile, _interceptor
+    if _profile is None:
+        _profile = QWebEngineProfile()
+        _profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
+        _interceptor = _OnlyData()
+        _profile.setUrlRequestInterceptor(_interceptor)
+    return _profile
+
+
+def _drop_profile():
+    """退出时用：没有别的消息区还在用它了才删（测试里可能同时有几个）。"""
+    global _profile, _interceptor
+    import shiboken6
+    if _profile is not None and shiboken6.isValid(_profile) and not _live_pages:
+        _profile.setUrlRequestInterceptor(None)
+        shiboken6.delete(_profile)
+        _profile = _interceptor = None
+
+
+_live_pages = weakref.WeakSet()
+
+
+class _Page(QWebEnginePage):
+    """只允许我们自己 setHtml 的那一次加载；之后任何导航、新窗口都不许。"""
+
+    def __init__(self, profile, parent=None):
+        super().__init__(profile, parent)
+        self.loading = False
+        _live_pages.add(self)
+
+    def acceptNavigationRequest(self, url, nav_type, is_main_frame):
+        return self.loading and is_main_frame
+
+    def javaScriptConsoleMessage(self, level, message, line, source):
+        log = logger.warning if level != QWebEnginePage.JavaScriptConsoleMessageLevel.InfoMessageLevel else logger.debug
+        log(f"消息区网页: {message}（第 {line} 行）")
+
+
+class _Channel(QObject):
+    ops = Signal(str)            # Python → 网页：一批操作（JSON）
+    posted = Signal(str)
+
+    @Slot(str)
+    def post(self, raw):         # 网页 → Python
+        self.posted.emit(raw)
+
+
+def _page_html() -> str:
+    """整页内容拼成一段：样式内联，脚本带一次性 nonce（CSP 只认它，正文里混进来的脚本跑不了）。"""
+    qwc = QFile(":/qtwebchannel/qwebchannel.js")
+    qwc.open(QIODevice.ReadOnly)
+    script = bytes(qwc.readAll()).decode("utf-8") + "\n" + (_ASSETS / "messages.js").read_text(encoding="utf-8")
+    css = (_ASSETS / "messages.css").read_text(encoding="utf-8")
+    nonce = secrets.token_urlsafe(16)
+    csp = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:"
+    return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
+            f'<style>{css}</style></head><body><main id="col"></main>'
+            f'<script nonce="{nonce}">{script}</script></body></html>')
+
+
+# ── 一次工具调用、一张结果卡在 Python 这边的状态 ──────────────────
+
+class _Tool:
+    """成败判断和 Qt 版共用同一份规则：逐行推来的命令输出以退出码为准（_command_outcome 原样借用）。"""
+
+    _command_outcome = _tc.ToolCallCard._command_outcome
+
+    def __init__(self, tid, name, live):
+        self.id, self.name = tid, name
+        self._running = live
+        self._chunks = 0
+        self._held = None
+        self.tone = self.status_text = self.doc = ""
+
+    def is_running(self):
+        return self._running
+
+
+class WebResultCard(QObject):
+    """结果卡：接口同 result_card.ResultCard（四个信号、view、set_continue_busy、mark_continued）。"""
+
+    view_diff_requested = Signal(object)
+    view_output_requested = Signal(object)
+    continue_requested = Signal(object)
+    open_file_requested = Signal(object, str)
+
+    def __init__(self, view: dict, parent=None):
+        super().__init__(parent)
+        self.view = dict(view or {})
+        self.id = ""
+        self._owner = None
+
+    def _button(self, text, enabled):
+        if self._owner is not None:
+            self._owner._send("cardButton", self.id, text, enabled)
+
+    def set_continue_busy(self, busy):
+        self._button("正在继续…" if busy else "继续任务", not busy)
+
+    def mark_continued(self):
+        self._button("已继续", False)
+
+
+_CARD_KEYS = ("tone", "short_title", "title", "meta", "display_source", "can_view_diff", "can_view_output",
+              "reason", "resumable", "files", "files_caption", "files_folded", "validations", "primary_rows",
+              "folded_rows", "folded_note", "has_pending", "pending_reason", "save_note", "usage_lines",
+              "default_open")
+
+
+# ── 消息区 ────────────────────────────────────────────────────
+
+class WebMessageView(QWidget):
+    semantic_html = True              # 宿主的 _md_to_html 据此改出语义化 HTML
+    result_card_class = WebResultCard
+
+    image_clicked = Signal(QPixmap)
+    file_clicked = Signal(str)
+    file_link_clicked = Signal(str)
+    user_edit_requested = Signal(int)
+    user_rewind_requested = Signal(int)
+    user_fork_requested = Signal(int)
+    user_save_command_requested = Signal(int)
+    quote_requested = Signal(str)
+    toast_requested = Signal(str)
+    content_lost = Signal()           # 渲染进程没了、页面重新加载：宿主要重画一遍
+    ready = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from .web_markdown import to_html
+        self.render_markdown = to_html
+        self.replaying = False
+        self.meta_provider = None
+        self._queue = []
+        self._ready = False
+        self._crashes = []
+        self._seq = 0
+        self._reset_state()
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.view = QWebEngineView(self)
+        self.view.setAcceptDrops(False)                          # 拖文件进来归主窗口管
+        self.view.setContextMenuPolicy(Qt.NoContextMenu)         # 右键菜单自己画（_show_menu）
+        self._page = _Page(_get_profile(), self.view)
+        s, attr = self._page.settings(), QWebEngineSettings.WebAttribute
+        for a in (attr.JavascriptCanOpenWindows, attr.LocalContentCanAccessFileUrls,
+                  attr.LocalContentCanAccessRemoteUrls, attr.PluginsEnabled, attr.ErrorPageEnabled,
+                  attr.LocalStorageEnabled, attr.WebGLEnabled, attr.FocusOnNavigationEnabled):
+            s.setAttribute(a, False)
+        s.setAttribute(attr.ScrollAnimatorEnabled, True)
+        self.view.setPage(self._page)
+        self._channel = _Channel(self)
+        self._channel.posted.connect(self._on_post)
+        wc = QWebChannel(self._page)
+        wc.registerObject("lx", self._channel)
+        self._page.setWebChannel(wc)
+        self._page.loadFinished.connect(self._on_loaded)
+        self._page.renderProcessTerminated.connect(self._on_crash)
+        lay.addWidget(self.view)
+
+        # 宿主照旧看滚动条决定要不要露「回到底部」：放一根看不见的，数值跟着网页走
+        self._bar = QScrollBar(Qt.Vertical, self)
+        self._bar.hide()
+        self._flush_timer = QTimer(self, singleShot=True, interval=0)
+        self._flush_timer.timeout.connect(self._flush)
+        self._stream_timer = QTimer(self, singleShot=True)
+        self._stream_timer.timeout.connect(self._paint_stream)
+        self._stream_cost = 0.0
+        self._closed = False
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.shutdown)
+        self.apply_theme()
+        self._load()
+
+    # ── 加载、排队、恢复 ──
+    def _load(self):
+        self._ready = False
+        self._page.loading = True
+        self._page.setHtml(_page_html())
+
+    def _on_loaded(self, ok):
+        loading, self._page.loading = self._page.loading, False
+        if loading:
+            if not ok:
+                logger.error("网页版消息区加载失败")
+        elif ok:
+            # 不是我们发起的却加载成了：页面被换掉了（跳 about:blank 时 Qt 不问 acceptNavigationRequest，
+            # 实测）。没加载成的是被拦下的跳转，页面还在，不用管
+            logger.error("网页版消息区的页面被换掉了，重新加载")
+            self._queue.clear()
+            self._recover()
+
+    def _on_crash(self, status, code):
+        now = time.monotonic()
+        self._crashes = [t for t in self._crashes if now - t < 60] + [now]
+        logger.error(f"消息区渲染进程退出（{status}，代码 {code}），第 {len(self._crashes)} 次")
+        if len(self._crashes) > _MAX_CRASHES:
+            return                       # 一分钟里反复崩：不再重来，免得刷屏
+        self._queue.clear()
+        QTimer.singleShot(0, self, self._recover)
+
+    def _recover(self):
+        self._load()
+        self._send_theme()
+        self.content_lost.emit()
+
+    def shutdown(self):
+        """退出前按「页面 → 视图 → profile」的顺序当场拆掉：Qt 要求 profile 活得比页面久，留给解释器
+        收尾就不保证顺序了（没走到这里就结束的脚本，实测有两次退出时崩在 Qt6WebEngineCore 里）。"""
+        if self._closed:
+            return
+        self._closed, self._ready = True, False
+        self._queue.clear()
+        self._flush_timer.stop()
+        self._stream_timer.stop()
+        import shiboken6
+        self._page.loadFinished.disconnect(self._on_loaded)
+        self._page.renderProcessTerminated.disconnect(self._on_crash)
+        for obj in (self._page, self.view):
+            if shiboken6.isValid(obj):
+                shiboken6.delete(obj)
+        _live_pages.discard(self._page)
+        _drop_profile()
+
+    def _send(self, *op):
+        if self._closed:
+            return
+        q = self._queue
+        if q and op[0] in ("thinkText", "toolOut") and q[-1][0] == op[0] and q[-1][1:-1] == list(op[1:-1]):
+            q[-1][-1] += ("\n" if op[0] == "toolOut" else "") + op[-1]     # 连着来的同类小段并成一条
+            return
+        q.append(list(op))
+        if self._ready and not self._flush_timer.isActive():
+            self._flush_timer.start()
+
+    def _flush(self):
+        if self._ready and self._queue:
+            batch, self._queue = self._queue, []
+            self._channel.ops.emit(json.dumps(batch, ensure_ascii=False, default=str))
+
+    def _next_id(self, prefix):
+        self._seq += 1
+        return f"{prefix}{self._seq}"
+
+    def _reset_state(self):
+        self._has_round = self._has_user = False
+        self._user_text = ""
+        self._turn_live = False
+        self._stream = None              # 正在流式的正文：[id, 全文, 已写定到哪]
+        self._think_open = self._waiting = False
+        self._tool = None
+        self._recovery_title = None      # 上一块就是恢复说明时，它的标题（再来一条并进去）
+        self._step_key = None
+        self._steps = []                 # 画过的步骤分段 (步号, 步骤名)
+        self._tools, self._images, self._callbacks, self._cards, self._md = {}, {}, {}, {}, {}
+        self._find_cb = None
+
+    # ── 宿主当 QScrollArea 用的那几样 ──
+    def viewport(self):
+        return self
+
+    def verticalScrollBar(self):
+        return self._bar
+
+    def setVerticalScrollBarPolicy(self, _policy):
+        pass
+
+    def scroll_to_end(self):
+        self._send("toEnd")
+        self._bar.setValue(self._bar.maximum())
+
+    def scroll_to_step(self, n, title="") -> bool:
+        if not any(k == n for k, _t in self._steps):
+            return False
+        self._send("toStep", n, title or "")
+        return True
+
+    @contextmanager
+    def batch(self):
+        yield                            # 一批操作本来就是一次送过去、只排一次版
+
+    # ── 主题 ──
+    def apply_theme(self, _extra_qss=""):
+        if self._closed:
+            return
+        self._page.setBackgroundColor(QColor(theme_color("mv_view_bg")))
+        self._send_theme()
+
+    def _send_theme(self):
+        from .syntax_highlight import TOKEN_BY_CATEGORY
+        pal = THEMES[active_theme()]
+        css = {k.replace("_", "-"): v for k, v in pal.items()
+               if k.startswith(("mv_", "md_", "chat_scroll_")) and isinstance(v, str)}
+        css.update({f"tok-{cat}": pal[token] for cat, token in TOKEN_BY_CATEGORY.items()})
+        css.update({"sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
+                    "side": f"{_mb.COLUMN_SIDE}px", "gutter": f"{_mb.GUTTER}px"})
+        self._send("setup", {"css": css, "icons": _ICONS, "hint": QUEUE_HINT, "hintAfter": QUEUE_HINT_AFTER_S,
+                             "clockAfter": _tc.ToolCallCard.CLOCK_AFTER_S})
+
+    # ── 清空 / 轮次 ──
+    def clear(self):
+        setup = [op for op in self._queue if op[0] == "setup"][-1:]
+        self._queue = setup              # 还没送出去的内容反正要清掉
+        self._reset_state()
+        self._stream_timer.stop()
+        self._send("clear")
+
+    def add_user_turn(self, text=""):
+        self._end_blocks()
+        self._send("user")
+        self._has_round = self._has_user = True
+        self._user_text = ""
+        self._turn_live = False
+        self._step_key = None
+        self._recovery_title = None
+        if text:
+            self.append_user_text(text)
+
+    def _need_user(self):
+        if not self._has_user:
+            self.add_user_turn()
+
+    def append_user_text(self, text):
+        from .quotes import split_leading_quotes
+        self._need_user()
+        self._user_text = text or ""
+        quotes, rest = split_leading_quotes(self._user_text)
+        parts, pos = [], 0               # @文件 单独标出来，其余是纯文本
+        rest = rest.strip("\r\n")
+        for m in re.finditer(r"(?<!\S)@[^\s@]+", rest):
+            parts += [[0, rest[pos:m.start()]], [1, m.group(0)]]
+            pos = m.end()
+        parts.append([0, rest[pos:]])
+        self._send("userText", quotes, [p for p in parts if p[1]])
+
+    def append_user_command(self, label, full_text):
+        self._need_user()
+        name, _sep, args = (label or "").partition(" ")
+        self._send("userCommand", name, args, full_text or "")
+
+    def add_user_actions(self, index):
+        if self._has_user:
+            self._send("userActions", index)
+
+    def start_assistant(self, model_name=""):
+        self._end_blocks()
+        live = not self.replaying
+        mode = ""
+        if live and self.meta_provider is not None:
+            try:
+                mode = (self.meta_provider() or {}).get("mode", "")
+            except Exception:
+                mode = ""
+        self._has_round = True
+        self._turn_live = live
+        self._recovery_title = None
+        self._send("turn", model_name, mode, live)
+
+    def _end_blocks(self):
+        self.remove_waiting()
+        self._end_body()
+        self._close_think()
+        self._end_tool()
+
+    def end_run(self):
+        self._end_blocks()
+        self._send("endRun")
+
+    def collapse_answered(self):
+        self._send("collapse")
+
+    # ── 正文 ──
+    def _append_body(self, text):
+        self._before_block(end_body=False)
+        if self._stream is None:
+            self._stream = [self._next_id("b"), "", 0]
+        self._stream[1] += text
+        if not self._stream_timer.isActive():
+            # 渲染一次要多久就按比例放慢，长回复也不会占满主线程
+            self._stream_timer.start(max(_STREAM_MS, int(self._stream_cost * 4000)))
+
+    def _paint_stream(self):
+        if self._stream is None:
+            return
+        from .web_markdown import stable_cut
+        t0 = time.perf_counter()
+        bid, text, done = self._stream
+        cut = stable_cut(text, done)
+        fixed = self.render_markdown(text[done:cut]) if cut > done else ""
+        tail = text[cut:]
+        self._stream[2] = cut
+        self._send("stream", bid, fixed,
+                   self.render_markdown(tail, highlight=len(tail) < _LIVE_HIGHLIGHT_MAX) if tail.strip() else "")
+        self._stream_cost = time.perf_counter() - t0
+
+    def _end_body(self):
+        """正文这一段结束了（来了别的块、停止、报错）：没走 finalize 的也按整段重渲染一次再定下来。"""
+        if self._stream is None:
+            return
+        self._stream_timer.stop()
+        bid, text, _done = self._stream
+        self._stream = None
+        if text.strip():
+            self._send("final", bid, self.render_markdown(text))
+            self._md[bid] = text
+
+    def finalize_markdown(self, html, md=None):
+        self._close_think()
+        self._stream_timer.stop()
+        bid = self._stream[0] if self._stream else self._next_id("b")
+        self._stream = None
+        self._recovery_title = None
+        self._send("final", bid, html)
+        if md:
+            self._md[bid] = md
+
+    def _before_block(self, *, end_body=True, end_think=True, end_tool=True):
+        """来了新的一块：收掉等待指示，再按这一块的种类收正文 / 思考 / 工具（收哪些同 AssistantTurn）。"""
+        self.remove_waiting()
+        if end_body:
+            self._end_body()
+        if end_think:
+            self._close_think()
+        if end_tool:
+            self._end_tool()
+        self._recovery_title = None
+
+    # ── 思考 ──
+    def _think_start(self):
+        self._before_block()
+        self._think_open = True
+        self._send("think")
+
+    def _close_think(self):
+        if self._think_open:
+            self._think_open = False
+            self._send("thinkEnd")
+
+    # ── 工具 ──
+    def _tool_start(self, name, detail):
+        self._before_block()
+        t = self._tool = _Tool(self._next_id("t"), name, self._turn_live)
+        self._tools[t.id] = t
+        icon = "star" if any(k in name for k in ("步骤", "step")) else _ICON_NAME.get(_mb._tool_icon(name), "tool")
+        kind = _tc._tool_kind(name)
+        self._send("tool", t.id, {
+            "name": name, "verb": _tc._tool_verb(name), "kind": kind, "icon": icon, "live": self._turn_live,
+            "alone": kind == "edit" or name in _tc._DOC_TOOLS, "multi": name == "读取多个文件"})
+        if detail:
+            self._tool_detail(detail)
+
+    def _tool_detail(self, text):
+        from ..streaming import SCRIPT_MARK
+        if self._tool is None:
+            self.notice(text)
+            return
+        cmd, mark, script = (text or "").strip().partition(SCRIPT_MARK)
+        cmd, script = cmd.strip(), script.strip("\n") if mark else ""
+        patch = {"detail": cmd, "line": _mb._one_line(cmd), "args": "\n" in cmd}
+        if script:
+            from .web_markdown import code_html
+            lang = _tc._script_language(cmd)
+            ext = {"python": "py", "javascript": "js"}.get(lang, "")
+            patch.update(script=script, scriptHtml=code_html(script, ext),
+                         scriptLang={"python": "Python", "javascript": "JavaScript"}.get(lang, ""))
+        self._send("toolSet", self._tool.id, patch)
+
+    def _tool_output(self, text):
+        t, raw = self._tool, text or ""
+        if not raw.strip():
+            return
+        if t is None:
+            self.notice(raw.strip())
+            return
+        if t.name in _tc._COMMAND_TOOLS:
+            t._command_outcome(raw)
+        else:
+            tone, label = _tc._tool_outcome(raw)
+            if tone and (t.tone != "bad" or tone == "bad"):
+                t.tone, t.status_text = ("" if tone == "ok" else tone), label
+        chunk = strip_leading_emoji(raw).strip("\n")
+        t._chunks += 1
+        patch = {"tone": t.tone, "status": t.status_text}
+        if t.name in _tc._DOC_TOOLS and not t.doc:
+            done = _tc._DOC_DONE_RE.match(chunk.split("\n")[0].strip())
+            if done:
+                t.doc = patch["doc"] = done.group(1)
+        self._send("toolOut", t.id, chunk)
+        self._send("toolSet", t.id, patch)
+
+    def _tool_image(self, path):
+        if self._tool is None or not path:
+            return
+        made = _tc._render_thumb(path, self.devicePixelRatioF())
+        if made is None:
+            return
+        pm, iw, ih = made
+        key = self._next_id("i")
+        self._images[key] = path
+        self._send("toolImage", self._tool.id, key, _data_url(pm.toImage()), f"看原图（{iw}×{ih}）")
+
+    def _hook_row(self, view):
+        on_tool = view.get("event") in _tc._HOOK_ON_TOOL and self._tool is not None
+        if not on_tool:
+            self._before_block(end_think=False, end_tool=False)
+        event, failed = view.get("event", ""), bool(view.get("failed"))
+        blocks = failed and event in _tc._HOOK_BLOCKS_TOOL
+        if on_tool and blocks:
+            self._tool.tone, self._tool.status_text = "bad", "被钩子拦下"
+            self._send("toolSet", self._tool.id, {"tone": "bad", "status": "被钩子拦下"})
+        status = view.get("status", "") + (f" → {view['note']}" if view.get("note") else "")
+        self._send("hook", self._tool.id if on_tool else "", {
+            "head": "钩子拦下" if blocks else _tc._HOOK_HEADS.get(event, "钩子"),
+            "name": "" if event == "before_finish" else view.get("name", ""), "cmd": view.get("cmd", ""),
+            "status": status, "failed": failed, "out": view.get("out") or "",
+            "tone": "bad" if failed else "ok" if view.get("outcome") == "ok" else "warn"})
+
+    def _tool_files(self, text):
+        paths = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+        if self._tool is not None and paths:
+            self._send("toolSet", self._tool.id, {"files": paths})
+
+    def stop_tool_clock(self):
+        t = self._tool
+        if t is None or not t._running:
+            return
+        t._running = False
+        if t._held is not None:
+            (t.tone, t.status_text), t._held = t._held, None
+        self._send("toolSet", t.id, {"live": False, "tone": t.tone, "status": t.status_text})
+
+    def _end_tool(self):
+        self.stop_tool_clock()
+        self._tool = None
+
+    # ── 提示、步骤、等待、重试 ──
+    def notice(self, text):
+        self._before_block(end_think=False, end_tool=False)
+        self._send("notice", strip_leading_emoji((text or "").strip()), _notice_tone(text))
+
+    def _recovery_note(self, text):
+        prev = self._recovery_title
+        self._before_block(end_think=False, end_tool=False)
+        title, details = _split_recovery_text(text)
+        if not title:
+            return
+        if prev is not None:
+            self._send("recoveryMore", details if prev.startswith(title) else [title] + details)
+            self._recovery_title = prev
+            return
+        self._send("recovery", title, details)
+        self._recovery_title = title
+
+    def on_plan(self, items):
+        if not self._has_round or not items:
+            return
+        self._send("stepStatus", {str(i + 1): it.get("status") for i, it in enumerate(items)})
+        cur = next((i + 1 for i, it in enumerate(items) if it.get("status") == "in_progress"), None)
+        if cur is None:
+            return
+        key = (cur, items[cur - 1].get("text") or "")
+        if key != self._step_key:
+            self._step_key = key
+            self._end_body()
+            self._close_think()
+            self._recovery_title = None
+            self._steps.append(key)
+            self._send("step", cur, key[1], "in_progress")
+
+    def remove_waiting(self):
+        if self._waiting:
+            self._waiting = False
+            self._send("waitingOff")
+
+    def update_waiting(self, text):
+        label, may_queue = waiting_phase(text)
+        self._send("waitingPhase", label, may_queue)
+
+    def show_retry(self, error_msg, on_retry=None):
+        self._before_block(end_think=False, end_tool=False)
+        key = self._next_id("r")
+        self._callbacks[key] = {"retry": on_retry}
+        self._send("retry", key, str(error_msg or "").strip())
+
+    def retire_message_actions(self):
+        self._end_body()
+        self._send("retireActions")
+
+    def add_message_actions(self, on_copy=None, on_regen=None):
+        self._end_body()
+        key = self._next_id("a")
+        self._callbacks[key] = {"copy": on_copy, "regen": on_regen}
+        self._send("actions", key, on_regen is not None)
+
+    # ── 图片、结果卡 ──
+    def add_image(self, pixmap, max_w=320):
+        if pixmap is None:
+            return
+        img = pixmap.toImage() if isinstance(pixmap, QPixmap) else pixmap
+        if img.isNull():
+            return
+        key = self._next_id("i")
+        self._images[key] = img
+        w = min(img.width(), max_w)
+        px = min(img.width(), round(w * self.devicePixelRatioF()))
+        shown = img.scaledToWidth(px, Qt.SmoothTransformation) if px < img.width() else img
+        self._has_round = True
+        self._send("image", key, _data_url(shown, "PNG" if shown.hasAlphaChannel() else "JPG"), w)
+
+    def add_result_card(self, card):
+        if card is None:
+            return None
+        from ..result_view import resume_lines
+        self._end_blocks()
+        card.id, card._owner = self._next_id("c"), self
+        card.setParent(self)
+        self._cards[card.id] = card
+        view = {k: card.view.get(k) for k in _CARD_KEYS if k in card.view}
+        view["resume_lines"] = resume_lines(card.view) if card.view.get("resumable") else []
+        self._send("card", card.id, view)
+        self._turn_live = False
+        self._recovery_title = None
+        return card
+
+    # ── tag 分发：同 MessageView.handle ──
+    def handle(self, text, tag):
+        if tag == "user_label":
+            self.add_user_turn()
+        elif tag == "user_msg":
+            self._need_user()
+            self.append_user_text(self._user_text + text)
+        elif tag in ("ai_label", "reply_header"):
+            self.start_assistant(text.strip())
+        elif tag == "ai_msg":
+            self._append_body(text)
+        elif tag == "think_header":
+            self._think_start()
+        elif tag == "think_msg":
+            if not self._think_open:
+                self._think_start()
+            self._send("thinkText", text)
+        elif tag == "think_collapse":
+            self._close_think()
+        elif tag == "thinking_indicator":
+            self._waiting = True
+            self._send("waiting", *waiting_phase(text))
+        elif tag == "tool_tag":
+            if any(w in text for w in ("⚠️", "⛔", "🔒", "未知工具")):
+                self.notice(text.strip())
+            else:
+                from .message_view import _parse_tool_tag
+                self._tool_start(*_parse_tool_tag(text))
+        elif tag == "recovery_note":
+            self._recovery_note(text)
+        elif tag == "tool_detail":
+            self._tool_detail(text.strip())
+        elif tag == "tool_result":
+            self._tool_output(text)
+        elif tag == "tool_files":
+            self._tool_files(text)
+        elif tag == "tool_image":
+            self._tool_image(text.strip())
+        elif tag == "tool_stat":
+            if self._tool is not None:
+                self._send("toolSet", self._tool.id, {"stats": text.split()})
+        elif tag == "hook_row":
+            view = _tc.hook_row_view(text)
+            if view is not None:
+                self._hook_row(view)
+        elif tag == "ai_image":
+            self.add_image(QPixmap(text.strip()))
+        elif tag == "reset_ai_reply":
+            self._end_body()
+            self._end_tool()
+        if tag in ("user_label", "user_msg") and not self.replaying:
+            self.scroll_to_end()
+
+    # ── 搜索：网页里找是异步的，结果经回调给搜索框 ──
+    def find_text_async(self, text, backward, on_result):
+        self._find_cb = on_result
+        self._send("find", (text or "").strip(), bool(backward))
+
+    def clear_find(self):
+        self._find_cb = None
+        self._send("find", "", False)
+
+    # ── 网页发回来的 ──
+    def _on_post(self, raw):
+        try:
+            msg = json.loads(raw)
+            getattr(self, "_got_" + msg.pop("t"))(**msg)
+        except Exception:
+            logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")
+
+    def _got_ready(self):
+        self._ready = True
+        for inner in self.view.findChildren(QWidget):
+            inner.setAcceptDrops(False)          # 真正收事件的是它里面那层，加载后才有
+        self._flush()
+        self.ready.emit()
+
+    def _got_scroll(self, v, max):
+        self._bar.setRange(0, int(max))
+        self._bar.setValue(int(v))
+
+    def _got_link(self, href):
+        self.file_link_clicked.emit(href)
+
+    def _got_file(self, path):
+        self.file_clicked.emit(path)
+
+    def _got_image(self, key):
+        src = self._images.get(key)
+        pm = QPixmap(src) if isinstance(src, str) else QPixmap.fromImage(src) if src is not None else QPixmap()
+        if not pm.isNull():
+            self.image_clicked.emit(pm)
+
+    def _got_user(self, action, index):
+        {"edit": self.user_edit_requested, "rewind": self.user_rewind_requested, "fork": self.user_fork_requested,
+         "save": self.user_save_command_requested}[action].emit(index)
+
+    def _got_button(self, key, action):
+        cb = (self._callbacks.get(key) or {}).get(action)
+        if cb is not None:
+            cb()
+
+    def _got_card(self, key, action, path=""):
+        card = self._cards.get(key)
+        if card is None:
+            return
+        if action == "file":
+            card.open_file_requested.emit(card.view, path)
+        else:
+            {"diff": card.view_diff_requested, "output": card.view_output_requested,
+             "continue": card.continue_requested}[action].emit(card.view)
+
+    def _got_doc(self, key, action):
+        t = self._tools.get(key)
+        if t is None or not t.doc:
+            return
+        if not Path(t.doc).is_file():
+            self._send("toolSet", key, {"tone": "warn", "status": "文件已经不在了"})
+            return
+        {"view": self.file_clicked.emit, "open": open_with_default_app, "reveal": reveal_in_folder}[action](t.doc)
+
+    def _got_copy(self, text, what=""):
+        QApplication.clipboard().setText(text)
+        self.toast_requested.emit(f"已复制{what}")
+
+    def _got_quote(self, text):
+        self.quote_requested.emit(text)
+
+    def _got_find(self, n, total):
+        if self._find_cb is not None:
+            self._find_cb(n, total)
+
+    def _got_menu(self, x, y, text="", href="", label="", body=""):
+        from . import context_menus as cm
+        menu = cm.make_menu(self)
+        copy = QApplication.clipboard().setText
+        cm.add_item(menu, "复制", lambda: copy(text), shortcut="Ctrl+C", enabled=bool(text))
+        if body in self._md:
+            cm.add_item(menu, "复制为 Markdown", lambda: copy(self._md[body]))
+        if text:
+            cm._quote_item(menu, text)
+        if href:
+            menu.addSeparator()
+            cm._link_items(menu, href, label)
+        if body:
+            menu.addSeparator()
+            cm.add_item(menu, "全选这段回复", lambda: self._send("selectBody", body))
+        menu.exec(self.view.mapToGlobal(QPoint(int(x), int(y))))
+        menu.deleteLater()

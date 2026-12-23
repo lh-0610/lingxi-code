@@ -65,7 +65,7 @@ class RunResultMixin:
             # 纯问答 / 调研：没改文件、没跑检查、不用继续——不出卡（判断在 result_view）
             self._rendered_result_run_id = view.get("run_id") or ""
             return
-        card = ResultCard(view)
+        card = getattr(self.chat_area, "result_card_class", ResultCard)(view)   # 网页版消息区自己画
         card.view_diff_requested.connect(self._on_result_view_diff)
         card.view_output_requested.connect(self._on_result_view_output)
         card.continue_requested.connect(

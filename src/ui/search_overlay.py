@@ -112,9 +112,15 @@ class SearchOverlayMixin:
         self._search_go(text, backward=True)
 
     def _search_go(self, text, backward):
+        find_async = getattr(self.chat_area, "find_text_async", None)     # 网页版：结果稍后才回来
+        if find_async is not None:
+            find_async(text, backward, lambda n, total: self._show_search_count(text, n, total))
+            return
         if not hasattr(self.chat_area, "find_text"):
             return
-        n, total = self.chat_area.find_text(text, backward=backward)
+        self._show_search_count(text, *self.chat_area.find_text(text, backward=backward))
+
+    def _show_search_count(self, text, n, total):
         if self._search_widget is not None:
             if not (text or "").strip():
                 self._search_widget._count.setText("")

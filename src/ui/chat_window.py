@@ -213,8 +213,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
     def _build_chat_area(self, parent_layout):
         # 消息流改成真控件渲染（MessageView：QScrollArea + 每轮控件树），
         # 圆角卡/思考块/工具卡走 message_view.py 的组件（QTextBrowser 画不了圆角/阴影）。
-        from .message_view import MessageView
-        self.chat_area = MessageView()
+        self.chat_area = self._make_message_view()
         self.chat_area.setObjectName("chatArea")
         self.chat_area.image_clicked.connect(self._show_image_dialog)   # 点击图片 → 放大遮罩
         # 命令卡上"改动了 N 个文件"里的文件名：和任务面板的改动文件一样，在文件面板里开
@@ -246,6 +245,22 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         sb = self.chat_area.verticalScrollBar()
         sb.valueChanged.connect(self._on_scroll_changed)
         sb.rangeChanged.connect(self._on_scroll_changed)
+
+    def _make_message_view(self):
+        """消息区：默认是 Qt 控件版；`main.py --web-chat` 换成网页版原型（web_message_view）。
+        网页版起不来（没装 WebEngine 之类）就退回 Qt 版，不能让主窗口开不了。"""
+        if os.environ.get("LINGXI_WEB_CHAT") == "1":
+            try:
+                from .web_message_view import WebMessageView
+                view = WebMessageView()
+                view.content_lost.connect(self._redraw_chat_live)      # 渲染进程崩了：重画当前会话
+                view.toast_requested.connect(self._show_toast)
+                return view
+            except Exception:
+                from ..paths import logger
+                logger.exception("网页版消息区起不来，改用 Qt 版")
+        from .message_view import MessageView
+        return MessageView()
 
     def _stream_meta(self):
         from .. import permission_modes as _pm

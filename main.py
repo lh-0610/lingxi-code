@@ -11,6 +11,11 @@ if __name__ == "__main__" and len(sys.argv) > 1:
         from src.cli import main as _cli_main
         sys.exit(_cli_main(sys.argv[1:]))
 
+# 消息区用网页版原型（src/ui/web_message_view.py）；不带这个参数还是 Qt 版
+if __name__ == "__main__" and "--web-chat" in sys.argv:
+    sys.argv.remove("--web-chat")
+    os.environ["LINGXI_WEB_CHAT"] = "1"
+
 # 设置独立 AppID（Windows 任务栏图标）
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("lingxi.ai.desktop")
