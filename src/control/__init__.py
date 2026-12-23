@@ -5,6 +5,7 @@
 「控制逻辑」一节；这里的文件不许 import PySide6 或 src.ui（scripts/test_chat_control.py 守着）。
 """
 from .admission import AdmissionControl
+from .cards import CardDesk
 from .push import PushControl
 from .queue_dispatch import QueueControl
 from .replay import ReplayControl
@@ -25,3 +26,4 @@ class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, Ta
         self.pending_runs = {}      # Session → PendingRunRequest（admission.py）
         self.resume_cards = {}      # Session → 点了「继续任务」的那张卡（results.py）
         self.queue_edit = None      # 正在编辑的排队消息：(会话, 条目 id, 编辑前是不是已经暂停)（queue_dispatch.py）
+        self.cards = CardDesk(ui)   # 等用户点的卡：谁能放行、能不能记住、归哪个会话（cards.py）

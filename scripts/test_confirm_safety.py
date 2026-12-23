@@ -11,7 +11,7 @@ import pytest
 
 from src import config, memory, permission_modes as pm, permission_rules as rules
 from src import session, telegram_push
-from src.ui import confirm_bars as _cb
+from src.control import cards as _cb
 from src.ui.confirm_bars import ConfirmBarsMixin
 
 _is_destructive = ConfirmBarsMixin._is_destructive_command

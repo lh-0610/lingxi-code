@@ -21,6 +21,13 @@ EVENTS = {
     "run_result": "(sess, run_id, snapshot) → ChatControl.on_run_result",
     "finished": "(sess, token) → ChatControl.on_finished_sess",
     "remote_input": "(text) → ChatControl.on_remote_submit",
+    # 等用户点的卡（cards.py）：worker 停在 done.wait() 上，界面线程交给 cards.request(种类, 请求, holder, done)
+    "card_command": "(command, holder, done) → cards.request(\"command\", (command,), …)",
+    "card_edit": "(path, diff_text, holder, done) → cards.request(\"edit\", (path, diff_text), …)",
+    "card_ask": "(questions, holder, done) → cards.request(\"ask\", (questions,), …)",
+    "card_plan": "({title, plan, mode}, holder, done) → cards.request(\"plan\", (payload,), …)",
+    "card_hooks_trust": "(payload, holder, done) → cards.request(\"hooks_trust\", (payload,), …)",
+    "card_decided": "() → cards.dismiss_decided：手机上决出了一张，收掉它",
 }
 
 
@@ -136,9 +143,32 @@ class ControlUI(ABC):
         """这个会话的一轮跑完了：用户不在灵犀前面就说一声。"""
 
     @abstractmethod
+    def sync_mode(self):
+        """当前会话的权限模式被改了（批准了方案），底栏的模式按钮跟上。"""
+
+    # ── 等用户点的卡 ──
+
+    @abstractmethod
+    def show_card(self, card):
+        """画出这张卡（cards.Card），画什么用 card_view.describe(card)。画不出来就抛异常：会按没同意处理。
+        用户填的随时写回 card.form，切走再回来照着它画。"""
+
+    @abstractmethod
+    def hide_card(self, card):
+        """收起这张卡。它已经决出、被放掉或停靠走了，之后的点击都不算。"""
+
+    @abstractmethod
+    def notify_waiting(self, sess, kind, detail):
+        """这个会话在等用户（kind：confirm / ask）：用户不在灵犀前面就说一声。"""
+
+    @abstractmethod
+    def bring_to_front(self):
+        """要用户点卡了：把窗口叫到前面。"""
+
+    @abstractmethod
     def release_cards(self, sess):
-        """放掉这个会话挂着的确认 / 提问 / 方案卡（等于没同意）。worker 停在卡上等用户，
-        不放掉它看不到停止标志。"""
+        """停掉这个会话：显示着的和停靠在它身上的卡都放掉（cards.release_all、release_docked），等于没同意。
+        worker 停在卡上等用户，不放掉它看不到停止标志。"""
 
     # ── 输入框 ──
 

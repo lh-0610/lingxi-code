@@ -1,21 +1,17 @@
-"""「这个项目带了钩子，要运行吗？」卡（设计稿「钩子」②）。
+"""「这个项目带了钩子，要运行吗？」卡的 Qt 画法（设计稿「钩子」②）。
 
 项目里的 .lingxi/hooks.json 可能是别人写的（clone 下来的仓库），钩子会在你的电脑上直接运行命令，
 所以第一次要用到时先问：
 - 信任并运行：记在这个项目上（hooks.json 内容变了会再问一次）；
 - 这次不运行（Esc）：只跳过这次会话，下次打开还会问；
 - 查看 hooks.json：在右边的文件面板里打开，卡片留着。
-和确认卡同一个位置、同一套样式，worker 同步方式也一样（holder + Event）。不设 Enter 快捷键：
-信任要你看清楚再点。
+和确认卡同一个位置、同一套样式；点了以后怎么算在 control/cards.py。不设 Enter 快捷键：信任要你看清楚再点。
 """
-import threading
-
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+from ..control.card_view import describe
 from .fonts import MONO_CSS
-
-TRUST_ROWS_MAX = 8      # 卡上最多列这么多个钩子，多的写「还有 N 个」
 
 
 class HookTrustCardMixin:
@@ -44,8 +40,7 @@ class HookTrustCardMixin:
         title_row.addWidget(badge, 0, Qt.AlignRight | Qt.AlignVCenter)
         v.addLayout(title_row)
 
-        sub = QLabel("钩子会在你的电脑上直接运行下面这些命令。项目里的钩子可能是别人写的"
-                     "（比如 clone 下来的仓库），确认看过再信任。")
+        sub = self._hook_trust_sub = QLabel()
         sub.setObjectName("hookTrustDim")
         sub.setWordWrap(True)
         v.addWidget(sub)
@@ -59,7 +54,7 @@ class HookTrustCardMixin:
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 2, 0, 0)
         btn_row.setSpacing(10)
-        hint = QLabel("信任记在这个项目上；hooks.json 内容变了会再问一次　Esc 这次不运行")
+        hint = self._hook_trust_hint = QLabel()
         hint.setObjectName("hookTrustDim")
         hint.setWordWrap(True)                   # 窄窗口里换行，不被按钮挤掉半句
         hint.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -75,14 +70,11 @@ class HookTrustCardMixin:
             btn_row.addWidget(b)
             return b
 
-        self._hook_trust_view_btn = _btn("查看 hooks.json", "hookTrustBtn", self._view_hooks_file)
+        self._hook_trust_view_btn = _btn("查看 hooks.json", "hookTrustBtn", lambda: self._cards.view_hooks_file())
         self._hook_trust_skip_btn = _btn("这次不运行", "hookTrustBtn", lambda: self._resolve_hook_trust("skip"))
         self._hook_trust_ok_btn = _btn("信任并运行", "hookTrustPrimary", lambda: self._resolve_hook_trust("trust"))
         v.addLayout(btn_row)
 
-        self._hook_trust_holder = None
-        self._hook_trust_done = None
-        self._hook_trust_payload = None
         bar.installEventFilter(self)
         bar.setFocusPolicy(Qt.StrongFocus)
         self.hook_trust_bar = bar
@@ -117,51 +109,28 @@ class HookTrustCardMixin:
         if not icon.isNull():
             self._hook_trust_icon.setPixmap(icon.pixmap(QSize(16, 16)))
 
-    # ── worker 入口 + 主线程槽 ──
+    # ── 画 ──
 
-    def confirm_hooks_trust(self, payload: dict):
-        """worker 线程调（hooks._project_allowed）：弹卡、阻塞到你选完 / 停止。
-        返回 "trust" / "skip"，停止了（没选）返回 None。"""
-        from .. import session as _session
-        holder = {"_session": _session.current_session()}
-        done = threading.Event()
-        self.bridge.hooks_trust_request.emit(payload, holder, done)
-        done.wait()
-        return holder.get("decision")
-
-    def _on_hooks_trust_request(self, payload, holder, done):
-        if not hasattr(self, "hook_trust_bar"):
-            done.set()
-            return
-        from .. import session as _session
-        origin = holder.get("_session")
-        n = len(payload.get("hooks") or [])
-        self._desktop_notify(origin or _session.get_active(), "confirm", f"这个项目带了 {n} 个钩子，要运行吗？")
-        if origin is not None and origin is not _session.get_active():
-            origin.pending_confirm = ("hooks_trust", payload, holder, done)
-            self._refresh_session_list()
-            return
-        self._release_pending_hook_trust()
-
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self._hook_trust_holder = holder
-        self._hook_trust_done = done
-        self._hook_trust_payload = payload
-        self._hook_trust_title.setText(f"这个项目带了 {n} 个钩子，要运行吗？")
-        self._fill_hook_trust_rows(payload.get("hooks") or [])
+    def _draw_hooks_trust_card(self, card):
+        view = describe(card)
+        self._hook_trust_title.setText(view["title"])
+        self._hook_trust_sub.setText(view["desc"])
+        self._hook_trust_hint.setText(view["hint"])
+        self._fill_hook_trust_rows(view["rows"], view["more"])
         self.hook_trust_bar.setVisible(True)
         self.hook_trust_bar.setFocus()
 
-    def _fill_hook_trust_rows(self, hooks):
+    def _fold_hooks_trust_card(self):
+        self.hook_trust_bar.setVisible(False)
+
+    def _fill_hook_trust_rows(self, rows, more_text=""):
         lay = self._hook_trust_list_lay
         while lay.count():
             w = lay.takeAt(0).widget()
             if w is not None:
                 w.setParent(None)
                 w.deleteLater()
-        for item in hooks[:TRUST_ROWS_MAX]:
+        for item in rows:
             row = QFrame()
             row.setObjectName("hookTrustRow")
             h = QHBoxLayout(row)
@@ -184,42 +153,10 @@ class HookTrustCardMixin:
             run.setTextInteractionFlags(Qt.TextSelectableByMouse)
             h.addWidget(run, 1, Qt.AlignVCenter)
             lay.addWidget(row)
-        if len(hooks) > TRUST_ROWS_MAX:
-            more = QLabel(f"还有 {len(hooks) - TRUST_ROWS_MAX} 个，点「查看 hooks.json」看全部")
+        if more_text:
+            more = QLabel(more_text)
             more.setObjectName("hookTrustDim")
             lay.addWidget(more)
-
-    def _view_hooks_file(self):
-        payload = self._hook_trust_payload or {}
-        path = payload.get("path")
-        if path and hasattr(self, "_open_file_in_panel"):
-            self._open_file_in_panel(path)
-            self._settle_file_panel()
-
-    def _resolve_hook_trust(self, decision: str):
-        if self._hook_trust_done is None:
-            return
-        self._hook_trust_holder["decision"] = decision
-        self._hook_trust_done.set()
-        self._hook_trust_clear()
-
-    def _release_pending_hook_trust(self):
-        """停止 / 关窗 / 被新请求取代：不写结果直接唤醒 worker（这次不运行，也不记「不运行」）。"""
-        done = getattr(self, "_hook_trust_done", None)
-        if done is None:
-            return
-        try:
-            done.set()
-        except Exception:
-            pass
-        self._hook_trust_clear()
-
-    def _hook_trust_clear(self):
-        self._hook_trust_holder = None
-        self._hook_trust_done = None
-        self._hook_trust_payload = None
-        if hasattr(self, "hook_trust_bar"):
-            self.hook_trust_bar.setVisible(False)
 
     def _handle_hook_trust_keys(self, obj, event) -> bool:
         """卡片上 Esc = 这次不运行。不设 Enter：信任要看清楚再点。"""

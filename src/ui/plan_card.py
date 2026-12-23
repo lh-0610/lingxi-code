@@ -1,13 +1,11 @@
-"""「方案好了」卡（propose_plan，设计稿「消息区 · Plan 方案好了，批准就开干」）。
+"""「方案好了」卡（propose_plan）的 Qt 画法，设计稿「消息区 · Plan 方案好了，批准就开干」。
 
 Plan 模式下模型把方案交上来：卡上是整份方案、执行时用哪个模式、可以写意见。
 - 按这个做（Enter）：这个会话切到 Act（选的那个执行模式），工具回模型「已批准」，这一轮接着做；
 - 按意见改方案（写了意见才能点，Enter 也变成它）：留在 Plan，意见交给模型；
 - 先不做（Esc）：留在 Plan，这一轮停下。
-和确认卡、选择卡同一个位置、同一套样式，worker 同步方式也一样（holder + Event）。
+点了以后怎么算在 control/cards.py 的 decide_plan；选的模式、写的意见在 control/card_forms.PlanForm。
 """
-import threading
-
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QTextBrowser,
@@ -15,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import permission_modes as _pm
+from ..control.card_view import PLAN_FEEDBACK_HINT, describe
 from ..tools_ask import PLAN_EXEC_MODES
 
 
@@ -78,8 +77,8 @@ class PlanCardMixin:
 
         self._plan_feedback = QLineEdit()
         self._plan_feedback.setObjectName("planFeedback")
-        self._plan_feedback.setPlaceholderText("要改的话写在这：比如「别动 config，用环境变量」")
-        self._plan_feedback.textChanged.connect(lambda _t: self._plan_sync_buttons())
+        self._plan_feedback.setPlaceholderText(PLAN_FEEDBACK_HINT)
+        self._plan_feedback.textChanged.connect(self._plan_comment)
         self._plan_feedback.returnPressed.connect(self._plan_primary)
         self._plan_feedback.installEventFilter(self)
         v.addWidget(self._plan_feedback)
@@ -107,9 +106,6 @@ class PlanCardMixin:
         self._plan_approve_btn = _btn("按这个做", "planPrimary", lambda: self._resolve_plan("approve"))
         v.addLayout(btn_row)
 
-        self._plan_holder = None
-        self._plan_done = None
-        self._plan_mode = "manual"
         bar.installEventFilter(self)
         bar.setFocusPolicy(Qt.StrongFocus)
         self.plan_bar = bar
@@ -150,45 +146,22 @@ class PlanCardMixin:
         if not icon.isNull():
             self._plan_icon.setPixmap(icon.pixmap(QSize(16, 16)))
 
-    # ── worker 入口 + 主线程槽 ──
+    # ── 画 ──
 
-    def propose_plan(self, title: str, plan: str, mode: str) -> dict:
-        """worker 线程调：弹卡、阻塞到用户选完 / 停止。返回 holder：
-        decision = approve / revise / cancel（停止了没有这个键），approve 带 mode，revise 带 feedback。"""
-        from .. import session as _session
-        holder = {"_session": _session.current_session()}
-        done = threading.Event()
-        self.bridge.plan_request.emit({"title": title, "plan": plan, "mode": mode}, holder, done)
-        done.wait()
-        return holder
-
-    def _on_plan_request(self, payload, holder, done):
-        if not hasattr(self, "plan_bar"):
-            done.set()
-            return
-        from .. import session as _session
-        origin = holder.get("_session")
-        self._desktop_notify(origin or _session.get_active(), "confirm", payload.get("title", ""))
-        if origin is not None and origin is not _session.get_active():
-            origin.pending_confirm = ("plan", payload, holder, done)
-            self._refresh_session_list()
-            return
-        self._release_pending_plan()
-
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self._plan_holder = holder
-        self._plan_done = done
-        md = f"**{payload.get('title', '')}**\n\n{payload.get('plan', '')}"
-        self._plan_view.setHtml(self._md_to_html(md))
+    def _draw_plan_card(self, card):
+        self._plan_view.setHtml(self._md_to_html(describe(card)["markdown"]))
         self._fit_plan_view()
-        mode = payload.get("mode") if payload.get("mode") in PLAN_EXEC_MODES else "manual"
-        self._plan_mode_btns[mode].setChecked(True)
-        self._plan_mode_changed(mode)
-        self._plan_sync_buttons()                 # 意见框在上一张卡收起时已清空（_plan_clear）
+        self._plan_mode_btns[card.form.mode].setChecked(True)
+        self._plan_mode_changed(card.form.mode)
+        self._plan_feedback.setText(card.form.feedback)
+        self._plan_sync_buttons()
         self.plan_bar.setVisible(True)
         self.plan_bar.setFocus()
+
+    def _fold_plan_card(self):
+        self.plan_bar.setVisible(False)
+        self._plan_feedback.clear()
+        self._plan_view.clear()
 
     PLAN_VIEW_MAX = 240
 
@@ -202,60 +175,27 @@ class PlanCardMixin:
         view.setFixedHeight(max(60, min(h, self.PLAN_VIEW_MAX)))
 
     def _plan_mode_changed(self, mode):
-        self._plan_mode = mode
+        card = self._cards.open.get("plan")
+        if card is not None:
+            card.form.mode = mode
         self._plan_mode_desc.setText(_pm.describe(mode))
 
+    def _plan_comment(self, text):
+        self._card_comment("plan", text)
+        self._plan_sync_buttons()
+
     def _plan_sync_buttons(self):
-        has_feedback = bool(self._plan_feedback.text().strip())
-        self._plan_revise_btn.setEnabled(has_feedback)
-        self._plan_hint.setText("Enter 按意见改方案　Esc 先不做" if has_feedback
-                                else "Enter 按这个做　Esc 先不做")
+        card = self._cards.open.get("plan")
+        if card is not None:
+            view = describe(card)
+            self._plan_revise_btn.setEnabled(any(b["key"] == "revise" and b["enabled"] for b in view["buttons"]))
+            self._plan_hint.setText(view["hint"])
 
     def _plan_primary(self):
         """Enter：写了意见就是「按意见改方案」，否则「按这个做」。"""
-        self._resolve_plan("revise" if self._plan_feedback.text().strip() else "approve")
-
-    def _resolve_plan(self, decision: str):
-        if self._plan_done is None:
-            return
-        holder = self._plan_holder
-        feedback = self._plan_feedback.text().strip()
-        if decision == "revise" and not feedback:
-            return
-        origin = holder.get("_session")
-        if decision == "approve":
-            from .. import session as _session
-            sess = origin or _session.get_active()
-            _pm.apply(sess, self._plan_mode)             # 切到 Act：Plan 的限制在执行时才拦，下一步就放行
-            holder["mode"] = self._plan_mode
-            if sess is _session.get_active():
-                self._refresh_mode_btn()
-        elif decision == "revise":
-            holder["feedback"] = feedback
-        elif origin is not None:
-            origin.stop_flag = True                      # 先不做：这一轮停下
-        holder["decision"] = decision
-        self._plan_done.set()
-        self._plan_clear()
-
-    def _release_pending_plan(self):
-        """停止 / 关窗 / 被新请求取代：不写结果直接唤醒 worker（工具回「没等到回答」）。"""
-        done = getattr(self, "_plan_done", None)
-        if done is None:
-            return
-        try:
-            done.set()
-        except Exception:
-            pass
-        self._plan_clear()
-
-    def _plan_clear(self):
-        self._plan_holder = None
-        self._plan_done = None
-        if hasattr(self, "plan_bar"):
-            self.plan_bar.setVisible(False)
-            self._plan_feedback.clear()
-            self._plan_view.clear()
+        card = self._cards.open.get("plan")
+        if card is not None:
+            self._resolve_plan(card.form.primary())
 
     def _handle_plan_bar_keys(self, obj, event) -> bool:
         """卡片上 Enter 按这个做（写了意见是按意见改）、Esc 先不做；意见框里 Esc 回到卡片。"""

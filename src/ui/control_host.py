@@ -27,6 +27,12 @@ SIGNALS = {
     "run_result": "run_result",
     "finished": "finished",
     "remote_input": "remote_submit",
+    "card_command": "confirm_request",
+    "card_edit": "edit_confirm_request",
+    "card_ask": "ask_user_request",
+    "card_plan": "plan_request",
+    "card_hooks_trust": "hooks_trust_request",
+    "card_decided": "dismiss_confirm",
 }
 
 # 窗口上不带下划线的那几个：agent 线程和遥控用的公开入口
@@ -178,14 +184,30 @@ class QtControlUI(ControlUI):
         from .desktop_notify import last_reply_text
         self._w._desktop_notify(sess, "done", last_reply_text(sess))
 
-    def release_cards(self, sess):
+    def sync_mode(self):
+        self._w._refresh_mode_btn()
+
+    # ── 等用户点的卡 ──
+
+    def show_card(self, card):
+        self._w._show_card(card)
+
+    def hide_card(self, card):
+        self._w._hide_card(card)
+
+    def notify_waiting(self, sess, kind, detail):
+        self._w._desktop_notify(sess, kind, detail)
+
+    def bring_to_front(self):
         w = self._w
-        w._release_pending_confirm()
-        w._release_pending_edit()
-        w._release_pending_ask()
-        w._release_pending_plan()
-        w._release_pending_hook_trust()
-        w._release_docked_confirm(sess)      # 刚切过来、停靠的卡还没来得及弹时也要放掉
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
+    def release_cards(self, sess):
+        cards = control_of(self._w).cards
+        cards.release_all()
+        cards.release_docked(sess)      # 刚切过来、停靠的卡还没来得及弹时也要放掉
 
     # ── 输入框 ──
 

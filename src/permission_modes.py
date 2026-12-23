@@ -9,7 +9,7 @@
     auto 自动               放行     放行              问
     bypass 跳过权限确认     放行     放行              放行
 
-放行只在确认入口判一次（界面 ui/confirm_bars.py、命令行无界面运行 headless.CliUI 的
+放行只在确认入口判一次（界面 control/cards.py、命令行无界面运行 headless.CliUI 的
 confirm_command / confirm_edit 开头，都调这里的 check_command / check_edit），按**发起确认的那个
 会话**的模式，不分散到各个工具里。界面判到要问就弹卡，无界面时判到要问就拒绝。交互式命令（BLOCKED_COMMANDS）在更早的地方就被拒了，
 任何模式都不会放行；子 Agent、手机遥控的规则不经过这里。
@@ -120,7 +120,7 @@ def allows_command(mode, *, risky: bool) -> bool:
 
 
 # ── 弹卡之前的放行判定（界面确认卡和无界面运行共用）──────────────────
-# 确认卡（ui/confirm_bars.py）和命令行 -p（headless.py）都先问这里"这一步用不用问人"：
+# 确认卡（control/cards.py）和命令行 -p（headless.py）都先问这里"这一步用不用问人"：
 # 界面上判到要问就弹卡，无界面时判到要问就拒绝。两边不各写一份，免得 CLI 放行了界面会问的东西。
 
 # 删除和移动**每次必问、不给"记住"**：它们让文件从这个路径上消失，是永久数据丢失那一类，

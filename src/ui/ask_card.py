@@ -1,4 +1,4 @@
-"""选择卡（ask_user）：模型要用户拍板时弹在输入框上方，和确认卡同一个位置、同一套样式。
+"""选择卡（ask_user）的 Qt 画法：模型要用户拍板时弹在输入框上方，和确认卡同一个位置、同一套样式。
 
 设计稿「消息区 · 灵犀问你」：
 - 一道题选一个：数字键选，推荐项排第一并默认选中，Enter 提交；
@@ -8,16 +8,16 @@
 - 每题最后一行「其他」：自己写。单选题里写了字就不算选了上面哪项，清空又回到原来选的；
 - 「跳过，你看着办」/ Esc：整张卡都跳过，模型按自己的判断继续。
 
-worker 线程调 `ask_user(questions)` 阻塞等待；主线程的卡片把答案写进 holder["answers"] 再唤醒。
-停止 / 关窗时 `_release_pending_ask` 不写答案直接唤醒，工具回「没等到回答」。
+选到哪了、写了什么在 control/card_forms.AskForm，什么时候交、停止了怎么算在 control/cards.py。
 """
 import html
-import threading
 
 from PySide6.QtCore import Qt, QSize, Signal
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
+
+from ..control.card_view import describe
 
 
 def _drop(widget):
@@ -62,14 +62,14 @@ class _AskOption(QFrame):
         self.label = QLabel(option["label"])
         self.label.setObjectName("askOptLabel")
         top.addWidget(self.label)
-        if option.get("recommended"):
+        if option["recommended"]:
             rec = QLabel("推荐")
             rec.setObjectName("askRec")
             top.addWidget(rec, 0, Qt.AlignVCenter)
         top.addStretch(1)
         col.addLayout(top)
-        if option.get("description"):
-            desc = QLabel(option["description"])
+        if option["desc"]:
+            desc = QLabel(option["desc"])
             desc.setObjectName("askOptDesc")
             desc.setWordWrap(True)
             col.addWidget(desc)
@@ -133,7 +133,7 @@ class _AskOther(QFrame):
 
 
 class AskCardMixin:
-    """选择卡的界面、状态和 worker 同步。ChatUI 混入。"""
+    """选择卡的控件和按键。ChatUI 混入。"""
 
     # ══════════════════════════════════════
     # 构建 + 配色
@@ -207,18 +207,10 @@ class AskCardMixin:
             return b
 
         self._ask_skip_btn = _btn("跳过，你看着办", "askBtn", lambda: self._resolve_ask(skipped=True))
-        self._ask_prev_btn = _btn("上一题", "askBtn", lambda: self._ask_go(self._ask_idx - 1))
+        self._ask_prev_btn = _btn("上一题", "askBtn", lambda: self._ask_step(-1))
         self._ask_primary_btn = _btn("提交", "askPrimary", self._ask_primary)
         v.addLayout(btn_row)
 
-        self._ask_questions = []
-        self._ask_holder = None
-        self._ask_done = None
-        self._ask_idx = 0
-        self._ask_picked = []       # 每题选中的选项下标
-        self._ask_other = []        # 每题「其他」里写的字
-        self._ask_saved_pick = []   # 单选题：写「其他」前选的那项，清空时还原
-        self._ask_warned = False    # 有没答的题时提醒过一次
         self._ask_option_rows = []
 
         bar.installEventFilter(self)
@@ -287,98 +279,76 @@ class AskCardMixin:
         icon = self._svg_icon("circle-help.svg", t("ai_label"))
         if not icon.isNull():
             self._ask_icon.setPixmap(icon.pixmap(QSize(16, 16)))
-        if self._ask_questions:
-            self._ask_refresh()
-
-    # ══════════════════════════════════════
-    # worker 入口 + 主线程槽
-    # ══════════════════════════════════════
-
-    def ask_user(self, questions: list) -> dict:
-        """worker 线程调：发信号让主线程弹卡，阻塞到用户答完 / 跳过 / 停止。
-        返回 holder：答了有 "answers"（每题 {"picked": [...], "other": str} 或 None），停止了没有。"""
-        from .. import session as _session
-        holder = {"_session": _session.current_session()}
-        done = threading.Event()
-        self.bridge.ask_user_request.emit(questions, holder, done)
-        done.wait()
-        return holder
-
-    def _on_ask_user_request(self, questions, holder, done):
-        if not hasattr(self, "ask_user_bar"):
-            done.set()
-            return
-        # 后台会话问的：存到那个会话，切过去再弹（和确认卡一样）
-        from .. import session as _session
-        origin = holder.get("_session")
-        self._desktop_notify(origin or _session.get_active(), "ask",
-                             questions[0]["question"] if questions else "")
-        if origin is not None and origin is not _session.get_active():
-            origin.pending_confirm = ("ask", questions, holder, done)
-            self._refresh_session_list()
-            return
-        self._release_pending_ask()      # 还挂着旧的就先放掉（不写答案）
-
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self._ask_questions = list(questions)
-        self._ask_holder = holder
-        self._ask_done = done
-        n = len(questions)
-        # 推荐项默认选中（normalize 已把它排到第一）：直接 Enter 就是同意推荐
-        self._ask_picked = [[i for i, o in enumerate(q["options"]) if o.get("recommended")]
-                            for q in questions]
-        self._ask_other = [""] * n
-        self._ask_saved_pick = [None] * n
-        self._ask_warned = False
-        self._ask_go(0)
-        self.ask_user_bar.setVisible(True)
-        self.ask_user_bar.setFocus()
+        self._ask_refresh()
 
     # ══════════════════════════════════════
     # 渲染
     # ══════════════════════════════════════
 
-    def _ask_answered(self, i: int) -> bool:
-        return bool(self._ask_picked[i]) or bool(self._ask_other[i].strip())
+    @property
+    def _ask_form(self):
+        """正显示着的那张卡填到哪了；没有卡是 None。"""
+        card = self._cards.open.get("ask")
+        return card.form if card is not None else None
 
-    def _ask_go(self, idx: int):
-        """切到第 idx 题：重建选项行，「其他」框填回这题写过的字。"""
-        if not self._ask_questions or not 0 <= idx < len(self._ask_questions):
-            return
-        self._ask_idx = idx
-        q = self._ask_questions[idx]
-        multi = q.get("multi_select", False)
-        note = (f'<span style="font-weight:400; color:{self._t("text_dim")}; font-size:12.5px">'
-                '（可多选）</span>') if multi else ""
-        self._ask_question.setText(html.escape(q["question"]) + note)
+    @property
+    def _ask_idx(self) -> int:
+        return self._ask_form.idx if self._ask_form is not None else 0
 
+    def _draw_ask_card(self, card):
+        self._ask_rebuild()
+        self.ask_user_bar.setVisible(True)
+        self.ask_user_bar.setFocus()
+
+    def _fold_ask_card(self):
+        self.ask_user_bar.setVisible(False)
+        self._ask_other_row.input.clear()
+        self._ask_drop_options()
+
+    def _ask_drop_options(self):
         for row in self._ask_option_rows:
             _drop(row)
         self._ask_option_rows = []
-        for k, opt in enumerate(q["options"]):
-            row = _AskOption(k + 1, opt, multi)
+
+    def _ask_go(self, idx: int):
+        """切到第 idx 题（超出范围不动）。"""
+        form = self._ask_form
+        if form is not None and 0 <= idx < len(form.questions):
+            form.go(idx)
+            self._ask_rebuild()
+
+    def _ask_step(self, by: int):
+        self._ask_go(self._ask_idx + by)
+
+    def _ask_rebuild(self):
+        """换了一题：重建选项行，「其他」框填回这题写过的字。"""
+        ask = describe(self._cards.open["ask"])["ask"]
+        note = (f'<span style="font-weight:400; color:{self._t("text_dim")}; font-size:12.5px">'
+                '（可多选）</span>') if ask["multi"] else ""
+        self._ask_question.setText(html.escape(ask["question"]) + note)
+        self._ask_drop_options()
+        for k, opt in enumerate(ask["options"]):
+            row = _AskOption(k + 1, opt, ask["multi"])
             row.clicked.connect(lambda k=k: self._ask_pick(k))
             self._ask_opts_layout.addWidget(row)
             self._ask_option_rows.append(row)
-        self._ask_other_row.set_marker(len(q["options"]) + 1, multi)
-        self._ask_other_row.input.setText(self._ask_other[idx])
+        self._ask_other_row.set_marker(len(ask["options"]) + 1, ask["multi"])
+        self._ask_other_row.input.setText(ask["other"])
         self._ask_refresh()
 
     def _ask_refresh(self):
         """按当前状态刷选中态、标签、徽章、提示和按钮（不重建控件）。"""
-        if not self._ask_questions:
+        card = self._cards.open.get("ask")
+        if card is None:
             return
-        idx, n = self._ask_idx, len(self._ask_questions)
-        q = self._ask_questions[idx]
-        multi = q.get("multi_select", False)
+        view = describe(card)
+        ask = view["ask"]
         accent = self._t("send_active_bg")
         tick = self._svg_icon("check.svg", accent).pixmap(QSize(16, 16))
         white = self._svg_icon("check.svg", "#ffffff").pixmap(QSize(10, 10))
-        for k, row in enumerate(self._ask_option_rows):
-            row.set_on(k in self._ask_picked[idx], tick, white)
-        self._ask_other_row.setProperty("on", bool(self._ask_other[idx].strip()))
+        for row, opt in zip(self._ask_option_rows, ask["options"]):
+            row.set_on(opt["on"], tick, white)
+        self._ask_other_row.setProperty("on", bool(ask["other"].strip()))
         _repolish(self._ask_other_row)
 
         # 多题：标签一排，答过的打勾
@@ -386,39 +356,28 @@ class AskCardMixin:
             item = self._ask_tabs_layout.takeAt(0)
             if item.widget():
                 _drop(item.widget())
-        self._ask_tabs.setVisible(n > 1)
-        if n > 1:
+        self._ask_tabs.setVisible(bool(ask["tabs"]))
+        if ask["tabs"]:
             green = self._svg_icon("check.svg", self._t("badge_done_text"))
-            for i, qq in enumerate(self._ask_questions):
-                tab = QPushButton(qq["header"])
+            for i, t in enumerate(ask["tabs"]):
+                tab = QPushButton(t["text"])
                 tab.setObjectName("askTab")
                 tab.setCursor(Qt.PointingHandCursor)
                 tab.setFocusPolicy(Qt.NoFocus)
-                state = "cur" if i == idx else ("done" if self._ask_answered(i) else "")
-                tab.setProperty("state", state)
-                if state == "done":
+                tab.setProperty("state", t["state"])
+                if t["state"] == "done":
                     tab.setIcon(green)
                     tab.setIconSize(QSize(11, 11))
                 tab.clicked.connect(lambda _=False, i=i: self._ask_go(i))
                 self._ask_tabs_layout.addWidget(tab)
             self._ask_tabs_layout.addStretch(1)
-        self._ask_badge.setText(f"{idx + 1} / {n}" if n > 1 else "等你选")
+        self._ask_badge.setText(view["badge"])
 
-        last = idx == n - 1
-        self._ask_primary_btn.setText("提交" if last else "下一题")
-        self._ask_prev_btn.setVisible(n > 1 and idx > 0)
-        if not self._ask_warned:
-            keys = len(q["options"]) + 1
-            parts = [f"按 1–{keys} {'勾选' if multi else '选'}"]
-            if n > 1:
-                parts.append("← → 切题")
-            parts.append("Enter " + ("提交" if last else "下一题"))
-            parts.append("Esc 跳过")
-            self._ask_set_hint("　".join(parts), warn=False)
-
-    def _ask_set_hint(self, text: str, warn: bool):
-        self._ask_hint.setText(text)
-        self._ask_hint.setProperty("warn", warn)
+        buttons = {b["key"]: b for b in view["buttons"]}
+        self._ask_primary_btn.setText(buttons["next"]["text"])
+        self._ask_prev_btn.setVisible("prev" in buttons)
+        self._ask_hint.setText(view["hint"])
+        self._ask_hint.setProperty("warn", view["warn"])
         _repolish(self._ask_hint)
 
     # ══════════════════════════════════════
@@ -426,106 +385,31 @@ class AskCardMixin:
     # ══════════════════════════════════════
 
     def _ask_pick(self, k: int):
-        """点 / 按数字选第 k 项：单选换成它（并清掉「其他」），多选勾上 / 取消。"""
-        if not self._ask_questions:
+        """点 / 按数字选第 k 项。"""
+        form = self._ask_form
+        if form is None:
             return
-        idx = self._ask_idx
-        if not 0 <= k < len(self._ask_questions[idx]["options"]):
-            return
-        if self._ask_questions[idx].get("multi_select"):
-            picked = self._ask_picked[idx]
-            if k in picked:
-                picked.remove(k)
-            else:
-                picked.append(k)
-                picked.sort()
-        else:
-            self._ask_picked[idx] = [k]
-            self._ask_saved_pick[idx] = None
-            if self._ask_other[idx]:
-                self._ask_other[idx] = ""
-                self._ask_other_row.input.clear()
+        form.pick(k)
+        self._ask_other_row.input.setText(form.other[form.idx])     # 单选换了一项：「其他」里写的清掉
         self._ask_refresh()
         self.ask_user_bar.setFocus()
 
     def _ask_on_other_edited(self, text: str):
-        """单选题写了「其他」就不算选了上面哪项；删空了回到原来选的。"""
-        if not self._ask_questions:
-            return
-        idx = self._ask_idx
-        had = bool(self._ask_other[idx].strip())
-        self._ask_other[idx] = text
-        if not self._ask_questions[idx].get("multi_select"):
-            if text.strip() and not had:
-                self._ask_saved_pick[idx] = self._ask_picked[idx]
-                self._ask_picked[idx] = []
-            elif not text.strip() and had:
-                self._ask_picked[idx] = self._ask_saved_pick[idx] or []
-                self._ask_saved_pick[idx] = None
-        self._ask_refresh()
+        form = self._ask_form
+        if form is not None:
+            form.write_other(text)
+            self._ask_refresh()
 
     def _ask_primary(self):
-        """「下一题」/「提交」。提交时还有没答的题：先跳到那题提醒一次，再按才交。"""
-        if not self._ask_questions:
+        """「下一题」/「提交」。"""
+        form = self._ask_form
+        if form is None:
             return
-        n = len(self._ask_questions)
-        if self._ask_idx < n - 1:
-            self._ask_go(self._ask_idx + 1)
-            self.ask_user_bar.setFocus()
+        if form.next():
+            self._resolve_ask(skipped=False)
             return
-        missing = [i for i in range(n) if not self._ask_answered(i)]
-        if missing and not self._ask_warned:
-            self._ask_warned = True
-            if n > 1:
-                self._ask_go(missing[0])
-                msg = "还有题没答（标签没打勾的）：再按一次提交，没答的算跳过，让灵犀自己判断"
-            else:
-                msg = "还没选：再按一次提交就算跳过，让灵犀自己判断"
-            self._ask_set_hint(msg, warn=True)
-            self.ask_user_bar.setFocus()
-            return
-        self._resolve_ask(skipped=False)
-
-    def _resolve_ask(self, skipped: bool):
-        """写答案、唤醒 worker、收卡。skipped=True 是整张卡跳过（每题都是 None）。"""
-        if self._ask_done is None:
-            return
-        answers = []
-        for i, q in enumerate(self._ask_questions):
-            if skipped or not self._ask_answered(i):
-                answers.append(None)
-                continue
-            answers.append({"picked": [q["options"][k]["label"] for k in self._ask_picked[i]],
-                            "other": self._ask_other[i].strip()})
-        self._ask_holder["answers"] = answers
-        self._ask_done.set()
-        self._ask_clear()
-
-    def _release_pending_ask(self):
-        """停止 / 关窗 / 被新请求取代：不写答案直接唤醒 worker（工具回「没等到回答」）。"""
-        done = getattr(self, "_ask_done", None)
-        if done is None:
-            return
-        try:
-            done.set()
-        except Exception:
-            pass
-        self._ask_clear()
-
-    def _ask_clear(self):
-        self._ask_holder = None
-        self._ask_done = None
-        self._ask_questions = []
-        self._ask_picked = []
-        self._ask_other = []
-        self._ask_saved_pick = []
-        self._ask_warned = False
-        if hasattr(self, "ask_user_bar"):
-            self.ask_user_bar.setVisible(False)
-            self._ask_other_row.input.clear()
-            for row in self._ask_option_rows:
-                _drop(row)
-            self._ask_option_rows = []
+        self._ask_rebuild()
+        self.ask_user_bar.setFocus()
 
     def _handle_ask_bar_keys(self, obj, event) -> bool:
         """卡片上：数字键选 / 勾、最后一个数字进「其他」、Enter 下一题或提交、Esc 跳过、← → 切题。
@@ -539,9 +423,9 @@ class AskCardMixin:
                 bar.setFocus()
                 return True
             return False
-        if obj is not bar or not self._ask_questions:
+        if obj is not bar or self._ask_form is None:
             return False
-        nopts = len(self._ask_questions[self._ask_idx]["options"])
+        nopts = len(self._ask_form.question["options"])
         if Qt.Key_1 <= key <= Qt.Key_9:
             k = key - Qt.Key_1
             if k < nopts:
@@ -556,9 +440,9 @@ class AskCardMixin:
             self._resolve_ask(skipped=True)
             return True
         if key == Qt.Key_Left:
-            self._ask_go(self._ask_idx - 1)
+            self._ask_step(-1)
             return True
         if key == Qt.Key_Right:
-            self._ask_go(self._ask_idx + 1)
+            self._ask_step(1)
             return True
         return False

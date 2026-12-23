@@ -8,7 +8,7 @@ import pytest
 import src.notify as notify_mod
 import src.telegram_push as tp
 import src.telegram_poll as poll
-import src.ui.confirm_bars as cb
+import src.control.remote_confirm as cb
 from src.streaming import _hits_remote_blocklist
 
 

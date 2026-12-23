@@ -661,7 +661,7 @@ def test_remote_remember_cannot_trust_a_delete(bound, workspace, monkeypatch):
     import time
 
     from src import config
-    from src.ui import confirm_bars
+    from src.control import remote_confirm as confirm_bars
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", True)
     monkeypatch.setattr(confirm_bars.telegram_push, "push_confirm", lambda *a, **k: None)
     monkeypatch.setattr(confirm_bars.telegram_push, "edit_message_text", lambda *a, **k: None)

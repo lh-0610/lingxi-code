@@ -26,6 +26,7 @@ class InputAreaMixin:
     web_composer = None      # 网页版输入区（web_composer.WebComposer）；None 就是下面这套 Qt 控件
 
     def _build_input_area(self, parent_layout):
+        self._watch_active_session()
         if hasattr(self.chat_area, "composer"):
             self._build_web_input_area(parent_layout)
             return

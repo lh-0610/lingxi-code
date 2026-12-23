@@ -207,7 +207,7 @@ def test_missing_owner_never_falls_back_to_active(confirmation_ui, kind, target,
 @pytest.mark.parametrize("kind,target", [("command", "git status"), ("edit", "same.py")])
 @pytest.mark.parametrize("allow", [False, True])
 def test_phone_confirmation_retains_request_owner(confirmation_ui, monkeypatch, kind, target, allow):
-    from src.ui import confirm_bars
+    from src.control import remote_confirm as confirm_bars
     ui, new_session, start, pump = confirmation_ui
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", True)
     monkeypatch.setattr(confirm_bars.telegram_push, "push_confirm", lambda *args, **kwargs: None)

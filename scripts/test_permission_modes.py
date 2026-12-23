@@ -144,7 +144,7 @@ def test_ordinary_git_commands_are_not_flagged(command):
 
 def test_trusting_a_patch_never_trusts_every_later_patch(sess):
     """apply_patch 的确认用占位名 "(patch)"：信任它等于以后所有补丁、改任何文件都不再问。"""
-    from src.ui.confirm_bars import _trustable_path
+    from src.permission_modes import trustable_path as _trustable_path
     assert not _trustable_path("(patch)") and _trustable_path("C:/p/a.py")
     sess.edit_path_allowlist.add("(patch)")          # 哪怕名单里已经混进来了
     assert _decide(sess, "manual", edit="(patch)") == "询问"

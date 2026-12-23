@@ -33,7 +33,7 @@ def _handle_callback_query(cb: dict):
     - r = allow + remember (允许并记住同类命令/文件)
     """
     from . import telegram_push
-    from .ui.confirm_bars import _resolve_remote_confirm
+    from .control.remote_confirm import _resolve_remote_confirm
 
     # 白名单校验【点按钮的人】 from.id，而非消息所在 chat.id——后者在群组场景下
     # 任何成员都能过，前者保证只有你本人能批准（私聊里两者等价）

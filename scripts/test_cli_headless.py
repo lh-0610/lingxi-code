@@ -194,7 +194,7 @@ def test_permission_decision_is_shared_with_the_confirm_card():
     """CLI 和界面确认卡问的是同一个判定函数——改一处两边一起变，不会出现 CLI 放行了界面会问的东西。"""
     import inspect
     from src import headless, permission_modes
-    from src.ui import confirm_bars
+    from src.control import cards as confirm_bars
     for src_mod in (headless, confirm_bars):
         text = inspect.getsource(src_mod)
         assert "check_command(" in text and "check_edit(" in text

@@ -34,7 +34,7 @@ def spawn_agents(tasks: list[str], wait: bool = True) -> str:
 
     # 先问用户：子 Agent 改文件、跑命令都不再逐条确认，做完改动直接合并回项目。以前派之前
     # 也不问，"手动"模式下模型派个子 Agent 就绕开了全部确认。只有"跳过权限确认"模式放行
-    # （判定在 confirm_bars.confirm_command，按危险操作对待、不给"记住"）。
+    # （判定在 control/cards.py 的 confirm_command，按危险操作对待、不给"记住"）。
     ui = getattr(state, "ui_ref", None)
     if ui is None:
         refusal = _no_ui_refusal("派出子 Agent")

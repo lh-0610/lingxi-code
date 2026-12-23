@@ -15,7 +15,7 @@ from test_confirmation_ownership import confirmation_ui  # noqa: F401 - 夹具
 @pytest.fixture
 def phone(monkeypatch):
     """假的 Telegram：记下推出去的确认和后来改的文案，不联网。"""
-    from src.ui import confirm_bars
+    from src.control import remote_confirm as confirm_bars
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", True)
     monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "42")
     box = {"pushed": [], "edited": []}
@@ -193,7 +193,7 @@ def test_phone_approval_dismisses_the_visible_card(confirmation_ui, phone):
 def test_confirm_ids_do_not_repeat_across_restarts():
     """重启后编号又从 1 数：手机上旧消息的「允许」会批准新的另一条命令。"""
     import importlib.util
-    from src.ui import confirm_bars
+    from src.control import remote_confirm as confirm_bars
     first_ids = []
     for i in range(2):                  # 各加载一份全新的模块，等于程序重启了一次
         spec = importlib.util.spec_from_file_location(f"src.ui._restart_{i}", confirm_bars.__file__)
@@ -205,7 +205,7 @@ def test_confirm_ids_do_not_repeat_across_restarts():
 
 
 def test_button_on_another_message_is_not_accepted(phone):
-    from src.ui import confirm_bars
+    from src.control import remote_confirm as confirm_bars
     result, done = {}, threading.Event()
     cid = confirm_bars._register_remote_confirm(result, done)
     confirm_bars._pending_remote_confirms[cid]["msg_id"] = 7
@@ -219,7 +219,7 @@ def test_button_on_another_message_is_not_accepted(phone):
 
 def test_card_shows_while_the_push_is_still_hanging(confirmation_ui, phone, monkeypatch):
     """Telegram 连不上时推送要等满超时：卡片先出来；推送途中电脑上点了，手机那条消息补上结果。"""
-    from src.ui import confirm_bars
+    from src.control import remote_confirm as confirm_bars
     ui, new_session, start, pump = confirmation_ui
     gate = threading.Event()
     monkeypatch.setattr(confirm_bars.telegram_push, "push_confirm",
@@ -385,7 +385,7 @@ def test_nothing_to_remember_hides_the_button_everywhere(confirmation_ui, phone,
     """没有可记的（往文件里写输出）：电脑卡片不给按钮、按 3 没反应，手机上也不给「记住同类」。"""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from src.ui import confirm_bars
+    from src.control import remote_confirm as confirm_bars
     hidden = []
     monkeypatch.setattr(confirm_bars.telegram_push, "push_confirm",
                         lambda text, cid, is_destructive=False: hidden.append(is_destructive) or 7)

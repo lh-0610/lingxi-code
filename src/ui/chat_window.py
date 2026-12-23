@@ -139,7 +139,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         self._msg_buffers = {}             # msg_idx -> AI message plain text
         # 当前消息流里已经画过结果卡的 run_id（同一轮只画一张，重复信号不重复追加）
         self._rendered_result_run_id = ""
-        # 命令 / 编辑白名单已迁移到 session.Session（会话级，见 confirm_bars）：用户"允许
+        # 命令 / 编辑白名单已迁移到 session.Session（会话级，见 control/cards.py）：用户"允许
         # 并记住"只影响发起确认的那个会话，不再作为 ChatUI 全局属性跨会话共享/泄漏。
 
         self._build_ui()
@@ -508,11 +508,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         if not getattr(self, "_hide_on_close", False) or getattr(self, "_quitting", False):
             # 关窗前先唤醒任何还挂着的确认 / 选择 / 方案卡——worker 在 done.wait() 上无限等，
             # 不唤醒的话 agent 线程会一直挂着
-            self._release_pending_confirm()
-            self._release_pending_edit()
-            self._release_pending_ask()
-            self._release_pending_plan()
-            self._release_pending_hook_trust()
+            self._cards.release_all()
             if self.web_composer is not None:
                 self._cancel_queue_edit()      # 页内编辑到一半：条目放回原样，别带着「正在编辑」存下去
             super().closeEvent(event)
@@ -538,11 +534,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             return
         self._quitting = True
         # 窗口在托盘里时 QApplication.quit() 不会再走 closeEvent，这里先唤醒挂着的确认请求
-        self._release_pending_confirm()
-        self._release_pending_edit()
-        self._release_pending_ask()
-        self._release_pending_plan()
-        self._release_pending_hook_trust()
+        self._cards.release_all()
         if self.web_composer is not None:
             self._cancel_queue_edit()
         from PySide6.QtWidgets import QApplication
