@@ -8,13 +8,15 @@ import { asBlock, replaced } from './draft';
 const LONG = 20_000;                    // 超过这么长就不一字一报：停一下再报，点发送之类的动作前先补报
 const LONG_WAIT_MS = 150;
 const TYPING_EVERY_MS = 300;
+const RECENT_MS = 2000;
 
 let field: HTMLTextAreaElement | null = null;
 let version = 0;                        // 第几版草稿：Python 每改一次加一
 let told = '';
 let composing = false;
 let late: ReturnType<typeof setTimeout> | undefined;
-let typedAt = -Infinity;
+let typedAt = -Infinity;                // 上次告诉 Python 正在按键
+let keyAt = -Infinity;                  // 上次按键
 let onEdit: (text: string, caret: number) => void = () => {};
 let onReplaced: () => void = () => {};
 let onPick: (path: string) => void = () => {};
@@ -61,13 +63,17 @@ export const isComposing = (e: { isComposing: boolean; keyCode: number }) => com
 
 export function typing() {
   const now = performance.now();
+  keyAt = now;
   if (now - typedAt < TYPING_EVERY_MS) return;
   typedAt = now;
   send({ t: 'typing' });
 }
 
+/** 刚刚还在输入框里打字（或者正在选字）。 */
+export const typedRecently = () => composing || performance.now() - keyAt < RECENT_MS;
+
 /** 在一个文字框上点了右键：菜单由 Python 弹。 */
-export function rightClick(e: MouseEvent<HTMLTextAreaElement>) {
+export function rightClick(e: MouseEvent<HTMLTextAreaElement | HTMLInputElement>) {
   e.preventDefault();
   e.stopPropagation();
   const el = e.currentTarget;

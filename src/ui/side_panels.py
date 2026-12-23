@@ -414,6 +414,8 @@ class SidePanelsMixin:
 
     def _confirm_pending(self) -> bool:
         """对话区里有确认卡等着（命令 / 改文件 / 浏览器动作……）。放大时对话区藏着，用 isVisibleTo。"""
+        if self.web_composer is not None:
+            return bool(self._cards.open)
         column = getattr(self, "_chat_column", None)
         return any(bar is not None and column is not None and bar.isVisibleTo(column)
                    for bar in (getattr(self, "command_confirm_bar", None),

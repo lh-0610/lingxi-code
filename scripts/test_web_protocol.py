@@ -229,9 +229,44 @@ def test_every_composer_event_has_a_handler_with_the_same_arguments():
         assert got == list(inspect.signature(fn).parameters), name
 
 
-def test_names_are_not_shared_between_the_two_halves_of_the_page():
+def test_names_are_not_shared_between_the_parts_of_the_page():
     """同一条通道、按名字分给谁：重名的会悄悄送错地方。"""
-    def names(cls):
-        return {n for n, _fn in gen_web_protocol.members(cls)}
-    assert not names(web_protocol.PageOps) & names(web_protocol.ComposerOps)
-    assert not names(web_protocol.HostEvents) & names(web_protocol.ComposerEvents)
+    P = web_protocol
+    for parts in ((P.PageOps, P.ComposerOps, P.CardOps), (P.HostEvents, P.ComposerEvents, P.CardEvents)):
+        names = [n for cls in parts for n, _fn in gen_web_protocol.members(cls)]
+        assert len(names) == len(set(names))
+
+
+# ── 等用户点的卡 ──
+
+def test_every_card_python_sends_fits_the_protocol(monkeypatch):
+    """五种卡、各种情形画出来的数据都和协议一致；网页上每个按钮报回来的名字也在协议里。"""
+    from src.control.cards import Card
+    from src.ui.web_cards import WebCards
+    from src.ui.web_markdown import to_html
+    sent = []
+    page = type("Page", (WebCards,), {"__init__": lambda self: None, "_push": lambda self, keyboard=False: sent.append(
+        json.loads(json.dumps([self._view(c) for c in self._cards])))})()
+    page._w = types.SimpleNamespace(_md_to_html=to_html)
+    q = {"question": "？", "header": "h", "options": [{"label": "a", "recommended": True, "description": "d"}, {"label": "b"}]}
+    page._cards = [
+        Card("command", ("git status && rm x",), {"rewrite": "改\n前", "stdin": "x", "cwd": "D:/p", "remember_key": "git"}),
+        Card("command", ("{}",), {"kind": "mcp", "remember_key": "mcp:x"}), Card("command", ("点",), {"kind": "browser", "destructive": True}),
+        Card("edit", ("a.py", "--- a\n+++ b\n@@ -1 @@\n-x\n+y\n z"), {"_op": "edit"}), Card("ask", ([q, {**q, "multi_select": True}],), {}),
+        Card("plan", ({"title": "t", "plan": "1. a", "mode": "auto"},), {}), Card("hooks_trust", ({"hooks": [{"label": "l", "name": "n", "run": "r"}] * 9},), {})]
+    page._push()
+    (args,) = [typing.get_type_hints(web_protocol.CardOps.waitCards)["cards"]]
+    assert _matches(sent[0], args)
+    assert "".join(t for _s, t in sent[0][3]["body"]) == "--- a\n+++ b\n@@ -1 @@\n-x\n+y\n z\n"
+    actions = set(typing.get_args(web_protocol.CardAction))
+    pressed = {b["key"] for card in sent[0] for b in card["buttons"]} - {"prev", "next"}      # 这两个另有带题号的事件
+    assert pressed <= actions and actions - pressed == {"enter"}
+
+
+def test_every_card_event_has_a_handler_with_the_same_arguments():
+    from src.ui.web_cards import WebCards
+    events = dict(gen_web_protocol.members(web_protocol.CardEvents))
+    assert {n.removeprefix("_got_") for n in vars(WebCards) if n.startswith("_got_")} == set(events)
+    for name, fn in events.items():
+        got = [p for p in inspect.signature(getattr(WebCards, "_got_" + name)).parameters if p != "self"]
+        assert got == list(inspect.signature(fn).parameters), name

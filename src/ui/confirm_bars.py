@@ -225,8 +225,8 @@ class ConfirmBarsMixin(CardHostMixin):
 
     def _card_comment(self, kind, text):
         """意见框里的字随时记到卡上：切走再回来照样填上。"""
-        card = self._cards.open.get(kind)
-        if card is not None:
+        card, web = self._cards.open.get(kind), self._web_cards
+        if card is not None and (web is None or web.lost):     # 换回网页画时这边收起来清空，不能把写的也清掉
             card.form.feedback = text
 
     def _command_html(self, segments) -> str:

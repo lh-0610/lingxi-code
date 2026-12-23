@@ -22,7 +22,7 @@ BARS = {"command": "command_confirm_bar", "edit": "edit_confirm_bar", "ask": "as
 KINDS = tuple(BARS)
 
 
-def show(ui, kind, sess, **extra):
+def show(ui, kind, sess, /, **extra):
     """弹一张卡，返回 (结果, 完成事件)。"""
     holder, done = {"_session": sess, **extra}, threading.Event()
     {"command": lambda: ui._on_confirm_request("git status", holder, done),

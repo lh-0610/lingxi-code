@@ -6,8 +6,8 @@
 - `PageOps`：Python → 网页的操作。方法名是操作名，参数就是发过去的参数；一批操作是
   `[["user"], ["userText", [], [[0, "你好"]]], …]`，网页按顺序做。
 - `HostEvents`：网页 → Python 的事件，发成 `{"t": 方法名, 参数名: 值, …}`，有默认值的参数可以不带。
-- `ComposerOps` / `ComposerEvents`：同样两种，管的是同一页下面的输入区（web_composer.py）。走同一条通道，
-  名字不能和上面的重。
+- `ComposerOps` / `ComposerEvents`：同样两种，管的是同一页下面的输入区（web_composer.py）；
+  `CardOps` / `CardEvents`：输入框上方等用户点的卡（web_cards.py）。都走同一条通道，名字不能重。
 
 这几个类只当类型说明用，不实例化。本模块不 import Qt。
 """
@@ -296,3 +296,101 @@ class ComposerEvents:
     def queueSave(text: str): "正在编辑的那条改成 text"
     def queueCancel(): ...
     def queueResume(): ...
+
+
+# ── 等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任）──
+#
+# 每张卡一个只用一次的编号（id）：弹一次换一个。下面每个事件都带着它，Python 对不上当前显示着的卡就丢掉。
+
+CardKind = Literal["command", "edit", "ask", "plan", "hooks_trust"]
+CardAction = Literal["allow", "deny", "remember", "cancel", "revise", "approve", "enter", "view", "skip", "trust"]
+
+
+class CardButton(TypedDict):
+    key: str
+    text: str
+    number: int                              # 数字键直接按它；0 = 没有
+    look: Literal["main", "danger", "plain"]
+    tip: str
+    enabled: bool
+
+
+class HookRow(TypedDict):
+    label: str
+    name: str
+    run: str
+
+
+class PlanMode(TypedDict):
+    key: str
+    text: str
+    tip: str
+    on: bool
+
+
+class AskTab(TypedDict):
+    text: str
+    state: Literal["", "cur", "done"]
+
+
+class AskOption(TypedDict):
+    label: str
+    desc: str
+    recommended: bool
+    on: bool
+
+
+class AskView(TypedDict):
+    idx: int                                 # 第几题；事件里带回来，对不上（题已经换了）就不算
+    question: str
+    multi: bool
+    tabs: list[AskTab]
+    options: list[AskOption]
+    other: str
+    rev: int                                 # 「其他」框里的字是第几版：Python 换过就加一，旧版本打的字不收
+
+
+class WaitCard(TypedDict):
+    """画什么由 control/card_view.describe 算好。里面的字除了 plan 都按纯文本画。"""
+    id: str
+    kind: CardKind
+    icon: str
+    title: str
+    badge: str
+    danger: bool
+    desc: str
+    hint: str
+    warn: bool                               # hint 是提醒
+    placeholder: str                         # 意见框里的提示；空 = 没有意见框
+    text: str                                # 意见框里已经写的
+    buttons: list[CardButton]
+    # 命令 / 改文件
+    body: NotRequired[list[tuple[str, str]]] # 原文切成 [样式, 文字]，拼起来就是原文
+    alert: NotRequired[bool]                 # 开头挂个警告
+    stdin: NotRequired[str]
+    rewrite: NotRequired[str]                # 参数被钩子改写过：第一行说明，后面是前后对照
+    path: NotRequired[str]
+    cwd: NotRequired[str]
+    # 其余三种
+    plan: NotRequired[str]                   # 方案正文，Markdown 转成的 HTML
+    modes: NotRequired[list[PlanMode]]
+    modeDesc: NotRequired[str]
+    rows: NotRequired[list[HookRow]]
+    more: NotRequired[str]
+    ask: NotRequired[AskView]
+
+
+class CardOps:
+    def waitCards(cards: list[WaitCard], keyboard: bool):
+        """等用户点的卡，整份换掉（空：都收起）。keyboard：新来的卡可以要键盘（用户没在别处打字）。"""
+
+
+class CardEvents:
+    def cardDrawn(id: str): "这张卡画出来了。等不到它，Python 就改用 Qt 卡"
+    def cardPress(id: str, action: CardAction): "点了按钮或按了对应的键；enter：方案卡上的 Enter，是哪一项由 Python 定"
+    def cardText(id: str, text: str): "意见框里的字变了（选字期间不报）"
+    def planMode(id: str, mode: str): ...
+    def askPick(id: str, q: int, k: int): "在第 q 题上选第 k 项"
+    def askOther(id: str, rev: int, text: str): "「其他」框里的字变了"
+    def askGo(id: str, q: int, to: int): "在第 q 题上切到第 to 题"
+    def askNext(id: str, q: int): "在第 q 题上点了「下一题 / 提交」"

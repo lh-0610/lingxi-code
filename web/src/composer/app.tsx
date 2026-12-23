@@ -5,8 +5,9 @@ import { flushSync } from 'react-dom';
 import { send, type Op } from '../shared/bridge';
 import { createStore } from '../shared/store';
 import { Config, Contain, Icon } from '../shared/ui';
-import type { Attachment, ComposerOp, MenuItem, QueueView, QuoteItem, Setup } from '../protocol.gen';
+import type { Attachment, CardOp, ComposerOp, MenuItem, QueueView, QuoteItem, Setup } from '../protocol.gen';
 import { Images, Quotes } from './Attachments';
+import { Cards, waitCards } from './Cards';
 import * as editor from './editor';
 import { InputBox } from './InputBox';
 import { close, gotCommands, gotFiles, pickedFile } from './lists';
@@ -15,7 +16,8 @@ import { Queue } from './Queue';
 
 type SendState = Extract<ComposerOp, [op: 'sendButton', ...unknown[]]>[1];
 type MenuName = Extract<ComposerOp, [op: 'openMenu', ...unknown[]]>[1];
-type Args<K extends ComposerOp[0]> = Extract<ComposerOp, [op: K, ...unknown[]]> extends [op: K, ...infer A] ? A : never;
+type Mine = ComposerOp | CardOp;
+type Args<K extends Mine[0]> = Extract<Mine, [op: K, ...unknown[]]> extends [op: K, ...infer A] ? A : never;
 
 const store = createStore({
   on: false, placeholder: '',
@@ -25,7 +27,7 @@ const store = createStore({
   plus: { enabled: true, tip: '' }, model: { text: '', tip: '' }, mode: { text: '', tip: '', warn: false },
 });
 
-const does: { [K in ComposerOp[0]]: (...args: Args<K>) => void } = {
+const does: { [K in Mine[0]]: (...args: Args<K>) => void } = {
   composer: placeholder => store.set({ on: true, placeholder }),
   draft: editor.setDraft,
   insert: editor.insert,
@@ -41,13 +43,14 @@ const does: { [K in ComposerOp[0]]: (...args: Args<K>) => void } = {
   files: gotFiles,
   pickedFile: path => { editor.picked(path); pickedFile(path); },
   queue: queue => store.set({ queue }),
+  waitCards,
 };
 
-export const isMine = (op: Op): op is ComposerOp => op[0] in does;
+export const isMine = (op: Op): op is Mine => op[0] in does;
 /** 图标和消息区同一份（setup 带来的）。 */
 export const configure = (config: Setup) => store.set({ config });
 
-export function apply(batch: ComposerOp[]) {
+export function apply(batch: Mine[]) {
   for (const [name, ...args] of batch) {
     try {
       flushSync(() => (does[name] as (...a: unknown[]) => void)(...args));
@@ -111,6 +114,7 @@ function Composer() {
     <Config value={s.config}>
       <div ref={ref} className="composer">
         {s.queue && <Contain what="排队面板" watch={s.queue}><Queue view={s.queue} /></Contain>}
+        <Cards />
         <div className="frame">
           <Quotes items={s.quotes} />
           <Images items={s.images} />

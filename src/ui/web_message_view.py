@@ -43,7 +43,7 @@ from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoj
 from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
 from .theme import THEMES, active_theme
 from .theme import color as theme_color
-from .web_protocol import CardView, ComposerOps
+from .web_protocol import CardOps, CardView, ComposerOps
 
 _ASSETS = Path(__file__).with_name("web")
 _ICONS = {
@@ -54,14 +54,16 @@ _ICONS = {
     "globe": _mb.SVG_GLOBE, "clipboard": _mb.SVG_CLIPBOARD, "question": _mb.SVG_QUESTION,
 }
 _ICON_NAME = {svg: name for name, svg in _ICONS.items()}
-_COMPOSER_OPS = {n for n in vars(ComposerOps) if not n.startswith("_")}
+# 清空消息区时不能跟着丢的：输入区和等用户点的卡
+_COMPOSER_OPS = {n for part in (ComposerOps, CardOps) for n in vars(part) if not n.startswith("_")}
 
 
 @functools.cache
 def _file_icons() -> dict:
-    """空白页、菜单、文件列表用的图标：程序自带的 icons/*.svg，名字就是文件名。"""
+    """空白页、菜单、文件列表、确认卡用的图标：程序自带的 icons/*.svg，名字就是文件名。"""
     names = ("code_lucide", "file_text_lucide", "sparkles_lucide", "wand-sparkles", "folder_open_lucide", "scan-search",
-             "flask-conical", "file-pen", "image_lucide", "folder_lucide", "plus_lucide")
+             "flask-conical", "file-pen", "image_lucide", "folder_lucide", "plus_lucide", "copy_lucide", "trash_lucide",
+             "circle-help", "clipboard-list", "anchor", "check", "triangle-alert")
     return {f"{n}.svg": Path(BASE_DIR, "icons", f"{n}.svg").read_text(encoding="utf-8") for n in names}
 
 
@@ -220,6 +222,7 @@ class WebMessageView(QWidget):
     suggestion_picked = Signal(str)   # 空白页上点了一条建议
     settings_requested = Signal()
     content_lost = Signal()           # 渲染进程没了、页面重新加载：宿主要重画一遍
+    page_lost = Signal(str)           # 页面没了、不会自己再重来（反复崩、加载不出来）：参数是原因
     ready = Signal()
 
     def __init__(self, parent=None):
@@ -287,6 +290,7 @@ class WebMessageView(QWidget):
         if loading:
             if not ok:
                 logger.error("网页版消息区加载失败")
+                self.page_lost.emit("页面加载失败")
         elif ok:
             # 不是我们发起的却加载成了：页面被换掉了（跳 about:blank 时 Qt 不问 acceptNavigationRequest，
             # 实测）。没加载成的是被拦下的跳转，页面还在，不用管
@@ -299,9 +303,16 @@ class WebMessageView(QWidget):
         self._crashes = [t for t in self._crashes if now - t < 60] + [now]
         logger.error(f"消息区渲染进程退出（{status}，代码 {code}），第 {len(self._crashes)} 次")
         if len(self._crashes) > _MAX_CRASHES:
+            self.page_lost.emit("页面反复崩溃")
             return                       # 一分钟里反复崩：不再重来，免得刷屏
         self._queue.clear()
         QTimer.singleShot(0, self, self._recover)
+
+    def reload(self):
+        """用户要求重来：崩过几次从头数。"""
+        self._crashes.clear()
+        self._queue.clear()
+        self._recover()
 
     def _recover(self):
         self._load()
@@ -396,7 +407,9 @@ class WebMessageView(QWidget):
         from .syntax_highlight import TOKEN_BY_CATEGORY
         pal = THEMES[active_theme()]
         css = {k.replace("_", "-"): v for k, v in pal.items()
-               if k.startswith(("mv_", "md_", "chat_scroll_", "scroll_btn_", "input_", "send_", "badge_done_")) and isinstance(v, str)}
+               if k.startswith(("mv_", "md_", "chat_scroll_", "scroll_btn_", "input_", "send_", "badge_done_", "badge_warn_", "ask_"))
+               and isinstance(v, str)}
+        css.update({k.replace("_", "-"): pal[k] for k in ("warn", "ai_label", "del_btn_hover_bg")})
         css.update({f"tok-{cat}": pal[token] for cat, token in TOKEN_BY_CATEGORY.items()})
         css.update({"sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
                     "side": f"{_mb.COLUMN_SIDE}px", "gutter": f"{_mb.GUTTER}px"})
@@ -810,7 +823,8 @@ class WebMessageView(QWidget):
         try:
             msg = json.loads(raw)
             name = "_got_" + msg.pop("t")
-            getattr(self if hasattr(self, name) else self.composer, name)(**msg)
+            cards = getattr(self.composer, "cards", None)
+            getattr(next((x for x in (self, self.composer, cards) if hasattr(x, name)), None), name)(**msg)
         except Exception:
             logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")
 

@@ -156,6 +156,8 @@ class WindowThemeMixin:
             self._style_plan_bar()
         if hasattr(self, "hook_trust_bar"):
             self._style_hook_trust_bar()
+        if hasattr(self, "page_lost_bar"):
+            self.page_lost_bar.apply_theme()
         if hasattr(self, "_file_completer"):
             self._apply_completer_theme()
         if hasattr(self, "_slash_menu"):

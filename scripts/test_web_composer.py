@@ -931,22 +931,6 @@ class TestAround:
         click(ui, "#toEnd")
         spin(lambda: not js(ui, "!!document.getElementById('toEnd')"), 2000, "回到底部")
 
-    def test_confirm_card_sits_below_the_page_and_answers_to_keys(self, ui):
-        """确认类卡片还是 Qt 的（下一步换），先放在网页下面：能确认、能拒绝，收起后不留空。"""
-        typing(ui, "hi")
-        height = ui.chat_area.height()
-        for key, allow in ((Qt.Key.Key_1, True), (Qt.Key.Key_Escape, False)):
-            result, done = {"_session": session.get_active(), "kind": "command", "destructive": False}, threading.Event()
-            ui._on_confirm_request("git status", result, done)
-            QApplication.processEvents()
-            card = ui.command_confirm_bar
-            assert card.isVisible() and card.mapTo(ui, QPoint(0, 0)).y() >= ui.chat_area.mapTo(ui, QPoint(0, ui.chat_area.height())).y()
-            assert QApplication.focusWidget() is card
-            QApplication.sendEvent(card, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
-            assert done.is_set() and bool(result.get("allow")) is allow
-            spin(lambda: ui.chat_area.height() == height, 2000, "卡收起后网页恢复原来的高度")
-        assert text(ui) == "hi"
-
     @pytest.mark.parametrize("height", [760, 761])
     def test_bottom_border_is_off_the_page_edge(self, ui, height):
         """缩放 150% 时网页高度可能差半个物理像素：边框贴着网页底边画就整条被裁掉（最大化时用户实测）。"""
@@ -958,7 +942,7 @@ class TestAround:
             ui.resize(1100, 760)
 
     def test_the_box_stays_whole_when_the_page_is_squeezed(self, ui):
-        """窗口不高、排队面板开着，下面又出来一张高的确认卡：先压排队面板，输入框和发送键总是完整的。"""
+        """网页被压得很矮、排队面板开着：先压排队面板，输入框和发送键总是完整的。"""
         q = session.get_active().input_queue
         q["items"] += [input_queue.new_queue_item(f"第 {i} 条", []) for i in range(4)]
         ui._refresh_queue_panel()

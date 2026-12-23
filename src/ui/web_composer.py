@@ -3,7 +3,7 @@
 网页只报告「用户做了什么」（打了什么字、按了 Enter、点了哪一项），能不能发、列表里有什么由这边定：
 规则在 src/control/ 和窗口现成的方法里，这里只转接。文件、图片、剪贴板都由 Python 读，网页不能指定路径。
 
-两边来回的消息定义在 web_protocol.py 的 ComposerOps / ComposerEvents。
+两边来回的消息定义在 web_protocol.py 的 ComposerOps / ComposerEvents。输入框上方等用户点的卡在 web_cards.py。
 """
 import os
 
@@ -12,6 +12,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 from ..slash_commands import SOURCE_BUILTIN, SOURCE_PROJECT
+from .web_cards import WebCards
 from .web_message_view import _data_url
 
 PREVIEW_W = 240              # 悬停看的图多宽
@@ -148,6 +149,7 @@ class WebComposer(QObject):
         self._files = _Files(window._list_project_dir)
         self.entry = WebEntry(self)
         self.queue_panel = WebQueuePanel(self)
+        self.cards = WebCards(self, window)
         view.composer = self
         view.bottom_inset = 120          # 页面报上来之前先按两行高算，早到的提示才不会压在输入框上
         self._show("composer", PLACEHOLDER)
@@ -164,11 +166,13 @@ class WebComposer(QObject):
         for op in self._shown.values():
             self.send(*op)
         self.queue_panel.render_queue(self.queue_panel._queue)
+        self.cards.restore()
 
     def page_ready(self):
         """页面能收操作了。草稿等到这时才填：上一个页面最后报的几个字这时已经收到，不会少一截。"""
         self._view._queue = [op for op in self._view._queue if op[0] != "draft"]
         self.entry.refill()
+        self.cards.page_ready()
 
     def focus(self):
         self._view.view.setFocus()

@@ -1,7 +1,7 @@
 /** 和 Python 的通道（Qt 自带的 QWebChannel，不开本机端口）。qwebchannel.js 由 Python 拼在本脚本前面。 */
-import type { ComposerEvent, ComposerOp, HostEvent, PageOp } from '../protocol.gen';
+import type { CardEvent, CardOp, ComposerEvent, ComposerOp, HostEvent, PageOp } from '../protocol.gen';
 
-export type Op = PageOp | ComposerOp;
+export type Op = PageOp | ComposerOp | CardOp;
 
 interface Channel {
   post(raw: string): void;
@@ -12,7 +12,7 @@ declare const QWebChannel: new (transport: unknown, ready: (ch: { objects: { lx:
 
 let channel: Channel | null = null;
 
-export function send(event: HostEvent | ComposerEvent) {
+export function send(event: HostEvent | ComposerEvent | CardEvent) {
   channel?.post(JSON.stringify(event));
 }
 

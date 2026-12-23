@@ -155,21 +155,18 @@ class InputAreaMixin:
         QTimer.singleShot(0, self, self._resize_input_container)
 
     def _build_web_input_area(self, parent_layout):
-        """网页版：输入框在消息区那一页里（web_composer.py），这里只剩等用户点的几张卡（以后也换进网页），
-        放在网页下面、左右和消息对齐。"""
+        """网页版：输入框和等用户点的卡都在消息区那一页里（web_composer.py、web_cards.py）。这里只在网页下面
+        留一块空的：页面画不了的时候放备用的 Qt 卡（_use_spare_cards），左右和消息对齐。"""
         from .web_composer import WebComposer
         wrapper = QWidget()
         self.input_wrapper = wrapper
         self.input_wrapper_layout = QVBoxLayout(wrapper)
-        self.input_wrapper_layout.setSpacing(5)               # 加上网页里留的 3，卡和输入框隔开 8
-        lead = QWidget()                      # 高度是 0：有它，卡出来时上面才有间隔；都藏着时不占地方
-        lead.setFixedHeight(0)
-        self.input_wrapper_layout.addWidget(lead)
-        self._build_cards(self.input_wrapper_layout)
+        self.input_wrapper_layout.setSpacing(5)
         parent_layout.addWidget(wrapper)
         self._pending_quotes = []
         self._init_slash_commands()
         self.web_composer = WebComposer(self.chat_area, self)
+        self.chat_area.page_lost.connect(self.web_composer.cards.give_up)
         self.entry = self.web_composer.entry
         self.queue_panel = self.web_composer.queue_panel
         self.entry.textChanged.connect(self._check_input_state)

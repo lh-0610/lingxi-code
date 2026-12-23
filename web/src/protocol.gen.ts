@@ -156,6 +156,77 @@ export interface QueueView {
   done: QueueRow[];
 }
 
+export interface CardButton {
+  key: string;
+  text: string;
+  number: number;
+  look: "main" | "danger" | "plain";
+  tip: string;
+  enabled: boolean;
+}
+
+export interface HookRow {
+  label: string;
+  name: string;
+  run: string;
+}
+
+export interface PlanMode {
+  key: string;
+  text: string;
+  tip: string;
+  on: boolean;
+}
+
+export interface AskTab {
+  text: string;
+  state: "" | "cur" | "done";
+}
+
+export interface AskOption {
+  label: string;
+  desc: string;
+  recommended: boolean;
+  on: boolean;
+}
+
+export interface AskView {
+  idx: number;
+  question: string;
+  multi: boolean;
+  tabs: AskTab[];
+  options: AskOption[];
+  other: string;
+  rev: number;
+}
+
+export interface WaitCard {
+  id: string;
+  kind: "command" | "edit" | "ask" | "plan" | "hooks_trust";
+  icon: string;
+  title: string;
+  badge: string;
+  danger: boolean;
+  desc: string;
+  hint: string;
+  warn: boolean;
+  placeholder: string;
+  text: string;
+  buttons: CardButton[];
+  body?: [string, string][];
+  alert?: boolean;
+  stdin?: string;
+  rewrite?: string;
+  path?: string;
+  cwd?: string;
+  plan?: string;
+  modes?: PlanMode[];
+  modeDesc?: string;
+  rows?: HookRow[];
+  more?: string;
+  ask?: AskView;
+}
+
 /** Python → 网页 */
 export type PageOp =
   | [op: "setup", o: Setup]
@@ -215,6 +286,10 @@ export type ComposerOp =
   | [op: "pickedFile", path: string]
   | [op: "queue", view: QueueView | null];
 
+/** Python → 等用户点的卡 */
+export type CardOp =
+  | [op: "waitCards", cards: WaitCard[], keyboard: boolean];
+
 /** 网页 → Python */
 export type HostEvent =
   | { t: "ready" }
@@ -255,3 +330,14 @@ export type ComposerEvent =
   | { t: "queueSave"; text: string }
   | { t: "queueCancel" }
   | { t: "queueResume" };
+
+/** 等用户点的卡 → Python */
+export type CardEvent =
+  | { t: "cardDrawn"; id: string }
+  | { t: "cardPress"; id: string; action: "allow" | "deny" | "remember" | "cancel" | "revise" | "approve" | "enter" | "view" | "skip" | "trust" }
+  | { t: "cardText"; id: string; text: string }
+  | { t: "planMode"; id: string; mode: string }
+  | { t: "askPick"; id: string; q: number; k: number }
+  | { t: "askOther"; id: string; rev: number; text: string }
+  | { t: "askGo"; id: string; q: number; to: number }
+  | { t: "askNext"; id: string; q: number };
