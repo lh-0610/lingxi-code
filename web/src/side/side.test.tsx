@@ -24,9 +24,9 @@ const show = (groups: SessionGroup[], over: Partial<SideList> = {}) => apply(['s
 const rowOf = (title: string) => all('.srow').find(e => e.querySelector('.sopen')!.textContent === title)!;
 
 it('点一行报它的编号，不拿走焦点', () => {
-  show([group('g', [row('s1'), row('s2')])]);
-  expect(fireEvent.mouseDown(rowOf('s2').querySelector('.sopen')!), '焦点留在输入框').toBe(false);
-  fireEvent.click(rowOf('s2').querySelector('.sopen')!);
+  show([group('g', [row('s1', { title: '甲' }), row('s2', { title: '乙' })])]);
+  expect(fireEvent.mouseDown(rowOf('乙').querySelector('.sopen')!), '焦点留在输入框').toBe(false);
+  fireEvent.click(rowOf('乙').querySelector('.sopen')!);
   expect(told).toEqual([{ t: 'openSession', key: 's2' }]);
 });
 
