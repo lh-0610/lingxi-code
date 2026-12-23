@@ -354,15 +354,8 @@ class RagSidebarMixin:
         return s
 
     def _normalized_kb_dir(self) -> str:
-        from .. import config
-        kb = config.RAG_KB_DIR
-        if not kb:
-            return ""
-        try:
-            from ..rag.index import norm_kb_dir
-            return norm_kb_dir(kb)
-        except Exception:
-            return kb
+        from ..rag import current_kb_dir
+        return current_kb_dir()
 
     def _compatible_model_index(self, idx: int) -> int:
         """知识库会话不能用 Claude Code（CLI 无 search_knowledge）。继承到它时换成

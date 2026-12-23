@@ -895,7 +895,7 @@ class TestInvalidation:
                                                           monkeypatch):
         """立即发送分支失败同样要有手机端回执（与等待后接纳的分支一致）。"""
         import types
-        from src.ui import send as send_mod
+        from src.control import send as send_mod
 
         class _BrokenThread:
             def __init__(self, *a, **k):
@@ -964,7 +964,7 @@ class TestSessionIndependenceAndSpawnFailure:
                                                             monkeypatch):
         """新 worker 启动失败：如实反馈、不留半截历史、输入仍可重试。"""
         import types
-        from src.ui import send as send_mod
+        from src.control import send as send_mod
 
         class _BrokenThread:
             def __init__(self, *a, **k):
@@ -994,7 +994,7 @@ class TestSessionIndependenceAndSpawnFailure:
         import types
         from langchain_core.messages import AIMessage, SystemMessage
         from src import memory as _memory
-        from src.ui import send as send_mod
+        from src.control import send as send_mod
 
         class _BrokenThread:
             def __init__(self, *a, **k):
@@ -1047,7 +1047,7 @@ class TestContinueBindsItsOwnSession:
         """
         import types
         from src import models, paths as _paths, recovery, run_records
-        from src.ui import send as send_mod
+        from src.control import send as send_mod
 
         monkeypatch.setattr(models, "get_model_config_issues", lambda *a, **k: [])
         hold = threading.Event()

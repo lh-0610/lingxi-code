@@ -18,26 +18,7 @@ from langchain_core.messages import HumanMessage
 from .. import agent
 from .. import session as _session
 from ..content_blocks import block_text
-
-# 发送时程序追加进 send_text 的提示前缀（见 send._do_send 的图片提示、
-# chat_window._expand_file_mentions 的 @ 引用提示）。它们不是用户打的字，
-# 编辑框里必须剥掉，否则每次编辑重发都会把提示越叠越多。
-_EDIT_HINT_MARKERS = (
-    "[用户用 @ 引用了以下文件/目录",
-    "[本次随消息上传了",
-)
-
-
-def strip_injected_hints(text: str) -> str:
-    """剥掉发送时程序追加给模型的提示（@ 引用要先读文件、上传图片的本地路径），只留用户
-    自己打的字。编辑消息和重画历史里的用户气泡都用它——气泡里只该是用户的原话。"""
-    text = text or ""
-    cut = len(text)
-    for marker in _EDIT_HINT_MARKERS:
-        i = text.find(marker)
-        if i != -1:
-            cut = min(cut, i)
-    return text[:cut].rstrip()
+from ..control.input_text import strip_injected_hints
 
 
 class TimelineMixin:

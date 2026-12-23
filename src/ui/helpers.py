@@ -1,4 +1,4 @@
-"""UI 杂项工具：图标生成、图片协议块构造、HTML 转义。
+"""UI 杂项工具：图标生成、HTML 转义。
 
 这些都是 UI 模块内部的无状态 helper，与 ChatUI 解耦，可以被任何 ui/ 子模块复用。
 """
@@ -10,31 +10,6 @@ from PySide6.QtGui import (
     QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygon,
 )
 
-from .. import agent
-
-
-def _build_image_content_block(ext, b64):
-    """根据当前模型类型，构造正确格式的图片内容块
-    - Anthropic 协议 (mimo, anthropic): {"type": "image", "source": {...}}
-    - OpenAI 协议 (cloud, ollama, etc): {"type": "image_url", "image_url": {...}}
-    """
-    mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png",
-            "gif": "gif", "bmp": "bmp", "webp": "webp"}.get(ext, "png")
-    mtype = agent.MODEL_LIST[agent.current_model_index][1]
-    if mtype in ("anthropic", "mimo"):
-        return {
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": f"image/{mime}",
-                "data": b64,
-            }
-        }
-    else:
-        return {
-            "type": "image_url",
-            "image_url": {"url": f"data:image/{mime};base64,{b64}"}
-        }
 
 
 def _make_button_icon(arrow=True):

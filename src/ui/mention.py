@@ -154,25 +154,5 @@ class MentionMixin:
         self.entry.setFocus()
 
     def _expand_file_mentions(self, text: str) -> str:
-        """扫描 @相对路径，【不注入文件内容】，而是末尾追加强提示，让 AI 自己用
-        read_file / list_directory 工具读取（历史干净 + 与工具体系一致）。"""
-        import re as _re
-        from ..tools_common import _project_cwd
-        project_root = _project_cwd()          # 与工具 cwd 同源（无项目时是无项目工作区）
-        pattern = _re.compile(r'(?<!\S)@([^\s@]+)')
-        refs = []
-        for m in pattern.finditer(text):
-            rel_path = m.group(1)
-            abs_path = os.path.join(project_root, rel_path)
-            if os.path.isdir(abs_path):
-                refs.append((rel_path, "目录", "list_directory"))
-            elif os.path.isfile(abs_path):
-                refs.append((rel_path, "文件", "read_file"))
-        if not refs:
-            return text
-        lines = [f"  - {rel}（{kind}）→ 用 {tool} 读取" for rel, kind, tool in refs]
-        hint = (
-            "\n\n[用户用 @ 引用了以下文件/目录，请【务必先调用对应工具读取其内容】"
-            "再据此回答，不要凭空作答]：\n" + "\n".join(lines)
-        )
-        return text + hint
+        from ..control.input_text import expand_file_mentions
+        return expand_file_mentions(text)

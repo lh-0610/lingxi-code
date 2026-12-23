@@ -139,6 +139,20 @@ def split_input(text: str) -> tuple[str, str] | None:
     return m.group(1), (m.group(2) or "").strip()
 
 
+def resolve(text: str):
+    """发送前看输入是不是命令。内置：("builtin", 名字, 参数)；自定义：("custom", 展开后的全文,
+    气泡标签)；不是命令（或没这个命令）返回 None，照原样发。"""
+    parts = split_input(text)
+    if parts is None:
+        return None
+    cmd = find(parts[0])
+    if cmd is None:
+        return None
+    if cmd.source == SOURCE_BUILTIN:
+        return "builtin", cmd.name, parts[1]
+    return "custom", expand(cmd, parts[1]), display_label(cmd.name, parts[1])
+
+
 def expand(cmd: Command, args: str) -> str:
     """自定义命令展开成发给模型的全文：$ARGUMENTS 换成参数；内容里没写 $ARGUMENTS 但带了参数，
     参数接在后面（不丢用户打的字）。"""

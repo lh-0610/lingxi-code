@@ -735,7 +735,7 @@ class TestQueueUIFlows:
                                                   monkeypatch):
         """线程构造失败：条目保留、状态如实、可重试。"""
         import types
-        from src.ui import send as send_mod
+        from src.control import send as send_mod
 
         class _BrokenThread:
             def __init__(self, *a, **k):

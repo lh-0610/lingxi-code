@@ -10,3 +10,16 @@
 对外主要入口：index.reindex(...) 建索引；retriever.retrieve(...) 检索；
 tools_rag.search_knowledge 是给 agent 的工具。
 """
+
+
+def current_kb_dir() -> str:
+    """设置里的知识库目录，规范化后的写法（和会话锚点、索引 manifest 里记的一致）；没设返回空串。"""
+    from .. import config
+    kb = config.RAG_KB_DIR
+    if not kb:
+        return ""
+    try:
+        from .index import norm_kb_dir
+        return norm_kb_dir(kb)
+    except Exception:
+        return kb

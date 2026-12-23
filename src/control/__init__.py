@@ -6,12 +6,13 @@
 """
 from .admission import AdmissionControl
 from .queue_dispatch import QueueControl
+from .send import SendControl
 from .ui_port import ControlUI
 
 __all__ = ["ChatControl", "ControlUI"]
 
 
-class ChatControl(AdmissionControl, QueueControl):
+class ChatControl(SendControl, AdmissionControl, QueueControl):
     """一个窗口一个。各部分按文件分开写，互相用 self.xxx() 调用；状态都在这里初始化。"""
 
     def __init__(self, ui: ControlUI):

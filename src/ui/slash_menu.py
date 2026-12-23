@@ -430,20 +430,8 @@ class SlashCommandsMixin:
             self._set_entry_text(f"/{payload.name}")
         self._send_message()
 
-    # ── 发送前：认出命令 ──
-
     def _resolve_slash_input(self, text: str):
-        """发送前看输入是不是命令。内置：("builtin", 名字, 参数)；自定义：("custom", 展开后的全文,
-        气泡标签)；不是命令（或没这个命令）返回 None，照原样发。"""
-        parts = sc.split_input(text)
-        if parts is None:
-            return None
-        cmd = sc.find(parts[0])
-        if cmd is None:
-            return None
-        if cmd.source == sc.SOURCE_BUILTIN:
-            return "builtin", cmd.name, parts[1]
-        return "custom", sc.expand(cmd, parts[1]), sc.display_label(cmd.name, parts[1])
+        return sc.resolve(text)
 
     # ── 内置命令 ──
 
