@@ -5,10 +5,17 @@ import { send } from '../shared/bridge';
 
 type Name = Extract<PanelEvent, { t: 'panelScrolled' }>['name'];
 const boxes = new Map<Name, HTMLElement>();
+const owed = new Map<Name, number>();   // 藏着的时候滚不动：露出来再滚
 
 export function scrollBack(name: Name, top: number) {
   const box = boxes.get(name);
-  if (box) box.scrollTop = top;
+  if (box?.closest('[hidden]')) owed.set(name, top);
+  else if (box) box.scrollTop = top;
+}
+
+export function settleScroll() {
+  for (const [name, top] of owed) scrollBack(name, top);
+  owed.clear();
 }
 
 export function useScrolled(name: Name, ref: RefObject<HTMLElement | null>) {

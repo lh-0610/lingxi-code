@@ -91,6 +91,13 @@ class TestPage:
         click(wide, button("任务信息"))
         assert f"后台 id：{second}" in texts(wide, "#file .binfo")[0]
 
+    def test_the_arrow_keys_walk_the_list(self, wide, page):
+        a, b = register(command="a"), register(command="b")
+        show(wide, page, b)
+        press(wide, Qt.Key.Key_Down)
+        js(wide, "1")
+        assert page._desk.selected == a and texts(wide, "#file .brow.on code") == ["a"]
+
     def test_only_this_chat(self, wide, page):
         mine = register(command="mine")
         other = session.Session()

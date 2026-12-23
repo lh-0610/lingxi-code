@@ -10,6 +10,7 @@ const $ = <T extends Element = HTMLElement>(s: string) => at.querySelector<T & H
 const all = (s: string) => [...at.querySelectorAll<HTMLElement>(s)];
 beforeAll(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  Element.prototype.scrollIntoView = vi.fn();
   document.body.append(at);
   const app = await import('./app');
   act(() => app.mount(at, document.createElement('aside')));
@@ -87,6 +88,31 @@ it('换看别的标签只是藏起来：输出和它都还在', () => {
   expect($('.bg').hidden).toBe(true);
   shell(true);
   expect([$('.bg').hidden, $('.bout') === was, was.textContent]).toEqual([false, true, 'hello\nworld\n']);
+});
+
+it('列表上方向键上下选，到头就不动', () => {
+  const rows = [row('bg2'), row('bg1'), row('bg0')];
+  const key = (k: string) => fireEvent.keyDown($('.blist'), { key: k });
+  apply(page(rows, { current: 'bg1' }));
+  key('ArrowDown'); key('ArrowUp'); key('End'); key('Home');
+  apply(page(rows, { current: 'bg0' }));
+  expect(key('ArrowDown'), '到头了：也不让页面跟着滚').toBe(false);
+  expect(key('Enter'), '别的键不管').toBe(true);
+  expect(told.map(e => 'key' in e && e.key)).toEqual(['bg0', 'bg2', 'bg0', 'bg2']);
+  told.length = 0;
+  apply(page([], { current: '' }));
+  key('ArrowDown');
+  expect(told).toEqual([]);
+});
+
+it('藏着的时候说要滚回哪，露出来才滚', () => {
+  apply(page([row('bg0')]), detail('bg0'));
+  shell(false);
+  $('.bout').scrollTop = 0;
+  apply(['panelScroll', 'bgOutput', 77]);
+  expect($('.bout').scrollTop).toBe(0);
+  shell(true);
+  expect($('.bout').scrollTop).toBe(77);
 });
 
 it('几个开关报的是要变成哪样', () => {

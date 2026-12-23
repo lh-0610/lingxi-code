@@ -28,7 +28,7 @@
 #file .fbanner button { flex: none; height: 28px; padding: 0 12px; border-radius: 7px; font-weight: 600; color: #fff; background: var(--mv-indigo); }
 
 #file .fhead { margin-bottom: 6px; }
-#file .fpath { display: flex; height: 16px; padding-top: 2px; font: 12px/14px var(--mono); color: var(--text); user-select: text; }
+#file .fpath { display: flex; height: 16px; padding-top: 2px; font: 12px/14px var(--mono); color: var(--text); }
 #file .fhint { height: 18px; padding-top: 2px; font-size: 12px; line-height: 16px; color: var(--mv-text-sec); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #file .mhead, #task .mhead { min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; } #file .mtail, #task .mtail { flex: none; max-width: 100%; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 
@@ -75,7 +75,7 @@
 #file .bbtn:disabled { color: var(--text-subtle); background: var(--sidebar-bg); border-color: var(--header-border); cursor: default; }
 #file .bsum { display: flex; justify-content: space-between; margin-bottom: 12px; font-size: 12px; line-height: 16px; color: var(--text-dim); white-space: pre; } #file .blive { color: var(--badge-run-text); }
 #file .bempty { margin-bottom: 12px; padding: 8px; font-size: 13px; color: var(--badge-warn-text); }
-#file .blist { min-height: 120px; padding: 3px; overflow: hidden auto; border: 1px solid var(--input-border); border-radius: 10px; background: var(--win-bg); }
+#file .blist { outline: 0; min-height: 120px; padding: 3px; overflow: hidden auto; border: 1px solid var(--input-border); border-radius: 10px; background: var(--win-bg); }
 #file .brow { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 11px; border-bottom: 1px solid var(--header-border); cursor: pointer; } #file .brow:hover { background: var(--history-hover-bg); } #file .brow.on { background: var(--history-active-bg); }
 #file .brow code { flex: 1; min-width: 0; font: 12px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #file .bstate { flex: none; width: 122px; } #file .bstate span { display: block; width: fit-content; max-width: 100%; padding: 0 10px; border-radius: 6px; font-size: 12px; line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } #file .brow time { flex: none; width: 46px; }

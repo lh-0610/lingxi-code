@@ -66,6 +66,6 @@ export function Shell({ view: v }: { view: FileShell }) {
     {v.banner && (
       <div className={`fbanner ${v.banner}`} role="status"><Glyph d={v.banner === 'confirm' ? WARN : DONE} width={1.7} /><span>{v.said}</span>
         <button type="button" onMouseDown={keepFocus} onClick={() => expand(false)}>回到对话</button></div>)}
-    {v.path && <div className="fhead"><div className="fpath" title={v.path}><Middle text={v.path} /></div>{v.hint && <div className="fhint">{v.hint}</div>}</div>}
+    {v.path && <div className="fhead"><div className="fpath" title={v.path} data-pick><Middle text={v.path} /></div>{v.hint && <div className="fhint">{v.hint}</div>}</div>}
   </>;
 }

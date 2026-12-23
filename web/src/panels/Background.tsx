@@ -4,7 +4,7 @@ import type { BgDetail, BgPage, BgRow } from '../protocol.gen';
 import { send } from '../shared/bridge';
 import { Icon } from '../shared/ui';
 import { output } from './output';
-import { useScrolled } from './scrolled';
+import { settleScroll, useScrolled } from './scrolled';
 import { color, Middle } from './Task';
 
 const keepFocus = (e: MouseEvent) => e.preventDefault();
@@ -18,7 +18,7 @@ function Btn({ cls = '', tip, icon, disabled, pressed, run, children }: {
 
 const Row = memo(function Row({ row: r, on }: { row: BgRow; on: boolean }) {
   return (
-    <div className={`brow ${on ? 'on' : ''}`} role="option" aria-selected={on} onMouseDown={keepFocus} onClick={() => send({ t: 'bgPick', key: r.key })}>
+    <div className={`brow ${on ? 'on' : ''}`} role="option" aria-selected={on} onClick={() => send({ t: 'bgPick', key: r.key })}>
       <code title={r.tip}>{r.command}</code>
       <span className="bstate" title={r.status}><span style={{ ...color(r.color), background: `var(--${r.badge.replaceAll('_', '-')})` }}>{r.status}</span></span>
       <time>{r.elapsed}</time>
@@ -77,6 +77,16 @@ export function Background({ page: p, detail: d, shown }: { page: BgPage; detail
   useScrolled('bgList', list);
   useEffect(() => { output.onFollow = on => send({ t: 'bgFollow', on }); }, []);
   useLayoutEffect(() => { if (output.follow !== d.follow) output.setFollow(d.follow); }, [d.follow]);
+  useLayoutEffect(() => { if (shown) settleScroll(); }, [shown]);
+  const at = p.rows.findIndex(r => r.key === p.current);
+  useLayoutEffect(() => { list.current!.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); }, [p.current]);
+  /** 点过列表以后方向键能上下选（同 Qt 版）。 */
+  const walk = (e: KeyboardEvent) => {
+    const to = { ArrowUp: Math.max(at - 1, 0), ArrowDown: Math.min(at + 1, p.rows.length - 1), Home: 0, End: p.rows.length - 1 }[e.key];
+    if (to === undefined || !p.rows[to]) return;
+    e.preventDefault();
+    if (to !== at) send({ t: 'bgPick', key: p.rows[to].key });
+  };
   return (
     <div className="bg" hidden={!shown}>
       <div className="btools">
@@ -88,7 +98,7 @@ export function Background({ page: p, detail: d, shown }: { page: BgPage; detail
       </div>
       <div className="bsum"><span>{p.counts}</span><span className="blive">{p.stale ? '暂未取得最新状态' : '● 每 0.5 秒刷新'}</span></div>
       {p.note && <div className="bempty" title={p.tip || undefined}>{p.note}</div>}
-      <div ref={list} className="blist" role="listbox" aria-label="后台命令" style={{ height: p.split }}>{p.rows.map(r => <Row key={r.key} row={r} on={r.key === p.current} />)}</div>
+      <div ref={list} className="blist" role="listbox" aria-label="后台命令" tabIndex={0} onKeyDown={walk} style={{ height: p.split }}>{p.rows.map(r => <Row key={r.key} row={r} on={r.key === p.current} />)}</div>
       <Split height={p.split} />
       <div className="bdetail">
         <Detail d={d} />
