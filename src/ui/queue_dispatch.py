@@ -65,6 +65,15 @@ class QueueDispatchMixin:
     def _on_queue_edit_requested(self, item_id):
         ChatControl.on_queue_edit_requested(control_of(self), item_id)
 
+    def _begin_queue_edit(self, item_id):
+        return ChatControl.begin_queue_edit(control_of(self), item_id)
+
+    def _finish_queue_edit(self, new_text):
+        ChatControl.finish_queue_edit(control_of(self), new_text)
+
+    def _cancel_queue_edit(self, sess=None):
+        ChatControl.cancel_queue_edit(control_of(self), sess)
+
     def _on_queue_delete_requested(self, item_id):
         ChatControl.on_queue_delete_requested(control_of(self), item_id)
 

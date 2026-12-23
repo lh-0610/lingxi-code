@@ -86,11 +86,15 @@ class QueueControl:
             pass
 
     def refresh_queue_panel(self):
-        self.ui.show_queue(_session.get_active().input_queue)
+        sess = _session.get_active()
+        if self.queue_edit is not None and self.queue_edit[0] is not sess:
+            self.cancel_queue_edit()        # 换了会话（有的路径不走 queue_pause_for_switch）：编辑框已经不在了
+        self.ui.show_queue(sess.input_queue)
 
     def queue_pause_for_switch(self, sess):
         """切走会话：尚未接纳的派发等待由 cancel_pending_run 取消，条目保留并
         暂停；切回后通过面板「继续处理队列」明确恢复。"""
+        self.cancel_queue_edit(sess)
         q = getattr(sess, "input_queue", None)
         # 只剩发完的条目：没有要拦的，不暂停（否则切回来是「已暂停 · 继续发送」却没东西可发，
         # 之后排队的新消息也不会自动发出）
@@ -326,14 +330,32 @@ class QueueControl:
     # ── 队列面板动作（主线程槽） ──
 
     def on_queue_edit_requested(self, item_id):
+        """弹对话框编辑（对话框开着时界面照常处理事件）。页内编辑的界面分两步调下面两个方法。"""
+        item = self.begin_queue_edit(item_id)
+        if item is None:
+            return
+        new_text = None
+        try:
+            new_text = self.ui.ask_queue_text(item)
+        finally:
+            self.finish_queue_edit(new_text)
+
+    def begin_queue_edit(self, item_id):
+        """开始编辑一条排队消息：返回这条（正文给界面填进编辑框），不能编辑返回 None。
+        之后必须调一次 finish_queue_edit。
+
+        编辑期间 hold 该条：上一轮可能恰好结束，自动推进会把【原文】派发出去；等用户点确定
+        却得到"已进入派发"，新稿丢失（实测踩过）。hold 让自动推进在这条前面停下。"""
         sess = _session.get_active()
+        if self.queue_edit is not None:
+            if self.queue_edit[0] is sess:
+                self.ui.toast("先保存或取消正在改的那一条", 2500)
+                return None
+            self.cancel_queue_edit()          # 那个会话已经不在前台（比如被删了），别卡住这里
         item = _iq.find(sess.input_queue, item_id)
         if item is None or item["state"] != _iq.QUEUED:
             self.ui.toast("该条当前状态不能编辑", 2500)
-            return
-        # 编辑期间 hold 该条：对话框是模态但会处理 Qt 事件，上一轮可能恰好结束，
-        # 自动推进会把【原文】派发出去；等用户点确定却得到"已进入派发"，新稿
-        # 丢失（实测踩过）。hold 让自动推进在这条前面停下。
+            return None
         was_paused = bool(sess.input_queue.get("paused"))
         _iq.hold(sess.input_queue, item_id, "正在编辑")
         hold_saved, hold_err = self.persist_queue_change(sess)
@@ -347,35 +369,52 @@ class QueueControl:
             self.persist_queue_change(sess)   # best-effort：尽量把暂停落盘
             self.refresh_queue_panel()
             self.ui.toast("修改未生效：编辑状态保存失败：" + hold_err[:80], 4000)
-            return
+            return None
+        self.queue_edit = (sess, item_id, was_paused)
         self.refresh_queue_panel()
-        resume_auto = False
-        edit_error = ""          # 非空 = 编辑未生效的原因（取消 = 未编辑，不算错误）
-        new_text = None
-        try:
-            new_text = self.ui.ask_queue_text(item)
-        finally:
-            # 确认/取消/异常都把条目放回 queued——set_text 的可编辑校验在
-            # 状态恢复之后进行（cancel 分支必须无条件恢复）。
-            _iq.retry(sess.input_queue, item_id)
-            # 只解除【编辑造成】的暂停（blocked-head 原因含"正在编辑"）；编辑期间
-            # 新出现的失败/保存暂停必须保留——不能拿编辑前的旧快照一刀切
-            # （实测：编辑窗口里上一轮失败，点确定却把失败暂停解除并继续派发）。
-            if not was_paused and \
-                    "正在编辑" in (sess.input_queue.get("pause_reason") or ""):
-                _iq.set_paused(sess.input_queue, False)
-                resume_auto = True
-            exit_saved, exit_err = self.persist_queue_change(sess)
-            if not exit_saved:
-                # 恢复状态（held → queued + 解除暂停）的保存失败：磁盘还停在旧状态，
-                # 内存与磁盘分叉——明确暂停、提示并禁止自动推进，绝不能照常派发
-                # （实测：worker 1 → 2，原消息照跑）。
-                edit_error = "状态保存失败：" + exit_err[:80]
-                resume_auto = False
-                _iq.set_paused(sess.input_queue, True,
-                               "编辑状态保存失败，队列已暂停；请检查后继续")
-                self.persist_queue_change(sess)   # best-effort：尽量把暂停落盘
-            self.refresh_queue_panel()
+        return item
+
+    def cancel_queue_edit(self, sess=None):
+        """编辑到一半要离开（切会话、关窗口）：条目放回原样，不接着派发。sess 给了就只管这个会话的。"""
+        if self.queue_edit is None or (sess is not None and self.queue_edit[0] is not sess):
+            return
+        self._release_queue_edit()
+        self.ui.toast("排队消息的修改没有保存", 3000)
+
+    def _release_queue_edit(self):
+        """把正在编辑的条目放回 queued。返回 (会话, 条目 id, 接下来要不要恢复推进, 出错原因)。"""
+        sess, item_id, was_paused = self.queue_edit
+        self.queue_edit = None
+        resume_auto, edit_error = False, ""
+        # 确认/取消/异常都把条目放回 queued——set_text 的可编辑校验在
+        # 状态恢复之后进行（cancel 分支必须无条件恢复）。
+        _iq.retry(sess.input_queue, item_id)
+        # 只解除【编辑造成】的暂停（blocked-head 原因含"正在编辑"）；编辑期间
+        # 新出现的失败/保存暂停必须保留——不能拿编辑前的旧快照一刀切
+        # （实测：编辑窗口里上一轮失败，点确定却把失败暂停解除并继续派发）。
+        if not was_paused and \
+                "正在编辑" in (sess.input_queue.get("pause_reason") or ""):
+            _iq.set_paused(sess.input_queue, False)
+            resume_auto = True
+        exit_saved, exit_err = self.persist_queue_change(sess)
+        if not exit_saved:
+            # 恢复状态（held → queued + 解除暂停）的保存失败：磁盘还停在旧状态，
+            # 内存与磁盘分叉——明确暂停、提示并禁止自动推进，绝不能照常派发
+            # （实测：worker 1 → 2，原消息照跑）。
+            edit_error = "状态保存失败：" + exit_err[:80]
+            resume_auto = False
+            _iq.set_paused(sess.input_queue, True,
+                           "编辑状态保存失败，队列已暂停；请检查后继续")
+            self.persist_queue_change(sess)   # best-effort：尽量把暂停落盘
+        self.refresh_queue_panel()
+        return sess, item_id, resume_auto, edit_error
+
+    def finish_queue_edit(self, new_text):
+        """编辑结束：new_text 是新正文，None = 取消。没有在编辑就什么都不做（迟到的提交）。"""
+        if self.queue_edit is None:
+            return
+        # edit_error 非空 = 编辑未生效的原因（取消 = 未编辑，不算错误）
+        sess, item_id, resume_auto, edit_error = self._release_queue_edit()
         if new_text is not None and new_text:
             ok, reason, backup = _iq.set_text(sess.input_queue, item_id, new_text)
             if not ok:

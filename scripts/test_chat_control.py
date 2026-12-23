@@ -442,6 +442,69 @@ class TestQueue:
         assert _said(sess) == ["一", "二，改过"]
 
 
+class TestEditingAQueuedMessage:
+    """页内编辑分两步：开始（条目先扣住）、提交或取消。对话框那条路是把两步连着做，见 test_b09b_input_queue.py。"""
+
+    def _editing(self, ui, runs):
+        sess = _session()
+        ui.submit("一")
+        assert ui.until(lambda: len(runs) == 1)
+        ui.submit("二")
+        item = sess.input_queue["items"][0]
+        assert ui.control.begin_queue_edit(item["queue_item_id"]) is item
+        assert item["state"] == input_queue.HELD
+        return sess, item
+
+    def test_the_old_text_never_goes_out_while_editing(self, ui, runs):
+        sess, item = self._editing(ui, runs)
+        runs[0].finish()
+        assert ui.until(lambda: not sess.is_generating)
+        ui.settle()
+        assert len(runs) == 1, "上一轮结束了，正在改的这条不能按原文发出去"
+        ui.control.finish_queue_edit("二，改过")
+        assert ui.until(lambda: len(runs) == 2)
+        assert _said(sess) == ["一", "二，改过"]
+
+    def test_cancel_puts_it_back_and_the_queue_goes_on(self, ui, runs):
+        sess, item = self._editing(ui, runs)
+        ui.control.finish_queue_edit(None)
+        assert item["state"] == input_queue.QUEUED and item["text"] == "二"
+        runs[0].finish()
+        assert ui.until(lambda: len(runs) == 2)
+        assert _said(sess) == ["一", "二"]
+
+    def test_empty_text_changes_nothing(self, ui, runs):
+        _sess, item = self._editing(ui, runs)
+        ui.control.finish_queue_edit("")
+        assert item["text"] == "二" and ui.toasts[-1] == "修改未生效：内容为空，未修改"
+
+    def test_one_at_a_time(self, ui, runs):
+        sess, _item = self._editing(ui, runs)
+        ui.submit("三")
+        other = sess.input_queue["items"][1]
+        assert ui.control.begin_queue_edit(other["queue_item_id"]) is None
+        assert other["state"] == input_queue.QUEUED and ui.toasts[-1] == "先保存或取消正在改的那一条"
+
+    def test_leaving_the_session_gives_the_message_back(self, ui, runs):
+        """不放回去的话，条目带着「正在编辑」留在那个会话里，谁也改不完它。"""
+        sess, item = self._editing(ui, runs)
+        ui.control.queue_pause_for_switch(sess)
+        _session("另一个")
+        assert item["state"] == input_queue.QUEUED and item["text"] == "二"
+        assert sess.input_queue["paused"] and ui.toasts[-1] == "排队消息的修改没有保存"
+        ui.control.finish_queue_edit("迟到的提交")
+        assert item["text"] == "二", "已经离开了，迟到的提交不算"
+
+    def test_a_run_that_failed_meanwhile_stays_paused(self, ui, runs):
+        sess, item = self._editing(ui, runs)
+        runs[0].finish("failed")
+        assert ui.until(lambda: sess.input_queue["paused"])
+        ui.control.finish_queue_edit("二，改过")
+        ui.settle()
+        assert item["text"] == "二，改过" and sess.input_queue["paused"] and len(runs) == 1
+
+
+
 # ══════════════════════════════════════════════════════════════
 # 结果和重画归谁
 # ══════════════════════════════════════════════════════════════

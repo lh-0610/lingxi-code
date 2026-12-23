@@ -24,3 +24,4 @@ class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, Ta
         self.ui = ui
         self.pending_runs = {}      # Session → PendingRunRequest（admission.py）
         self.resume_cards = {}      # Session → 点了「继续任务」的那张卡（results.py）
+        self.queue_edit = None      # 正在编辑的排队消息：(会话, 条目 id, 编辑前是不是已经暂停)（queue_dispatch.py）
