@@ -1,4 +1,4 @@
-"""网页版消息区（原型，src/ui/web_message_view.py）：真 WebEngine 页面，断言页面里看得到的东西。
+"""网页版消息区（src/ui/web_message_view.py）：真 WebEngine 页面，断言页面里看得到的东西。
 
 最要紧的三件：宿主用到的接口一个不少（少了要点到那一步才炸）；模型写的内容跑不了脚本、连不了网；
 流式边写边排版，写完和整段渲染的结果一样。
@@ -210,6 +210,69 @@ def test_tool_rows_share_the_outcome_rules_with_the_qt_view(mv):
     tool(mv, "📖 读取文件", "没有.py", "读取失败: 找不到\n")
     assert texts(mv, ".tool .status") == ["退出码 1", "读取失败"]
     assert texts(mv, ".gh")[0].startswith("读取了 1 个文件，运行了 2 条命令· 2 条失败")
+
+
+def test_waiting_indicator_goes_away_at_once(mv):
+    start(mv)
+    mv.handle("等待响应... (0s)\n", "thinking_indicator")
+    assert texts(mv, ".wait") == ["等待响应 0 秒"]
+    mv.update_waiting("模型思考中... (3s)")
+    assert texts(mv, ".wait")[0].startswith("模型思考中 ")
+    mv.remove_waiting()
+    assert texts(mv, ".wait") == []
+
+
+def test_command_bubble_shows_the_tag_and_folds_the_full_text(mv):
+    mv.handle("你\n", "user_label")
+    mv.append_user_command("/review src/a.py", "请检查 <b>src/a.py</b>\n第二行")
+    assert texts(mv, ".cmd b") == ["/review"] and texts(mv, ".cmd span") == ["src/a.py"]
+    assert texts(mv, ".cmd-full") == []
+    js(mv, "(document.querySelector('.bubble button').click(), 1)")
+    assert texts(mv, ".cmd-full") == ["请检查 <b>src/a.py</b>\n第二行"]
+
+
+def test_notices_are_drawn_even_before_any_message(mv):
+    mv.notice("⚠️ 已压缩：前 33 条 <x>")
+    assert texts(mv, ".notice") == ["已压缩：前 33 条 <x>"]
+    assert js(mv, "document.querySelector('.node').className").split()[-1] == "t-orange"
+
+
+def test_an_open_tool_keeps_showing_new_output(mv):
+    start(mv)
+    mv.handle("\n⚡ 执行命令", "tool_tag")
+    mv.handle("  npm run build\n", "tool_detail")
+    mv.handle("第一行\n", "tool_result")
+    js(mv, "(document.querySelector('.th').click(), 1)")
+    assert texts(mv, ".tool pre.box") == ["第一行"]
+    mv.handle("\n".join(f"第 {i} 行" for i in range(2, 60)), "tool_result")
+    mv.handle("✓ 退出码 2\n", "tool_result")
+    mv.handle("", "reset_ai_reply")
+    assert texts(mv, ".tool pre.box")[0].endswith("第 58 行\n第 59 行\n✓ 退出码 2")
+    assert texts(mv, ".status") == ["退出码 2"]
+    assert js(mv, "(b=>b.scrollHeight>b.clientHeight)(document.querySelector('pre.box'))"), "太长时在框里滚，不把整页撑长"
+
+
+def test_selecting_text_survives_the_reply_still_being_written(mv):
+    """正在写的那一段每 40ms 重画一次：没变的文字不能换掉节点，不然用户刚选中就没了。"""
+    start(mv)
+    mv.handle("第一段说明。\n\n第二段还在", "ai_msg")
+    js(mv, "getSelection().selectAllChildren(document.querySelector('.md p')) || 1")
+    for part in ("写，", "越写越长。", "\n\n第三段", "开始了"):
+        mv.handle(part, "ai_msg")
+        mv._paint_stream()
+    assert js(mv, "getSelection().toString().trim()") == "第一段说明。"
+    assert texts(mv, ".md p") == ["第一段说明。", "第二段还在写，越写越长。", "第三段开始了"]
+
+
+def test_steps_inside_an_unfolded_process_keep_their_layout(mv):
+    start(mv)
+    mv.on_plan([{"text": "查", "status": "in_progress"}])
+    tool(mv, "📖 读取文件", "a.py", "x\n")
+    mv.finalize_markdown("<p>好了</p>")
+    mv.end_run()
+    assert js(mv, "getComputedStyle(document.querySelector('.step')).display") == "none"
+    js(mv, "(document.querySelector('.sum').click(), 1)")
+    assert js(mv, "getComputedStyle(document.querySelector('.step')).display") == "flex"
 
 
 def test_process_folds_away_once_answered(mv):

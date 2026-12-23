@@ -1,0 +1,145 @@
+"""网页界面的消息协议和构建产物：Python、TS、产物三者对得上。不用装 Node，也不起网页。"""
+import inspect
+import json
+import os
+import sys
+import typing
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gen_web_protocol  # noqa: E402
+import web_build  # noqa: E402
+
+from src.ui import web_protocol  # noqa: E402
+
+OPS = dict(gen_web_protocol.members(web_protocol.PageOps))
+
+
+def _matches(value, tp) -> bool:
+    if typing.is_typeddict(tp):
+        hints = typing.get_type_hints(tp)
+        return isinstance(value, dict) and set(value) <= set(hints) and tp.__required_keys__ <= set(value) and all(
+            _matches(v, hints[k]) for k, v in value.items())
+    origin, args = typing.get_origin(tp), typing.get_args(tp)
+    if origin is typing.Literal:
+        return value in args
+    if origin is list:
+        return isinstance(value, list) and all(_matches(v, args[0]) for v in value)
+    if origin is tuple:
+        return isinstance(value, (list, tuple)) and len(value) == len(args) and all(map(_matches, value, args))
+    if origin is dict:
+        return isinstance(value, dict) and all(_matches(k, args[0]) and _matches(v, args[1]) for k, v in value.items())
+    return type(value) is tp
+
+
+def test_generated_types_are_up_to_date():
+    with open(gen_web_protocol.OUT, encoding="utf-8") as f:
+        assert f.read() == gen_web_protocol.generate(), "协议改过：跑一遍 python scripts/gen_web_protocol.py"
+
+
+def test_built_page_matches_its_sources():
+    assert web_build.problem() == "", "跑一遍 python scripts/web_build.py，把产物一起提交"
+
+
+@pytest.mark.parametrize("change", ["source", "output"])
+def test_stale_or_edited_build_is_reported(tmp_path, monkeypatch, change):
+    import shutil
+    monkeypatch.setattr(web_build, "OUT", str(tmp_path / "out"))
+    shutil.copytree(os.path.join(web_build.ROOT, "src", "ui", "web"), tmp_path / "out")
+    assert web_build.problem() == ""
+    if change == "source":
+        monkeypatch.setattr(web_build, "fingerprint", lambda: "改过了")
+        assert "没有重新构建" in web_build.problem()
+    else:
+        with open(tmp_path / "out" / "messages.js", "a", encoding="utf-8") as f:
+            f.write("// 手改")
+        assert "被改过" in web_build.problem()
+
+
+def test_every_op_python_sends_fits_the_protocol(monkeypatch):
+    """把各种内容都喂一遍，核对真发出去的每一条：名字认识、参数个数和类型都对，协议里的操作也都用上了。"""
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from src.ui import web_message_view as wmv
+    monkeypatch.setattr(wmv.WebMessageView, "_load", lambda self: None)       # 不加载页面：只看排队的操作
+    v = wmv.WebMessageView()
+    sent = []
+    real = v._send
+    monkeypatch.setattr(v, "_send", lambda *op: (sent.append(json.loads(json.dumps(op))), real(*op)))
+    try:
+        v.apply_theme()
+        v.clear()
+        v.meta_provider = lambda: {"mode": "手动"}
+        v.handle("你\n", "user_label")
+        v.append_user_text("> 引用\n\n看看 @a.py")
+        v.append_user_command("/review a.py", "全文")
+        v.add_user_actions(1)
+        v.add_image(QImage(8, 8, QImage.Format.Format_RGB32))
+        v.handle("m\n", "ai_label")
+        v.handle("等待响应... (3s)", "thinking_indicator")
+        v.update_waiting("模型思考中... (5s)")
+        v.handle("", "think_header")
+        v.handle("想", "think_msg")
+        v.on_plan([{"text": "查", "status": "in_progress"}, {"text": "改", "status": "pending"}])
+        from src.streaming import SCRIPT_MARK
+        v.handle("\n⚡ 执行命令", "tool_tag")
+        v.handle(f"python -{SCRIPT_MARK}print(1)", "tool_detail")
+        v.handle("1\n✓ 退出码 0\n", "tool_result")
+        v.handle("a.py\nb.py", "tool_files")
+        pic = QImage(8, 8, QImage.Format.Format_RGB32)
+        path = os.path.join(os.environ["LINGXI_DATA_DIR"], "pic.png")
+        pic.save(path)
+        v.handle(path, "tool_image")
+        row = {"event": "PreToolUse", "name": "n", "cmd": "c", "status": "拦下", "failed": True, "outcome": "block", "out": "x"}
+        v.handle(json.dumps(row), "hook_row")
+        v.handle("", "reset_ai_reply")
+        v.handle(json.dumps(row | {"event": "Stop"}), "hook_row")
+        v.handle("\n✏️ 精确编辑", "tool_tag")
+        v.handle("+3 −1", "tool_stat")
+        v.handle("\n📄 生成文档", "tool_tag")
+        v.handle("已生成 Word：C:/x/a.docx", "tool_result")
+        v.handle("继续任务\n细节", "recovery_note")
+        v.handle("继续任务\n更多", "recovery_note")
+        v.notice("⚠️ 提示")
+        v.handle("**正文**", "ai_msg")
+        v._paint_stream()
+        v.finalize_markdown("<p>x</p>", "x")
+        v.retire_message_actions()
+        v.add_message_actions(on_copy=lambda: None, on_regen=lambda: None)
+        v.show_retry("超时", lambda: None)
+        check = {"checker": "ruff", "path": "a.py", "status": "passed", "label": "通过", "detail": "", "summary": "ok"}
+        card = v.result_card_class({"tone": "warn", "title": "t", "meta": ["1 个文件"], "resumable": True, "files": ["a.py"],
+                                    "validations": [check], "primary_rows": [check | {"stale": True}], "folded_rows": None,
+                                    "run_id": "r", "session": object()})
+        v.add_result_card(card)
+        card.mark_continued()
+        v.end_run()
+        v.collapse_answered()
+        v.scroll_to_end()
+        v.scroll_to_step(1)
+        v.find_text_async("x", False, print)
+        v._send("selectBody", "b1")
+    finally:
+        monkeypatch.undo()
+        v.deleteLater()
+        app.processEvents()
+    for name, *args in sent:
+        assert name in OPS, f"协议里没有这个操作: {name}"
+        params, hints = list(inspect.signature(OPS[name]).parameters), typing.get_type_hints(OPS[name])
+        assert len(args) == len(params), f"{name} 的参数个数不对: {args}"
+        for p, value in zip(params, args):
+            assert _matches(value, hints[p]), f"{name} 的 {p} 不符合协议: {value!r}"
+    assert set(OPS) == {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
+
+
+def test_every_event_has_a_handler_with_the_same_arguments():
+    from src.ui.web_message_view import WebMessageView
+    events = dict(gen_web_protocol.members(web_protocol.HostEvents))
+    handlers = {n.removeprefix("_got_") for n in vars(WebMessageView) if n.startswith("_got_")}
+    assert handlers == set(events)
+    for name, fn in events.items():
+        want = {p: q.default for p, q in inspect.signature(fn).parameters.items()}
+        got = {p: q.default for p, q in inspect.signature(getattr(WebMessageView, "_got_" + name)).parameters.items() if p != "self"}
+        assert got == want, name

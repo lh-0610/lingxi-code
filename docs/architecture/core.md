@@ -12,15 +12,8 @@
 - **思考要原文回传**（`responses_reasoning.py`）：DeepSeek 的 Responses 端点把思考原文按 `response.reasoning_text.delta` 流出来，langchain-openai 不认这个事件，流式拼出来的思考块原本是空的。灵犀每轮尾部都有一条运行态提醒（user 消息），DeepSeek 这时只用我们回传的思考、不接它自己存的那份——空块等于模型看不到上一轮想过什么，每轮从头再想（2026-11-30 实测：同一个 4 步任务，空块时后面每轮思考 238–1295 token，带原文 0–13 token；第三次簿记复测 86 轮思考 61 万 token 大半耗在这）。`install()` 给 langchain 的流事件转换函数包一层，只补它丢掉的这一种事件（它自己处理了的、增量不属于正在流的那一项的都不碰），拼成和非流式一样的 `{"type": "reasoning_text", "text": ...}`；两个 Responses 分支建模型时装，私有函数找不到就记日志退回原行为。回传的原文服务端照算输入，`_estimate_tokens` 按字数算 reasoning 块（空块仍按 200）。判断思考有没有接上要直接测模型记不记得（让它在思考里想个数、下一轮交出来），**别看 token 用量**：没有尾部 user 消息时服务端会按工具调用 id 自己接回去，这时带不带原文用量一样
 - **Markdown 渲染**：流式过程显示纯文本，完成后用 `markdown` 库一次性转 HTML 替换（QTextBrowser 不支持 `<style>` 标签，所有样式必须 inline）。复制/重新生成按钮用 `<table cellpadding=0 height=18>` spacer 撑开（QTextBrowser 对 `<div margin>` 支持差）
 
-## 网页版消息区（原型，src/ui/web_message_view.py + src/ui/web/）
-- **怎么开**：`python main.py --web-chat`（或 `LINGXI_WEB_CHAT=1`）。默认仍是下面的 Qt 版；网页版起不来自动退回 Qt 版（`ChatUI._make_message_view`）。PySide6 继续当外壳，只有消息区换成 QWebEngineView
-- **接口和 MessageView 一样**：宿主照常 `chat_area.xxx()`。三处例外由宿主认能力而不是认类：`semantic_html`（`_md_to_html` 改出语义化 HTML）、`result_card_class`（结果卡由网页画）、`find_text_async`（网页里搜索是异步的）。`test_has_everything_the_host_uses` 扫 `src/ui` 核对接口，给消息区加方法时两版都要加
-- **Python 定，网页画**：工具成败（直接借用 `ToolCallCard._command_outcome`）、摘要、Markdown、恢复说明拆分都在 Python 算好，JS 不重写规则。操作攒成一批 JSON 经 QWebChannel 发过去，页面没就绪时排队；正文块、工具、卡片的 id 都由 Python 发
-- **流式边写边排版**：`web_markdown.stable_cut` 切出不会再变的部分（空行之后、且后面已经起了新的一块；代码块里、松散列表中间不切），只追加一次；没写定的尾巴每 40ms 起重渲染，渲染越慢间隔越长。来了别的块或停止时整段再渲染一次，结果和一次性渲染相同
-- **安全：正文是模型写的，等于不可信输入**。原始 HTML 在 Markdown 阶段当文字；`messages.js` 的 `clean()` 按标签 / 属性白名单重建，除此之外内容只许走 textContent；CSP 只认带 nonce 的脚本、不许联网；`_Page` 不许导航、拦截器只放 `data:`。新加会显示模型 / 工具内容的地方不许用 innerHTML
-- **渲染进程崩了、或页面被换掉**（跳 `about:blank` 时 Qt 不问 `acceptNavigationRequest`，实测拦不住）都会重新加载并发 `content_lost`，宿主重画当前会话；一分钟内崩超过 3 次就不再重来
-- **实测（2026-12-23，真实会话副本，各两遍，当时机器上还有别的测试在跑）**：空闲内存 403~405 → 524 MB，建窗口 1.9~2.1 → 2.4~2.5 秒（页面就绪再加 0.13~0.15 秒），切长会话看到内容 312~1008 → 325~718 ms；流式九千字时主线程间隔 p95 两版都在 18~20 ms
-- **还没做**：H.264 / AAC（QtWebEngine 自带的限制）；打包版没验过
+## 网页版消息区
+`main.py --web-chat` 把消息区换成网页（React + TypeScript），默认仍是下面的 Qt 版。工程、协议、构建、安全见 [web-ui.md](web-ui.md)
 
 ## 消息流（src/ui/message_view.py 与 mv_base / mv_tool_cards / mv_turns）
 - **分层**：`mv_base`（配色、图标、基础控件、布局同步）← `mv_tool_cards`（工具行、钩子行、工具组）← `mv_turns`（用户 / 助手回合、思考块、步骤头）← `message_view`（`MessageView` 本身）。只许上层导入下层；底层要认出 `MessageView` 时认它继承的标记类 `mv_base._ViewRoot`。`message_view` 原样转出三个部件模块的名字，测试替换（monkeypatch）要替换到定义它的模块

@@ -1,9 +1,12 @@
-"""网页版消息区（原型）：QWebEngineView + web/messages.{css,js}，对外接口和 MessageView 一样。
+"""网页版消息区：QWebEngineView + web/messages.{css,js}，对外接口和 MessageView 一样。
+
+页面是 React + TypeScript，源码在仓库根的 web/src/messages，由 scripts/web_build.py 构建成这两个文件；
+两边来回的消息定义在 web_protocol.py。
 
 `python main.py --web-chat`（或环境变量 LINGXI_WEB_CHAT=1）才用它，默认仍是 message_view.MessageView。
 
 分工：**Python 定，网页画**。工具成败、参数摘要、恢复说明拆分、Markdown 预处理这些规则都用现成的
-函数（mv_tool_cards / mv_turns / web_markdown），不在 JS 里重写一份；JS 只管搭 DOM、展开收起、
+函数（mv_tool_cards / mv_turns / web_markdown），不在网页里重写一份；网页只管画、展开收起、
 走秒、贴底跟随、搜索高亮。
 
 通信：Python 把操作攒成一批 JSON 经 QWebChannel 发过去（_Channel.ops），网页的点击经
@@ -38,6 +41,7 @@ from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoj
 from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
 from .theme import THEMES, active_theme
 from .theme import color as theme_color
+from .web_protocol import CardView
 
 _ASSETS = Path(__file__).with_name("web")
 _ICONS = {
@@ -130,6 +134,7 @@ def _page_html() -> str:
     qwc = QFile(":/qtwebchannel/qwebchannel.js")
     qwc.open(QIODevice.ReadOnly)
     script = bytes(qwc.readAll()).decode("utf-8") + "\n" + (_ASSETS / "messages.js").read_text(encoding="utf-8")
+    script = script.replace("</script", "<\\/script")       # 内联进 <script>：脚本里的字符串不能提前把标签关掉
     css = (_ASSETS / "messages.css").read_text(encoding="utf-8")
     nonce = secrets.token_urlsafe(16)
     csp = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:"
@@ -182,10 +187,7 @@ class WebResultCard(QObject):
         self._button("已继续", False)
 
 
-_CARD_KEYS = ("tone", "short_title", "title", "meta", "display_source", "can_view_diff", "can_view_output",
-              "reason", "resumable", "files", "files_caption", "files_folded", "validations", "primary_rows",
-              "folded_rows", "folded_note", "has_pending", "pending_reason", "save_note", "usage_lines",
-              "default_open")
+_CARD_KEYS = tuple(k for k in CardView.__annotations__ if k != "resume_lines")     # 发给网页的就是协议里写的那几项
 
 
 # ── 消息区 ────────────────────────────────────────────────────
@@ -698,7 +700,7 @@ class WebMessageView(QWidget):
         card.id, card._owner = self._next_id("c"), self
         card.setParent(self)
         self._cards[card.id] = card
-        view = {k: card.view.get(k) for k in _CARD_KEYS if k in card.view}
+        view = {k: card.view[k] for k in _CARD_KEYS if card.view.get(k) is not None}
         view["resume_lines"] = resume_lines(card.view) if card.view.get("resumable") else []
         self._send("card", card.id, view)
         self._turn_live = False

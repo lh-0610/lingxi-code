@@ -247,7 +247,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         sb.rangeChanged.connect(self._on_scroll_changed)
 
     def _make_message_view(self):
-        """消息区：默认是 Qt 控件版；`main.py --web-chat` 换成网页版原型（web_message_view）。
+        """消息区：默认是 Qt 控件版；`main.py --web-chat` 换成网页版（web_message_view）。
         网页版起不来（没装 WebEngine 之类）就退回 Qt 版，不能让主窗口开不了。"""
         if os.environ.get("LINGXI_WEB_CHAT") == "1":
             try:

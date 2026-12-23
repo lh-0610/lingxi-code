@@ -34,8 +34,14 @@ def find_iscc() -> str:
     sys.exit("找不到 Inno Setup 6 的 ISCC.exe：winget install JRSoftware.InnoSetup")
 
 
+def check_web():
+    """网页界面的产物得和 web/ 源码对得上，不然装出来的是旧界面。"""
+    subprocess.run([sys.executable, os.path.join("scripts", "web_build.py"), "--check"], cwd=ROOT, check=True)
+
+
 def main():
     version = app_version()
+    check_web()
     iscc = find_iscc()           # 先找齐工具再开始打包：PyInstaller 一跑好几分钟，最后才发现缺东西白等
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "lingxi.spec"], cwd=ROOT, check=True)
     subprocess.run([iscc, f"/DAppVersion={version}", os.path.join("installer", "lingxi.iss")],

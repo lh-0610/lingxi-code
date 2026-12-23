@@ -20,6 +20,7 @@ Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG �
 | [undo-and-verification.md](docs/architecture/undo-and-verification.md) | 文件改动的安全撤销（B11a）、验证闭环与自动修复 | `file_history.py` `file_transaction.py` `verification.py`，以及写盘工具 |
 | [tools.md](docs/architecture/tools.md) | 工具列表、文档看一眼（转页面图、核对表格）、老格式、公式结果写进文件、列宽、计划稳定性、改后自我校验 | `tools*.py`：新增或修改工具；`doc_convert.py` `office_host.py` `doc_sanitize.py` `sheet_check.py` `sheet_values.py` `sheet_formulas.py` `sheet_widths.py` `doc_upgrade.py` `ui/doc_preview.py` |
 | [subsystems.md](docs/architecture/subsystems.md) | 子 Agent 与 worktree、代码导航、持久化、会话历史、角色卡、托盘、桌面通知、斜杠命令、钩子（Claude Code / Codex 同名事件、PreToolUse 决策、信任卡）、MCP、RAG、长期记忆、侧栏浏览器、主题弹窗、右键菜单、自绘标题栏、持久化文件清单 | `subagent.py` `worktree.py` `lsp_client.py` `codeintel.py` `memory*.py` `mcp_client.py` `rag/` `floating.py` `ui/desktop_notify.py` `slash_commands.py` `ui/slash_menu.py` `hooks.py` `ui/hook_trust_card.py` `ui/hook_dialog.py` `ui/confirm_bars.py`（钩子 ask 卡） `browser/` `tools_browser.py` `ui/browser_panel.py` `ui/dialogs.py` `ui/context_menus.py` `ui/titlebar.py` |
+| [web-ui.md](docs/architecture/web-ui.md) | 网页界面（React + TS）：工程和构建、消息协议、Python 和网页的分工、不可信内容 | `web/` `ui/web_protocol.py` `ui/web_message_view.py` `ui/web_markdown.py` `scripts/web_build.py` `scripts/gen_web_protocol.py` |
 
 `docs/architecture/` 跟代码一起改、一起提交；`docs/` 下其余资料（规格、方案、评审记录）只在本地，不进仓库。
 
@@ -64,7 +65,11 @@ cp config.example.json config.json   # 编辑填入密钥
 ollama serve && ollama pull qwen3.5:latest
 
 python main.py
-python main.py --web-chat   # 消息区换成网页版原型（见 core.md「网页版消息区」），默认是 Qt 版
+python main.py --web-chat   # 消息区用网页版（React + TS，见 web-ui.md），默认是 Qt 版
+
+# 改了 web/ 里的界面源码才需要（要装 Node）：构建产物和源码一起提交
+python scripts/web_build.py
+cd web && npm test
 
 # 无界面跑一个任务就退出（不开窗口；需要确认的操作默认拒绝，--mode 放宽；细节见 core.md「命令行无界面运行」）
 python main.py -p "修好 test_calc.py 里失败的用例" --project D:\some\repo --mode accept_edits --output json

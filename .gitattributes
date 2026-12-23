@@ -1,0 +1,3 @@
+# 构建产物：逐字节比对指纹，别转换行；差异里折叠起来
+src/ui/web/messages.js  -text linguist-generated
+src/ui/web/messages.css -text linguist-generated

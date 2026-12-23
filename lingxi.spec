@@ -97,7 +97,7 @@ a = Analysis(
         ('config.example.json', '.'),       # 配置模板，首次启动时复制成 config.json
         # src 下的非 py 资源：代码里按文件路径读，静态分析带不上（漏了 tree.js 安装版的侧栏浏览器起不来）
         ('src/browser/tree.js', 'src/browser'),
-        ('src/ui/web/messages.css', 'src/ui/web'),   # 网页版消息区（原型）
+        ('src/ui/web/messages.css', 'src/ui/web'),   # 网页版消息区（scripts/web_build.py 的产物）
         ('src/ui/web/messages.js', 'src/ui/web'),
     ] + _ruff_datas + _mcp_datas + _jedi_datas + _ts_datas + _chroma_datas,
     hiddenimports=[

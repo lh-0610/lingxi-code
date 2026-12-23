@@ -141,9 +141,10 @@ src/                     # 主代码
     mv_base.py           # 消息流底层：配色 _P、栏宽常量、样式表 mv_qss、图标渲染与缓存、正文 BodyText 等基础控件、展开 / 收起的布局同步（_ViewRoot 标记，免得反过来导入 message_view）
     mv_tool_cards.py     # 工具行 / 工具卡 ToolCallCard、钩子行 HookRow、工具折叠组 _ToolGroup
     mv_turns.py          # 一轮对话：圆角卡 _Round、UserTurn、AssistantTurn、思考块 ThinkingChip、步骤头、等待提示、恢复说明
-    web_message_view.py  # 网页版消息区（原型，`main.py --web-chat` 才用）：WebMessageView，对外接口同 MessageView；说明见 core.md「网页版消息区」
+    web_message_view.py  # 网页版消息区（`main.py --web-chat` 才用）：WebMessageView，对外接口同 MessageView；说明见 web-ui.md
+    web_protocol.py      # 网页和 Python 之间消息的唯一定义，web/src/protocol.gen.ts 由它生成
     web_markdown.py      # 网页版用的 Markdown → 语义化 HTML（预处理复用 markdown_render）、代码着色、流式时切出已写定的部分
-    web/                 # 网页版的 messages.css / messages.js（加文件要同步写进 lingxi.spec）
+    web/                 # 网页界面的构建产物（源码在仓库根的 web/，由 scripts/web_build.py 构建；加文件要同步写进 lingxi.spec）
     fonts.py             # 字体族与字号（界面 / 等宽），全界面唯一来源
     result_card.py       # 运行结果卡控件（只画 result_view 算好的结论；判断在那边、画在这边）
     queue_panel.py       # 输入队列面板（B09b）：排队 N 条 / 暂停横幅 / 编号列表 / 已发送折叠，只画不判
@@ -180,6 +181,7 @@ src/                     # 主代码
     prefs.py             # UI 偏好持久化（关闭按钮选择等）
     _base.py             # 共享 BASE_DIR / CONFIG_PATH 常量（chat_memory 下的文件路径走 paths 的函数、调用时取，别在这里拼常量）
 
+web/                     # 网页界面的 React + TypeScript 源码（见 web-ui.md）
 scripts/                 # pytest 测试套件 + conftest fixtures
   conftest.py            #   **测试默认隔离在这里、且在任何 src 导入之前**：LINGXI_DATA_DIR 把整个数据根搬进临时目录
                          #   （chat_memory 下的一切，漏开 isolated_memory 的用例也写不到用户数据），LINGXI_LOG_DIR 指向临时目录
