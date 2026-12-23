@@ -84,7 +84,7 @@ it('提示条上的「回到对话」就是还原', () => {
   expect(told).toEqual([{ t: 'expandBrowser', on: false }]);
 });
 
-const pointer = (type: string, x: number, over = {}) => fireEvent($('.edge'), new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, ...over }));
+const pointer = (type: string, x: number, over = {}) => fireEvent($('.edge'), new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, buttons: 1, ...over }));
 
 it('拖左边缘：按住才算，拖到哪报到哪，松手或者断了报一次；放大着没有这条边', () => {
   show([tab('p1')]);
@@ -97,6 +97,12 @@ it('拖左边缘：按住才算，拖到哪报到哪，松手或者断了报一�
   pointer('pointerrawupdate', 2000);
   pointer('lostpointercapture', 0);
   expect(told).toEqual([{ t: 'grabEdge', panel: 'file', x: 500 }, { t: 'dragEdge', panel: 'file', x: 460 }, { t: 'dragEdge', panel: 'file', x: 2000 }, { t: 'dropEdge', panel: 'file' }]);
+  told.length = 0;
+  const released = vi.fn();
+  Object.assign(Element.prototype, { releasePointerCapture: released });
+  pointer('pointerdown', 500);
+  pointer('pointerrawupdate', 400, { buttons: 0 });
+  expect([told, released.mock.calls.length], '松手那一下没收到：没按着就不跟了').toEqual([[{ t: 'grabEdge', panel: 'file', x: 500 }], 1]);
   show([tab('p1')], { web: true, expanded: true });
   expect($('.edge')).toBeNull();
 });

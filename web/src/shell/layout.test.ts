@@ -46,8 +46,10 @@ it('文件面板贴着右边量；放大时左边铺到侧栏；收起就不露'
 
 it('画出来了每帧报一次，报的是画的时候是第几次摆法：一直拖着也一直报', async () => {
   for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);     // 前面几条留下的先报完
-  const frames: (() => void)[] = [], frame = () => frames.splice(0).forEach(f => f());
-  vi.stubGlobal('requestAnimationFrame', (f: () => void) => frames.push(f));
+  let id = 0;
+  const frames = new Map<number, () => void>(), frame = () => { const now = [...frames.values()]; frames.clear(); now.forEach(f => f()); };
+  vi.stubGlobal('requestAnimationFrame', (f: () => void) => { frames.set(++id, f); return id; });
+  vi.stubGlobal('cancelAnimationFrame', (n: number) => frames.delete(n));
   apply([['layout', 1, edges, true, 260, 138, 6, null, null]]);
   frame(); frame(); frame();
   told.length = 0;

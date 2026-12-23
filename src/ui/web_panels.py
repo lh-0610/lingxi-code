@@ -38,8 +38,13 @@ class WebPanels(PagePart):
         self._late = QTimer(self, singleShot=True, interval=self.LATE_MS)
         self._late.timeout.connect(self._settle)
         view.panels = self
-        view.page_lost.connect(lambda _why: self.files.show_content())
-        view.ready.connect(lambda: self.files.show_content())
+        view.page_lost.connect(lambda _why: self._page_changed())
+        view.ready.connect(self._page_changed)
+
+    def _page_changed(self):
+        """页面没了（不会自己再重来），或者又好了。"""
+        self.files.show_content()
+        self.view.place_soon()
 
     # ── 摆在哪 ──
 

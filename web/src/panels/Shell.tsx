@@ -17,10 +17,8 @@ function Tool({ cls = 'ftool', tip, on, run, children }: { cls?: string; tip: st
 }
 
 function Tab({ tab: t }: { tab: PanelTab }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { if (t.current) ref.current!.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [t.current, t.text]);
   return (
-    <div ref={ref} className={`ftab ${t.current ? 'cur' : ''}`} title={t.tip || undefined} onMouseDown={keepFocus} onClick={() => send({ t: 'pickTab', key: t.key })}>
+    <div className={`ftab ${t.current ? 'cur' : ''}`} title={t.tip || undefined} onMouseDown={keepFocus} onClick={() => send({ t: 'pickTab', key: t.key })}>
       <button type="button" role="tab" aria-selected={t.current}>
         {t.icon && <img src={t.icon} alt="" />}<span>{t.text}</span>{t.busy && <i aria-label="灵犀正在操作" />}
       </button>
@@ -29,7 +27,7 @@ function Tab({ tab: t }: { tab: PanelTab }) {
   );
 }
 
-/** 标签条放不下时两头出箭头，滚轮也能翻。 */
+/** 标签条放不下时两头出箭头，滚轮也能翻。正看着的那个总是露着：换了标签、面板变窄、箭头出来占了地方都重新对一次。 */
 function Tabs({ tabs }: { tabs: PanelTab[] }) {
   const ref = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState([false, false]);
@@ -37,9 +35,12 @@ function Tabs({ tabs }: { tabs: PanelTab[] }) {
     const el = ref.current!, now = [el.scrollLeft > 1, el.scrollLeft < el.scrollWidth - el.clientWidth - 1];
     setRoom(was => (was[0] === now[0] && was[1] === now[1] ? was : now));
   };
+  const reveal = () => { ref.current!.querySelector('.cur')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); look(); };
+  const current = tabs.find(t => t.current);
   useLayoutEffect(look);
+  useLayoutEffect(reveal, [current?.key, current?.text]);
   useLayoutEffect(() => {
-    const seen = new ResizeObserver(look);
+    const seen = new ResizeObserver(reveal);
     seen.observe(ref.current!);
     return () => seen.disconnect();
   }, []);

@@ -81,7 +81,7 @@
 #file .bsplit { height: 12px; cursor: ns-resize; touch-action: none; }
 #file .bdetail { flex: 1 0 auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; height: 330px; padding: 14px 16px; border: 1px solid var(--input-border); border-radius: 10px; background: var(--win-bg); }
 #file .bdetail > * { flex: none; }
-#file .bhead { display: flex; align-items: center; gap: 8px; } #file .bhead b { flex: 1; min-width: 0; font-weight: 600; }
+#file .bhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } #file .bhead b { flex: 1 0 auto; max-width: 100%; font-weight: 600; }
 #file [data-pick] { user-select: text; outline: 0; } #file [data-pick]::selection { color: var(--input-sel-text); background: var(--input-sel-bg); }
 #file .bcmd { height: 46px; padding: 0 4px; overflow-y: auto; font: 12px/16px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } #file .btip { color: var(--mv-muted2); }
 #file .bcwd { display: flex; height: 16px; font-size: 12px; line-height: 16px; color: var(--text-dim); }

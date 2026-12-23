@@ -48,7 +48,7 @@ def open_files(w, *names):
 
 
 def click(w, expr, button=LEFT):
-    x, y, width, height = js(w, f"(r => [r.left, r.top, r.width, r.height])(({expr}).getBoundingClientRect())")
+    x, y, width, height = js(w, f"(e => (e.scrollIntoView({{block: 'nearest'}}), r => [r.left, r.top, r.width, r.height])(e.getBoundingClientRect()))({expr})")
     assert width and height, f"{expr} 没露出来"
     mouse(w, x + width / 2, y + height / 2, button=button)
 
@@ -196,6 +196,20 @@ class TestTabs:
         click(wide, tab("b.py") + ".querySelector('.fclose')")
         settled(wide)
         assert not wide.file_panel.isVisible() and region(wide)[2] > chat[2], "最后一个关掉：面板收起，对话区宽回来"
+
+    def test_the_current_tab_is_always_in_sight(self, wide):
+        """放不下时两头出箭头：箭头占了地方、面板拖窄了，正看着的那个也不能被挤出去（走查时看见过）。"""
+        names = [f"一个长一点的文件名 {i}.py" for i in range(6)]
+        seen = "(b => (c => c.left >= b.left - 1 && c.right <= b.right + 1)(document.querySelector('#file .cur').getBoundingClientRect()))(document.querySelector('#file .ftabs').getBoundingClientRect())"
+        for n in range(1, 7):
+            open_files(wide, *names[:n])
+            assert js(wide, seen), n
+        wide._file_panel_wanted_width = 330
+        wide._apply_file_panel_collapse()
+        settled(wide)
+        spin(lambda: js(wide, seen), 2000, "拖窄以后")
+        click(wide, tab(names[4]) if js(wide, f"!!{tab(names[4])}") else tab(names[5]))
+        assert js(wide, seen)
 
     def test_a_click_that_comes_late(self, wide):
         """标签关掉以后才到的点击不算；重新开的同一个文件还是同一个编号，别的文件不会顶上它。"""
@@ -407,6 +421,39 @@ class TestBrowser:
         settled(web)
         assert list(page.get_browser().tabs) == [first] and len(tabs(web)) == 1
 
+    @pytest.mark.parametrize("how", ["收起面板", "浮层整个盖住"])
+    def test_lingxi_can_still_use_it_out_of_sight(self, web, fp_server, monkeypatch, how):  # noqa: F811
+        """面板收着、或者任务面板的浮层把它整个盖住（内容区剪成 0 宽）：照样能截图、能发真鼠标点击。"""
+        import re
+
+        from src import tool_images
+        from src import tools_browser as tb
+        from src.browser import security as sec
+        from test_file_panel import _fp_run
+        app, page = QApplication.instance(), web.browser
+        session.current_session().browser_origin_allowlist.add(sec.parse_origin(fp_server))
+        web.file_panel._browser_view.navigate(fp_server + "/pointer.html")
+        spin(lambda: "pointer.html" in page.get_browser().page.url().toString() and not page.get_browser().page.isLoading(), 15000)
+        if how == "收起面板":
+            click(web, tool("收起面板"))
+        else:
+            web.resize(1200, 800)
+            settled(web)
+            web.plan_panel.setFixedWidth(560)
+            web._toggle_task_panel()
+        settled(web)
+        assert web.file_panel.content.width() == 0
+        monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
+        try:
+            shot = _fp_run(app, tb.browser_screenshot.func, "")
+            assert isinstance(shot, tool_images.WithImages) and "截不到" not in shot, shot
+            ref = re.search(r'"更多操作" \[ref=(e\d+)\]', _fp_run(app, tb.browser_snapshot.func)).group(1)
+            out = _fp_run(app, tb.browser_click.func, ref)
+            assert "改用脚本点击" not in out and "重命名" in out, out
+        finally:
+            web._task_panel_overlay_open = False
+            web.plan_panel.setFixedWidth(360)
+
     def test_the_busy_dot(self, web):
         view = web.file_panel._browser_view
         view.model_active = True
@@ -579,6 +626,39 @@ class TestTaskPanel:
             task.plan_panel._got_taskStep(key)
         assert seen == [(2, "乙")], "还在原位的那一步照算，换掉的不算"
 
+    def test_a_long_list_opens_in_place_and_stays_open(self, task):
+        panel = task.plan_panel
+        sess = with_plan(task)
+        for i in range(9):
+            verification.record_evidence(sess.verification, kind="check", checker="ruff", path=f"f{i}.py", status="passed", exit_code=0, argv=["ruff", f"f{i}.py"], cwd="C:/p")
+        panel.files_provider = lambda _s: [(f"src/f{i}.py", 1, 0, False) for i in range(11)]
+        rows = lambda: (len(texts(task, "#task .tfile")), len(texts(task, "#task .tproof")))  # noqa: E731
+        try:
+            panel._refresh()
+            assert rows() == (8, 6) and texts(task, "#task section header span") == ["11 个"]
+            click(task, button("展开全部（还有 3 个）"))
+            click(task, button("展开全部（还有 3 项）"))
+            panel._refresh()
+            assert rows() == (11, 9), "每 2 秒的刷新不把它收回去"
+            click(task, button("收起"))
+            assert rows() == (8, 9)
+        finally:
+            panel.files_provider = task._task_panel_files
+            panel._expanded.update(files=False, evidence=False)
+
+    def test_a_new_plan_opens_a_closed_panel_once(self, task):
+        task._toggle_task_panel()
+        settled(task)
+        tools.update_plan.func("[~] 甲\n[ ] 乙")
+        spin(lambda: task.plan_panel.isVisible(), 2000, "来了新计划：自己打开")
+        settled(task)
+        assert texts(task, "#task .tstep") == ["甲", "乙"] and js(task, "document.getElementById('h-task_panel').ariaPressed") == "true"
+        assert _load_ui_prefs()["task_panel_collapsed"] is True, "记住的开关没动"
+        task._toggle_task_panel()
+        tools.set_step_status.func(1, "完成")
+        settled(task)
+        assert not task.plan_panel.isVisible(), "我关掉了：往下推进不再弹"
+
     def test_nothing_changed_nothing_sent(self, task, monkeypatch):
         with_plan(task)
         told, real = [], task.chat_area._send
@@ -721,7 +801,9 @@ class TestOverlay:
             time.sleep(0.6)
             js(over, "1")
             assert js(over, "document.activeElement.closest('.gate')") is None
+            over.chat_area.view.setFocus()
             js(over, "(document.querySelector('.gate').focus(), 1)")          # 点了露出来的那一截
+            assert js(over, "document.hasFocus() && document.activeElement === document.querySelector('.gate')"), "键盘真在卡上，下面才算数"
             for key, ch in ((Qt.Key.Key_1, "1"), (Qt.Key.Key_Return, "\r"), (Qt.Key.Key_3, "3")):
                 press(over, key, ch)
             js(over, "1")
@@ -765,11 +847,17 @@ class TestOverlay:
         assert js(over, "document.getElementById('task').classList.contains('over')") is True
 
     def test_when_the_page_is_gone_nothing_is_cut(self, over):
+        over.file_panel.close_all()
+        over.resize(1000, 760)
+        settled(over)
+        if not over.plan_panel.isVisible():
+            over._toggle_task_panel()
+            settled(over)
         view = over.chat_area
+        assert not over.footer_layout.parentWidget().mask().isEmpty()
         view.lost = True
         view.page_lost.emit("页面反复崩溃")
         try:
-            over._refresh_responsive_layout()
             settled_quietly(over)
             assert over.footer_layout.parentWidget().mask().isEmpty(), "浮层没画出来，底下那行不能还缺一截"
         finally:
