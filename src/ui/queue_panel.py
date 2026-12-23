@@ -40,6 +40,58 @@ _STATE_COLORS = {   # 主题色键名；画行时经 ChatUI 的取色函数按�
     input_queue.NEEDS_CHECK: "mv_bad",
 }
 
+# 每种状态能做什么：(动作, 按钮文字, 是不是主要动作, 悬停说明)
+_ACTIONS = {
+    input_queue.QUEUED: (("process_now", "立即发送", True, "停下当前这一轮，马上发这一条"),
+                         ("edit", "编辑", False, ""), ("delete", "删除", False, "")),
+    input_queue.HELD: (("retry", "重试", True, ""), ("delete", "删除", False, "")),
+    input_queue.NEEDS_CHECK: (("retry", "重新入队", True, ""), ("discard", "丢弃", False, "")),
+}
+
+
+def split_text(text, n_img):
+    """一条排队消息分成（开头的引用, 正文摘录）。都没有时正文写「仅附件」。"""
+    quotes, body = split_leading_quotes(text or "")
+    body = input_queue.excerpt(body, QUEUE_EXCERPT_CHARS)
+    if not quotes and not body:
+        body = "（仅附件）"
+    if n_img:
+        body = (body + f"　图片 ×{n_img}").strip()
+    return quotes, body
+
+
+def describe(queue) -> dict | None:
+    """面板上画什么：头上写什么、每条在什么状态、能点哪些按钮。Qt 面板和网页版画的是同一份；
+    没有条目返回 None（面板藏起来）。"""
+    items = (queue or {}).get("items") or []
+    if not items:
+        return None
+    paused = bool(queue.get("paused"))
+    pending = sum(1 for it in items if it.get("state") in (input_queue.QUEUED, input_queue.HELD))
+    if paused:
+        title, state = "已暂停", queue.get("pause_reason") or "排队的内容不会自动发出"
+    else:
+        title = f"排队 {pending} 条" if pending else "输入队列"
+        state = "这一轮结束后按顺序发送" if pending else ""
+
+    def row(it):
+        st = it.get("state") or input_queue.QUEUED
+        # 待发的不标状态（编号就是顺序）；其余状态如实标出
+        label, tone = ("", "") if st == input_queue.QUEUED else (
+            _STATE_LABELS.get(st, st), _STATE_COLORS.get(st, "mv_muted"))
+        if st == input_queue.DONE:
+            status = it.get("outcome_status") or ""
+            result = "已发送" if status == "completed" else f"已发送，结果：{status}"
+        else:
+            result = ""
+        return {"id": it["queue_item_id"], "text": it.get("text") or "", "images": len(it.get("images") or []),
+                "label": label, "tone": tone, "result": result, "actions": _ACTIONS.get(st, ()),
+                "note": it.get("hold_reason") or it.get("error") or ""}
+    done = [it for it in items if it.get("state") == input_queue.DONE]
+    return {"paused": paused, "title": title, "state": state,
+            "rows": [row(it) for it in items if it.get("state") != input_queue.DONE], "done": [row(it) for it in done]}
+
+
 _ROW_H = 38          # 一行的高度（有说明的行会高一些）
 _QUOTE_SHARE = 0.4   # 带引用的一行里，引用最多占的宽度比例（设计稿「消息区 · 引用收尾」）
 
@@ -81,12 +133,7 @@ class _QueueText(QWidget):
 
     def __init__(self, text: str, n_img: int, bar_color: str, parent=None):
         super().__init__(parent)
-        quotes, body = split_leading_quotes(text or "")
-        body = input_queue.excerpt(body, QUEUE_EXCERPT_CHARS)
-        if not quotes and not body:
-            body = "（仅附件）"
-        if n_img:
-            body = (body + f"　图片 ×{n_img}").strip()
+        quotes, body = split_text(text, n_img)
         self.quotes = quotes
         self.bar = None
         self.quote_label = None
@@ -248,35 +295,21 @@ class QueuePanel(QFrame):
             w = item.widget()
             if w is not None:
                 w.deleteLater()
-        items = (queue or {}).get("items") or []
-        paused = bool((queue or {}).get("paused"))
-        reason = (queue or {}).get("pause_reason") or ""
-
-        if not items:
+        view = describe(queue)
+        if view is None:
             self.setVisible(False)
             return
         self.setVisible(True)
-        self.apply_theme(paused=paused)
+        self.apply_theme(paused=view["paused"])
+        self._title.setText(view["title"])
+        self._state_label.setText(view["state"])
+        self._resume_btn.setVisible(view["paused"])
 
-        open_items = [it for it in items if it.get("state") != input_queue.DONE]
-        done_items = [it for it in items if it.get("state") == input_queue.DONE]
-        pending = sum(1 for it in open_items
-                      if it.get("state") in (input_queue.QUEUED, input_queue.HELD))
-        if paused:
-            self._title.setText("已暂停")
-            self._state_label.setText(reason or "排队的内容不会自动发出")
-            self._resume_btn.setVisible(True)
-        else:
-            self._title.setText(f"排队 {pending} 条" if pending else "输入队列")
-            self._state_label.setText("这一轮结束后按顺序发送" if pending else "")
-            self._resume_btn.setVisible(False)
-
-        shown = list(open_items) + (done_items if self._show_done else [])
-        for n, it in enumerate(shown, start=1):
-            self._rows_layout.addWidget(self._build_row(it, n))
-        if done_items:
+        for n, row in enumerate(view["rows"] + (view["done"] if self._show_done else []), start=1):
+            self._rows_layout.addWidget(self._build_row(row, n))
+        if view["done"]:
             arrow = "收起" if self._show_done else "展开"
-            self._done_btn.setText(f"已发送 {len(done_items)} 条　{arrow}")
+            self._done_btn.setText(f"已发送 {len(view['done'])} 条　{arrow}")
             self._done_btn.setVisible(True)
         else:
             self._done_btn.setVisible(False)
@@ -290,9 +323,9 @@ class QueuePanel(QFrame):
         heights = [max(_ROW_H, w.sizeHint().height()) for w in layout_widgets(self._rows_layout)]
         self._scroll.setFixedHeight(sum(heights[:_MAX_VISIBLE]))
 
-    def _build_row(self, it, n):
+    def _build_row(self, view, n):
         row = QFrame()
-        row.setObjectName("queue-row-" + (it.get("queue_item_id") or ""))   # 处置和测试都按它找行
+        row.setObjectName("queue-row-" + view["id"])   # 处置和测试都按它找行
         row.setProperty("class", "queueRow")
         row.setAccessibleName(f"排队第 {n} 条")
         holder = QVBoxLayout(row)
@@ -308,38 +341,20 @@ class QueuePanel(QFrame):
         num.setFixedWidth(16)
         line.addWidget(num, 0, Qt.AlignVCenter)
 
-        n_img = len(it.get("images") or [])
-        label = _QueueText(it.get("text") or "", n_img, self._color("mv_quote_bar"))
-        line.addWidget(label, 1)
-
-        state = it.get("state") or input_queue.QUEUED
-        if state != input_queue.QUEUED:
-            # 待发的不标状态（编号就是顺序）；其余状态如实标出
-            chip = QLabel(_STATE_LABELS.get(state, state))
-            chip.setStyleSheet(f"color: {self._color(_STATE_COLORS.get(state, 'mv_muted'))}; font-size: 12px;")
+        line.addWidget(_QueueText(view["text"], view["images"], self._color("mv_quote_bar")), 1)
+        if view["label"]:
+            chip = QLabel(view["label"])
+            chip.setStyleSheet(f"color: {self._color(view['tone'])}; font-size: 12px;")
             line.addWidget(chip)
-
-        item_id = it["queue_item_id"]
-        if state == input_queue.QUEUED:
-            line.addWidget(self._btn("立即发送", lambda _=False, i=item_id: self.process_now_requested.emit(i),
-                                     primary=True, tip="停下当前这一轮，马上发这一条"))
-            line.addWidget(self._btn("编辑", lambda _=False, i=item_id: self.edit_requested.emit(i)))
-            line.addWidget(self._btn("删除", lambda _=False, i=item_id: self.delete_requested.emit(i)))
-        elif state == input_queue.HELD:
-            line.addWidget(self._btn("重试", lambda _=False, i=item_id: self.retry_requested.emit(i),
-                                     primary=True))
-            line.addWidget(self._btn("删除", lambda _=False, i=item_id: self.delete_requested.emit(i)))
-        elif state == input_queue.NEEDS_CHECK:
-            line.addWidget(self._btn("重新入队", lambda _=False, i=item_id: self.retry_requested.emit(i),
-                                     primary=True))
-            line.addWidget(self._btn("丢弃", lambda _=False, i=item_id: self.discard_requested.emit(i)))
-        elif state == input_queue.DONE:
-            status = it.get("outcome_status") or ""
-            done = QLabel("已发送" if status == "completed" else f"已发送，结果：{status}")
+        for action, text, primary, tip in view["actions"]:
+            signal = getattr(self, action + "_requested")
+            line.addWidget(self._btn(text, lambda _=False, s=signal: s.emit(view["id"]), primary=primary, tip=tip))
+        if view["result"]:
+            done = QLabel(view["result"])
             done.setStyleSheet(f"color: {self._color('mv_muted')}; font-size: 12px;")
             line.addWidget(done)
 
-        note = it.get("hold_reason") or it.get("error") or ""
+        note = view["note"]
         if note:
             # 为什么停在这里：放在文字下面一行，原因写全（悬停看完整）
             note_lbl = QLabel(input_queue.excerpt(note, 80))
