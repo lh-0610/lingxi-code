@@ -44,9 +44,6 @@ class WorkerBridgeMixin:
     # 现场核对（git、文件指纹、结果未知的操作）要 IO，放进新 worker 里、在 begin_run 之前做
     # （recovery.before_run）。整个过程不跑任何项目命令；点了继续才调模型。
 
-    _RESUME_WAIT_MS = 100
-    _RESUME_WAIT_LIMIT = 150      # × 100ms = 15s，旧 worker 还没退就放弃并明说
-
     def _show_text_dialog(self, title, text):
         from .dialogs import TextViewerDialog
         dlg = TextViewerDialog(self, title, text)
