@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 
 from src import agent, models, session, state
 from src.ui import ChatUI
+from src.ui.layouts import layout_widgets
 
 # 下标 → 名字 / 用途
 CLAUDE_CODE = 0      # 不需要 Key，不支持思考
@@ -119,7 +120,7 @@ def _set_current(ui, index, effort="high"):
 
 def test_button_sits_left_of_mode_and_header_dropped_both_widgets(ui):
     bottom = ui._composer_bottom
-    widgets = [bottom.itemAt(i).widget() for i in range(bottom.count())]
+    widgets = layout_widgets(bottom)
     assert widgets.index(ui.model_btn) == widgets.index(ui.mode_btn) - 1
     assert not hasattr(ui, "model_combo") and not hasattr(ui, "think_btn")
 

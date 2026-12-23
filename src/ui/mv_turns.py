@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from .helpers import strip_leading_emoji
 from .fonts import BODY, MONO_CSS, ui_font
+from .layouts import layout_widgets
 from .mv_base import (
     _ANSWER_DY, _CX, _deleted, _draw_node, _esc, _FitLabel, _fmt_secs, _HfwCachedLabel,
     _hold_scroll, _icon, _P, _settle_layout, BodyText, GUTTER, MetaLine, SVG_CHEVRON_DOWN,
@@ -71,9 +72,8 @@ class _Round(QWidget):
         turn = self.assistant_turns[-1] if self.assistant_turns else None
         if turn is None or _deleted(turn) or not turn.isVisibleTo(self):
             return None
-        for j in range(turn._v.count() - 1, -1, -1):
-            b = turn._v.itemAt(j).widget()
-            if b is None or not b.isVisibleTo(self):
+        for b in reversed(layout_widgets(turn._v)):
+            if not b.isVisibleTo(self):
                 continue
             if isinstance(b, _Block) and b.inner.objectName() == "msgActions":
                 continue
@@ -84,14 +84,12 @@ class _Round(QWidget):
         """这一轮里用户消息之后的内容画到哪（本控件坐标）：回答末尾那排复制 / 重新生成不算
         （藏着也占位，算进去线会伸进空白里）；只有用户消息时返回 0（不往下拖一截）。"""
         bottom = 0
-        for i in range(self._v.count()):
-            w = self._v.itemAt(i).widget()
-            if w is None or isinstance(w, UserTurn) or not w.isVisibleTo(self):
+        for w in layout_widgets(self._v):
+            if isinstance(w, UserTurn) or not w.isVisibleTo(self):
                 continue
             target = w
             if isinstance(w, AssistantTurn):
-                blocks = [w._v.itemAt(j).widget() for j in range(w._v.count())]
-                blocks = [b for b in blocks if b is not None and b.isVisibleTo(self)
+                blocks = [b for b in layout_widgets(w._v) if b.isVisibleTo(self)
                           and not (isinstance(b, _Block) and b.inner.objectName() == "msgActions")]
                 if not blocks:
                     continue
@@ -841,9 +839,7 @@ class AssistantTurn(QWidget):
         这排按钮不是最新一条时平时藏着、但照样占着位置（免得悬停显示时内容往下跳），
         挂在过渡回复底下就成了一块看不见的空白——中间回复和工具行之间空出一大截（用户实测）。
         实时（中间轮也走 render_final_markdown）和重绘历史都会给每段文字挂按钮，在这里统一收。"""
-        if self._v.count() == 0:
-            return
-        last = self._v.itemAt(self._v.count() - 1).widget()
+        last = next(reversed(layout_widgets(self._v)), None)
         if not (isinstance(last, _Block) and last.inner.objectName() == "msgActions"):
             return
         self._v.removeWidget(last)
@@ -1046,7 +1042,7 @@ class AssistantTurn(QWidget):
         title, details = _split_recovery_text(text)
         if not title:
             return None
-        last = self._v.itemAt(self._v.count() - 1).widget() if self._v.count() else None
+        last = next(reversed(layout_widgets(self._v)), None)
         prev = last.inner if isinstance(last, _Block) and isinstance(last.inner, RecoveryNote) else None
         if prev is not None:
             if not prev.title.text().startswith(title):
@@ -1121,8 +1117,7 @@ class AssistantTurn(QWidget):
         要看得到停在了哪。"""
         if self._summary is not None:
             return
-        layout = [self._v.itemAt(i).widget() for i in range(self._v.count())]
-        layout = [b for b in layout if isinstance(b, _Block) and not _deleted(b)]
+        layout = [b for b in layout_widgets(self._v) if isinstance(b, _Block) and not _deleted(b)]
         answer = self._answer_blocks(layout)
         if need_answer and (not layout or layout[-1] not in answer):
             return

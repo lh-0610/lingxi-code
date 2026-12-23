@@ -10,6 +10,7 @@ from PySide6.QtTest import QTest
 
 from src import agent, permission_modes as pm, session, state
 from src.ui import ChatUI
+from src.ui.layouts import layout_widgets
 
 
 @pytest.fixture()
@@ -69,7 +70,7 @@ def _items(menu):
 
 def test_mode_button_sits_left_of_send_and_header_has_no_plan_act(ui):
     bottom = ui._composer_bottom
-    widgets = [bottom.itemAt(i).widget() for i in range(bottom.count())]
+    widgets = layout_widgets(bottom)
     assert widgets.index(ui.mode_btn) == widgets.index(ui.send_btn) - 1
     assert not hasattr(ui, "plan_btn") and not hasattr(ui, "mode_seg")
     assert ui.mode_btn.text() == "手动"

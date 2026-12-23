@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .fonts import MONO_CSS, UI_CSS
+from .layouts import sub_layouts
 from .theme import color as theme_color
 
 try:
@@ -617,11 +618,9 @@ def _settle_layout(widget):
 
 
 def _invalidate_sublayouts(lay):
-    for i in range(lay.count()):
-        sub = lay.itemAt(i).layout()
-        if sub is not None:
-            sub.invalidate()
-            _invalidate_sublayouts(sub)
+    for sub in sub_layouts(lay):
+        sub.invalidate()
+        _invalidate_sublayouts(sub)
 
 
 def _label_plain_text(lbl) -> str:

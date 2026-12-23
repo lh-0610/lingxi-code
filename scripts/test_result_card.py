@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from src import config, memory, result_view, run_records, session, tools, verification
 from src.agent_result import AgentResult
+from src.ui.layouts import layout_widgets, sub_layouts
 
 
 # ══════════════════════════════════════════════════════════════
@@ -849,14 +850,9 @@ class TestQtRendering:
 
         def _position(match):
             col = card.body.layout()             # 详情都在展开区里（那一行之下）
-            for i in range(col.count()):
-                item = col.itemAt(i)
-                widgets = [item.widget()] if item.widget() else [
-                    item.layout().itemAt(j).widget() for j in range(item.layout().count())
-                ] if item.layout() else []
-                if any(w is not None and match(w) for w in widgets):
-                    return i
-            return None
+            groups = [(col.indexOf(w), [w]) for w in layout_widgets(col)]
+            groups += [(col.indexOf(sub), layout_widgets(sub)) for sub in sub_layouts(col)]
+            return next((i for i, widgets in sorted(groups, key=lambda g: g[0]) if any(map(match, widgets))), None)
 
         continue_at = _position(lambda w: isinstance(w, QPushButton) and w.text() == "继续任务")
         checks_at = _position(lambda w: isinstance(w, QLabel) and w.text() == "实际执行的检查")

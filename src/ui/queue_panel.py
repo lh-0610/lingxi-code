@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from .. import input_queue
 from ..limits import QUEUE_EXCERPT_CHARS
 from ._base import plain_tip
+from .layouts import layout_widgets
 from .quotes import _Bar, split_leading_quotes
 
 _STATE_LABELS = {
@@ -286,11 +287,7 @@ class QueuePanel(QFrame):
         self.render_queue(self._last_queue)
 
     def _relayout(self):
-        heights = []
-        for i in range(self._rows_layout.count()):
-            w = self._rows_layout.itemAt(i).widget()
-            if w is not None:
-                heights.append(max(_ROW_H, w.sizeHint().height()))
+        heights = [max(_ROW_H, w.sizeHint().height()) for w in layout_widgets(self._rows_layout)]
         self._scroll.setFixedHeight(sum(heights[:_MAX_VISIBLE]))
 
     def _build_row(self, it, n):
