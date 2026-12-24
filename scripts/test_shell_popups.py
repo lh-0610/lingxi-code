@@ -31,7 +31,7 @@ class Answers:
     """等的时候替用户点：每弹出一个（页面上也画好了），叫下一步。没有下一步就是卡住了，都放掉并算失败。"""
 
     def __init__(self, w, steps):
-        self.w, self.steps, self.seen, self.stuck, self.views = w, list(steps), set(), [], []
+        self.w, self.steps, self.seen, self.stuck, self.views, self.wrong = w, list(steps), set(), [], [], []
         self.timer = QTimer(interval=5)
         self.timer.timeout.connect(self.look)
         self.timer.start()
@@ -51,7 +51,11 @@ class Answers:
             return
         self.seen.add(top.id)
         self.views.append(top.view)
-        self.steps.pop(0)(top)
+        try:
+            self.steps.pop(0)(top)
+        except BaseException as e:           # 在定时器的槽函数里跑，不接住的话 Qt 吞掉，断言没过也没人知道
+            self.wrong.append(e)
+            self.desk.release_all()
 
     def give_up(self):
         self.stuck += [p.view for p in self.desk.open]
@@ -70,6 +74,8 @@ def answer(ui):  # noqa: F811
     for a in made:
         a.timer.stop()
         a.late.stop()
+        if a.wrong:
+            raise a.wrong[0]
         assert not a.stuck, f"停在那里没人答：{a.stuck}"
         assert not a.steps, "该弹的没弹出来"
     assert ui.chat_area.popups.desk.open == []
