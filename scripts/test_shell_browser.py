@@ -1037,6 +1037,9 @@ def test_the_dev_tools_go_under_the_page(web, base):
 @real
 def test_downloads_wait_for_the_answer(web, base, tmp_path):
     """等用户答的时候小文件早就下完了：照样存得好。写上「网上下来的」，Windows 打开可执行文件时会提醒。没答应的什么也不留。"""
+    parts = lambda: web.run("return require('node:fs').readdirSync(app.getPath('temp')).filter(n => /^lingxi-[0-9a-f]{12}[.]part$/.test(n))")       # noqa: E731
+    had = set(parts())                           # 整台机器共用的临时文件夹：别的外壳被强行关掉留下的不算
+    half = lambda: [n for n in parts() if n not in had]       # noqa: E731
     asked = []
     web.engine.asker = lambda words, answer: asked.append((words, answer))
     done = []
@@ -1059,7 +1062,6 @@ def test_downloads_wait_for_the_answer(web, base, tmp_path):
         until(lambda: len(asked) == 2, what="又问")
         time.sleep(1)                            # 这时已经整个下完了，取消它内核不会替我们删
         asked[1][1](None)
-        half = lambda: web.run("return require('node:fs').readdirSync(app.getPath('temp')).filter(n => /^lingxi-[0-9a-f]{12}[.]part$/.test(n))")       # noqa: E731
         time.sleep(2.2)
         assert half() == [], "取消以后内核可能又写出来一份，也删掉"
         assert len(done) == 1 and len(list(tmp_path.iterdir())) == 1
