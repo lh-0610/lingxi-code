@@ -3,7 +3,7 @@
 只换掉模型（假模型按脚本吐回复 / 工具调用），主循环、工具、完成闸门、运行记录、权限判定都是真的。
 覆盖：三种输出格式、需要确认的操作被拒绝且原因交给模型、ask_user / propose_plan、退出码、
 Ctrl+C 干净停下（停后台命令、关浏览器、写运行记录）、不动会话列表、不导入窗口代码、
-用到浏览器才建 QApplication，以及同一个评测用例 CLI 和评测脚本跑出一样的结果。
+没有 Electron 时用到浏览器才建 QApplication（有 Electron 的在 test_headless_electron.py），以及同一个评测用例 CLI 和评测脚本跑出一样的结果。
 """
 import _thread
 import io
@@ -378,7 +378,7 @@ def test_second_ctrl_c_exits_without_waiting(env, monkeypatch):
 
 
 # ══════════════════════════════════════
-# 不导入窗口代码；用到浏览器才建 QApplication（子进程里量，测试进程早就导入了 Qt）
+# 不导入窗口代码；没有 Electron 时，用到浏览器才建 QApplication（子进程里量，测试进程早就导入了 Qt）
 # ══════════════════════════════════════
 
 _PROBE = r"""
@@ -410,6 +410,7 @@ def test_no_window_code_and_qt_only_on_demand(tmp_path):
            "LINGXI_DATA_DIR": str(tmp_path / "data"), "LINGXI_LOG_DIR": str(tmp_path / "logs"),
            "LINGXI_CONFIG_PATH": str(tmp_path / "none.json"), "PYTHONIOENCODING": "utf-8"}
     env.pop("QT_QPA_PLATFORM", None)
+    env["LINGXI_ELECTRON"] = str(tmp_path / "没有.exe")          # 没有 Electron：照旧走 Qt
     r = subprocess.run([sys.executable, "-c", _PROBE], env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=240, stdin=subprocess.DEVNULL)
     line = next((ln for ln in r.stdout.splitlines() if ln.startswith("PROBE")), None)

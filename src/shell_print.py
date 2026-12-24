@@ -17,8 +17,8 @@ GRACE_S = 5                  # 外壳自己到点会说「超时」，比它多�
 class ShellPrinter:
     """pdf_web.outside。tell(**话)：说给外壳听。"""
 
-    def __init__(self, tell):
-        self._tell = tell
+    def __init__(self, tell, folder=None):
+        self._tell, self._folder = tell, folder  # folder：临时文件放哪，不给就是系统的临时文件夹
         self._waiting = {}                       # 编号 → (等着的, 结果放这里)
         self._closed = False
 
@@ -27,7 +27,7 @@ class ShellPrinter:
         if threading.current_thread() is threading.main_thread():
             return {"error": "界面线程里不能等", "blocked": []}
         id, done, got = secrets.token_hex(8), threading.Event(), {}
-        folder = tempfile.mkdtemp(prefix="lingxi_pdf_")
+        folder = tempfile.mkdtemp(prefix="lingxi_pdf_", dir=self._folder)
         try:
             page, to = os.path.join(folder, "doc.html"), os.path.join(folder, "doc.pdf")
             with open(page, "w", encoding="utf-8") as f:

@@ -45,12 +45,14 @@ class Job {
 
 class Browser {
   /** win：画在哪个窗口上；tell(话)：说给后台听；focused(标签, 是)：键盘在网页里（点进去了、按了键）；不是：它拿着键盘的时候被收起来了。
-      still(网页的截图, 开发者工具的截图, 多宽)：被弹窗盖着时垫在那儿的，空的是不用垫了；downloads：下载默认放哪；quiet：自动检查，不碰剪贴板、不开别的窗口。 */
-  constructor({ win, root, tell, focused, still = () => {}, downloads = app.getPath('downloads'), muted = false, quiet = false, partition = PARTITION }) {
-    Object.assign(this, { win, tell, focused, still, downloads, muted, quiet });
+      still(网页的截图, 开发者工具的截图, 多宽)：被弹窗盖着时垫在那儿的，空的是不用垫了；downloads：下载默认放哪；quiet：自动检查，不碰剪贴板、不开别的窗口；
+      apart：网页里的复制粘贴用自己的一份剪贴板（命令行 -p，没有人在看）。 */
+  constructor({ win, root, tell, focused, still = () => {}, downloads = app.getPath('downloads'), muted = false, quiet = false, apart = false, partition = PARTITION }) {
+    Object.assign(this, { win, tell, focused, still, downloads, muted, quiet, apart });
+    this.board = '';                    // apart 时的那份剪贴板
     this.halo = new Halo(win);
     this.session = session.fromPartition(partition, { cache: false });          // 不留 HTTP 缓存：改完代码重开要跑新的
-    this.prefs = prefs(this.session);
+    this.prefs = { ...prefs(this.session), ...(apart ? { additionalArguments: ['--lx-apart'] } : {}) };
     if (!this.session.getPreloadScripts().length) {
       this.session.registerPreloadScript({ type: 'frame', id: 'lx-tree', filePath: join(root, 'src', 'browser', 'tree.js') });
       this.session.registerPreloadScript({ type: 'frame', id: 'lx-tree-calls', filePath: join(__dirname, 'browser_preload.js') });

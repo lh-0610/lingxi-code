@@ -1,7 +1,7 @@
 """命令行无界面入口：`python main.py -p "任务" [--project 目录] [--model ...] [--mode ...] [--output ...]`。
 
 不开窗口跑完一个任务就退出。main.py 认出 -p / --print 就直接交给这里，窗口代码一行都不导入；
-用到浏览器时才在主线程建 offscreen 的 QApplication（见 headless.py）。
+用到浏览器、出 PDF 时才起一个不露面的 Electron（electron_app.py）；没有 Electron 就在主线程建 offscreen 的 QApplication（见 headless.py）。
 
 和界面共用同一套东西，不另写逻辑：agent_loop（主循环、完成闸门、验证闭环、钩子）、会话对象、
 运行记录与账本、权限判定（permission_modes.check_command / check_edit，界面确认卡也用它）。
@@ -255,8 +255,10 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
     t0 = time.time()
     from src import paths  # noqa: F401  先把日志配好，再调安静
     _quiet_console_logging(args.verbose)
+    from src import headless
+    headless.choose_engine()             # 要在导入工具、浏览器那些之前定
     from langchain_core.messages import HumanMessage, SystemMessage
-    from src import agent, headless, models, roles, state
+    from src import agent, models, roles, state
     from src import permission_modes as _pm
     from src import session as _session
     from src import task_state as _ts

@@ -18,29 +18,9 @@ import subprocess
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path[:0] = [os.path.join(ROOT, "scripts"), ROOT]
 
-
-def electron() -> str:
-    """electron.exe 在哪；没有返回空串。"""
-    given = os.environ.get("LINGXI_ELECTRON")
-    if given:
-        return given if os.path.isfile(given) else ""
-    def inside(tools):
-        for version in sorted(os.listdir(tools), reverse=True) if os.path.isdir(tools) else ():
-            exe = os.path.join(tools, version, "electron.exe")
-            if os.path.isfile(exe):
-                return exe
-        return ""
-    if home := inside(os.path.join(os.path.expanduser("~"), ".lingxi", "electron")):
-        return home
-    at = ROOT
-    while True:
-        if exe := inside(os.path.join(at, ".claude", "tools", "electron")):
-            return exe
-        if os.path.dirname(at) == at:
-            return ""
-        at = os.path.dirname(at)
+from src.electron_app import find as electron  # noqa: E402  electron.exe 在哪；没有返回空串
 
 
 def prepare(data, config="", project="") -> dict:

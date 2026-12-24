@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 const WORLD = 999;                      // Electron 给 preload 的那个隔离环境
 
+const apart = process.argv.includes('--lx-apart');       // 命令行 -p：和用户的剪贴板隔开，主进程自己记着（browser_input.js）
 let copying = 0;                        // 什么时候真按过复制、剪切
 
 const HOW = {
@@ -29,7 +30,8 @@ ipcRenderer.on('lx-ask', async (_event, id, how, what) => {
 });
 
 // 网站的脚本自己往剪贴板写（点了什么就把用户剪贴板里的换掉）：不给，和 Qt 版一样。用户自己按 Ctrl+C 照常。
-addEventListener('keydown', e => { if (e.isTrusted && (e.ctrlKey || e.shiftKey) && ['c', 'x', 'insert', 'delete'].includes(e.key.toLowerCase())) copying = e.timeStamp; }, true);
+if (apart) addEventListener('keydown', e => { if (e.isTrusted && ((e.ctrlKey && e.key.toLowerCase() === 'v') || (e.shiftKey && e.key === 'Insert'))) e.preventDefault(); }, true);
+else addEventListener('keydown', e => { if (e.isTrusted && (e.ctrlKey || e.shiftKey) && ['c', 'x', 'insert', 'delete'].includes(e.key.toLowerCase())) copying = e.timeStamp; }, true);
 for (const kind of ['copy', 'cut']) {
   addEventListener(kind, e => { if (e.timeStamp - copying > 300 || !copying) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
 }

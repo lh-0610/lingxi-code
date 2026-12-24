@@ -305,7 +305,7 @@ src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪；shel
 - 坑：崩掉的网页读 `mainFrame.url` 会抛错；`web.stop()` 只报 `did-stop-loading`，没有失败事件，原因在 `Page.navigate` 的回话里；藏着时 `Page.captureScreenshot` 带 `captureBeyondViewport` 一直等不到，用 `capturePage`；`DOM.setFileInputFiles` 给空单子它不理，清掉要自己来；未打包的 electron.exe 往网页控制台写安全提示，`note` 前滤掉
 - 速度（同一套工具、本机页面，中位毫秒，Electron / Qt 版 offscreen）：打开到拿到快照 22 / 47，600 行的表 94 / 122；快照 2 / 5，600 行 17 / 31；点一下到拿到页面变化 32 / 35（其中约 10 是等两帧）；截图 18；整页（8000 像素高）950，其中 600 是等页面排好
 - 测试：旧用例换个桥照跑 `test_shell_browser_bridge.py`（跑不了的逐条写着为什么）、`test_shell_browser_gate.py`；引擎和规矩 `test_shell_browser.py`；画在哪、键盘、真外壳 `test_shell_browser_ui.py`。前三个跑在只有浏览器的小外壳里（`shell_browser_host.py`）；真焦点、真剪贴板在用户看不见的桌面 / 窗口站里跑（`hidden_desktop.py`）
-- 命令行 `-p`（`headless.py`）还用 QtWebEngine
+- **命令行 `-p` 也用它**（`electron_app.py` + `electron/headless.js`，2026-12-25）：同一套 `browser*.js`、同一个 `ShellBridge`，窗口在屏幕外、当前标签一直当露着。和窗口版不同的两样：网站数据只在内存里（`partition` 不带 `persist:`），和窗口版的登录数据没有关系；剪贴板用自己的一份（`apart`：`browser_preload.js` 不让网页碰系统的，`browser_input.js` 替它复制粘贴）。怎么起、怎么收见 core.md「命令行无界面运行」
 
 ### 外壳里侧栏浏览器的界面（ui/shell_site.py + web/src/panels/Site.tsx + electron/browser_halo.js，2026-12-25）
 网页是外壳盖在界面页上面的一层，其余全由界面页画。写什么（错误说明、来源标签、最近打开、下载文件名怎么收拾）在 `control/site_view.py`，和 Qt 版 `browser_panel` / `browser_dialogs` 共用。

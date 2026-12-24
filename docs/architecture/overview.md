@@ -26,6 +26,7 @@ src/                     # 主代码
   agent.py               # facade（__getattr__ 代理 state）+ agent_loop 主循环 + resolve_bound_llm（按会话 model 分发/bind_tools 缓存）+ 启动拉起 MCP
   agent_result.py        # 一次运行的明确结局（主循环和调用方共用的枚举）
   headless.py            # 无界面跑 agent_loop 的公共部分（cli 和评测共用）
+  electron_app.py        # Electron 在哪；命令行 -p 用的那个不露面的 Electron（浏览器、出 PDF），用到才起
   cli.py                 # 命令行入口 `main.py -p`：参数、输出格式、退出码、Ctrl+C
   content_blocks.py      # 不同协议的内容块类型统一识别
   input_queue.py         # 运行中输入队列的状态与落盘形状（B09b）

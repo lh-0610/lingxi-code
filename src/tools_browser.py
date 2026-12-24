@@ -2110,13 +2110,13 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
         delta: 是否附页面变化，默认 True。
         hold_ms: 按住多少毫秒再松开（游戏里一直往前走、长按出菜单），最多 10000；不给就按一下。
     """
-    from .browser import page as _page
+    from .browser import shell_keys
     key = (key or "").strip()
     try:
         hold_ms = max(0, min(int(hold_ms or 0), _KEY_HOLD_MAX_MS))
     except (TypeError, ValueError):
         return "按键失败: hold_ms 要是毫秒数（整数），比如 1500"
-    if _page.parse_key(key) is None:
+    if shell_keys.parse(key) is None:          # 不用 page.parse_key：它要 Qt
         return ("按键失败: 不认识的按键 " + json.dumps(key, ensure_ascii=False)
                 + "。写法照 KeyboardEvent.key：Escape、Enter、Tab、ArrowDown、a、Control+a、Shift+Tab……")
     url, err = _page_url()

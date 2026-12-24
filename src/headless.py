@@ -2,7 +2,9 @@
 
 - **线程与事件泵**（`run_in_worker`）：agent_loop 在 worker 线程跑，主线程等它、顺手泵 Qt 事件。
   浏览器工具靠桥把操作投到主线程执行（browser/bridge.py），主线程必须有 QApplication 并一直处理事件。
-- **用到浏览器才建 QApplication**（`request_qt_app`）：桥第一次要用时从 worker 线程叫醒主线程，
+- **浏览器和出 PDF 用哪个内核**（`choose_engine`，命令行一开始定）：有核对过的 Electron 就用它（electron_app.py，用到才起），
+  这个进程里从头到尾没有 Qt；没有就照旧用 Qt。评测一直用 Qt。
+- **用 Qt 时，用到浏览器才建 QApplication**（`request_qt_app`）：桥第一次要用时从 worker 线程叫醒主线程，
   主线程建一个 offscreen 的 QApplication 再放行。不用浏览器的任务从头到尾不碰 Qt 窗口代码。
 - **收尾**（`cleanup_side_effects` / `shutdown_services`）：关浏览器、停后台命令、关语言服务器和 MCP。
 - **无界面审批**（`CliUI`）：既当 agent_loop 的 ui，又当 `state.ui_ref`。要不要问人和界面确认卡用
@@ -15,6 +17,35 @@ import threading
 import time
 
 from .paths import logger
+
+def choose_engine() -> str:
+    """命令行一开始叫一次，在导入工具、浏览器那些之前：返回 "electron"、"qt" 或 "none"。只看文件在不在，不起任何东西。
+
+    选了 Electron，这个进程里就不许再有 Qt（shell/no_qt.py），定时器、信号用自己的那套（loop_plain.py）。已经有人用上 Qt 的
+    （测试、评测）不改。"""
+    import sys
+    if "src.loop" in sys.modules or "PySide6" in sys.modules:
+        return "electron" if _plain_loop() is not None else "qt"
+    from . import electron_app
+    from importlib.util import find_spec
+    found = bool(electron_app.usable())
+    if not found and find_spec("PySide6") is not None:
+        return "qt"
+    from .shell import no_qt
+    no_qt.install()
+    if not found:
+        return "none"                   # 两样都没有：别的照常做，用到浏览器、出 PDF 时说明用不了
+    from . import pdf_web
+    pdf_web.outside = electron_app.printer
+    return "electron"
+
+
+def _plain_loop():
+    """用自己的界面线程时，要由主线程转的那个；用 Qt 的是 None。"""
+    import sys
+    mod = sys.modules.get("src.loop")
+    return mod.loop if mod is not None and mod.PLAIN else None
+
 
 # ══════════════════════════════════════
 # Qt：用到浏览器时才建
@@ -90,6 +121,10 @@ def _serve_qt_request():
 
 def pump(rounds: int = 30):
     """有 QApplication 时处理一会儿事件（关浏览器后让 deleteLater 落地）。没有就什么都不做。"""
+    plain = _plain_loop()
+    if plain is not None:
+        plain.spin_once()
+        return
     app = _QT_APP
     if app is None:
         import sys
@@ -134,9 +169,11 @@ def run_in_worker(fn, *, name: str = "headless-agent", on_interrupt=None, eager_
         while worker.is_alive():
             try:
                 _serve_qt_request()
-                app = _QT_APP
+                app, plain = _QT_APP, _plain_loop()
                 if app is not None:
                     app.processEvents()
+                elif plain is not None:
+                    plain.spin_once()
                 worker.join(0.02)
             except KeyboardInterrupt:
                 if interrupted or on_interrupt is None:
@@ -191,6 +228,8 @@ def shutdown_services():
         steps.append(("Office 实例", lambda: sys.modules["src.office_host"].shutdown()))
     if "src.browser.bridge" in sys.modules:
         steps.append(("浏览器桥", lambda: sys.modules["src.browser.bridge"].shutdown()))
+    if "src.electron_app" in sys.modules:
+        steps.append(("Electron", lambda: sys.modules["src.electron_app"].stop()))
     for what, step in steps:
         try:
             step()

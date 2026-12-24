@@ -32,10 +32,19 @@ async function click(tab, { x, y, button = 'left', double, modifiers, move_only:
   return { ok: true };
 }
 
+/** 复制、剪切、粘贴的按键。apart 时网页碰不到系统的剪贴板（browser_preload.js 拦着），由这里替它做，存在自己那一份里。 */
+function clip(name, mods) {
+  const key = name.toLowerCase(), ctrl = mods.includes('Control'), shift = mods.includes('Shift');
+  return ctrl && (key === 'c' || key === 'insert') ? 'copy' : (ctrl && key === 'x') || (shift && key === 'delete') ? 'cut' : (ctrl && key === 'v') || (shift && key === 'insert') ? 'paste' : null;
+}
+const inFocus = async (tab, code) => (await tab.ask(tab.web.focusedFrame ?? tab.frame(), 'js', { code }))?.value;
+const picked = tab => inFocus(tab, `(a => a?.type === 'password' ? '' : a && typeof a.selectionStart === 'number' ? a.value.slice(a.selectionStart, a.selectionEnd) : String(getSelection()))(document.activeElement)`);
+
 /** key 是后台拆好的：{ key, code, vk, text, mods }（src/browser/shell_keys.py）。 */
 async function press(tab, { key, hold_ms: hold = 0 }, job) {
   await tab.painted();
-  const { key: name, code, vk, text, mods } = key;
+  const { key: name, code, vk, text, mods } = key, board = tab.browser.apart ? clip(name, mods) : null;
+  if (board && board !== 'paste') tab.browser.board = await picked(tab) || tab.browser.board;
   const send = (type, more) => tab.cdp('Input.dispatchKeyEvent', { type, key: name, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: bits(mods), ...more });
   const down = again => send(text ? 'keyDown' : 'rawKeyDown', { ...(text ? { text } : {}), autoRepeat: again });
   await down(false);
@@ -46,6 +55,8 @@ async function press(tab, { key, hold_ms: hold = 0 }, job) {
       if (!job.over && Date.now() >= from && Date.now() < until) await down(true);
     }
   } finally { await send('keyUp'); }             // 叫停了也要松开，不然网页以为一直按着
+  if (board === 'paste' && tab.browser.board) await tab.web.insertText(tab.browser.board);
+  else if (board === 'cut') await inFocus(tab, "document.execCommand('delete')");
   return { ok: true };
 }
 

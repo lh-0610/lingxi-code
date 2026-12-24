@@ -1,4 +1,4 @@
-"""外壳的后台里没有 Qt：谁 `import PySide6` 当场报错，走各处现成的「没装」那条路。"""
+"""外壳的后台、用 Electron 的命令行无界面运行（headless.choose_engine）里没有 Qt：谁 `import PySide6` 当场报错，走各处现成的「没装」那条路。"""
 import importlib.abc
 import sys
 
@@ -16,4 +16,4 @@ def install():
 class _NoQt(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path=None, target=None):
         if name.partition(".")[0] in ("PySide6", "shiboken6"):
-            raise ImportError(f"外壳的后台里没有 Qt（{name}）")
+            raise ImportError(f"这个进程里没有 Qt（{name}）")

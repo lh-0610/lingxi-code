@@ -1246,6 +1246,9 @@ def get_bridge() -> BrowserBridge:
     signal 自动排队到主线程事件循环。调用方任意线程。"""
     global _bridge
     with _bridge_lock:
+        if _bridge is None and PLAIN:            # 命令行无界面运行、这台机器有 Electron：用到才起（外壳里早就 use 过了）
+            from src import electron_app
+            _bridge = electron_app.engine()
         if _bridge is None:
             from PySide6.QtWidgets import QApplication
             app = QApplication.instance()
