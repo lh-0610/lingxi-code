@@ -18,14 +18,13 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 
-from . import office_host, pdf_pages
+from . import office_host, pdf_pages, win_apart
 from .doc_formats import OLD_FORMATS
 from .doc_sanitize import BadDocument, make_safe_copy, scan_workbook
 from .office_host import OfficeError, Stopped, TimedOut
@@ -261,8 +260,7 @@ def libreoffice_convert(src, workdir, target, ext, deadline, should_stop) -> str
         cmd = [soffice_path(), "--headless", "--norestore", "--nolockcheck",
                f"-env:UserInstallation={Path(_lo_profile()).resolve().as_uri()}",
                "--convert-to", target, "--outdir", outdir, src]
-        proc = subprocess.Popen(cmd, env={**os.environ, **LO_NO_PRINTER},
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = win_apart.popen(cmd, {**os.environ, **LO_NO_PRINTER})      # 普通地起，用户的剪贴板每转一份就被它清空一次
         try:
             while proc.poll() is None:
                 _check_limits(deadline, should_stop, "LibreOffice")

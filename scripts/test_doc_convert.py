@@ -600,7 +600,7 @@ def test_libreoffice_is_told_to_leave_printers_alone(tmp_path, monkeypatch):
     started = []
 
     class _Done:
-        def __init__(self, cmd, env=None, **_):
+        def __init__(self, cmd, env):
             started.append(env)
             out = os.path.join(cmd[cmd.index("--outdir") + 1], "a.pdf")
             with open(out, "wb") as f:
@@ -609,7 +609,7 @@ def test_libreoffice_is_told_to_leave_printers_alone(tmp_path, monkeypatch):
         def poll(self):
             return 0
     monkeypatch.setattr(C, "soffice_path", lambda: "soffice")
-    monkeypatch.setattr(C.subprocess, "Popen", _Done)
+    monkeypatch.setattr(C.win_apart, "popen", _Done)
     C.libreoffice_convert(str(tmp_path / "a.docx"), str(tmp_path), "pdf", ".pdf", time.monotonic() + 5, None)
     assert started[0]["SAL_DISABLE_PRINTERLIST"] == started[0]["SAL_DISABLE_DEFAULTPRINTER"] == "1"
     assert started[0].get("PATH") == os.environ.get("PATH"), "别的环境变量照旧"

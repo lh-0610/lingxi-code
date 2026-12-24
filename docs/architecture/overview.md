@@ -125,6 +125,7 @@ src/                     # 主代码
   floating.py            # 系统托盘 create_tray（关窗收进托盘 + 单击唤起 + 退出前确认 + _restore_window 保留最大化）；show_window 托盘和单实例共用
   single_instance.py     # 只开一个：临时目录锁文件（QLockFile）定谁是那一个，本地服务传「把窗口拿出来」；名字按数据目录区分，源码版和安装版可同时开；设置里重启前先 release()
   win_subprocess.py      # 没有控制台时（pythonw / 打包版）启动即给 subprocess.Popen 默认补 CREATE_NO_WINDOW：起 git、命令、测试等控制台程序不再闪黑框；有控制台（终端运行、-p）不装；调用方要新控制台 / DETACHED 的不动
+  win_apart.py           # 起一个碰不到用户剪贴板的程序（单独的窗口站）：LibreOffice 用，它每转一份文档都会把剪贴板清空
 
   prefs.py               # 界面偏好持久化（面板宽度、上次的权限模式等），不碰 Qt
   control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话；换会话 / 项目 / 工作区的先后顺序（sessions）、撤销和隔离（undo）；侧栏、顶栏、知识库卡片、任务面板、后台任务页、文件差异、文档预览、侧栏浏览器画什么（*_view），右侧面板怎么摆（panels），画在网页里的弹窗和菜单点的算不算数（popups），编辑固定限制怎么存（pinned_limits）。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
