@@ -16,6 +16,7 @@ from ..control import pinned_limits
 from ..control.popups import Popup, PopupDesk, dialog_view
 from ..control.presence import REPORTS
 from ..paths import logger
+from . import web_thumbs
 from .web_message_view import PagePart
 
 DRAW_WAIT_MS = 8000          # 等网页画出来最多多久（同确认卡）
@@ -43,6 +44,7 @@ class WebPopups(PagePart):
         super().__init__(view, window)
         self.desk = PopupDesk(self._draw, self._drop, lambda p, note, bad, ok: view._send("popupNote", p.id, note, bad, ok))
         self._undrawn = set()
+        self._pictures = {}                      # 正在画的大图：第几件 → (哪一个, 摆多宽, 多高)
         self._hidden = False                     # 窗口收在托盘里、最小化了：页面被放慢，不能拿「多久没画好」来判
         self._late = QTimer(self, singleShot=True, interval=DRAW_WAIT_MS)
         self._late.timeout.connect(lambda: self.lost("等了一阵没画出来"))
@@ -108,6 +110,31 @@ class WebPopups(PagePart):
             return said, over, not over
         return self.wait(Popup("sheet", view, {"no": False, "save": True}, no=False, enter="save", text=form.text,
                                typed=typed, submit=form.save)).result
+
+    def picture(self, source):
+        """看大图：最多占窗口的 85%，不放大。source：路径或者 QImage。不等结果，用户点一下、按 Esc 收起。"""
+        popup = Popup("picture", {}, {})
+        if not self.desk.add(popup):
+            return
+        size = web_thumbs.size(source) if isinstance(source, str) else (source.width(), source.height())
+        if not size or not min(size):
+            self._view._send("popupPicture", popup.id, "", 0, 0)
+            return
+        shrink = min(1, self._w.width() * 0.85 / size[0], self._w.height() * 0.85 / size[1])
+        w, h = (max(1, round(n * shrink)) for n in size)
+        ratio = self._view.devicePixelRatioF()
+        self._pictures[web_thumbs.enlarge(source, round(w * ratio), round(h * ratio))] = popup.id, w, h
+
+    def pictured(self, number, src) -> bool:
+        """后台画好了一张。是不是这边要的；收起了的不再发。"""
+        id, w, h = self._pictures.pop(number, ("", 0, 0))
+        if self.desk.find(id) is not None:
+            self._view._send("popupPicture", id, src, w, h)
+        return bool(id)
+
+    def search(self):
+        """打开、收起对话内搜索那一条：搜和数都在网页里。"""
+        self._view._send("searchBar")
 
     def menu(self, parent=None) -> WebMenu:
         return WebMenu(self, parent)
@@ -199,6 +226,9 @@ class WebPopups(PagePart):
 
     def _got_fieldCopied(self, text):
         QApplication.clipboard().setText(text)
+
+    def _got_debug(self):
+        self._w._toggle_debug_inspector()
 
     def _got_projectMenu(self):
         self._w._show_project_menu()

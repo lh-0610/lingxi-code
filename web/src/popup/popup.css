@@ -9,6 +9,11 @@
 #popups .pscrim ~ .pscrim { background: none; }                         /* 叠着的只暗一层 */
 #popups .pscrim > * { grid-row: 2; outline: 0; background: var(--dlg-bg); border: 1px solid var(--dlg-border); color: var(--dlg-title); overflow-wrap: anywhere; user-select: none; }
 #popups [data-pick] { user-select: text; white-space: pre-wrap; }
+/* 看大图：点哪儿都收起 */
+#popups .ppic { display: grid; place-items: center; outline: 0; background: rgb(0 0 0 / .63); cursor: zoom-out; }
+#popups .ppic img { max-width: 85vw; max-height: 85vh; object-fit: contain; }
+#popups .ppic span { padding: 8px 14px; border-radius: 8px; font-size: 13px; color: #fff; background: rgb(0 0 0 / .6); }
+#popups .ppic .pwait { animation: plate 0s .4s both; } @keyframes plate { from { visibility: hidden; } }     /* 一般几十毫秒就好，等久了才说 */
 #popups .notice { align-self: start; }
 
 #popups .pcard { position: relative; display: flex; flex-direction: column; gap: 16px; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 24px 0; border-radius: 14px;

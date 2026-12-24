@@ -512,3 +512,39 @@ describe('窗口收在托盘里、最小化', () => {
     expect([document.activeElement, field.value]).toEqual([field, '写了一半']);
   });
 });
+
+describe('看大图', () => {
+  const picture = (id = 'a'): PopupView => ({ id, kind: 'picture' });
+  it('先压暗，画好了补上来；打不开也说', () => {
+    apply(['popup', picture()]);
+    expect($('.ppic').textContent).toBe('正在打开');
+    apply(['popupPicture', 'a', 'data:image/png;base64,AA==', 300, 200]);
+    const img = $<HTMLImageElement>('.ppic img');
+    expect([img.getAttribute('src'), img.width, img.height, $('.ppic').textContent]).toEqual(['data:image/png;base64,AA==', 300, 200, '']);
+    apply(['popupPicture', 'a', '', 0, 0]);
+    expect($('.ppic').textContent).toBe('这张图打不开');
+    apply(['popupPicture', 'gone', 'data:image/png;base64,BB==', 1, 1]);
+    expect($$('.ppic img')).toHaveLength(0);
+  });
+
+  it('点哪儿都收起、Esc 收起；双击打开时第二下不算', () => {
+    apply(['popup', picture()]);
+    press($('.ppic'));
+    expect(said()).toEqual([]);
+    wait(600);
+    press($('.ppic'));
+    expect(said()).toEqual([{ t: 'popupClose', id: 'a' }]);
+    told.length = 0;
+    key('Escape');
+    expect(said()).toEqual([{ t: 'popupClose', id: 'a' }]);
+  });
+
+  it('开着时底下的卡和输入框收不到键，收起后键盘还回去', () => {
+    compose(['waitCards', [card()], true]);
+    show(picture());
+    for (const k of ['1', 'Enter', ' ', 'x']) key(k);
+    expect([input().value, outside.mock.calls, said().filter(e => e.t !== 'popupEnter')]).toEqual(['', [], []]);
+    apply(['popupGone', 'a']);
+    expect(document.activeElement).toBe(input());
+  });
+});

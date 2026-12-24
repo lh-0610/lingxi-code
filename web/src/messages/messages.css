@@ -222,6 +222,16 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
   .tips { grid-template-columns: 140px 140px; gap: 8px; } .tip { min-height: 36px; padding: 7px 14px; }
   .tip .long { display: none; } .tip .short { display: inline; }
 }
+/* 对话内搜索那一条（外壳用），照 ui/search_overlay.py */
+#finder { position: absolute; top: 10px; right: calc(var(--chat-cover, 0px) + 20px); z-index: 5; display: flex; align-items: center; gap: 4px; max-width: calc(100% - var(--chat-cover, 0px) - 40px);
+          padding: 6px 6px 6px 8px; border: 1px solid var(--mv-chip-border); border-radius: 10px; background: var(--mv-card-bg); }
+#finder input { flex: 0 1 220px; min-width: 60px; padding: 4px 8px; border: 1px solid var(--mv-card-border); border-radius: 6px; outline: 0; font: 13px/20px var(--sans); color: var(--mv-text); background: var(--mv-card-bg); }
+#finder input:focus { border-color: var(--mv-indigo); } #finder input::placeholder { color: var(--mv-muted2); }
+#finder span { min-width: 48px; text-align: center; font-size: 12px; white-space: nowrap; color: var(--mv-text-sec); }
+#finder button { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--mv-text-sec); }
+#finder button:hover { background: var(--mv-header-bg); } #finder button:focus-visible { outline: 0; box-shadow: inset 0 0 0 1px var(--mv-indigo); }
+#finder svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+
 #toEnd { position: absolute; right: 20px; bottom: calc(var(--composer-height, 0px) + 20px); z-index: 4; width: 36px; height: 36px; border-radius: 18px;
          font: 600 16px/1 var(--sans); color: var(--scroll-btn-icon); background: var(--scroll-btn-bg); border: 1px solid var(--scroll-btn-border); }
 #toEnd:hover { background: var(--scroll-btn-hover-bg); }

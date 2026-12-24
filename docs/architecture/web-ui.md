@@ -158,6 +158,9 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **字一律当纯文本**，`rich_text` 不认（现在只有设置里的「关于」用，设置还没换）。复制的是 Python 自己那份，网页只说要复制
 - **要填的框**：`typed` 回一行字数、能不能交，`submit` 回没成的原因、留在原处（编辑固定限制，规则在 `control/pinned_limits.py`，和 Qt 版同一份）
 - **文字框的右键菜单**：外壳里没有 QtWebEngine 的编辑命令，由网页自己做（`fieldDo`），剪切、复制到的字报回来由 Python 写剪贴板，粘贴的字由 Python 读
+- **看大图**（`Picture.tsx`、`WebPopups.picture`）也是弹窗的一种，所以盖着时底下按不到、来的确认等着。先压暗，图在后台线程里照窗口缩好了再补上来（`web_thumbs.enlarge`，几 MB 的截图不整张发过去）；不等结果，不进嵌套循环。双击缩略图的第二下不会把它收了
+- **对话内搜索**（`messages/SearchBar.tsx`）整个在网页里，Python 只说开和收；画在 Qt 窗口里时还是 `ui/search_overlay.py` 那条 Qt 的
+- **窗口的快捷键**（Ctrl+F、F3、F12）：网页没接的键在 Qt 窗口里会传给 `chat_window.keyPressEvent`，外壳里没有这一层，`main.tsx` 里 `inShell` 时自己接
 - **选文件、选文件夹、另存为**（`shell_files.py`）：换掉 `QFileDialog` 的四个静态函数，让主进程开系统的对话框。路径只从主进程来（`picked`），不经过页面；选的时候一样算弹窗开着
 - 编辑、回退对话时对话框开着换了会话、又跑起来了、那条不在了：这次不做（`TimelineMixin._timeline_moved`，两版都是）
 - 和 Qt 版不同的几处：右键菜单放不下时翻到另一边；多行框里光标停在末尾；编辑固定限制能用 Ctrl+回车 存；菜单和弹窗出不了窗口
@@ -183,7 +186,7 @@ src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.
 - **断线、真的退出**（`ShellUI.close_down` → `CardDesk.shut`）：显示着的、停靠在各会话上的、之后才到的一律没同意；都停下、收掉子进程；十秒退不完直接结束自己
 - **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
-- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：设置、自定义模型、钩子、自定义命令、侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（对话内搜索、看大图、调试、浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
+- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：设置、自定义模型、钩子、自定义命令、侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（调试、浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
 - **点 ×、Alt+F4 先问**（`Leaving.close`，用户 2026-12-24 要的，Qt 版是直接收、冒一条提示）：收进托盘还是退出，写明在跑什么，能勾「记住我的选择」（`ui_prefs` 的 `shell_on_close`，托盘菜单的「点 × 时重新问我」改回来）。回车是收进托盘，Esc 是不关了；页面崩了问不出来、后台 4 秒没回话就收进托盘，绝不当成选了退出
 - **收进托盘、最小化不等于没人能点**（`control/presence.py`）。收起来以后对话、命令、等你点的都原样留着：
   - 主进程报 `stand: [露没露着, 在不在最前]`，页面发来的每一条前面也核对一遍，漏听了哪个窗口事件不会一直错着。offscreen 的 Qt 窗口永远「露着」，别问它

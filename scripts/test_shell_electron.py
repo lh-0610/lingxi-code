@@ -238,6 +238,68 @@ def test_menus_and_dialogs_really_work(shell, tmp_path):
     assert s.p.wait(10) == 0
 
 
+def test_search_and_the_large_picture(shell):
+    """真页面、真键盘鼠标：Ctrl+F 搜、F3 跳、Esc 只收搜索；点缩略图看大图，大图盖着时底下按不到。"""
+    from PySide6.QtGui import QColor, QImage
+    s = shell
+    picture = QImage(3000, 1500, QImage.Format.Format_RGB32)
+    picture.fill(QColor("#336699"))
+    assert picture.save(os.path.join(s.work, "shot.png"))
+    idle = "!document.querySelector('#send').classList.contains('stop')"
+    bar, count = "document.querySelector('#finder')", "document.querySelector('#finder span').innerText"
+
+    def say(words):
+        s.until(idle)
+        s.js(f"(i => {{ i.focus(); document.execCommand('insertText', false, {json.dumps(words)}); return 1; }})(document.querySelector('#input'))")
+        s.until("document.querySelector('#send').classList.contains('enabled')")
+        s.js("(document.querySelector('#send').click(), 1)")
+    say("长回复")
+    s.until("document.querySelector('#col').innerText.includes('step_8')")
+    s.until(idle)
+    s.ask("key", code="F", mods=["control"])
+    s.until(f"!!{bar} && document.activeElement.closest('#finder') !== null")
+    s.js("(document.execCommand('insertText', false, '第 3 节'), 1)")
+    s.ask("key", code="Return")
+    s.until(f"{count} === '1 / 1'")
+    assert s.js("(r => r.top > 0 && r.bottom < innerHeight)([...CSS.highlights.get('current')][0].getBoundingClientRect())"), "滚到眼前了"
+    s.js("(document.activeElement.select(), document.execCommand('insertText', false, '第二点'), 1)")
+    assert s.js(f"{count}") == ""
+    s.ask("key", code="F3")
+    s.until(f"{count} === '1 / 8'")
+    s.ask("key", code="F3", mods=["shift"])
+    s.until(f"{count} === '8 / 8'")
+    assert s.js("document.querySelector('#input').value") == "", "打的字没落进输入框"
+    s.ask("key", code="Escape")
+    s.until(f"!{bar} && document.activeElement.id === 'input' && !CSS.highlights.has('found')")
+    tap(s, "document.querySelector('#top [title^=\"在对话中搜索\"]')")
+    s.until(f"!!{bar} && document.activeElement.closest('#finder') !== null")
+    s.ask("key", code="F", mods=["control"])
+    s.until(f"!{bar}")
+
+    say("看图")
+    s.until("!!document.querySelector('.thumb[src^=\"data:\"]')")
+    s.until(idle)
+    s.js("(t => { if (!t.classList.contains('unfolded')) t.querySelector('.sum')?.click(); return 1; })(document.querySelector('.thumb').closest('.turn'))")
+    s.until("document.querySelector('.thumb').getBoundingClientRect().height > 20")
+    s.js("(document.querySelector('.thumb').scrollIntoView({ block: 'center', behavior: 'instant' }), 1)")
+    layer = "document.querySelector('#popups .ppic')"
+    tap(s, "document.querySelector('.thumb')")
+    s.until(f"!!{layer}?.querySelector('img')?.naturalWidth")
+    wide, high, real, ratio = s.js(f"(i => [i.offsetWidth, i.offsetHeight, i.naturalWidth, devicePixelRatio])({layer}.querySelector('img'))")
+    assert abs(wide - 0.85 * s.js("innerWidth")) <= 1 and abs(high * 2 - wide) <= 1 and abs(real - wide * ratio) <= 2, "按窗口缩好了，屏幕上一个像素对一个像素"
+    assert s.js(f"""(i => {{ const c = document.createElement('canvas'); c.width = c.height = 1; const x = c.getContext('2d'); x.drawImage(i, 0, 0, 1, 1);
+        return [...x.getImageData(0, 0, 1, 1).data]; }})({layer}.querySelector('img'))""") == [0x33, 0x66, 0x99, 255]
+    s.ask("key", code="A")
+    time.sleep(0.6)
+    assert s.js("document.querySelector('#input').value") == "" and s.js(f"!!{layer}")
+    tap(s, layer)
+    s.until(f"!{layer}")
+    tap(s, "document.querySelector('.thumb')")
+    s.until(f"!!{layer}")
+    s.ask("key", code="Escape")
+    s.until(f"!{layer}")
+
+
 def test_the_page_crashes_with_a_dialog_open(shell):
     s = shell
     tap(s, "document.querySelector('#foot button')")

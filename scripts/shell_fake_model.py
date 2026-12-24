@@ -1,7 +1,7 @@
 """假模型：一个只听本机的 OpenAI 兼容接口，给外壳原型和自动检查用，不联网、不花钱。
 
 灵犀把它当普通的自定义模型（真的 ChatOpenAI 客户端、真的流式、真的工具调用），程序里不用留任何测试开关。
-照最后一句话里的词决定回什么：写文件 / 跑命令 / 后台命令 / 提问 / 长回复；工具跑完就说一句结果。
+照最后一句话里的词决定回什么：写文件 / 跑命令 / 后台命令 / 提问 / 长回复 / 看图（工作目录里的 shot.png）；工具跑完就说一句结果。
 """
 import json
 import re
@@ -18,7 +18,8 @@ LONG = "\n\n".join(
 
 def config(url) -> dict:
     """配给灵犀用的 config.json。"""
-    return {"custom_models": [{"name": "假模型（不联网）", "model_id": MODEL, "protocol": "openai", "api_key": "test-only", "base_url": url}],
+    return {"custom_models": [{"name": "假模型（不联网）", "model_id": MODEL, "protocol": "openai", "api_key": "test-only", "base_url": url,
+                               "supports_vision": True}],
             "default_model_id": MODEL}
 
 
@@ -51,6 +52,8 @@ def answer(messages) -> list:
     if "提问" in text:
         return [_call("ask_user", questions=[{"question": "选哪个？", "header": "选择", "options": [
             {"label": "甲", "description": "第一个"}, {"label": "乙", "description": "第二个"}]}])]
+    if "看图" in text:
+        return [_call("read_image", path="shot.png")]
     if "长回复" in text:
         return [LONG]
     return ["我是假模型，只会几样：说「写文件」「跑命令 dir」「后台命令」「提问」「长回复」试试。写文件和跑命令会弹确认卡。"]

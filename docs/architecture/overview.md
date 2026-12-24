@@ -150,7 +150,7 @@ src/                     # 主代码
     empty_state.py       # EmptyStateMixin：没有消息时的欢迎页与建议卡片
     side_panels.py       # SidePanelsMixin：右侧任务面板 / 文件面板的停靠与浮层、宽度分配、浏览器放大；点链接在哪个面板打开
     input_area.py        # InputAreaMixin：输入框与输入栏、底栏（项目指示 / Token 位置）、发送键状态、「+」菜单
-    image_input.py       # ImageInputMixin：待发送图片与预览、点图看大图、拖放文件或图片
+    image_input.py       # ImageInputMixin：待发送图片与预览、点图看大图（外壳里是 web_popups.picture）、拖放文件或图片
     mention.py           # MentionMixin：@文件名 补全
     model_menu.py        # ModelMenuMixin：底栏模型按钮（模型 + 思考强度）与权限模式菜单
     worker_bridge.py     # WorkerBridgeMixin：后台线程推界面的入口（show_message / show_plan / show_retry / 等待提示 / Token 用量，规则在 control/push.py）、任务面板与底栏用量的渲染

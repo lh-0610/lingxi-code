@@ -812,7 +812,7 @@ class PopupItem(TypedDict):
 
 class PopupView(TypedDict):
     id: str
-    kind: Literal["dialog", "sheet", "menu"]          # sheet：带标题栏和底栏的大框（看全文、编辑固定限制）
+    kind: Literal["dialog", "sheet", "menu", "picture"]     # sheet：带标题栏和底栏的大框（看全文、编辑固定限制）；picture：看大图
     title: NotRequired[str]
     buttons: NotRequired[list[PopupButton]]
     focus: NotRequired[str]                  # 默认按钮：一打开焦点在它上面（有框的在框里）
@@ -845,7 +845,9 @@ class OuterOps:
     def popupGone(id: str): "收起"
     def popupNote(id: str, note: str, bad: bool, ok: bool): "框底下那行改成 note；bad：是提醒；ok：能不能交"
     def fieldDo(what: Literal["undo", "redo", "cut", "copy", "paste", "selectAll"], text: str): "刚才点了右键的那个文字框做这件事；text：要粘贴的字"
+    def popupPicture(id: str, src: str, width: int, height: int): "大图画好了，照多大摆；src 是空的：打不开"
     def footer(project: str, tip: str, usage: str, usageTip: str): "对话区底下那一行：当前项目（点了弹菜单）、用量"
+    def searchBar(): "打开、收起对话内搜索那一条（搜和数都在网页里）"
 
 
 class OuterEvents:
@@ -858,3 +860,4 @@ class OuterEvents:
     def popupCopy(id: str): "复制路径 / 报错 / 全文：复制的是 Python 自己那份"
     def fieldCopied(text: str): "fieldDo 的剪切、复制拿到的字"
     def projectMenu(): ...
+    def debug(): "按了 F12"

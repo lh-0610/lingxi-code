@@ -15,6 +15,7 @@ import { settle, toEnd, watchScroll } from './scroll';
 import { ToBottom } from './ToBottom';
 import { Welcome } from './Welcome';
 import { forget, search, toStep } from './search';
+import { SearchBar, stale } from './SearchBar';
 import { hideBar, picked, SelectionBar } from './SelectionBar';
 import { EMPTY, reduce, type State } from './state';
 import { paintLines } from './timeline';
@@ -62,7 +63,12 @@ export function apply(batch: PageOp[]) {
           break;
         case 'toEnd': draw(); toEnd(); break;
         case 'toStep': draw(); toStep(op[1], op[2]); break;
-        case 'find': draw(); search(op[1], op[2]); break;
+        case 'find': {
+          draw();
+          const got = search(op[1], op[2]);
+          if (got) send({ t: 'find', n: got[0], total: got[1] });
+          break;
+        }
         case 'selectBody': {
           draw();
           const body = document.querySelector(`#col [data-id="${CSS.escape(op[1])}"]`);
@@ -70,7 +76,7 @@ export function apply(batch: PageOp[]) {
           break;
         }
         default:
-          if (op[0] === 'clear') { forget(); hideBar(); toEnd(); }
+          if (op[0] === 'clear') { forget(); stale(); hideBar(); toEnd(); }
           next = { ...next, content: reduce(next.content, op, performance.now()) };
       }
     } catch (e) {
@@ -84,7 +90,7 @@ export function apply(batch: PageOp[]) {
 export function mount(col: HTMLElement) {
   createRoot(col, { onUncaughtError: e => console.error(`画面出错: ${(e as Error)?.stack ?? e}`) }).render(<App />);
   const overlay = (col.closest('#chat') ?? document.body).appendChild(document.createElement('div'));
-  createRoot(overlay).render(<><SelectionBar /><ToBottom /></>);
+  createRoot(overlay).render(<><SearchBar /><SelectionBar /><ToBottom /></>);
   watchScroll(col, hideBar);
 
   addEventListener('click', e => {

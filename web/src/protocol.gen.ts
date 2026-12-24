@@ -494,7 +494,7 @@ export interface PopupItem {
 
 export interface PopupView {
   id: string;
-  kind: "dialog" | "sheet" | "menu";
+  kind: "dialog" | "sheet" | "menu" | "picture";
   title?: string;
   buttons?: PopupButton[];
   focus?: string;
@@ -629,7 +629,9 @@ export type OuterOp =
   | [op: "popupGone", id: string]
   | [op: "popupNote", id: string, note: string, bad: boolean, ok: boolean]
   | [op: "fieldDo", what: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll", text: string]
-  | [op: "footer", project: string, tip: string, usage: string, usageTip: string];
+  | [op: "popupPicture", id: string, src: string, width: number, height: number]
+  | [op: "footer", project: string, tip: string, usage: string, usageTip: string]
+  | [op: "searchBar"];
 
 /** 网页 → Python */
 export type HostEvent =
@@ -750,4 +752,5 @@ export type OuterEvent =
   | { t: "popupCheck"; id: string; on: boolean }
   | { t: "popupCopy"; id: string }
   | { t: "fieldCopied"; text: string }
-  | { t: "projectMenu" };
+  | { t: "projectMenu" }
+  | { t: "debug" };

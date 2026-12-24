@@ -325,7 +325,7 @@ HELD = set((
     "link file image user button card doc copy quote menu suggest openSettings escape pickWorkspace kbPick kbReindex newChat openBackground openSession sessionMenu foldGroup "
     "moreSessions groupMenu headerClick pickTab closeTab newWebTab expandBrowser collapsePanel taskUndo taskStep taskFile taskLimits taskMore bgScope bgRefresh bgPick bgInfo "
     "bgFollow bgStop bgOpen docTab docStep docScale docFile enter sendClick paste removeImage removeQuote askMenu pickMenu runCommand newCommand pickFile queueAction queueSave "
-    "queueCancel queueResume cardPress planMode askPick askGo askNext projectMenu").split())
+    "queueCancel queueResume cardPress planMode askPick askGo askNext projectMenu debug").split())
 
 
 def test_every_event_is_either_a_report_or_held_back():

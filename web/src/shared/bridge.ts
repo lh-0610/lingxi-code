@@ -19,6 +19,8 @@ declare const qt: { webChannelTransport: unknown };
 declare const QWebChannel: new (transport: unknown, ready: (ch: { objects: { lx: Channel } }) => void) => unknown;
 
 let wire: Wire | null = null;
+/** 画在外壳里，不是 Qt 窗口里。 */
+export const inShell = 'lxShell' in window;
 
 function open(then: (wire: Wire) => void) {
   const shell = (window as { lxShell?: Wire }).lxShell;

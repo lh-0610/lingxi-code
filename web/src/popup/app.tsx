@@ -5,6 +5,7 @@ import { again, letGo } from '../composer/Cards';
 import * as editor from '../composer/editor';
 import { close as closeList } from '../composer/lists';
 import { closeMenu } from '../composer/Menu';
+import { toggleSearch } from '../messages/SearchBar';
 import { release } from '../panels/held';
 import { send, type Op } from '../shared/bridge';
 import { createStore } from '../shared/store';
@@ -13,9 +14,10 @@ import type { OuterOp, PopupView, Setup } from '../protocol.gen';
 import { Dialog, type Note } from './Dialog';
 import { settled } from './keyboard';
 import { MenuBox } from './Menu';
+import { Picture, type Pic } from './Picture';
 
 type Args<K extends OuterOp[0]> = Extract<OuterOp, [op: K, ...unknown[]]> extends [op: K, ...infer A] ? A : never;
-interface Shown { view: PopupView; note: Note }
+interface Shown { view: PopupView; note: Note; pic?: Pic }
 
 const store = createStore({ open: [] as Shown[], config: { css: {}, icons: {}, hint: '', hintAfter: 0, clockAfter: 0 } as Setup });
 const foot = createStore({ project: '', tip: '', usage: '', usageTip: '' });
@@ -33,7 +35,9 @@ const does: { [K in OuterOp[0]]: (...args: Args<K>) => void } = {
     if (!left.length) again();          // 底下的确认卡又露出来：重新等半秒
   },
   popupNote: (id, note, bad, ok) => store.set({ open: store.get().open.map(o => (o.view.id === id ? { ...o, note: { note, bad, ok } } : o)) }),
+  popupPicture: (id, src, width, height) => store.set({ open: store.get().open.map(o => (o.view.id === id ? { ...o, pic: { src, width, height } } : o)) }),
   fieldDo: editor.fieldDo,
+  searchBar: toggleSearch,
   footer: (project, tip, usage, usageTip) => foot.set({ project, tip, usage, usageTip }),
 };
 
@@ -54,9 +58,9 @@ function Popups() {
   const { open, config } = store.use();
   const { settling } = settled.use();
   // 画不出来的当场算取消，不能让 Python 一直等、整页点不了
-  return <Config value={config}>{open.map(({ view, note }, i) => (
+  return <Config value={config}>{open.map(({ view, note, pic }, i) => (
     <Contain key={view.id} what="这个弹窗" watch={0} failed={() => send({ t: 'popupClose', id: view.id })}>
-      {view.kind === 'menu' ? <MenuBox view={view} />
+      {view.kind === 'menu' ? <MenuBox view={view} /> : view.kind === 'picture' ? <Picture view={view} pic={pic} />
         : <div className={`pscrim ${settling && i === open.length - 1 ? 'settling' : ''}`} onMouseDown={e => { if (e.target === e.currentTarget) e.preventDefault(); }}>
           <Dialog view={view} note={note} /></div>}
     </Contain>))}</Config>;

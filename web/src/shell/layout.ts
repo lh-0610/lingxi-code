@@ -37,7 +37,9 @@ function place() {
     css('--file-right', e.right);
   }
   if (task) css('--task-left', snap({ left: innerWidth - task.width, top: chat.top, right: 0, bottom: 0 }).left);
-  cover(!!task?.over && task.width > chat.right);
+  const over = task?.over ? Math.max(0, task.width - chat.right) : 0;
+  css('--chat-cover', over);            // 任务面板的浮层盖住对话区右边多宽：搜索那一条让到它左边
+  cover(over > 0);
 }
 
 /** 画出来了告诉 Python 一声：它在新露出来的边上盖着底色等着（_FreshEdge），浮在面板上的 Qt 内容也等着挪（web_panels）。

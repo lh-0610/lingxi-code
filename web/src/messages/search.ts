@@ -1,7 +1,6 @@
 /** 对话内搜索（Ctrl+F）。直接在画好的页面上找：同一块里跨标签的文字也搜得到，命中用 CSS 高亮画，不改 DOM。
     可搜的块带类名 f；命中在收着的地方时，从里往外一层层打开（各组件用 useDisclosure 登记）。 */
 import { flushSync } from 'react-dom';
-import { send } from '../shared/bridge';
 import { disclosures } from '../shared/ui';
 import { box, hold } from './scroll';
 
@@ -44,13 +43,14 @@ function hitsIn(box: Element, needle: string): Range[] {
   return out;
 }
 
-export function search(text: string, back: boolean) {
+/** 找下一处、上一处，滚过去。返回 [第几处, 一共几处]，没有是 [0, 0]；没给字就是收掉。 */
+export function search(text: string, back: boolean): [number, number] | null {
   clear();
   const needle = text.toLowerCase();
-  if (!needle) { last = null; return; }
+  if (!needle) { last = null; return null; }
   flushSync(() => lazy.forEach(x => { if (x.has(needle)) x.build(); }));
   const hits = [...document.querySelectorAll('#col .f')].flatMap(box => hitsIn(box, needle));
-  if (!hits.length) { last = { needle, i: -1 }; send({ t: 'find', n: 0, total: 0 }); return; }
+  if (!hits.length) { last = { needle, i: -1 }; return [0, 0]; }
   const from = last?.needle === needle ? last.i : back ? hits.length : -1;
   const i = (from + (back ? -1 : 1) + hits.length) % hits.length;
   last = { needle, i };
@@ -63,7 +63,7 @@ export function search(text: string, back: boolean) {
   at.scrollIntoView({ block: 'center', behavior: 'instant' });
   const top = hit.getBoundingClientRect().top - box.getBoundingClientRect().top;
   if (top < 40 || top > box.clientHeight - 60) box.scrollTop += top - box.clientHeight / 3;
-  send({ t: 'find', n: i + 1, total: hits.length });
+  return [i + 1, hits.length];
 }
 
 export function toStep(n: number, title: string) {
