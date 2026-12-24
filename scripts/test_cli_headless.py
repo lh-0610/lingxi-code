@@ -377,6 +377,30 @@ def test_second_ctrl_c_exits_without_waiting(env, monkeypatch):
     assert code == 130 and obj["forced_exit"] is True and obj["status"] == "cancelled"
 
 
+def test_ctrl_c_during_the_cleanup_does_not_break_it(env, monkeypatch):
+    """第二次正好按在收尾里：该关的照样关完，结果照样写出来，退出码照旧；用完把 Ctrl+C 还回去。"""
+    import signal
+    run, use_model, _, _ = env
+
+    class Page(_FakePage):
+        @classmethod
+        def close_browser(cls):
+            _thread.interrupt_main()
+            for _ in range(20):
+                time.sleep(0.01)
+            super().close_browser()
+    monkeypatch.setitem(sys.modules, "src.browser.page", Page)
+    Page.open, Page.closed = True, 0
+    before = signal.getsignal(signal.SIGINT)
+    use_model([say("好了")])
+    try:
+        code, out, _ = run()
+    except KeyboardInterrupt:
+        pytest.fail("收尾被打断了")
+    assert code == 0 and _result(out)["reply"] == "好了" and Page.closed == 1
+    assert signal.getsignal(signal.SIGINT) is before
+
+
 # ══════════════════════════════════════
 # 不导入窗口代码；没有 Electron 时，用到浏览器才建 QApplication（子进程里量，测试进程早就导入了 Qt）
 # ══════════════════════════════════════

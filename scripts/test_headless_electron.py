@@ -134,6 +134,25 @@ class Run:
             mine |= more
         return mine
 
+    def on_screen(self):
+        """这些进程有没有哪个窗口落在屏幕上；顺带看有没有把焦点抢走。"""
+        import ctypes
+        from ctypes import wintypes
+        u, mine, seen = ctypes.windll.user32, self.electrons(), []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def look(h, _):
+            pid, r = wintypes.DWORD(), wintypes.RECT()
+            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            if str(pid.value) in mine and u.IsWindowVisible(h):
+                u.GetWindowRect(h, ctypes.byref(r))
+                if h == u.GetForegroundWindow() or (r.right > r.left and r.bottom > r.top and u.MonitorFromRect(ctypes.byref(r), 0)):
+                    seen.append((pid.value, r.left, r.top, r.right, r.bottom))
+            return True
+        assert mine, "没找到这次起的 Electron"
+        u.EnumWindows(look, 0)
+        return seen
+
     def folders(self):
         return [n for n in os.listdir(self.temp) if n.startswith("lingxi")]
 
@@ -178,7 +197,7 @@ def test_a_page_is_opened_filled_and_read_without_qt(run, base):
             _call("browser_screenshot", question="有什么"), _call("browser_read_text")], "--mode", "bypass")
     got = json.loads(run.said("out"))
     assert (run.code, got["status"], got["denied"]) == (0, "completed", []), run.results
-    assert "点了true" in run.results[-1]
+    assert "附 1 张图" in run.results[2] and "点了true" in run.results[-1], run.results
     assert run.noted["started"] and run.noted["qt"] == [] and run.noted["windows"] == []
 
 
@@ -248,11 +267,11 @@ def test_nothing_is_kept_between_runs(run, base):
 @NEEDS
 @pytest.mark.parametrize("times", [1, 2])
 def test_ctrl_c(run, base, times):
-    """真的 Ctrl+C，网页正开到一半：一次等它收尾，两次马上走；都是 130，什么都不剩。"""
+    """真的 Ctrl+C，网页正开到一半：一次等它收尾，两次马上走（或者正好按在收尾里）；都是 130，什么都不剩。"""
     run.start([_call("browser_open", url=f"{base}/slow")], "--mode", "bypass")
     before = len(Site.hits)
     run.until(lambda: "/slow" in Site.hits[before:])
-    assert run.electrons()
+    assert run.on_screen() == [], "窗口露出来了，或者抢了焦点"
     for _ in range(times):
         run.ctrl_c()
         time.sleep(0.05)
@@ -348,7 +367,7 @@ def test_the_package_uses_the_same_version(monkeypatch):
 
 def test_leftovers_of_dead_runs_are_swept(tmp_path, monkeypatch):
     monkeypatch.setattr(electron_app.tempfile, "gettempdir", lambda: str(tmp_path))
-    gone = subprocess.Popen([sys.executable, "-c", ""], creationflags=QUIET)
+    gone = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL, creationflags=QUIET)
     gone.wait()
     for name in (f"lingxi_browser_{gone.pid}_a", f"lingxi_browser_{os.getpid()}_b", "lingxi_browser_x_c", "别人的"):
         (tmp_path / name).mkdir()

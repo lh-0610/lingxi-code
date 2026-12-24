@@ -15,6 +15,7 @@
 import argparse
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -251,6 +252,20 @@ def main(argv=None, *, stdout=None, stderr=None, shutdown: bool = True) -> int:
         sys.stdout = real_stdout
 
 
+def _hold_ctrl_c():
+    """收尾（关浏览器、停后台命令、写结果）几秒钟里又按的 Ctrl+C 先不理：打断了会剩下没关的东西，结果也写不出来。
+    收尾卡住了还能走：第三次照旧打断。返回原来的处理方式。"""
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    presses = []
+
+    def on(_sig, _frame):
+        presses.append(1)
+        if len(presses) >= 3:
+            raise KeyboardInterrupt
+    return signal.signal(signal.SIGINT, on)
+
+
 def _run(args, prompt, project, out, err, shutdown) -> int:
     t0 = time.time()
     from src import paths  # noqa: F401  先把日志配好，再调安静
@@ -322,14 +337,17 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
         err.write("\n收到 Ctrl+C，正在停下这一轮（写运行记录、关浏览器、停后台命令）……再按一次立即退出。\n")
         err.flush()
 
-    forced = False
+    forced, before = False, None
     try:
         try:
             result = headless.run_in_worker(_work, name="cli-agent", on_interrupt=_interrupt)
+            before = _hold_ctrl_c()
         except KeyboardInterrupt:
+            before = _hold_ctrl_c()
             forced = True
             result = AgentResult("cancelled", "强制退出：没等这一轮收尾，运行记录可能没写完。")
         except Exception as e:
+            before = _hold_ctrl_c()
             result = AgentResult("failed", f"{type(e).__name__}: {e}")
         if not isinstance(result, AgentResult):
             result = AgentResult("failed", f"Agent 未返回有效运行结果: {result!r}")
@@ -341,6 +359,8 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
     finally:
         if shutdown:
             headless.shutdown_services()
+        elif before is not None:                 # 进程还接着用（测试）才放回去；要退出的一直管到退完
+            signal.signal(signal.SIGINT, before)
         state.ui_ref = prev_ui
         if sess.key:
             _session.drop(sess.key)
