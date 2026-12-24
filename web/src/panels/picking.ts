@@ -4,7 +4,7 @@ const FAST = 40;                        // 一帧最多滚多少
 
 let box: HTMLElement | null = null;
 let x = 0, y = 0, frame = 0;
-let end: { offsetNode: Node; offset: number } | null = null;      // 选到了哪个字
+let dragged = false;
 
 const beyond = (v: number, low: number, high: number) => (v < low ? v - low : v > high ? v - high : 0);
 const within = (v: number, low: number, high: number) => Math.max(low, Math.min(v, Math.max(low, high)));
@@ -15,7 +15,7 @@ function extend(roll = true): boolean {
   const dx = beyond(x, left, right), dy = beyond(y, top, bottom);
   if (roll && (dx || dy)) box!.scrollBy(within(dx / 4, -FAST, FAST), within(dy / 4, -FAST, FAST));
   const at = document.caretPositionFromPoint(within(x, left + 1, right - 2), within(y, Math.max(top, rows.top) + 1, Math.min(bottom, rows.bottom) - 2));
-  if (at && box!.contains(at.offsetNode)) { end = at; getSelection()!.extend(at.offsetNode, at.offset); }
+  if (at && box!.contains(at.offsetNode)) getSelection()!.extend(at.offsetNode, at.offset);
   return !!(dx || dy);
 }
 
@@ -27,19 +27,18 @@ const move = (e: MouseEvent) => {
   if (!box) return;
   if (!(e.buttons & 1)) { stop(); return; }       // 松手那一下没收到（切去了别的窗口）
   e.preventDefault();                   // 浏览器自己那套不许动
+  dragged = true;
   [x, y] = [e.clientX, e.clientY];
   if (!frame) follow();
 };
 
 function stop(e?: Event) {
-  if (box && end && e instanceof MouseEvent) {          // 拖过才算：只点了一下的不管
+  if (box && dragged && e instanceof MouseEvent) {      // 松手的地方也算；只点了一下的不管。少了这一下，浏览器会自己按鼠标底下的东西再选一次（实测）
     [x, y] = [e.clientX, e.clientY];
     extend(false);
   }
-  const last = box && end;
-  // 松手时浏览器还要按鼠标底下的东西再改一次选区（实测会跑到对话里去）：等它改完，定回原来那个字
-  if (last) setTimeout(() => { if (last.offsetNode.isConnected) getSelection()!.extend(last.offsetNode, last.offset); });
-  box = end = null;
+  box = null;
+  dragged = false;
   cancelAnimationFrame(frame);
   frame = 0;
 }

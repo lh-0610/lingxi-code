@@ -109,6 +109,13 @@ it('重新转过：旧图顶着，这一页的新图来了才换；旧版本迟�
   expect(pics().every(s => s!.startsWith('data:2.')) && pics().length === fresh.length).toBe(true);
 });
 
+it('旧版本的图还没来就换了新的：迟到了不贴', () => {
+  const was = wants();
+  p.use({ n: 2, sizes: Array(20).fill(A4) });
+  put(was, 1);
+  expect(pics()).toEqual([]);
+});
+
 it('换大小：旧图拉伸着顶上，摆满一页', () => {
   put(wants());
   p.scale(1);
