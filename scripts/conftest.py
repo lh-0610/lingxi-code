@@ -26,7 +26,7 @@ import tempfile
 import pytest
 
 NO_QT_FILES = {"test_shell_view.py", "test_shell_popups.py", "test_shell_settings.py", "test_shell_search_picture.py", "test_shell_tray.py",
-               "test_shell_site_spot.py", "test_shell_print.py", "test_shell_window.py", "test_web_debug.py"}
+               "test_shell_site_spot.py", "test_shell_print.py", "test_shell_window.py", "test_shell_every_click.py", "test_web_debug.py"}
 _named = [os.path.basename(a.split("::")[0]) for a in sys.argv[1:] if ".py" in a and not a.startswith("-")]
 if _named and set(_named) <= NO_QT_FILES:
     os.environ["LINGXI_TEST_NO_QT"] = "1"            # 放在环境里：xdist 的工作进程跟着一样

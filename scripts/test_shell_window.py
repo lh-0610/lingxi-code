@@ -199,5 +199,66 @@ def test_sent_pictures_are_drawn_in_the_conversation(ui, tmp_path):  # noqa: F81
     assert all(op[2].startswith("data:image/") and op[3] == 480 for op in ui.wire.ops("image")), "读不了的那张跳过"
 
 
+def test_a_document_a_diff_and_the_commands_open_in_the_panel(ui, kept, tmp_path):  # noqa: F811
+    """标签里归网页画的几样：文档按需画页面图，切走的不再看文件变没变，切回来接着；关掉以后的点击不算。"""
+    import pypdf
+    paper = pypdf.PdfWriter()
+    for _ in range(2):
+        paper.add_blank_page(300, 400)
+    with open(tmp_path / "说明.pdf", "wb") as f:
+        paper.write(f)
+    ui.resize(1500, 800)
+    ui._open_file_in_panel(str(tmp_path / "说明.pdf"))
+    ui._settle_file_panel()
+    doc = next(iter(ui.file_panel._docs.values()))
+    assert doc.isVisible()
+    spin(lambda: doc.width() == ui.file_panel.content_rect().width(), what="网页一直不说画好了：过一会儿自己落位")
+    spin(lambda: [op for op in ui.wire.ops("docSheets") if op[2]], 20000, "转好")
+    sheets = ui.wire.ops("docSheets")[-1][2]
+    assert len(sheets["sizes"]) == 2
+    post(ui, t="docWant", key=doc.key, n=sheets["n"], tiles=[{"page": 1, "wide": 300, "high": 400, "col": 0, "row": 0}])
+    spin(lambda: ui.wire.ops("docTile"), what="画出一块")
+    assert ui.wire.ops("docTile")[-1][-1].startswith("data:image/png;base64,")
+
+    ui.file_panel.open_file("a.py", [(1, "add", "x = 1")])
+    assert not doc.isVisible() and not doc._poll.isActive()
+    spin(lambda: ui.wire.ops("diff"), what="差异")
+    ui._open_background_panel()
+    commands = ui._background_panel
+    assert commands.isVisible() and commands._timer.isActive()
+    spin(lambda: ui.wire.ops("bgPage"), what="后台任务页")
+    ui.file_panel.collapse()
+    assert not commands._timer.isActive(), "看不见就停刷新"
+    ui.file_panel.open_document(ui.file_panel.paths()[0], str(tmp_path / "说明.pdf"), list)
+    spin(lambda: doc._poll.isActive(), what="接着看")
+    ui.file_panel.close_all()
+    key = doc.key
+    assert key == "" and not doc._poll.isActive() and not ui.file_panel.isVisible() and ui.chat_area.isVisible()
+
+
+def test_no_name_is_taken_twice(ui):  # noqa: F811
+    """子类是照 QWidget / QObject 写的，不知道自己的这套里面有哪些名字：盖掉一个（WebDoc 有过一个 `_look`），露没露着就乱了。"""
+    import inspect
+    import re
+
+    from src.box_plain import Box, Stack
+    from src.loop_plain import Object, Timer
+    from src.ui import web_background, web_debug, web_docs  # noqa: F401 - 用到才加载的也要看
+
+    def names(cls):
+        return {n for c in cls.__mro__ if c.__module__ in ("src.box_plain", "src.loop_plain") for n in
+                {*vars(c), *re.findall(r"self\.(_\w+)[^=\n]*(?<![=!<>])=(?!=)", inspect.getsource(c))} if n.startswith("_") and not n.startswith("__")}
+
+    def below(cls):
+        return {s for c in cls.__subclasses__() for s in {c, *below(c)}}
+    taken = []
+    for cls in below(Object):
+        if cls.__module__.startswith("src.") and cls.__module__ not in ("src.box_plain", "src.loop_plain"):
+            mine = {n for c in cls.__mro__ if c.__module__.startswith("src.") and c not in (Object, Box, Stack, Timer)
+                    for n in {*vars(c), *re.findall(r"self\.(_\w+)[^=\n]*(?<![=!<>])=(?!=)", inspect.getsource(c))}}
+            taken += [(cls.__name__, n) for n in mine & names(cls)]
+    assert len(below(Object)) > 20 and taken == []
+
+
 def test_nothing_of_qt_was_brought_in(ui):  # noqa: F811
     assert not [m for m in sys.modules if m.partition(".")[0] in ("PySide6", "shiboken6")]

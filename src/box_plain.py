@@ -8,6 +8,7 @@
 
 不一样、有意的：
 - 事件里什么都不带（传的是 None）。
+- 自己用的名字都以 `_box` / `_pile` 开头：子类是照 QWidget 写的，不知道这里有什么，随手起的 `_look` 会把这里的盖掉。
 - 坐标都按窗口算：`mapToGlobal` 就是在窗口里的位置，窗口在屏幕哪儿只有外壳知道。
 """
 from .loop_plain import Object
@@ -138,18 +139,18 @@ class Box(Object):
     scale = 1.0                      # 屏幕缩放，窗口那一个说了算
 
     def __init__(self, parent=None):
-        self._on = None              # 自己要不要露：没说过是 None
-        self._was = False            # 上次告诉自己和里面的：露没露着
-        self._rect = Rect(0, 0, 100, 30)
-        self._moved_by = set()       # 还没说的：move / resize
-        self._qss = ""
+        self._box_on = None          # 自己要不要露：没说过是 None
+        self._box_was = False        # 上次告诉自己和里面的：露没露着
+        self._box_rect = Rect(0, 0, 100, 30)
+        self._box_late = set()       # 还没说的：move / resize
+        self._box_qss = ""
         super().__init__(parent)
 
     # ── 在谁里面 ──
 
     def setParent(self, parent):
         super().setParent(parent)
-        self._look()
+        self._box_look()
 
     def parentWidget(self):
         return self._parent if isinstance(self._parent, Box) else None
@@ -160,22 +161,22 @@ class Box(Object):
             top = top.parentWidget()
         return top
 
-    def _boxes(self) -> list:
+    def _box_kids(self) -> list:
         return [kid for kid in self._kids if isinstance(kid, Box)]
 
     # ── 露没露着 ──
 
     def isHidden(self) -> bool:
         """自己藏着。主人藏着、自己没说要藏的不算。"""
-        return self._on is False or self._on is None and self.parentWidget() is None
+        return self._box_on is False or self._box_on is None and self.parentWidget() is None
 
     def isVisible(self) -> bool:
         within = self.parentWidget()
         return not self.isHidden() and (within is None or within.isVisible())
 
     def setVisible(self, on):
-        self._on = bool(on)
-        self._look()
+        self._box_on = bool(on)
+        self._box_look()
 
     def show(self):
         self.setVisible(True)
@@ -183,56 +184,56 @@ class Box(Object):
     def hide(self):
         self.setVisible(False)
 
-    def _look(self):
+    def _box_look(self):
         """露没露着变了的话，自己和里面的都知道一声。"""
         now = self.isVisible()
-        if now == self._was:
+        if now == self._box_was:
             return
-        self._was = now
+        self._box_was = now
         if now:
-            self._tell_moved()
+            self._box_tell()
         else:
             self.hideEvent(None)
-        for kid in self._boxes():
-            kid._look()
-        if now and self._was:                # 里面的把它又藏起来了就不用说了
+        for kid in self._box_kids():
+            kid._box_look()
+        if now and self._box_was:            # 里面的把它又藏起来了就不用说了
             self.showEvent(None)
 
     # ── 多大、在哪 ──
 
     def x(self):
-        return self._rect.x()
+        return self._box_rect.x()
 
     def y(self):
-        return self._rect.y()
+        return self._box_rect.y()
 
     def width(self):
-        return self._rect.width()
+        return self._box_rect.width()
 
     def height(self):
-        return self._rect.height()
+        return self._box_rect.height()
 
     def pos(self):
-        return self._rect.topLeft()
+        return self._box_rect.topLeft()
 
     def size(self):
-        return self._rect.size()
+        return self._box_rect.size()
 
     def geometry(self):
-        return self._rect
+        return self._box_rect
 
     def rect(self):
         return Rect(0, 0, self.width(), self.height())
 
     def setGeometry(self, *at):
-        old, self._rect = self._rect, at[0] if len(at) == 1 else Rect(*at)
-        self._moved_by |= {what for what, was, now in (("move", old.topLeft(), self._rect.topLeft()), ("resize", old.size(), self._rect.size())) if was != now}
-        if self._was:
-            self._tell_moved()
+        old, self._box_rect = self._box_rect, at[0] if len(at) == 1 else Rect(*at)
+        self._box_late |= {what for what, was, now in (("move", old.topLeft(), self._box_rect.topLeft()), ("resize", old.size(), self._box_rect.size())) if was != now}
+        if self._box_was:
+            self._box_tell()
 
-    def _tell_moved(self):
+    def _box_tell(self):
         """挪过、大小变过的说一声；没露着的时候攒着，到露出来再说。"""
-        late, self._moved_by = self._moved_by, set()
+        late, self._box_late = self._box_late, set()
         if "move" in late:
             self.moveEvent(None)
         if "resize" in late:
@@ -280,17 +281,17 @@ class Box(Object):
     setFocusPolicy = setFocus = raise_ = lower = installEventFilter = _nothing
 
     def styleSheet(self) -> str:
-        return self._qss
+        return self._box_qss
 
     def setStyleSheet(self, qss):
-        self._qss = qss
+        self._box_qss = qss
 
 
 class Stack(Box):
     """一叠，只露一个，都和它一样大。"""
 
     def __init__(self, parent=None):
-        self._pile, self._at = [], -1
+        self._pile, self._pile_at = [], -1
         super().__init__(parent)
 
     def count(self):
@@ -303,10 +304,10 @@ class Stack(Box):
         return self._pile.index(box) if box in self._pile else -1
 
     def currentIndex(self):
-        return self._at
+        return self._pile_at
 
     def currentWidget(self):
-        return self.widget(self._at)
+        return self.widget(self._pile_at)
 
     def addWidget(self, box):
         return self.insertWidget(len(self._pile), box)
@@ -316,10 +317,10 @@ class Stack(Box):
         self._pile.insert(i, box)
         box.hide()
         box.setParent(self)
-        if self._at < 0:
+        if self._pile_at < 0:
             self.setCurrentIndex(i)
-        elif i <= self._at:
-            self._at += 1            # 插在前面：露着的还是那一个
+        elif i <= self._pile_at:
+            self._pile_at += 1       # 插在前面：露着的还是那一个
         return i
 
     def removeWidget(self, box):
@@ -327,18 +328,18 @@ class Stack(Box):
         if i < 0:
             return
         del self._pile[i]
-        if i < self._at:
-            self._at -= 1
-        elif i == self._at:
-            self._at = -1
+        if i < self._pile_at:
+            self._pile_at -= 1
+        elif i == self._pile_at:
+            self._pile_at = -1
             self.setCurrentIndex(min(i, len(self._pile) - 1))
         box.hide()
 
     def setCurrentIndex(self, i):
         box = self.widget(i)
-        if box is None or i == self._at:
+        if box is None or i == self._pile_at:
             return
-        was, self._at = self.currentWidget(), i
+        was, self._pile_at = self.currentWidget(), i
         box.setGeometry(self.rect())
         box.show()
         if was is not None and was is not box:
