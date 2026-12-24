@@ -85,6 +85,8 @@ src/                     # 主代码
   pictures.py           # 图片：多大、缩放、裁剪、变成 data: 地址（Pillow，不碰 Qt）；网页那半和浏览器工具用，只认常见几种格式
   shell_print.py         # 外壳里排 PDF：交给 Electron 打印，等它回话（见 web-ui.md「外壳」）
   loop.py               # 界面线程的定时器、信号、嵌套等待从哪拿：Qt 的（默认）或自己的 loop_plain.py（不带 Qt 时用，两套过同一组测试 test_loop.py）
+  box.py                # 占着一块地方的东西（多大、在哪、露没露着）从哪拿：Qt 的控件或自己的 box_plain.py，和 loop.py 一样由 PLAIN 定（test_box.py）
+  shell/                # 外壳的后台里那个窗口：app.py 的 ShellApp（不继承 Qt 类）；no_qt.py 保证进程里没有 Qt。见 web-ui.md「后台里没有 Qt」
   office_host.py         # 看不见的 Office 实例：一种程序一个线程，空闲 60 秒退；只结束自己启动的进程（进程号 + 创建时间 + 命令行），用户用上了就让给用户，异常退出后下次启动收尾
   doc_sanitize.py        # 打开前：临时副本里指向外面的引用改成指向不存在的地方、取外部内容的域换掉；表格里会联网 / 取外部数据的公式（external_source）认出来就不打开
   sheet_check.py         # 用真 Excel 核对表格：公式结果、出错的格、显示成 #### 的格（另存带格式文本再对回每一格），图表单独导出成图
@@ -136,11 +138,13 @@ src/                     # 主代码
     card_view.py         # 卡上画什么，算成数据；能不能记住也在这里（remember_target）。Qt 卡和网页卡共用
     card_forms.py        # 用户在卡上填到哪了：意见、选了哪几项、第几题
     remote_confirm.py    # 手机（Telegram）确认的登记、推送和决出，和电脑先点先到
+    message_text.py      # 消息区里的文字怎么拆、怎么说：去掉表情、等待和恢复说明、引用、链接提示；tool_view.py 一次工具调用叫什么、成没成；queue_view.py 排队面板画什么。两版共用
     popups.py            # 画在网页里的弹窗和菜单：开着哪几个、点的算不算数（外壳用，见 web-ui.md）
     settings_form.py     # 设置窗口有哪些页哪些项、怎么读、怎么核对、怎么存进 config.json（两版共用）；settings_view.py 网页版画什么、收什么；
                          #   settings_lists.py 权限规则 / 命令 / 钩子 / 自定义模型四张列表；edit_forms.py 三个编辑框；form_view.py 字段怎么发、交上来的怎么查
     presence.py          # 外壳的窗口露没露着、在不在最前；藏着时网页发来的算不算
     debug_view.py        # 「调试」标签写什么
+    layout.py            # 窗口里哪块在哪：窗口多大、各块开着没有 → 几个数（外壳里的窗口照着摆，和 Qt 布局一个像素不差）
     leaving.py           # 真正退出、重启之前问不问、问什么
     notices.py           # 桌面通知说什么、什么时候说（Qt 版和外壳共用）
     replay.py            # 重画历史：哪些消息不画、工具卡配哪条结果、计划推演，正在生成的那一轮怎么接上
@@ -151,6 +155,8 @@ src/                     # 主代码
   ui/                    # UI 包（chat_window.py 用 mixin 拆分）
     __init__.py          # 导出 ChatUI / SettingsDialog
     chat_window.py       # ChatUI 主窗口：__init__ / _build_ui、对话区与「回到底部」、窗口事件（按键 / 缩放 / 关闭 / 标题栏 / 托盘退出）、轻提示、调试面板、重试；组装下列 mixin（方法互不重名，顺序不影响生效）
+    window_parts.py      # WindowPartsMixin：ChatUI 和外壳的 ShellApp 都要的——构造时的状态、接信号、Esc 先收什么、开后台 / 调试标签
+    desktop.py           # 剪贴板、选文件、用系统的程序打开：Qt 版用 Qt 的，外壳里用 shell_clipboard.py / shell_files.py
     window_theme.py      # WindowThemeMixin：取主题色 _t、切主题、全局 QSS、提示框配色、设置弹窗入口、SVG 图标（缓存挂在具体窗口类上）
     control_host.py      # Qt 窗口和 control/ 之间的转接：QtControlUI / QtMessagesUI 实现 ui_port，control_of(窗口) 取控制对象
     history_replay.py    # HistoryReplayMixin：换会话时清渲染状态；重画历史的入口（规则在 control/replay.py）
@@ -173,12 +179,13 @@ src/                     # 主代码
     mv_tool_cards.py     # 工具行 / 工具卡 ToolCallCard、钩子行 HookRow、工具折叠组 _ToolGroup
     mv_turns.py          # 一轮对话：圆角卡 _Round、UserTurn、AssistantTurn、思考块 ThinkingChip、步骤头、等待提示、恢复说明
     web_message_view.py  # 网页版消息区（`main.py --web-chat` 才用）：WebMessageView，对外接口同 MessageView；说明见 web-ui.md
+    web_message_qt.py    # 它在 --web-chat 里和 Qt 有关的那一半：QtWebEngine 的页面、铺满窗口、盖边；外壳里那一半在 shell_view.py
     web_composer.py      # 网页版输入区（和消息区同一页）：WebComposer / WebEntry（窗口上的 entry）/ 排队面板 / @ 逐层列文件；说明见 web-ui.md
     web_cards.py         # 网页版等用户点的卡：发给网页、把点击按编号转给确认台、网页画不了时退回 Qt 卡
     web_popups.py        # 外壳里画在网页上的弹窗和菜单：弹出来、用嵌套事件循环等结果；规则在 control/popups.py，说明见 web-ui.md
     web_settings.py      # 外壳里画在网页上的设置窗口和三个编辑框（自定义模型、命令、钩子），见 web-ui.md「设置窗口」
     shell_browser.py     # 外壳里文件面板的网页标签（SitePane）、网页露在哪（ShellFilePanel.place_site）
-    shell_files.py       # 外壳里的选文件 / 选文件夹 / 另存为：换掉 QFileDialog 的静态函数，由 Electron 主进程开系统的对话框
+    shell_files.py       # 外壳里的选文件 / 选文件夹 / 另存为：FileDialog 四个静态函数，由 Electron 主进程开系统的对话框；用系统的程序打开也走它
     web_sidebar.py       # 网页版侧栏：会话列表和编号、菜单、搜索框、知识库卡片
     web_header.py        # 网页版顶栏；窗口最上面那一条哪儿能拖（blank_at）
     web_panels.py        # 网页版右侧面板摆在哪、文件面板的外壳（WebFilePanel）；标签里的 Qt 内容等网页画好了再挪
@@ -202,6 +209,7 @@ src/                     # 主代码
     hook_trust_card.py   # 「这个项目带了钩子，要运行吗？」卡的 Qt 画法
     hook_dialog.py       # 新建 / 编辑钩子的对话框
     slash_menu.py        # 斜杠命令的列表与参数提示
+    slash_input.py       # SlashCommandsMixin：什么时候弹列表、按键归谁、执行内置命令
     quotes.py            # 消息区的引用（选中文字引用、气泡里的引用样式）
     quote_input.py       # 输入框里的引用卡
     desktop_notify.py    # 窗口不在最前时的桌面通知：Qt 版怎么弹（说什么在 control/notices.py）
@@ -218,13 +226,15 @@ src/                     # 主代码
     sidebar.py           # SidebarMixin：侧栏 + 会话列表（按项目分组，行右侧一个状态 / 时间，悬停「⋯」菜单重命名 / 删除）+ 项目添加/切换/移除 + 底栏后台任务数量 + 跨会话搜索框（标题/正文，worker 扫描经 bridge.session_search_done 回主线程渲染结果，点击跳转）
     header.py            # HeaderMixin：顶栏（撤销/隔离/角色/搜索/深浅色/任务面板，样式在 theme.py 的 #header 段）+ 按顶栏宽度分三档收文字 + 角色卡多卡扫描。模型与思考强度已挪到输入框底栏的模型按钮（model_btn / _show_model_menu）。计划|执行同样在底栏的模式按钮
     debug_inspector.py   # 调试面板（请求/响应/usage 可视化）：右侧停靠栏的「调试」标签，F12 打开 / 收起（原来是独立置顶窗口）
-    dialogs.py           # 主题弹窗（取代原生 QMessageBox / QInputDialog）：遮罩 + 宽 440 圆角 14 的卡片，question / confirm_danger / success / critical / information / warning / choose（多出口）/ get_text（输入），返回值对齐 QMessageBox；CardDialog = 表单对话框的窗内卡片外框（标题栏 + body + 底部操作栏），TextViewerDialog = 只读长文本；详见 subsystems.md「主题弹窗」节
+    dialogs.py           # 主题弹窗的入口（不碰 Qt，控件在 dialog_cards.py）（取代原生 QMessageBox / QInputDialog）：遮罩 + 宽 440 圆角 14 的卡片，question / confirm_danger / success / critical / information / warning / choose（多出口）/ get_text（输入），返回值对齐 QMessageBox；CardDialog = 表单对话框的窗内卡片外框（标题栏 + body + 底部操作栏），TextViewerDialog = 只读长文本；详见 subsystems.md「主题弹窗」节
     titlebar.py          # 自绘标题栏（Windows）：FramelessWindowHint + 把原生窗框样式加回来，nativeEvent 处理 NCCALCSIZE / NCHITTEST / 最大化键；三个窗口按钮是顶栏最后一项（顶栏横跨对话区和右侧面板）；config native_title_bar 退回系统标题栏（也不再设 QT_WIDGETS_RHI）
     context_menus.py     # 中文、跟随主题的右键菜单：QApplication 级过滤器把文本类控件（输入框 / 只读文本 / 聊天记录的 QLabel）的默认英文菜单换掉；make_menu / add_item 给网页菜单等复用
     main_thread_gc.py    # 垃圾回收只在主线程做：关自动回收，主线程定时器按阈值回收新生代、每 2 分钟完整回收（后台线程回收会销毁正在画的 Qt 对象，进程崩）
     layouts.py           # 看布局里有哪些控件 / 子布局，代替 QLayout.itemAt()（用它会随机闪退，原因见文件开头）
     theme.py             # THEMES dict（mv_* 是新界面用的 token，mv_gate_* 是"需要你处理"的琥珀色，dlg_* 是主题弹窗的）+ build_stylesheet + color()/set_active_theme + load/save_theme_choice
-    widgets.py           # SignalBridge / DragDrop（粘贴强制纯文本）/ HistoryRow（悬停显隐）/ GroupHeader / ElidedButton（按宽度省略）/ QuitConfirmDialog（危险样式主题弹窗）/ FileCompleter（@ 补全）/ DescribedMenuItem（带说明的菜单项）
+    widgets.py           # DragDrop（粘贴强制纯文本）/ HistoryRow（悬停显隐）/ GroupHeader / ElidedButton（按宽度省略）/ QuitConfirmDialog（危险样式主题弹窗）/ FileCompleter（@ 补全）/ DescribedMenuItem（带说明的菜单项）
+    signal_bridge.py     # SignalBridge：worker 线程 → 界面线程
+    glyphs.py            # 图标（SVG 文字）和消息栏的几个宽度，两版画的是同一份
     settings_dialog.py   # 设置弹窗（CardDialog 800×620：左侧分类导航 + 可滚动表单 + 底部取消 / 保存；provider 卡片式 API key + 自定义模型增删改）
     helpers.py           # _make_button_icon / _escape
     prefs.py             # 界面偏好的旧入口，实现在 src/prefs.py

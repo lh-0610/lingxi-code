@@ -16,7 +16,7 @@
 「能不能发、要不要排队、什么时候派发、结果归哪个会话」和界面分开写：`src/control/` 是纯 Python，Qt 窗口和以后的网页输入区用同一套规则，不各写一遍（2026-12-23 从 `ui/` 的六个 mixin 搬出来，行为没变）。
 - **方向只有两个**。控制逻辑 → 界面：只通过 `self.ui`（`ui_port.ControlUI`，消息区在 `self.ui.messages`），说的是「提示这句话」「发送键换成停止」，不碰控件。界面 → 控制逻辑：用户操作和 worker 事件转成 `ChatControl` 的方法调用
 - **延时和切线程由界面提供**：等旧 worker 退出用 `ui.later(ms, fn)`（Qt 是带 receiver 的 `QTimer.singleShot`，窗口没了自动取消）；worker 线程要让界面做事用 `ui.post(事件, …)`，事件和界面该怎么处理都列在 `ui_port.EVENTS`（Qt 是 `SignalBridge` 的信号）。除 `post` 外，接口方法只在界面线程调
-- **Qt 这边**（`ui/control_host.py`）：`QtControlUI` 实现接口，只画不判；`control_of(窗口)` 取这个窗口的控制对象。窗口上原来的方法名都在，各剩一行：`_do_send` 就是 `ChatControl.do_send(control_of(self), …)`
+- **窗口这边**（`ui/control_host.py`）：`QtControlUI` 实现接口，只画不判（自己不碰 Qt，外壳里的窗口 `shell/app.py` 用的是同一份）；`control_of(窗口)` 取这个窗口的控制对象。窗口上原来的方法名都在，各剩一行：`_do_send` 就是 `ChatControl.do_send(control_of(self), …)`
   - 名字的对应：控制逻辑的 `foo` 是窗口的 `_foo`；给 agent 线程和遥控用的公开方法（`show_message`、`submit_from_remote` 等，`control_host._PUBLIC`）两边同名。文档里写的 `_gate_new_run_request` 这类名字两种都指
   - **控制逻辑内部互相调用会绕回窗口上的同名方法**（`WindowControl`）：窗口方法仍是唯一入口，侧栏 / 顶栏调的、测试换掉的，和控制逻辑自己调的是同一个。所以窗口方法里要写 `ChatControl.xxx(control_of(self), …)`，写成 `control_of(self).xxx()` 会绕回自己、无限递归
 - **换会话 / 换项目 / 换工作区的先后顺序在 `sessions.py`**（2026-12-24 从侧栏搬出来），撤销和隔离在 `undo.py`，重试在 `send.py`。入口有好几个（点侧栏、新对话、`/clear`、换项目、编码 / 知识库、换角色、删会话、分叉），规矩一样：离开的会话照常在后台跑、绝不清它的历史；它等着发的取消、排队的暂停；先设成前台再画。`create_session_for_kind` 只建不设前台——早先为了取系统提示词提前设了，`activate_session` 看不出是从哪离开的，`/clear` 这条路上旧会话的排队没人暂停
