@@ -377,6 +377,7 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
         fp.set_expanded(True)
         fp.show_banner("confirm", "等你")
         v.tell_layout()
+        part.bodies._got_bodyScrolled(fp._panes["src/a.py"].key, 40, 0)
         v.panels.restore()
         doc.unlink()
         body._look()
