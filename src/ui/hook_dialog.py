@@ -15,58 +15,13 @@ from . import dialogs
 from ._base import BASE_DIR
 from .fonts import MONO_CSS, UI_CSS
 from .. import hooks
-
-_TOOL_MATCH = ("只对这些工具（留空 = 全部；多个用 | 隔开，Bash、Edit 这类 Claude Code 工具名和"
-               " mcp__服务__工具 也认）", "run_command|mcp__github__.*")
-_MATCH_LABELS = {
-    hooks.PRE_TOOL_USE: _TOOL_MATCH,
-    hooks.POST_TOOL_USE: _TOOL_MATCH,
-    hooks.SESSION_START: ("只在这些时候（留空 = 都跑；startup 新会话、resume 接着以前的）", "startup"),
-    hooks.SESSION_END: ("只在这些时候（留空 = 都跑；delete 删掉会话、exit 退出灵犀）", "exit"),
-    hooks.PRE_COMPACT: ("只在这些时候（留空 = 都跑；auto 超长自动压、manual 用 /compact）", "manual"),
-    hooks.AFTER_EDIT: ("只对这些文件（留空 = 全部；多个用 | 隔开）", "*.py"),
-    hooks.BEFORE_COMMAND: ("只对这些命令（留空 = 全部；写命令开头，多个用 | 隔开）", "pip install*"),
-}
-# 每个时机一句：脚本怎么影响灵犀（选时机时显示在下面）
-_EVENT_NOTES = {
-    hooks.SESSION_START: "这次启动后会话第一次发消息时跑；打印的内容整个会话都给模型看",
-    hooks.USER_PROMPT_SUBMIT: "退出码 2 拦下这条消息（不发给模型）；打印的内容这一轮给模型看",
-    hooks.PRE_TOOL_USE: "退出码 2 = 不让调用（原因交给模型）；JSON 可回 allow / deny / ask，allow 不免确认卡",
-    hooks.POST_TOOL_USE: "退出码 2 的错误输出、JSON 里的 additionalContext 追加到工具结果给模型看",
-    hooks.PRE_COMPACT: "调模型写摘要之前跑，只做事（比如备份对话）",
-    hooks.SUBAGENT_START: "打印的内容补进子 Agent 的任务",
-    hooks.SUBAGENT_STOP: "退出码 2 让子 Agent 接着做（原因交给它），最多 2 次",
-    hooks.STOP: "退出码 2 让灵犀接着做（原因交给它），最多 2 次",
-    hooks.SESSION_END: "删掉会话、退出灵犀时跑，只做事",
-    hooks.AFTER_EDIT: "旧写法：非 0 都算没通过，输出追加到工具结果；{file} 换成改的那个文件",
-    hooks.BEFORE_COMMAND: "旧写法：退出码 2 拦下命令，在「调用工具前」之后跑",
-    hooks.BEFORE_FINISH: "旧写法：这一轮改过文件才跑，非 0 都算没通过，交回修最多 2 次",
-    hooks.BEFORE_SEND: "每次发给模型之前跑，打印的内容这次带给模型",
-    hooks.AFTER_TURN: "旧写法：一轮结束后在后台跑，只做事",
-}
-_RUN_PLACEHOLDERS = {
-    hooks.SESSION_START: "git status --short",
-    hooks.USER_PROMPT_SUBMIT: "python .lingxi/hooks/check_prompt.py",
-    hooks.PRE_TOOL_USE: "python .lingxi/hooks/guard.py",
-    hooks.POST_TOOL_USE: "python .lingxi/hooks/after_tool.py",
-    hooks.PRE_COMPACT: "python .lingxi/hooks/backup.py",
-    hooks.SUBAGENT_START: "python .lingxi/hooks/subagent_rules.py",
-    hooks.SUBAGENT_STOP: "pytest -q",
-    hooks.STOP: "python .lingxi/hooks/still_todo.py",
-    hooks.SESSION_END: "python ~/bin/notify.py",
-    hooks.AFTER_EDIT: "ruff format {file}",
-    hooks.BEFORE_COMMAND: "python .lingxi/hooks/no_global_pip.py",
-    hooks.BEFORE_FINISH: "pytest -q",
-    hooks.BEFORE_SEND: "git status --short",
-    hooks.AFTER_TURN: "python ~/bin/notify.py",
-}
-
+from ..control import edit_forms as ef
 
 class HookDialog(dialogs.CardDialog):
     def __init__(self, parent=None, *, project=None, editing: hooks.Hook | None = None):
         title = "编辑钩子" if editing is not None else "新建钩子"
         super().__init__(parent, title=title, width=560,
-                         hint="脚本从标准输入拿到一段 JSON（和 Claude Code 一样）；退出码 0 通过、2 拦下（错误输出当原因）")
+                         hint=ef.HOOK_HINT)
         self.project = project
         self.editing = editing
         self.saved_path = ""
@@ -108,10 +63,11 @@ class HookDialog(dialogs.CardDialog):
             col.addWidget(e)
             return e
 
-        field("什么时候跑")
+        words = ef.HOOK_WORDS
+        field(words["event"])
         self.event_box = QComboBox()
-        for ev in hooks.EVENTS:
-            self.event_box.addItem(f"{hooks.EVENT_LABELS[ev]}　{ev}", ev)
+        for text, ev in ef.HOOK_EVENTS:
+            self.event_box.addItem(text, ev)
         col.addWidget(self.event_box)
         self.event_note = QLabel("")
         self.event_note.setObjectName("hookNote")
@@ -119,32 +75,32 @@ class HookDialog(dialogs.CardDialog):
         col.addWidget(self.event_note)
         self.match_label = field("")
         self.match_edit = line(mono=True)
-        field("名字（列表里显示）")
-        self.name_edit = line(placeholder="格式化")
-        field("运行")
+        field(words["name"])
+        self.name_edit = line(placeholder=words["name_hint"])
+        field(words["run"])
         self.run_edit = line(mono=True)
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        lab = QLabel("超时")
+        lab = QLabel(words["timeout"])
         lab.setObjectName("hookField")
         row.addWidget(lab)
         self.timeout_edit = QLineEdit(str(hooks.DEFAULT_TIMEOUT))
         self.timeout_edit.setObjectName("lxDlgInput")
         self.timeout_edit.setFixedWidth(72)
         row.addWidget(self.timeout_edit)
-        lab = QLabel("秒")
+        lab = QLabel(words["unit"])
         lab.setObjectName("hookField")
         row.addWidget(lab)
         row.addStretch(1)
         col.addLayout(row)
 
         self.err_label = field("脚本出错 / 超时时")
-        self.err_allow, self.err_block = self._seg(col, ("放行并提示", "拦下"))
-        field("存到")
+        self.err_allow, self.err_block = self._seg(col, (words["allow"], words["block"]))
+        field(words["scope"])
         has_project = bool(hooks.project_path(project))
         self.scope_mine, self.scope_project = self._seg(
-            col, ("我的（所有项目）", "本项目"), note="" if has_project else "现在没有打开项目，只能存到我的")
+            col, ef.SCOPE_WORDS, note="" if has_project else ef.ONLY_MINE)
         self.scope_project.setEnabled(has_project)
 
         self.error = QLabel("")
@@ -196,36 +152,25 @@ class HookDialog(dialogs.CardDialog):
         return self.event_box.currentData()
 
     def _sync_event(self):
-        ev = self.current_event()
-        label, placeholder = _MATCH_LABELS.get(ev, ("这个时机没有匹配：每次都跑", ""))
-        self.match_label.setText(label)
+        about = ef.hook_about(self.current_event())
+        self.match_label.setText(about["match_label"])
         self.match_label.setWordWrap(True)
-        self.match_edit.setPlaceholderText(placeholder)
-        self.match_edit.setEnabled(ev in hooks.MATCH_EVENTS)
-        self.run_edit.setPlaceholderText(_RUN_PLACEHOLDERS.get(ev, ""))
-        self.event_note.setText(_EVENT_NOTES.get(ev, ""))
-        # 拦不了的时机出错只记一行、照常往下走：「出错时拦下」对它没有意义
-        can_block = ev in hooks.ON_ERROR_EVENTS
+        self.match_edit.setPlaceholderText(about["match_hint"])
+        self.match_edit.setEnabled(about["can_match"])
+        self.run_edit.setPlaceholderText(about["run_hint"])
+        self.event_note.setText(about["note"])
         for w in (self.err_allow, self.err_block):
-            w.setEnabled(can_block)
-        self.err_label.setText("脚本出错 / 超时时" if can_block else "脚本出错 / 超时时（这个时机拦不了，出错只记一行）")
+            w.setEnabled(about["can_block"])
+        self.err_label.setText(about["error_label"])
 
     def scope(self) -> str:
         return hooks.SCOPE_PROJECT if self.scope_project.isChecked() else hooks.SCOPE_MINE
 
     def build_hook(self) -> hooks.Hook:
-        ev = self.current_event()
-        text = self.timeout_edit.text().strip()
-        if not text.isdigit() or not 1 <= int(text) <= hooks.MAX_TIMEOUT:
-            raise ValueError(f"超时要写 1 到 {hooks.MAX_TIMEOUT} 之间的秒数")
-        match = hooks._parse_match(self.match_edit.text()) if ev in hooks.MATCH_EVENTS else ()
-        return hooks.Hook(
-            event=ev, run=self.run_edit.text().strip(), name=self.name_edit.text().strip()[:hooks.NAME_MAX],
-            match=match, timeout=int(text),
-            on_error=(hooks.ON_ERROR_BLOCK if self.err_block.isChecked() and ev in hooks.ON_ERROR_EVENTS
-                      else hooks.ON_ERROR_ALLOW),
-            enabled=self.editing.enabled if self.editing is not None else True,
-            scope=self.scope())
+        return ef.build_hook(
+            event=self.current_event(), run=self.run_edit.text(), name=self.name_edit.text(), match=self.match_edit.text(),
+            timeout=self.timeout_edit.text(), on_error=hooks.ON_ERROR_BLOCK if self.err_block.isChecked() else hooks.ON_ERROR_ALLOW,
+            scope=self.scope(), enabled=self.editing.enabled if self.editing is not None else True)
 
     def _save(self):
         try:

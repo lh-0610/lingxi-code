@@ -1,11 +1,10 @@
 """设置弹窗（窗内卡片：左侧分类导航 + 右侧可滚动表单 + 底部取消 / 保存）。
 
-直接读写 config.json，保存后当场生效（config_apply 热更新；只有标题栏要重启）。外框是 dialogs.CardDialog（设计稿「设置对话框 ·
-应用内外框」），表单样式设在 self.body 上，配色全取当前主题。
+有哪些页哪些项、怎么读、怎么核对、怎么存，都在 control/settings_form.py（列表在 settings_lists.py，编辑框的规则在 edit_forms.py），
+和画在网页里的那版（web_settings.py）共用；这里只管用 Qt 控件画出来。保存后当场生效（config_apply 热更新；只有标题栏要重启）。
+外框是 dialogs.CardDialog（设计稿「设置对话框 · 应用内外框」），表单样式设在 self.body 上，配色全取当前主题。
 """
-import json
 import os
-import re
 import sys
 
 from PySide6.QtCore import Qt, QSize
@@ -17,13 +16,10 @@ from PySide6.QtWidgets import (
 )
 
 from ._base import BASE_DIR, CONFIG_PATH
-from ..paths import APP_DIR as _APP_DIR, logger
+from ..control import settings_form as form, settings_lists as lists
 from . import dialogs
 from .fonts import MONO_CSS
 from .theme import color as theme_color
-from ..limits import AGENT_MAX_ROUNDS_DEFAULT as _AGENT_MAX_ROUNDS_DEFAULT
-from ..limits import CONTEXT_TRIM_TOKENS_DEFAULT as _CONTEXT_TRIM_TOKENS_DEFAULT
-
 
 
 def _settings_palette() -> dict:
@@ -128,14 +124,10 @@ class SettingsDialog(dialogs.CardDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent, title="设置", width=800, height=620,
-                         hint="保存后立即生效")
+                         hint=form.HINT)
         self._parent_window = parent
 
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
-                self.config = json.load(f)
-        except Exception:
-            self.config = {}
+        self.config = form.read_disk(CONFIG_PATH)[1] or {}
 
         self.fields = {}
 
@@ -159,218 +151,11 @@ class SettingsDialog(dialogs.CardDialog):
         tabs.tabBar().hide()
         self.tabs = tabs
 
-        # ── 🤖 模型 tab ──
-        m_scroll, m = self._make_tab()
-
-        self._add_section(m, "大模型配置")
-        self._add_provider_card(
-            m, "通义千问 (Qwen)",
-            [
-                ("qwen_api_key",  "API Key",  "sk-...",                                                True),
-                ("qwen_base_url", "Base URL", "https://dashscope.aliyuncs.com/compatible-mode/v1",     False),
-            ],
-            models_key="qwen_cloud_models",
-        )
-        self._add_provider_card(
-            m, "Anthropic Claude",
-            [("anthropic_api_key", "API Key", "sk-ant-...", True)],
-            hint="API 官方端点，无需 Base URL",
-            models_key="anthropic_models",
-        )
-        self._add_provider_card(
-            m, "MiMo（Anthropic 兼容）",
-            [
-                ("mimo_api_key",  "API Key",  "tp-...",                                                True),
-                ("mimo_base_url", "Base URL", "https://token-plan-sgp.xiaomimimo.com/anthropic",       False),
-            ],
-            models_key="mimo_models",
-        )
-        self._add_provider_card(
-            m, "DeepSeek",
-            [
-                ("deepseek_api_key",  "API Key",  "sk-...",                       True),
-                ("deepseek_base_url", "Base URL", "https://api.deepseek.com",     False),
-            ],
-            models_key="deepseek_models",
-        )
-        self._add_provider_card(
-            m, "DeepSeek (Responses API)",
-            [
-                ("responses_api_key",  "API Key",  "sk-...（留空复用 DeepSeek key）", True),
-                ("responses_base_url", "Base URL", "https://api.deepseek.com",       False),
-            ],
-            hint="OpenAI Responses 协议（DeepSeek 等挂在 /responses 端点）。"
-                 "思考链规整、支持语义化工具调用。"
-                 "挂其它支持 /responses 的网关就改 Base URL。",
-            models_key="responses_models",
-        )
-        self._add_provider_card(
-            m, "Google Gemini",
-            [("google_api_key", "API Key", "AIza...", True)],
-            models_key="gemini_models",
-            models_hint="默认为空，有需要请自行填入 model ID（如 gemini-2.0-flash）",
-        )
-        self._add_provider_card(
-            m, "Ollama 本地",
-            [("ollama_base_url", "Base URL", "http://127.0.0.1:11434", False)],
-            hint="本机部署，无需 API Key",
-            models_key="ollama_models",
-        )
-
-        self._add_section(m, "Claude Code")
-        self._add_text(m, "claude_code_model",
-                       "底层模型（可选，留空 = CLI 默认）",
-                       "例如：claude-sonnet-4-20250514")
-
-        self._add_section(m, "默认模型")
-        self._add_text(m, "default_model_id",
-                       "默认模型（打开时先选上次用的模型，没有才用它）——可填模型 ID 或显示名",
-                       "mimo-v2.5-pro", default="mimo-v2.5-pro")
-
-        self._add_section(m, "图片识别模型")
-        self._add_vision_model_picker(m)
-
-        self._add_custom_models_section(m)
-
-        m.addStretch()
-        tabs.addTab(m_scroll, self._settings_icon("bot.svg"), "模型")
-
-        # ── 📱 远程 tab ──
-        r_scroll, r = self._make_tab()
-
-        self._add_remote_section(r)
-
-        r.addStretch()
-        tabs.addTab(r_scroll, self._settings_icon("smartphone.svg"), "远程")
-
-        # ── 🔎 知识库 tab ──
-        kb_scroll, kb = self._make_tab()
-        self._add_rag_section(kb)
-        kb.addStretch()
-        tabs.addTab(kb_scroll, self._settings_icon("search.svg"), "知识库")
-
-        # ── 🔒 权限 tab ──
-        p_scroll, p = self._make_tab()
-        self._add_permission_section(p)
-        p.addStretch()
-        tabs.addTab(p_scroll, self._settings_icon("lock.svg"), "权限")
-
-        # ── 命令 tab（斜杠命令：自己的命令新建 / 编辑 / 删除；改动直接写文件，不等「保存」）──
-        c_scroll, c = self._make_tab()
-        self._add_commands_section(c)
-        c.addStretch()
-        tabs.addTab(c_scroll, self._settings_icon("terminal.svg"), "命令")
-
-        # ── 钩子 tab（到了时机自动跑的命令：按时机分组、能开关、看上次结果；改动直接写配置文件）──
-        h_scroll, hk = self._make_tab()
-        self._add_hooks_section(hk)
-        hk.addStretch()
-        tabs.addTab(h_scroll, self._settings_icon("anchor.svg"), "钩子")
-
-        # ── ⚙ 高级 tab ──
-        a_scroll, a = self._make_tab()
-
-        self._add_section(a, "Agent 主循环")
-        self._add_text(a, "agent_max_rounds", "单次交互的最大轮次（0 = 不限）",
-                       placeholder=str(_AGENT_MAX_ROUNDS_DEFAULT), default=str(_AGENT_MAX_ROUNDS_DEFAULT))
-        rounds_hint = QLabel(
-            "一轮 = 一次模型调用 + 它请求的工具执行。到达上限会自动停下并说明原因。\n"
-            "• 正常编码任务 10~20 轮封顶，触顶通常意味着模型陷进了循环\n"
-            "• **设 0 = 不限轮次**：一直调用到模型自己停或你点停止。此时没有任何自动刹车，\n"
-            "  模型打转时 token 会一直烧下去——只在需要超长自主任务、且你会盯着时才这么设"
-        )
-        rounds_hint.setObjectName("providerCardHint")
-        rounds_hint.setWordWrap(True)
-        a.addWidget(rounds_hint)
-
-        self._add_section(a, "上下文长度")
-        self._add_text(a, "context_trim_tokens", "上下文回收线（token）",
-                       placeholder=str(_CONTEXT_TRIM_TOKENS_DEFAULT), default=str(_CONTEXT_TRIM_TOKENS_DEFAULT))
-        trim_hint = QLabel(
-            "每轮发给模型的对话历史涨过这条线，就把较早的大工具结果（读过的文件、搜索结果等）折成一行摘要，"
-            "降到这条线的一半；模型需要时会重新读。界面上的对话不受影响。\n"
-            "• 默认 20 万：一百轮左右的任务一般到不了，不会触发\n"
-            "• 设低（比如 100000）：上下文短；但每回收一次要重建一次缓存，实测长任务总花费多 6% 左右，"
-            "模型也可能重读文件\n"
-            "• 设高：DeepSeek 这类 100 万窗口的模型可以设到几十万，更晚才回收；再高也不会超过模型自己的窗口"
-        )
-        trim_hint.setObjectName("providerCardHint")
-        trim_hint.setWordWrap(True)
-        a.addWidget(trim_hint)
-
-        self._add_section(a, "侧栏浏览器")
-        self._add_bool(a, "agent_cursor",
-                       "模型操作网页时显示「灵犀的鼠标」（指针 + 点击涟漪，不动你的鼠标）", default=True)
-
-        self._add_section(a, "回复里的链接")
-        self._add_combo(a, "link_open_mode", "点击回复里的网页链接", [
-            ("用系统浏览器打开", "system"),
-            ("在侧栏浏览器打开", "panel"),
-        ])
-        link_hint = QLabel(
-            "• 本机地址（localhost）总在侧栏浏览器打开，调试自己的页面时模型也看得到\n"
-            "• 侧栏浏览器播不了 H.264 视频（B 站等），这类网站默认交给系统浏览器\n"
-            "• 右键链接两种打开方式都能选；改完立即生效"
-        )
-        link_hint.setObjectName("providerCardHint")
-        link_hint.setWordWrap(True)
-        a.addWidget(link_hint)
-
-        self._add_section(a, "网络搜索")
-        self._add_combo(a, "web_search_provider", "用哪个搜索服务", [
-            ("自动：中文问题先 DeepSeek，其余先 Tavily；出错就换下一个", "auto"),
-            ("只用 DeepSeek", "deepseek"),
-            ("只用 Tavily", "tavily"),
-            ("只用博查", "bocha"),
-        ])
-        self._add_text(a, "web_search_api_key", "Tavily API Key", "tvly-...", password=True)
-        self._add_text(a, "bocha_api_key", "博查 API Key", "sk-...", password=True)
-        self._add_bool(a, "web_search_deep",
-                       "深度搜索：自动读前几个结果的原文，按问题挑出最相关的段落", default=False)
-        search_hint = QLabel(
-            "• DeepSeek 搜索直接用「模型」页里 DeepSeek 的 key，中文结果最好，约 5 元 / 千次（失败和空结果不收费）\n"
-            "• Tavily（tavily.com）每月有免费额度；博查（open.bochaai.com）只用它的普通搜索\n"
-            "• 网站拒绝直接抓取（403 等）时，会改用 DeepSeek 的抓取接口再读一次\n"
-            "• 深度搜索更准，但每次搜索会多等几秒（要读网页原文），不额外花搜索额度"
-        )
-        search_hint.setObjectName("providerCardHint")
-        search_hint.setWordWrap(True)
-        a.addWidget(search_hint)
-
-        self._add_section(a, "无项目工作区")
-        self._add_path_picker(a, "default_workspace",
-                              "没打开项目时，AI 读写文件、运行命令都在这个文件夹",
-                              placeholder="留空 = 「文档」下的「灵犀工作区」")
-
-        self._add_section(a, "窗口")
-        self._add_bool(a, "desktop_notify_confirm",
-                       "灵犀等你确认、等你选时弹桌面通知（窗口不在最前时，右下角）", default=True)
-        self._add_bool(a, "desktop_notify_done", "回复完了弹桌面通知", default=True)
-        self._add_bool(a, "desktop_notify_content",
-                       "通知里带内容（回复开头、要执行的命令；锁屏和通知中心别人也看得到）")
-        self._add_bool(a, "native_title_bar",
-                       "使用系统标题栏（自绘标题栏在你的电脑上显示不对时打开；重启生效）")
-
-        self._add_section(a, "MCP（高级 · 可选）")
-        self._add_bool(a, "mcp_enabled",
-                       "启用 MCP（连接外部工具服务器）", default=True)
-        mcp_hint = QLabel(
-            "连外部 MCP server（filesystem / fetch / github 等），把它们的工具给 AI 用。\n"
-            "• 关掉这个开关 = 完全不连 MCP，灵犀内置工具照常用\n"
-            "• server 列表在 config.json 的 mcp_servers 里编辑（暂不支持 UI 增删）\n"
-            "  —— config.json 在哪？点本弹窗左下角「config」按钮直达目录\n"
-            "• 支持 4 种传输方式：stdio（本地进程）/ sse / streamable_http / auto（自动检测）\n"
-            "• 工具默认按需加载：AI 只看到服务名和 description，要用时再查；\n"
-            "  常用的小服务写 \"load\": \"always\"，工具直接给 AI\n"
-            "• stdio 类型的 server 需要你的机器装了 Node.js\n"
-            "• 保存设置或改完 config.json 后自动重连，不用重启"
-        )
-        mcp_hint.setObjectName("providerCardHint")
-        mcp_hint.setWordWrap(True)
-        a.addWidget(mcp_hint)
-
-        a.addStretch()
-        tabs.addTab(a_scroll, self._settings_icon("settings_lucide.svg"), "高级")
+        for page in form.PAGES:
+            scroll, layout = self._make_tab()
+            self._fill_page(layout, page.blocks)
+            layout.addStretch()
+            tabs.addTab(scroll, self._settings_icon(page.icon), page.title)
 
         root.addWidget(tabs, 1)
 
@@ -396,46 +181,59 @@ class SettingsDialog(dialogs.CardDialog):
             self.nav_buttons[tabs.currentIndex()].setChecked(True)
         nav_lay.addStretch(1)
 
-        open_roles = QPushButton("roles")
-        open_roles.setIcon(self._settings_icon("folder_lucide.svg"))
-        open_roles.setIconSize(QSize(17, 17))
-        open_roles.setToolTip("打开角色卡目录")
-        open_roles.setCursor(Qt.PointingHandCursor)
-        open_roles.clicked.connect(lambda: self._open_path(os.path.join(BASE_DIR, "roles")))
-
-        open_logs = QPushButton("logs")
-        open_logs.setIcon(self._settings_icon("logs_lucide.svg"))
-        open_logs.setIconSize(QSize(17, 17))
-        open_logs.setToolTip("打开日志目录")
-        open_logs.setCursor(Qt.PointingHandCursor)
-        # logs 是可写数据，在 APP_DIR（%APPDATA%\灵犀），不是只读资源 BASE_DIR
-        open_logs.clicked.connect(lambda: self._open_path(os.path.join(_APP_DIR, "logs")))
-
-        # 打开 config.json 所在目录（打包后在 %APPDATA%\灵犀，用户找不到，给个直达按钮）
-        open_config = QPushButton("config")
-        open_config.setIcon(self._settings_icon("folder_lucide.svg"))
-        open_config.setIconSize(QSize(17, 17))
-        open_config.setToolTip("打开 config.json 所在目录（编辑 mcp_servers 等）")
-        open_config.setCursor(Qt.PointingHandCursor)
-        open_config.clicked.connect(lambda: self._open_path(_APP_DIR))
-
-        about_btn = QPushButton("关于")
-        about_btn.setIcon(self._settings_icon("info_lucide.svg"))
-        about_btn.setIconSize(QSize(17, 17))
-        about_btn.setCursor(Qt.PointingHandCursor)
-        about_btn.clicked.connect(self._about)
-
         # 目录直达和「关于」不是设置项，收在导航底部，做成安静的小链接
-        for link in (open_roles, open_logs, open_config, about_btn):
+        for what, text, icon, tip in form.LINKS:
+            link = QPushButton(text)
             link.setObjectName("settingsNavLink")
+            link.setIcon(self._settings_icon(icon))
             link.setIconSize(QSize(14, 14))
             link.setFixedHeight(28)
+            if tip:
+                link.setToolTip(tip)
+            link.setCursor(Qt.PointingHandCursor)
+            link.clicked.connect(self._about if what == "about" else lambda _=False, what=what: self._open_path(form.folder(what)))
             nav_lay.addWidget(link)
 
         self.cancel_btn = self.add_button("取消", dialogs.SECONDARY, self.reject)
         self.save_btn = self.add_button("保存", dialogs.PRIMARY, self._save, default=True)
 
         self._apply_dialog_style()
+
+    def _fill_page(self, layout, blocks):
+        """照 control/settings_form 的清单画一页。"""
+        for b in blocks:
+            if isinstance(b, form.Title):
+                self._add_section(layout, b.text)
+            elif isinstance(b, form.Note):
+                self._add_hint(layout, b.text)
+            elif isinstance(b, form.Card):
+                self._add_provider_card(layout, b)
+            elif isinstance(b, form.Part):
+                {"models": self._add_custom_models_section, "rules": self._add_permission_section, "commands": self._add_commands_section,
+                 "hooks": self._add_hooks_section}[b.name](layout)
+            else:
+                self._add_item(layout, b)
+
+    def _add_item(self, layout, item):
+        if item.kind == "bool":
+            self._add_bool(layout, item.key, item.label, default=item.default)
+        elif item.kind == "pick":
+            self._add_combo(layout, item.key, item.label, item.options)
+        elif item.kind == "lines":
+            self._add_textarea(layout, item.key, item.label, item.hint, min_height=item.height)
+        elif item.kind == "folder":
+            self._add_path_picker(layout, item.key, item.label, placeholder=item.hint)
+        elif item.kind == "vision":
+            self._add_vision_model_picker(layout, item)
+        else:
+            self._add_text(layout, item.key, item.label, item.hint, password=item.kind == "secret", default=item.default)
+
+    @staticmethod
+    def _add_hint(layout, text):
+        hint = QLabel(text)
+        hint.setObjectName("providerCardHint")
+        hint.setWordWrap(True)      # 不折行的话长提示会把整页撑出横向滚动条
+        layout.addWidget(hint)
 
     # ── 表单原子 ──
 
@@ -476,15 +274,6 @@ class SettingsDialog(dialogs.CardDialog):
 
     def _add_commands_section(self, layout):
         from .. import slash_commands as sc
-        self._add_section(layout, "自己的命令")
-        hint = QLabel(
-            "在输入框开头打 / 就能用。一条命令就是一段常发的话，里面的 $ARGUMENTS 换成命令后面打的字。\n"
-            "• 我的：所有项目都能用；本项目：存在项目的 .lingxi/commands 里，可以提交进仓库大家共用\n"
-            "• 存成 .md 文件，直接改文件也行，不用重启；新建、编辑、删除立即生效（不用点「保存」）"
-        )
-        hint.setObjectName("providerCardHint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
         bar = QHBoxLayout()
         bar.setSpacing(8)
         new_btn = QPushButton("＋ 新建命令")
@@ -499,7 +288,7 @@ class SettingsDialog(dialogs.CardDialog):
             b.clicked.connect(lambda _=False, s=source: self._open_commands_dir(s))
             if source == sc.SOURCE_PROJECT and not sc.project_dir(self._commands_project()):
                 b.setEnabled(False)
-                b.setToolTip("现在没有打开项目")
+                b.setToolTip(lists.NO_PROJECT)
             bar.addWidget(b)
         bar.addStretch(1)
         layout.addLayout(bar)
@@ -508,18 +297,11 @@ class SettingsDialog(dialogs.CardDialog):
         self._commands_layout.setContentsMargins(0, 0, 0, 0)
         self._commands_layout.setSpacing(8)
         layout.addWidget(self._commands_container)
-        self._add_section(layout, "内置命令")
-        builtin = QLabel("\n".join(f"/{c.name}　{c.description}" for c in sc.BUILTINS)
-                         + "\n（在本机执行，不发给模型；只能看，不能改）")
-        builtin.setObjectName("providerCardHint")
-        builtin.setWordWrap(True)
-        layout.addWidget(builtin)
         self._refresh_commands_ui()
 
     @staticmethod
     def _commands_project():
-        from .. import session as _session
-        return _session.current_project() or None
+        return lists.current_project()
 
     def _refresh_commands_ui(self):
         from .. import slash_commands as sc
@@ -530,16 +312,12 @@ class SettingsDialog(dialogs.CardDialog):
                 w.deleteLater()
         cmds = sc.custom_commands(self._commands_project())
         if not cmds:
-            empty = QLabel("（还没有自己的命令——点「新建命令」，或在发过的消息上点「存成命令」）")
-            empty.setObjectName("providerCardHint")
-            empty.setWordWrap(True)
-            self._commands_layout.addWidget(empty)
+            self._add_hint(self._commands_layout, lists.EMPTY["commands"])
             return
         for cmd in cmds:
             self._commands_layout.addWidget(self._build_command_row(cmd))
 
     def _build_command_row(self, cmd):
-        from .. import slash_commands as sc
         row = QFrame()
         row.setObjectName("providerCard")
         lay = QHBoxLayout(row)
@@ -555,7 +333,7 @@ class SettingsDialog(dialogs.CardDialog):
         desc.setWordWrap(True)
         desc.setToolTip(cmd.path)
         lay.addWidget(desc, 1)
-        where = QLabel("本项目" if cmd.source == sc.SOURCE_PROJECT else "我的")
+        where = QLabel(lists.where(cmd.source))
         where.setObjectName("providerCardHint")
         lay.addWidget(where)
         for text, slot in (("编辑", lambda _=False, c=cmd: self._edit_command(c)),
@@ -578,8 +356,7 @@ class SettingsDialog(dialogs.CardDialog):
 
     def _delete_command(self, cmd):
         from .. import slash_commands as sc
-        if not dialogs.confirm_danger(self, f"删除 /{cmd.name}？", "命令文件会被删掉，不能恢复。",
-                                      "删除", glyph="trash", detail=cmd.path):
+        if not dialogs.confirm_danger(self, confirm_text="删除", glyph="trash", **lists.delete_words("commands", cmd)):
             return
         try:
             sc.delete(cmd)
@@ -590,28 +367,14 @@ class SettingsDialog(dialogs.CardDialog):
     def _open_commands_dir(self, source):
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
-        from .. import slash_commands as sc
-        d = sc.dir_for(source, self._commands_project())
-        if not d:
-            return
-        os.makedirs(d, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(d))
+        d = lists.make_commands_dir(source, self._commands_project())
+        if d:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(d))
 
     # ── 钩子（设计稿「钩子」③）──────────────────────────────
 
     def _add_hooks_section(self, layout):
         from .. import hooks
-        self._add_section(layout, "钩子")
-        hint = QLabel(
-            "到了时机自动运行你写的命令或脚本：调用工具前拦下不想要的操作、调用工具后格式化、回答结束前跑测试……\n"
-            "• 时机名、标准输入的 JSON 和 Claude Code / Codex 一样（PreToolUse、PostToolUse、Stop……），写给它们的脚本稍改就能用\n"
-            "• 退出码 0 = 通过，2 = 拦下（错误输出当原因）；「改完文件后」「说完成之前」非 0 都算没通过，输出交给灵犀接着处理\n"
-            "• 我的：所有项目都生效；本项目：存在项目的 .lingxi/hooks.json 里，别人项目里带的钩子第一次运行前会问你\n"
-            "• 改了立即生效，不用重启，也不用点「保存」"
-        )
-        hint.setObjectName("providerCardHint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
         bar = QHBoxLayout()
         bar.setSpacing(8)
         new_btn = QPushButton("＋ 新建钩子")
@@ -626,7 +389,7 @@ class SettingsDialog(dialogs.CardDialog):
             b.clicked.connect(lambda _=False, sc=scope: self._open_hooks_file(sc))
             if scope == hooks.SCOPE_PROJECT and not hooks.project_path(self._commands_project()):
                 b.setEnabled(False)
-                b.setToolTip("现在没有打开项目")
+                b.setToolTip(lists.NO_PROJECT)
             bar.addWidget(b)
         bar.addStretch(1)
         layout.addLayout(bar)
@@ -638,50 +401,28 @@ class SettingsDialog(dialogs.CardDialog):
         self._refresh_hooks_ui()
 
     def _refresh_hooks_ui(self):
-        from .. import hooks
         while self._hooks_layout.count():
             w = self._hooks_layout.takeAt(0).widget()
             if w is not None:
                 w.setParent(None)
                 w.deleteLater()
-        found, errors = hooks.all_hooks(self._commands_project())
+        groups, errors = lists.hook_groups(self._commands_project())
         for problem in errors:
             err = QLabel(f"⚠ {problem}")
             err.setObjectName("providerCardHint")
             err.setStyleSheet(f"color: {theme_color('mv_bad')};")
             err.setWordWrap(True)
             self._hooks_layout.addWidget(err)
-        if not found:
-            empty = QLabel("（还没有钩子——点「新建钩子」，或直接写配置文件）")
-            empty.setObjectName("providerCardHint")
-            empty.setWordWrap(True)
-            self._hooks_layout.addWidget(empty)
-            return
-        for event in hooks.EVENTS:
-            group = [h for h in found if h.event == event]
-            if not group:
-                continue
-            head = QLabel(f"{hooks.EVENT_LABELS[event]}　{event}")
+        if not groups:
+            self._add_hint(self._hooks_layout, lists.EMPTY["hooks"])
+        for title, group in groups:
+            head = QLabel(title)
             head.setObjectName("providerCardHint")
             self._hooks_layout.addWidget(head)
             for hook in group:
                 self._hooks_layout.addWidget(self._build_hook_row(hook))
 
-    @staticmethod
-    def _hook_last_text(hook):
-        """上次结果：「✓ 0.3s · 2 分钟前」/「拦下 · 退出码 2 · 5 分钟前」/「没运行过」。返回 (文字, 是否没通过)。"""
-        import time as _time
-        from .. import hooks
-        last = hooks.last_run(hook)
-        if last is None:
-            return "没运行过", False
-        run, at = last
-        ago = max(0, int(_time.time() - at))
-        when = "刚刚" if ago < 60 else f"{ago // 60} 分钟前" if ago < 3600 else f"{ago // 3600} 小时前"
-        return f"{run.status()} · {when}", run.failed
-
     def _build_hook_row(self, hook):
-        from .. import hooks
         row = QFrame()
         row.setObjectName("providerCard")
         lay = QHBoxLayout(row)
@@ -690,23 +431,23 @@ class SettingsDialog(dialogs.CardDialog):
         switch = QCheckBox()
         switch.setChecked(hook.enabled)
         switch.setCursor(Qt.PointingHandCursor)
-        switch.setToolTip("开着才会运行")
+        switch.setToolTip(lists.SWITCH_TIP)
         switch.toggled.connect(lambda on, h=hook: self._toggle_hook(h, on))
         lay.addWidget(switch)
         name = QLabel(hook.label)
         name.setObjectName("providerCardTitle")
         name.setMinimumWidth(72)
         lay.addWidget(name)
-        run = QLabel(hook.run + (f"　（{' | '.join(hook.match)}）" if hook.match else ""))
+        run = QLabel(lists.hook_command(hook))
         run.setObjectName("providerCardHint")
         run.setStyleSheet(f"font-family: {MONO_CSS};")
         run.setWordWrap(True)
         run.setToolTip(hook.path)
         lay.addWidget(run, 1)
-        where = QLabel("本项目" if hook.scope == hooks.SCOPE_PROJECT else "我的")
+        where = QLabel(lists.where(hook.scope))
         where.setObjectName("providerCardHint")
         lay.addWidget(where)
-        text, failed = self._hook_last_text(hook)
+        text, failed = lists.hook_last(hook)
         last = QLabel(text)
         last.setObjectName("providerCardHint")
         if failed:
@@ -722,9 +463,8 @@ class SettingsDialog(dialogs.CardDialog):
         return row
 
     def _toggle_hook(self, hook, on):
-        from .. import hooks
         try:
-            hooks.set_enabled(hook, on)
+            lists.switch_hook(hook, on)
         except (ValueError, OSError) as e:
             dialogs.critical(self, "没改成", str(e))
             self._refresh_hooks_ui()
@@ -736,8 +476,7 @@ class SettingsDialog(dialogs.CardDialog):
 
     def _delete_hook(self, hook):
         from .. import hooks
-        if not dialogs.confirm_danger(self, f"删除钩子「{hook.label}」？", "会从配置文件里删掉这一项。",
-                                      "删除", glyph="trash", detail=hook.run):
+        if not dialogs.confirm_danger(self, confirm_text="删除", glyph="trash", **lists.delete_words("hooks", hook)):
             return
         try:
             hooks.delete_hook(hook)
@@ -748,36 +487,18 @@ class SettingsDialog(dialogs.CardDialog):
     def _open_hooks_file(self, scope):
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
-        from .. import hooks
-        path = hooks.path_for(scope, self._commands_project())
-        if not path:
+        try:
+            path = lists.make_hooks_file(scope, self._commands_project())
+        except OSError as e:
+            dialogs.critical(self, "没建好配置文件", str(e))
             return
-        if not os.path.exists(path):
-            try:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write("{}\n")
-            except OSError as e:
-                dialogs.critical(self, "没建好配置文件", str(e))
-                return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     # ── 权限规则（确认卡上「允许并记住」落盘的那层）──────────────────
 
     def _add_permission_section(self, layout):
         """列出记住的权限规则，每条可撤销；撤销立即生效，不用重启。"""
-        self._add_section(layout, "记住的权限")
-        hint = QLabel(
-            "确认卡上点「允许并记住」会记到这里，重启应用、新开会话都照样生效。\n"
-            "• 命令按 base 命令记（信任 git = 所有 git 开头的命令）；文件按路径记\n"
-            "• 记的时候有当前项目 → 只对该项目生效；没有项目 → 全局生效\n"
-            "• 危险命令、会写文件的脚本、Git 写操作、派子 Agent 永远记不住，每次都问\n"
-            "• 撤销立即生效，不用重启"
-        )
-        hint.setObjectName("providerCardHint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-
         self._rules_container = QWidget()
         self._rules_layout = QVBoxLayout(self._rules_container)
         self._rules_layout.setContentsMargins(0, 0, 0, 0)
@@ -795,67 +516,45 @@ class SettingsDialog(dialogs.CardDialog):
                 w.deleteLater()
         rules = _rules.list_rules()
         if not rules:
-            empty = QLabel("（还没有记住任何权限——在确认卡上点「允许并记住」后会出现在这里）")
-            empty.setObjectName("providerCardHint")
-            empty.setWordWrap(True)
-            self._rules_layout.addWidget(empty)
+            self._add_hint(self._rules_layout, lists.EMPTY["rules"])
             return
         for rule in rules:
             self._rules_layout.addWidget(self._build_rule_row(rule))
 
     def _build_rule_row(self, rule):
-        from .. import permission_rules as _rules
-        from .. import projects as _projects
+        words = lists.rule_row(rule)
         row = QFrame()
         row.setObjectName("providerCard")
         lay = QHBoxLayout(row)
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(10)
 
-        badge = QLabel("命令" if rule["kind"] == _rules.KIND_COMMAND else "文件")
+        badge = QLabel(words["badge"])
         badge.setObjectName("providerCardHint")
         badge.setFixedWidth(32)
         lay.addWidget(badge)
 
-        value = QLabel(rule["value"])
+        value = QLabel(words["value"])
         value.setObjectName("providerCardTitle")
         value.setWordWrap(True)
         value.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(value, 1)
 
-        if rule.get("scope") == _rules.SCOPE_PROJECT:
-            proj = rule.get("project") or ""
-            names = {p["path"]: p.get("name") or os.path.basename(p["path"])
-                     for p in _projects.list_projects()}
-            scope = names.get(proj) or os.path.basename(proj) or "项目"
-        else:
-            scope = "全局"
-        scope_lbl = QLabel(scope)
+        scope_lbl = QLabel(words["scope"])
         scope_lbl.setObjectName("providerCardHint")
-        scope_lbl.setToolTip(rule.get("project") or "所有项目都生效")
+        scope_lbl.setToolTip(words["tip"])
         lay.addWidget(scope_lbl)
 
         btn = QPushButton("撤销")
         btn.setObjectName("ruleRevokeBtn")
         btn.setCursor(Qt.PointingHandCursor)
-        btn.setToolTip("撤销后立即恢复询问，本次运行中的会话也一样")
+        btn.setToolTip(lists.REVOKE_TIP)
         btn.clicked.connect(lambda _=False, rid=rule["id"]: self._on_revoke_rule(rid))
         lay.addWidget(btn)
         return row
 
     def _on_revoke_rule(self, rule_id):
-        from .. import permission_rules as _rules
-        from .. import session as _session
-        removed = _rules.remove_rule(rule_id)
-        if removed is not None:
-            # 落盘规则删了，各会话内存里那条也得清掉，否则本次运行还在放行
-            for sess in _session.live_sessions():
-                if removed["kind"] == _rules.KIND_COMMAND:
-                    sess.command_prefix_allowlist.discard(removed["value"])
-                else:
-                    for p in list(sess.edit_path_allowlist):
-                        if _rules.normalize_path(p) == removed["value"]:
-                            sess.edit_path_allowlist.discard(p)
+        lists.revoke(rule_id)
         self._refresh_rules_ui()
 
     def _make_tab(self):
@@ -874,75 +573,32 @@ class SettingsDialog(dialogs.CardDialog):
         return scroll, layout
 
     def _get_nested(self, dotted_key, default=""):
-        """从 self.config 读嵌套值，如 'notify.enabled' → config['notify']['enabled']。"""
-        cur = self.config
-        for part in dotted_key.split("."):
-            if not isinstance(cur, dict):
-                return default
-            cur = cur.get(part, {})
-        return cur if cur != {} else default
+        return form.get_nested(self.config, dotted_key, default)
 
     def _set_nested(self, dotted_key, value):
-        """往 self.config 写嵌套值，自动创建中间层 dict。
-
-        中间节点若已存在但不是 dict（如损坏配置 "rag": "oops"）→ 替换成 {}，
-        否则 setdefault 会拿回那个字符串、随后下标赋值抛 TypeError（保存直接失败）。
-        用户能在设置页把损坏的嵌套配置改回来。
-        """
-        parts = dotted_key.split(".")
-        cur = self.config
-        for p in parts[:-1]:
-            nxt = cur.get(p)
-            if not isinstance(nxt, dict):
-                nxt = {}
-                cur[p] = nxt
-            cur = nxt
-        cur[parts[-1]] = value
+        form.set_nested(self.config, dotted_key, value)
 
     def _add_section(self, layout, title):
         lbl = QLabel(title)
         lbl.setObjectName("settingsSection")
         layout.addWidget(lbl)
 
-    def _add_provider_card(self, layout, provider_name, fields, hint=None, models_key=None, models_hint=None):
-        """加一个 provider 配置卡片（带边框 + 标题 + 多个字段）。
-
-        fields: [(config_key, label_text, placeholder, is_password), ...]
-        hint: 可选的灰色辅助说明（如"无需 Base URL"）
-        models_key: 可选的 model 列表 config key（如 "mimo_models"），会加一个 textarea
-        models_hint: textarea 下方的灰色提示文字
-        """
+    def _add_provider_card(self, layout, block):
+        """一家服务商一张卡片：标题 + 说明 + 几项。"""
         card = QFrame()
         card.setObjectName("providerCard")
         v = QVBoxLayout(card)
         v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(8)
-
-        # 标题
-        title = QLabel(provider_name)
+        title = QLabel(block.title)
         title.setObjectName("providerCardTitle")
         v.addWidget(title)
-        if hint:
-            hint_lbl = QLabel(hint)
-            hint_lbl.setObjectName("providerCardHint")
-            hint_lbl.setWordWrap(True)      # 不折行的话长提示会把整页撑出横向滚动条
-            v.addWidget(hint_lbl)
-
-        # 字段
-        for key, label_text, placeholder, password in fields:
-            self._add_text(v, key, label_text, placeholder, password=password)
-
-        # model 列表（可选）
-        if models_key:
-            self._add_textarea(v, models_key, "可用模型 ID（每行一个）",
-                               "例如：mimo-v2.5-pro\nmimo-v2.5",
-                               min_height=56)
-            if models_hint:
-                mh = QLabel(models_hint)
-                mh.setObjectName("providerCardHint")
-                mh.setWordWrap(True)
-                v.addWidget(mh)
-
+        if block.hint:
+            self._add_hint(v, block.hint)
+        for item in block.items:
+            self._add_item(v, item)
+        if block.note:
+            self._add_hint(v, block.note)
         layout.addWidget(card)
 
     def _add_custom_models_section(self, layout):
@@ -954,8 +610,6 @@ class SettingsDialog(dialogs.CardDialog):
         from .. import config as _cfg
         # 拷贝出来本地编辑，避免直接改 config 模块全局
         self._custom_models = [dict(cm) for cm in (_cfg.CUSTOM_MODELS or [])]
-
-        self._add_section(layout, "自定义模型（OpenAI / Anthropic / Responses 兼容）")
 
         # 容器：动态摆放每个 model 卡片
         self._custom_container = QWidget()
@@ -972,7 +626,7 @@ class SettingsDialog(dialogs.CardDialog):
         add_btn.clicked.connect(self._on_add_custom_model)
         layout.addWidget(add_btn)
 
-        tip = QLabel("提示：新增 / 修改自定义模型后点「保存」，模型菜单里马上就有")
+        tip = QLabel(form.MODEL_TIP)
         tip.setObjectName("customModelTip")
         tip.setWordWrap(True)
         layout.addWidget(tip)
@@ -989,7 +643,7 @@ class SettingsDialog(dialogs.CardDialog):
                 w.deleteLater()
 
         if not self._custom_models:
-            empty = QLabel("（还没有自定义模型，点下面的按钮添加）")
+            empty = QLabel(lists.EMPTY["models"])
             empty.setObjectName("providerCardHint")
             empty.setAlignment(Qt.AlignCenter)
             self._custom_container_layout.addWidget(empty)
@@ -1028,22 +682,8 @@ class SettingsDialog(dialogs.CardDialog):
         v.addLayout(head)
 
         # 摘要
-        protocol = cm.get("protocol", "openai")
-        info = (
-            f"<span style='color:#888;'>"
-            f"model_id: <code>{cm.get('model_id', '?')}</code> · "
-            f"protocol: <code>{protocol}</code>"
-        )
-        if cm.get("base_url"):
-            info += f" · base_url: <code>{cm.get('base_url')}</code>"
-        flags = []
-        if cm.get("supports_vision"):
-            flags.append("视觉")
-        if cm.get("supports_thinking"):
-            flags.append("思考")
-        if flags:
-            info += " · " + " · ".join(flags)
-        info += "</span>"
+        info = " · ".join(f"{head}: <code>{word}</code>" if head else word for head, word in lists.model_parts(cm))
+        info = f"<span style='color:#888;'>{info}</span>"
         info_lbl = QLabel(info)
         info_lbl.setObjectName("providerCardHint")
         info_lbl.setTextFormat(Qt.RichText)
@@ -1069,13 +709,7 @@ class SettingsDialog(dialogs.CardDialog):
     def _on_delete_custom_model(self, index):
         if not (0 <= index < len(self._custom_models)):
             return
-        cm = self._custom_models[index]
-        if dialogs.confirm_danger(
-            self, "删除自定义模型？",
-            f"确认删除「{cm.get('name', cm.get('model_id', '?'))}」？",
-            "删除", glyph="trash",
-            informative="这一项会从设置移除，保存后模型菜单里也就没有了。",
-        ):
+        if dialogs.confirm_danger(self, confirm_text="删除", glyph="trash", **lists.delete_words("models", self._custom_models[index])):
             del self._custom_models[index]
             self._refresh_custom_models_ui()
 
@@ -1099,10 +733,7 @@ class SettingsDialog(dialogs.CardDialog):
         edit = QLineEdit()
         # default：config 缺失或为空串时回填的有效默认值。避免用户没填的关键项
         # （如 default_model_id）被空白覆盖保存后跑去吃 config 兜底逻辑
-        raw = self._get_nested(key, default) if "." in key else self.config.get(key, default)
-        # 0 是合法值（轮次 0 = 不限、回收线 0 = 不提前回收）：只有没填才回填默认，
-        # 否则重开设置显示成默认值，随手一存就把 0 改掉了
-        edit.setText(str(default if raw is None or raw == "" else raw))
+        edit.setText(form.text_of(self.config, key, default))
         edit.setPlaceholderText(placeholder)
         edit.setObjectName("settingsInput")
         edit.setMinimumHeight(32)
@@ -1140,15 +771,7 @@ class SettingsDialog(dialogs.CardDialog):
     def _add_bool(self, layout, key, label_text, default=False):
         cb = QCheckBox(label_text)
         cb.setObjectName("settingsCheck")
-        if "." in key:
-            raw = self._get_nested(key, default)
-        else:
-            raw = self.config.get(key, default)
-        # 与 config.py 运行时加载共用严格解析：字符串 "false" 不能因为 bool("false")
-        # 在设置页显示成已开启，继而保存为 true（RAG rerank 会产生额外付费调用）。
-        from ..config import _parse_bool
-        parsed = _parse_bool(raw)
-        cb.setChecked(default if parsed is None else parsed)
+        cb.setChecked(form.bool_of(self.config, key, default))
         cb.setCursor(Qt.PointingHandCursor)
         layout.addWidget(cb)
         self.fields[key] = cb
@@ -1198,92 +821,6 @@ class SettingsDialog(dialogs.CardDialog):
         layout.addWidget(wrapper)
         self.fields[key] = edit
 
-    def _add_rag_section(self, layout):
-        """知识库（RAG）配置：Embedding / 检索 / 重排。字段走 rag.* 嵌套 key。
-
-        知识库【目录】不放这里——它和「重建索引」按钮绑在侧栏卡片里更顺手，
-        改目录立刻能重建，不用来回切设置窗。
-        """
-        self._add_section(layout, "Embedding（向量化模型）")
-        self._add_text(layout, "rag.embed_model", "Embedding 模型 ID",
-                       "text-embedding-v3", default="text-embedding-v3")
-        self._add_text(layout, "rag.embed_base_url",
-                       "Embedding 端点（留空 = 复用「模型」页的通义千问）",
-                       "https://dashscope.aliyuncs.com/compatible-mode/v1")
-        self._add_text(layout, "rag.embed_api_key",
-                       "Embedding API Key（留空 = 复用通义千问 Key）",
-                       "sk-...", password=True)
-        embed_hint = QLabel(
-            "走 OpenAI 兼容的 /embeddings 接口；留空则复用「模型」页的通义千问端点 / Key。\n"
-            "改 Embedding 模型 / 端点后，旧索引不再匹配 —— 保存后在侧栏知识库卡片点「重建索引」。")
-        embed_hint.setObjectName("providerCardHint")
-        embed_hint.setWordWrap(True)
-        layout.addWidget(embed_hint)
-
-        self._add_section(layout, "检索")
-        self._add_text(layout, "rag.top_k", "返回片段数 top_k", "5", default="5")
-        self._add_text(layout, "rag.chunk_size", "切块大小（字符）", "800", default="800")
-        self._add_text(layout, "rag.chunk_overlap", "切块重叠字符数（0 = 关闭）", "120", default="120")
-        self._add_text(layout, "rag.min_score", "相似度下限 min_score（0 = 不过滤）", "0.0", default="0.0")
-        retr_hint = QLabel("改 chunk_size / chunk_overlap 同样需要重建索引才生效。")
-        retr_hint.setObjectName("providerCardHint")
-        retr_hint.setWordWrap(True)
-        layout.addWidget(retr_hint)
-
-        self._add_section(layout, "重排 Rerank（两阶段精排，可选）")
-        self._add_bool(layout, "rag.rerank", "启用重排：先向量粗召回 rerank_top_n 条，再交叉编码器精排到 top_k")
-        self._add_text(layout, "rag.rerank_model", "重排模型 ID", "gte-rerank-v2", default="gte-rerank-v2")
-        self._add_text(layout, "rag.rerank_top_n", "重排候选数 rerank_top_n", "20", default="20")
-
-        kb_hint = QLabel("知识库【目录】在左侧栏「知识库」卡片里选择并重建（改目录即可当场重建，无需重启）。")
-        kb_hint.setObjectName("providerCardHint")
-        kb_hint.setWordWrap(True)
-        layout.addWidget(kb_hint)
-
-    # rag.* 数值字段 → (类型, 缺省值)：_save 时把文本框内容 coerce 成数字后写盘，
-    # 避免 config.json 里存成字符串（config._cfg_num 虽能兜住字符串，但存成数字更干净）
-    # 数值型字段 → (转换器, 非法/空值时的回落默认)。文本框存的是字符串，保存时按这里
-    # 转成数字写进 config.json，避免 "50" 这种字符串进配置后各处再各转一遍。
-    _NUM_DEFAULTS = {
-        "rag.top_k": (int, 5),
-        "rag.chunk_size": (int, 800),
-        "rag.chunk_overlap": (int, 120),
-        "rag.rerank_top_n": (int, 20),
-        "rag.min_score": (float, 0.0),
-        "agent_max_rounds": (int, _AGENT_MAX_ROUNDS_DEFAULT),
-        "context_trim_tokens": (int, _CONTEXT_TRIM_TOKENS_DEFAULT),
-    }
-    # 数字填错时提示里用的名字
-    _NUM_LABELS = {
-        "rag.top_k": "返回片段数 top_k",
-        "rag.chunk_size": "切块大小",
-        "rag.chunk_overlap": "切块重叠字符数",
-        "rag.rerank_top_n": "重排候选数 rerank_top_n",
-        "rag.min_score": "相似度下限 min_score",
-        "agent_max_rounds": "单次交互的最大轮次",
-        "context_trim_tokens": "上下文回收线",
-    }
-
-    @staticmethod
-    def _parse_number(text: str, caster):
-        """数字框里的字 → 数字。认千分位（150,000 / 150，000 / 150 000 / 150_000），认不出返回 None。"""
-        cleaned = re.sub(r"(?<=\d)[,，_\s](?=\d{3}(?!\d))", "", (text or "").strip())
-        try:
-            return caster(cleaned)
-        except (TypeError, ValueError):
-            return None
-
-    # model 列表字段 → config.py 中对应的常量名（用于回填默认值）
-    _LIST_DEFAULTS = {
-        "mimo_models":       "MIMO_MODELS",
-        "qwen_cloud_models": "QWEN_CLOUD_MODELS",
-        "ollama_models":     "OLLAMA_MODELS",
-        "anthropic_models":  "ANTHROPIC_MODELS",
-        "gemini_models":     "GEMINI_MODELS",
-        "deepseek_models":   "DEEPSEEK_MODELS",
-        "responses_models":  "RESPONSES_MODELS",
-    }
-
     def _add_textarea(self, layout, key, label_text, placeholder="", min_height=70):
         wrapper = QWidget()
         wl = QVBoxLayout(wrapper)
@@ -1295,21 +832,7 @@ class SettingsDialog(dialogs.CardDialog):
         wl.addWidget(lbl)
 
         edit = _ResizableTextEdit(min_height=min_height)
-        # 如果 config 里存的是 list，转成每行一个的文本
-        if "." in key:
-            raw = self._get_nested(key, None)
-        else:
-            raw = self.config.get(key, None)
-        if raw is None and key in self._LIST_DEFAULTS:
-            # key 不在 config.json 里，从 config.py 拿默认值
-            from .. import config as _cfg
-            raw = getattr(_cfg, self._LIST_DEFAULTS[key], [])
-        if raw is None:
-            raw = ""
-        if isinstance(raw, list):
-            edit.setPlainText("\n".join(str(x) for x in raw))
-        else:
-            edit.setPlainText(str(raw))
+        edit.setPlainText(form.lines_of(self.config, key))
         edit.setPlaceholderText(placeholder)
         edit.setObjectName("settingsInput")
         # 初始高度 + 可拖拽下限都在 _ResizableTextEdit 内部用 min_height 处理了
@@ -1318,58 +841,25 @@ class SettingsDialog(dialogs.CardDialog):
         layout.addWidget(wrapper)
         self.fields[key] = edit  # 注意：QTextEdit，保存时要用 toPlainText()
 
-    def _add_vision_model_picker(self, layout):
-        """图片识别模型下拉：发图时若当前对话模型不是它，会先用它把图转成文字。
-
-        选项 = 当前 MODEL_LIST 所有条目（显示名 → 显示名）+ "（不启用图片识别）"。
-        写回 config.json 的 vision_model_id（空字符串 = 不启用）。
-
-        itemData 存**显示名**而不是 model_id：两个模型可能共用同一个 model_id
-        （内置 deepseek-flash vs 自定义 ⚙ deepseek-v4.1-flash），存 id 会让下拉回显
-        落到列表里靠前的那个、保存后甚至把配置串到另一个模型上。显示名唯一。
-        """
-        from ..models import MODEL_LIST, resolve_model_ref
-
+    def _add_vision_model_picker(self, layout, item):
+        """图片识别模型下拉：发图时若当前对话模型不是它，会先用它把图转成文字。"""
         wrapper = QWidget()
         wl = QVBoxLayout(wrapper)
         wl.setContentsMargins(0, 0, 0, 0)
         wl.setSpacing(5)
 
-        lbl = QLabel("选一个能看图的模型（如 MiMo Omni / Claude / Gemini）")
+        lbl = QLabel(item.label)
         lbl.setObjectName("settingsLabel")
         wl.addWidget(lbl)
 
         combo = _NoScrollComboBox()
         combo.setObjectName("settingsInput")
         combo.setMinimumHeight(32)
-        combo.addItem("（不启用图片识别）", "")
-        for name, mtype, model_id, _ in MODEL_LIST:
-            # 跳过 Claude Code：CLI 模式，model_id 是占位符 "claude"，
-            # 不能当图片识别模型（选了发图会崩）
-            if not model_id or mtype == "claude-code":
-                continue
-            combo.addItem(name, name)
-        # 设当前值：config 里存的可能是显示名（本版本保存的），也可能是 model_id
-        # （旧配置 / 手改的）。先按显示名精确找，找不到再按 models 的解析规则
-        # （显示名 → 去 ⚙ 的显示名 → model_id）换算成显示名回显；都找不到说明
-        # 那个模型已经从列表里删了，留在「不启用」。
-        current = str(self.config.get("vision_model_id", "") or "")
-        idx = combo.findData(current) if current else -1
-        if idx < 0 and current:
-            resolved = resolve_model_ref(current, exclude_types=("claude-code",))
-            if resolved >= 0:
-                idx = combo.findData(MODEL_LIST[resolved][0])
-        if idx >= 0:
-            combo.setCurrentIndex(idx)
+        for text, value in form.vision_options():
+            combo.addItem(text, value)
+        combo.setCurrentIndex(max(0, combo.findData(form.vision_of(self.config))))
         wl.addWidget(combo)
-
-        hint = QLabel(
-            "发图片时，若当前对话模型 ≠ 此模型，会先用它把图识别成文字再交给当前模型。"
-            "选「不启用」= 非视觉模型不能直接收图。"
-        )
-        hint.setObjectName("providerCardHint")
-        hint.setWordWrap(True)
-        wl.addWidget(hint)
+        self._add_hint(wl, item.note)
 
         layout.addWidget(wrapper)
         self.fields["vision_model_id"] = combo
@@ -1390,7 +880,7 @@ class SettingsDialog(dialogs.CardDialog):
         combo.setMinimumHeight(32)
         for text, val in options:
             combo.addItem(text, val)
-        cur = self._get_nested(key, options[0][1]) if "." in key else self.config.get(key, options[0][1])
+        cur = form.raw_of(self.config, key, options[0][1])
         idx = combo.findData(cur)
         if idx >= 0:
             combo.setCurrentIndex(idx)
@@ -1399,120 +889,42 @@ class SettingsDialog(dialogs.CardDialog):
         layout.addWidget(wrap)
         self.fields[key] = combo  # _save 里 QComboBox 取 currentData()
 
-    def _add_remote_section(self, layout):
-        """远程 tab：Telegram 通知（PC→手机）+ 遥控（手机→PC）。"""
-        self._add_section(layout, "Telegram 通知（PC→手机）")
-        self._add_bool(layout, "notify.enabled", "启用通知")
-        self._add_bool(layout, "remote_control.telegram_confirm",
-                       "命令确认推送到手机（关掉后命令/编辑确认只在 PC 弹）", default=True)
-        self._add_text(layout, "notify.telegram_bot_token", "Bot Token",
-                       "@BotFather 拿", password=True)
-        self._add_text(layout, "notify.telegram_chat_id", "Chat ID",
-                       "getUpdates 里的 chat.id")
-
-        self._add_section(layout, "Telegram 遥控（手机→PC）")
-        self._add_bool(layout, "remote_control.enabled", "启用遥控")
-        self._add_combo(layout, "remote_control.mode", "安全模式", [
-            ("纯对话（最安全，禁所有工具）", "chat_only"),
-            ("只读代码（敏感文件黑名单）", "safe_readonly"),
-            ("不设防（全开，自负）", "unrestricted"),
-        ])
-        self._add_textarea(layout, "remote_control.readonly_blocklist",
-                           "额外敏感文件黑名单（每行一个）")
-
     # ── 操作 ──
 
-    # 这些 key 在 QTextEdit 里是"每行一个"的数组，保存时要 split 成 list
-    _LIST_KEYS = frozenset({
-        "mimo_models", "qwen_cloud_models", "ollama_models",
-        "anthropic_models", "gemini_models", "deepseek_models", "responses_models",
-        "remote_control.readonly_blocklist",
-    })
-
-    def _config_on_disk(self) -> dict:
-        """保存前重读一遍 config.json：对话框开着的时候别处可能改过它（手动加 MCP 服务、
-        别的窗口），只在最新内容上覆盖本对话框管的键。读不出来（被占用、正写到一半、手改坏了）
-        退回打开时读到的那份。"""
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
-        return self.config
-
     def _save(self):
-        # 数字先全部核对一遍，填错就停下来说清楚，什么都不写：静默换成默认值、
-        # 还提示「已保存，已生效」，用户以为自己填的数在起作用
-        numbers, bad = {}, []
-        for key, (caster, dflt) in self._NUM_DEFAULTS.items():
-            widget = self.fields.get(key)
-            if widget is None or isinstance(widget, (QCheckBox, QComboBox)):
-                continue
-            text = (widget.toPlainText() if isinstance(widget, QTextEdit) else widget.text()).strip()
-            numbers[key] = dflt if not text else self._parse_number(text, caster)      # 空着 = 用默认值
-            if numbers[key] is None:
-                bad.append(f"{self._NUM_LABELS.get(key, key)}：{text}")
+        # 数字先全部核对一遍，填错就停下来说清楚，什么都不写
+        numbers, bad = form.numbers({key: self.fields[key].text() for key in form.NUMBERS if key in self.fields})
         if bad:
-            dialogs.warning(self, "数字填得不对", "下面几项不是数字，改好再保存。还没有写入任何设置。",
-                            detail="\n".join(bad), detail_label="需要改的")
+            dialogs.warning(self, form.BAD_TITLE, form.BAD_TEXT, detail="\n".join(line for _key, line in bad), detail_label=form.BAD_LABEL)
             return
 
-        self.config = self._config_on_disk()
+        changes = {}
         for key, widget in self.fields.items():
-            if isinstance(widget, QCheckBox):
-                val = widget.isChecked()
+            if key in numbers:
+                changes[key] = numbers[key]
+            elif isinstance(widget, QCheckBox):
+                changes[key] = widget.isChecked()
             elif isinstance(widget, QComboBox):
                 # currentData() 返回我们用 addItem(..., data) 存的值
-                val = widget.currentData() or ""
+                changes[key] = widget.currentData() or ""
             elif isinstance(widget, QTextEdit):
-                text = widget.toPlainText().strip()
-                if key in self._LIST_KEYS:
-                    val = [line.strip() for line in text.splitlines() if line.strip()]
-                else:
-                    val = text
+                changes[key] = form.split_lines(widget.toPlainText())
             else:
-                val = widget.text().strip()
+                changes[key] = widget.text().strip()
 
-            # 数值字段：上面核对时已经转成数字，存进 config.json 更干净
-            if key in numbers:
-                val = numbers[key]
+        def change(data):
+            form.put(data, changes)
+            data["custom_models"] = [form.clean_model(cm) for cm in self._custom_models]
 
-            # 嵌套 key（含 '.'）走 _set_nested，否则走平铺赋值
-            if "." in key:
-                self._set_nested(key, val)
-            else:
-                self.config[key] = val
-
-        # 自定义模型列表整体写回（_open_custom_model_editor 已经把字段都填好了）
-        if hasattr(self, "_custom_models"):
-            self.config["custom_models"] = [
-                {k: v for k, v in cm.items() if v not in ("", None)}
-                for cm in self._custom_models
-            ]
-
-        # 先写临时文件再替换：直接覆盖写到一半时，监视 config.json 的热更新可能读到半截文件
+        # 磁盘上那份没了、读不出来（被占用、正写到一半、手改坏了）：退回打开时读到的那份
         try:
-            tmp = CONFIG_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.config, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, CONFIG_PATH)
+            self.config = form.update(CONFIG_PATH, change, missing=self.config, broken=self.config)
         except Exception as e:
             dialogs.critical(self, "保存失败", "配置没能写入 config.json，请检查文件权限。",
                              detail=str(e))
             return
 
-        # 热更新：改动当场生效（模型列表、密钥、遥控、MCP……），见 config_apply。
-        # 传刚写下的内容，不再读一遍盘；深拷贝一份，免得和本对话框手里的 dict 共用
-        import copy
-        from .. import config_apply
-        try:
-            self.applied_result = config_apply.reload_and_apply(copy.deepcopy(self.config))
-        except Exception:
-            logger.warning("设置热更新失败", exc_info=True)
-            self.applied_result = None
-
+        self.applied_result = form.apply_now(self.config)
         res = self.applied_result
         if res is None or not res.restart_needed:
             self.accept()   # 主窗口按 applied_result 刷新模型按钮、给个「已生效」的提示
@@ -1561,10 +973,8 @@ class SettingsDialog(dialogs.CardDialog):
             self, "灵犀 AI 助手",
             "<p style='margin:0 0 10px 0'>多模型 AI 桌面客户端</p>"
             f"<p><b>版本</b>：{_ver}</p>"
-            "<p><b>技术栈</b>：LangChain + PySide6</p>"
-            "<p><b>支持上游</b>：MiMo · Qwen · Claude · DeepSeek · Responses(DeepSeek V4) · Ollama · Claude Code</p>"
-            "<p><b>本地能力</b>：多角色卡 · 持久化记忆 · MCP 工具</p>"
-            "<p style='margin-top:12px'><a href='https://github.com/'>GitHub 源码</a></p>",
+            + "".join(f"<p><b>{head}</b>：{text}</p>" for head, text in form.ABOUT) +
+            f"<p style='margin-top:12px'><a href='{form.SOURCE_URL}'>GitHub 源码</a></p>",
             rich_text=True, single_ok_label="知道了",
         )
 
@@ -1685,9 +1095,8 @@ class _CustomModelEditor(dialogs.CardDialog):
         pwl.setSpacing(5)
         pwl.addWidget(self._mk_label("API 协议"))
         self.f_protocol = _NoScrollComboBox()
-        self.f_protocol.addItem("OpenAI 兼容（默认 — 适配大多数第三方 API）", "openai")
-        self.f_protocol.addItem("Anthropic 兼容（Claude 系 / MiMo 风）", "anthropic")
-        self.f_protocol.addItem("OpenAI Responses（/responses 端点，如 DeepSeek V4）", "responses")
+        for text, value in form.PROTOCOLS:
+            self.f_protocol.addItem(text, value)
         # 设当前值
         protocol_val = (initial.get("protocol") or "openai").lower()
         idx = self.f_protocol.findData(protocol_val)
@@ -1747,24 +1156,14 @@ class _CustomModelEditor(dialogs.CardDialog):
         return lbl
 
     def _on_save(self):
-        name = self.f_name.text().strip()
-        model_id = self.f_model_id.text().strip()
-        if not name:
-            dialogs.warning(self, "缺字段", "请填「显示名」。")
+        try:
+            self.result_data = form.build_model(
+                self._initial, name=self.f_name.text(), model_id=self.f_model_id.text(), protocol=self.f_protocol.currentData(),
+                api_key=self.f_api_key.text(), base_url=self.f_base_url.text(),
+                supports_vision=self.f_vision.isChecked(), supports_thinking=self.f_thinking.isChecked())
+        except ValueError as e:
+            dialogs.warning(self, "缺字段", str(e))
             return
-        if not model_id:
-            dialogs.warning(self, "缺字段", "请填「Model ID」。")
-            return
-        self.result_data = {
-            **self._initial,
-            "name": name,
-            "model_id": model_id,
-            "protocol": self.f_protocol.currentData() or "openai",
-            "api_key": self.f_api_key.text().strip(),
-            "base_url": self.f_base_url.text().strip(),
-            "supports_vision": self.f_vision.isChecked(),
-            "supports_thinking": self.f_thinking.isChecked(),
-        }
         self.accept()
 
     def _apply_style(self):
