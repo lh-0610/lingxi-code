@@ -1,4 +1,5 @@
-/** 右侧面板：任务面板、「后台任务」页，和文件面板的外壳（标签条、提示条、路径）。别的标签里是 Qt 控件，浮在外壳留出来的那块上。
+/** 右侧面板：任务面板，文件面板的外壳（标签条、提示条、路径）和里面的文件差异、文档预览、「后台任务」页。浏览器和调试是 Qt 控件，
+    浮在外壳留出来的那块上。
     只画、只报「点了哪个编号」；摆在哪、多宽由 shell/layout 按 Python 说的放。所有文字一律按纯文本画。 */
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -7,6 +8,8 @@ import { send, type Op } from '../shared/bridge';
 import { createStore } from '../shared/store';
 import { Config, Contain } from '../shared/ui';
 import { Background, selectAll } from './Background';
+import { Bodies, open, putTile, type Body } from './Bodies';
+import { pickedText } from './diff';
 import { Edge } from './Edge';
 import { output } from './output';
 import { scrollBack } from './scrolled';
@@ -18,9 +21,10 @@ type Args<K extends PanelOp[0]> = Extract<PanelOp, [op: K, ...unknown[]]> extend
 const store = createStore({
   config: { css: {}, icons: {}, hint: '', hintAfter: 0, clockAfter: 0 } as Setup, shell: null as FileShell | null,
   scene: 0, task: null as TaskView | null, evidence: { rows: [] as TaskEvidence[], more: '' }, files: { rows: [] as TaskFile[], total: 0, more: '' }, running: false,
-  bg: null as BgPage | null, detail: null as BgDetail | null,
+  bg: null as BgPage | null, detail: null as BgDetail | null, bodies: {} as Record<string, Body>,
 });
 
+const body = (key: string, patch: Body) => { const { bodies } = store.get(); store.set({ bodies: { ...bodies, [key]: { ...bodies[key], ...patch } } }); };
 const later: (() => void)[] = [];       // 要看着画面做的：这一批画完再做
 const does: { [K in PanelOp[0]]: (...args: Args<K>) => void } = {
   fileShell: shell => store.set({ shell }),
@@ -33,6 +37,14 @@ const does: { [K in PanelOp[0]]: (...args: Args<K>) => void } = {
   bgOutput: (cut, text) => { later.push(() => output.patch(cut, text)); },
   bgSelectAll: selectAll,
   panelScroll: (name, top) => { later.push(() => scrollBack(name, top)); },
+  diff: (key, diff) => body(key, { diff }),
+  bodyScroll: (key, top, left) => { later.push(() => open.diffs.get(key)?.(top, left)); },
+  docBar: (key, bar) => body(key, { bar }),
+  docSheets: (key, sheets) => body(key, { sheets }),
+  docZoom: (key, zoom) => body(key, { zoom }),
+  docGo: (key, page, place) => { later.push(() => open.pages.get(key)?.go(page, place)); },
+  docTile: (...tile) => { later.push(() => putTile(...tile)); },
+  dropBody: key => { const { [key]: _gone, ...bodies } = store.get().bodies; store.set({ bodies }); },
 };
 
 export const isMine = (op: Op): op is PanelOp => op[0] in does;
@@ -48,10 +60,11 @@ export function apply(batch: PanelOp[]) {
 }
 
 function Files() {
-  const { config, shell, bg, detail } = store.use();
+  const { config, shell, bg, detail, bodies } = store.use();
   return <Config value={config}>
     {shell && <Contain what="文件面板" watch={shell}><Shell view={shell} /></Contain>}
-    {bg && detail && <Contain what="后台任务" watch={detail}><Background page={bg} detail={detail} shown={!!shell?.background} /></Contain>}
+    {bg && detail && <Contain what="后台任务" watch={detail}><Background page={bg} detail={detail} shown={shell?.body === 'background'} /></Contain>}
+    <Bodies bodies={bodies} at={shell?.at ?? ''} />
   </Config>;
 }
 
@@ -65,11 +78,17 @@ export function mount(file: HTMLElement, task: HTMLElement) {
   for (const [at, what, part] of parts) {
     const root = createRoot(at, { onUncaughtError: e => console.error(`${what}出错: ${(e as Error)?.stack ?? e}`) });
     flushSync(() => root.render(<Contain what={what} watch={0}>{part}</Contain>));
+    at.addEventListener('copy', e => {
+      const text = pickedText();
+      if (!text || !(getSelection()!.anchorNode?.parentElement)?.closest('.diff')) return;
+      e.clipboardData?.setData('text/plain', text);
+      e.preventDefault();
+    });
     at.addEventListener('contextmenu', e => {
       const pick = (e.target as Element).closest('[data-pick]');
       e.stopPropagation();
       e.preventDefault();
-      if (pick) selectAll.last = pick, send({ t: 'bgMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), text: getSelection()?.toString() ?? '' });
+      if (pick) selectAll.last = pick, send({ t: 'bgMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), text: pickedText() });
     });
   }
 }

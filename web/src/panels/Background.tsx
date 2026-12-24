@@ -28,7 +28,7 @@ const Row = memo(function Row({ row: r, on }: { row: BgRow; on: boolean }) {
 
 /** 能选、能右键复制的一框字。点进去以后 Ctrl+A 只选它自己。 */
 export const selectAll = Object.assign(() => { if (selectAll.last?.isConnected) getSelection()?.selectAllChildren(selectAll.last); }, { last: null as Element | null });
-const own = (e: KeyboardEvent) => {
+export const own = (e: KeyboardEvent) => {
   if (e.key !== 'a' || !(e.ctrlKey || e.metaKey)) return;
   e.preventDefault();
   getSelection()?.selectAllChildren(e.currentTarget);

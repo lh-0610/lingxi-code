@@ -140,8 +140,8 @@ class DocDesk:
         return self.made is not None and 1 <= page <= self.total
 
     def zoom_by(self, ratio, scale):
-        """从现在实际的大小（scale）接着放大或缩小，不是从 100% 跳。"""
-        self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, scale * ratio))
+        """接着现在的大小放大或缩小，不是从 100% 跳。scale：适合宽度时实际是多大。"""
+        self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, (scale if self.zoom is None else self.zoom) * ratio))
 
     # ── 写什么 ──
 

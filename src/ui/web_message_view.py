@@ -1008,7 +1008,7 @@ class WebMessageView(QWidget):
             msg = json.loads(raw)
             name = "_got_" + msg.pop("t")
             parts = (self, self.composer, getattr(self.composer, "cards", None), self.sidebar, self.header, self.panels,
-                     getattr(self.panels, "task", None), getattr(self.panels, "background", None))
+                     getattr(self.panels, "task", None), getattr(self.panels, "background", None), getattr(self.panels, "bodies", None))
             getattr(next((x for x in parts if hasattr(x, name)), None), name)(**msg)
         except Exception:
             logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")

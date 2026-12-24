@@ -191,7 +191,52 @@ export interface FileShell {
   said: string;
   path: string;
   hint: string;
-  background: boolean;
+  body: "" | "background" | "diff" | "doc";
+  at: string;
+}
+
+export interface DiffRun {
+  numbers: string;
+  text: string;
+  rows: number;
+  color: string;
+  ground: string;
+  percent: number;
+  marks: [number, number, string][];
+}
+
+export interface DiffView {
+  runs: DiffRun[];
+  gutter: number;
+  row: number;
+}
+
+export interface DocBar {
+  changes: boolean;
+  tools: boolean;
+  page: string;
+  arrows: boolean;
+  prev: boolean;
+  next: boolean;
+  percent: boolean;
+  zoom: string;
+  note: string;
+  message: string;
+  busy: boolean;
+  can_open: boolean;
+}
+
+export interface DocSheets {
+  n: number;
+  sizes: [number, number][];
+}
+
+export interface DocTile {
+  page: number;
+  wide: number;
+  high: number;
+  col: number;
+  row: number;
 }
 
 export interface TaskRequest {
@@ -492,7 +537,15 @@ export type PanelOp =
   | [op: "bgDetail", view: BgDetail]
   | [op: "bgOutput", cut: number, text: string]
   | [op: "bgSelectAll"]
-  | [op: "panelScroll", name: "task" | "bgList" | "bgOutput", top: number];
+  | [op: "panelScroll", name: "task" | "bgList" | "bgOutput", top: number]
+  | [op: "diff", key: string, view: DiffView]
+  | [op: "bodyScroll", key: string, top: number, left: number]
+  | [op: "docBar", key: string, view: DocBar]
+  | [op: "docSheets", key: string, sheets: DocSheets | null]
+  | [op: "docZoom", key: string, zoom: number | null]
+  | [op: "docGo", key: string, page: number, place: number]
+  | [op: "docTile", key: string, n: number, tile: DocTile, src: string]
+  | [op: "dropBody", key: string];
 
 /** Python → 输入区 */
 export type ComposerOp =
@@ -582,7 +635,14 @@ export type PanelEvent =
   | { t: "bgSplit"; height: number }
   | { t: "bgMenu"; x: number; y: number; text: string }
   | { t: "bgStop"; key: string }
-  | { t: "bgOpen"; key: string };
+  | { t: "bgOpen"; key: string }
+  | { t: "bodyScrolled"; key: string; top: number; left: number }
+  | { t: "docTab"; key: string; changes: boolean }
+  | { t: "docStep"; key: string; n: number; by: number }
+  | { t: "docScale"; key: string; n: number; by: -1 | 0 | 1; scale: number }
+  | { t: "docAt"; key: string; n: number; page: number; place: number }
+  | { t: "docWant"; key: string; n: number; tiles: DocTile[] }
+  | { t: "docFile"; key: string; what: "open" | "reveal" };
 
 /** 输入区 → Python */
 export type ComposerEvent =

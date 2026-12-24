@@ -3,6 +3,7 @@ import inspect
 import json
 import os
 import sys
+import time
 import types
 import typing
 
@@ -312,8 +313,19 @@ def test_every_side_and_header_event_has_a_handler_with_the_same_arguments():
 
 # ── 右侧面板 ──
 
-def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_memory):
+def _until(app, check, secs=20):
+    end = time.monotonic() + secs
+    while not check():
+        app.processEvents()
+        assert time.monotonic() < end, "等不到"
+        time.sleep(0.01)
+
+
+def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_memory, tmp_path):
     from PySide6.QtWidgets import QApplication, QHBoxLayout, QWidget
+
+    from src import doc_convert
+    from test_doc_convert import make_pdf
 
     from src import background as bg
     from src import session, tools
@@ -338,7 +350,17 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
         v.setParent(host)
         v.show()
         fp.setParent(host)
-        fp.open_file("src/a.py", [(1, "ctx", "x")])
+        fp.open_file("src/a.py", [(None, "hunk", "@@ -1 +1 @@"), (1, "add", "+x = '一'")], line=1)
+        doc, pdf = tmp_path / "a.docx", make_pdf(tmp_path / "a.pdf", pages=3)
+        doc.write_bytes(b"x")
+        monkeypatch.setattr(doc_convert, "convert", lambda path: doc_convert.Converted(pdf=pdf, engine="Word"))
+        fp.open_document("a.docx", str(doc), lambda: [(1, "add", "x")])
+        body = fp._docs["a.docx"]
+        _until(app, lambda: body.n)
+        part.bodies._got_docWant(body.key, body.n, [{"page": 2, "wide": 200, "high": 283, "col": 0, "row": 0}])
+        part.bodies._got_docScale(body.key, body.n, 1, 0.7)
+        part.bodies._got_docStep(body.key, body.n, 1)
+        _until(app, lambda: any(op[0] == "docTile" for op in sent))
         v.tell_layout()
         task.setParent(host)
         task.show()
@@ -356,6 +378,10 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
         fp.show_banner("confirm", "等你")
         v.tell_layout()
         v.panels.restore()
+        doc.unlink()
+        body._look()
+        body._look()                         # 连着两眼一样才算
+        fp.close_file("a.docx")
     finally:
         monkeypatch.undo()
         with bg._LOCK:
@@ -370,14 +396,16 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
     assert set(ops) <= {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
     assert any(op[0] == "layout" and op[-1] and op[-2] for op in sent)
     assert any(op[0] == "taskPanel" and op[2] is None for op in sent), "空状态"
+    assert [op for op in sent if op[0] == "docSheets"][-1][2] is None, "文件没了"
 
 
 def test_every_panel_event_has_a_handler_with_the_same_arguments():
     from src.ui.web_background import WebBackground
+    from src.ui.web_bodies import WebBodies
     from src.ui.web_panels import WebPanels
     from src.ui.web_task import WebTaskPanel
     events = dict(gen_web_protocol.members(web_protocol.PanelEvents))
-    where = {n: cls for cls in (WebPanels, WebTaskPanel, WebBackground) for n in vars(cls) if n.startswith("_got_")}
+    where = {n: cls for cls in (WebPanels, WebTaskPanel, WebBackground, WebBodies) for n in vars(cls) if n.startswith("_got_")}
     assert {n.removeprefix("_got_") for n in where} == set(events)
     for name, fn in events.items():
         got = [p for p in inspect.signature(getattr(where["_got_" + name], "_got_" + name)).parameters if p != "self"]

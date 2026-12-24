@@ -329,8 +329,8 @@ class HeaderEvents:
 
 # ── 右侧面板 ──
 #
-# 文件面板的外壳（标签条、提示条、路径、左边缘的拖动条）归网页画；标签里的内容大多还是 Qt 控件，浮在外壳留出来的那块上面。
-# 任务面板和「后台任务」页整个归网页画。
+# 文件面板的外壳（标签条、提示条、路径、左边缘的拖动条）、文件差异、文档预览和「后台任务」页归网页画；浏览器和调试还是 Qt 控件，
+# 浮在外壳留出来的那块上面。任务面板整个归网页画。
 #
 # 每个标签、步骤、文件、命令、「撤销任务切换」各有一个编号，由 Python 发、只认它自己；路径、网址、停的是哪条命令由
 # Python 查。color 是主题里的键（CSS 变量名把下划线换成短横）。
@@ -357,7 +357,56 @@ class FileShell(TypedDict):
     said: str
     path: str                                # 空：看的不是文件，没有路径和说明这两行
     hint: str
-    background: bool                         # 看的是「后台任务」页：内容也归网页画
+    body: Literal["", "background", "diff", "doc"]     # 内容也归网页画的是哪种；空：Qt 控件浮在上面
+    at: str                                  # 看的是哪一份差异 / 文档
+
+
+class DiffRun(TypedDict):
+    """连着的几行，种类一样。文字是文件里的，一律按纯文本画。"""
+    numbers: str                             # 行号那一栏，每行后面一个换行
+    text: str                                # 正文，每行后面一个换行
+    rows: int
+    color: str                               # 主题里的键
+    ground: str                              # 整行铺的底色，空：不铺
+    percent: int                             # 底色百分之几兑进面板底色
+    marks: list[tuple[int, int, str]]        # 语法高亮：隔几个字、标几个字（按 UTF-16 数）、哪一类
+
+
+class DiffView(TypedDict):
+    runs: list[DiffRun]
+    gutter: int                              # 行号那一栏占几个字宽
+    row: int                                 # 打开后停在第几行（从 0 数，摆在正中间）；-1：开头
+
+
+class DocBar(TypedDict):
+    """文档预览顶上那一行、说明，和没有页面可看时的那句话。"""
+    changes: bool                            # 看的是「改动」
+    tools: bool                              # 翻页、缩放那几样露不露
+    page: str
+    arrows: bool
+    prev: bool
+    next: bool
+    percent: bool
+    zoom: str
+    note: str
+    message: str                             # 空：有页面可看
+    busy: bool
+    can_open: bool
+
+
+class DocSheets(TypedDict):
+    """一共几页、各多大。页面图由网页说要哪几块再给。"""
+    n: int                                   # 第几份：重新转过就换一个，按旧的那份要的、点的都不算
+    sizes: list[tuple[float, float]]         # 每页的宽高（1/72 英寸）
+
+
+class DocTile(TypedDict):
+    """一页切成的一块：整页画成 wide × high 个屏幕像素时，第 col 列、第 row 行。"""
+    page: int                                # 从 1 数
+    wide: int
+    high: int
+    col: int
+    row: int
 
 
 class TaskRequest(TypedDict):
@@ -464,6 +513,15 @@ class PanelOps:
     def bgOutput(cut: int, text: str): "输出：开头去掉 cut 个字（按 UTF-16 数），后面接上 text；cut 是 -1 就整个换掉"
     def bgSelectAll(): "全选刚才点了右键的那一框字"
     def panelScroll(name: ScrollName, top: int): "页面重新加载后滚回原来的地方"
+    # 文件差异和文档预览。key：哪一份，每开一次换一个
+    def diff(key: str, view: DiffView): "差异正文（文档的「改动」也是它），整份换掉"
+    def bodyScroll(key: str, top: int, left: int): "页面重新加载后，差异正文滚回原来的地方"
+    def docBar(key: str, view: DocBar): ...
+    def docSheets(key: str, sheets: DocSheets | None): "页数没变就停在原处；null：没有页面可看"
+    def docZoom(key: str, zoom: float | None): "null：适合宽度"
+    def docGo(key: str, page: int, place: float): "翻到这儿：正看着第 page 页，顶上露着的是 place（2.25 是第三页的四分之一处）"
+    def docTile(key: str, n: int, tile: DocTile, src: str): "要的那一块画好了"
+    def dropBody(key: str): "这一份关掉了"
 
 
 class PanelEvents:
@@ -492,6 +550,14 @@ class PanelEvents:
     def bgMenu(x: int, y: int, text: str): "在能选的字上点了右键，text 是选中的"
     def bgStop(key: str): "停这一条：编号是按钮画出来时看着的那条"
     def bgOpen(key: str): "在侧栏浏览器里打开它起的本机服务"
+    # 文件差异和文档预览
+    def bodyScrolled(key: str, top: int, left: int): ...
+    def docTab(key: str, changes: bool): "看页面 / 看改动"
+    def docStep(key: str, n: int, by: int): "往后翻 by 页"
+    def docScale(key: str, n: int, by: Literal[-1, 0, 1], scale: float): "放大 1、缩小 -1、回到适合宽度 0；scale：点的时候实际多大"
+    def docAt(key: str, n: int, page: int, place: float): "滚到哪了，同 docGo"
+    def docWant(key: str, n: int, tiles: list[DocTile]): "现在要这几块，急的在前；之前要的、还没画的不要了"
+    def docFile(key: str, what: Literal["open", "reveal"]): "用默认程序打开 / 在文件夹中显示"
 
 
 # ── 输入区 ──

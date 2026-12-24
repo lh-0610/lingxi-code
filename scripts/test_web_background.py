@@ -76,7 +76,7 @@ class TestPage:
         wide._set_browser_expanded(False)
         open_files(wide, "a.py")
         assert js(wide, "document.querySelector('#file .bg').hidden") is True and not page.isVisible()
-        assert wide.childAt(QPoint(x + w // 2, y + 80)) is wide.file_panel._panes["a.py"].viewport()
+        assert texts(wide, "#file .fbody:not([hidden]) .dblock > div:last-child") == ["a.py 的正文\n"], "那块地方换成了文件的正文"
 
     def test_what_it_lists(self, wide, page):
         first, second = register(command="npm run <dev>"), register(Proc(3), command="node build.js")

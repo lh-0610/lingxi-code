@@ -460,7 +460,7 @@ class FilePanel(QFrame):
             self._sync_header()
             self._show_self()
             return
-        view = PaneView(self.stack)
+        view = self._make_pane()
         view.goto_line = int(line or 0)
         view.apply_theme(self._t("mv_view_bg"), self._t("mv_text"))
         self._panes[key] = view
@@ -478,9 +478,20 @@ class FilePanel(QFrame):
             self._sync_header()
             self._show_self()
             return
-        from .doc_preview import DocPreview     # 用到才导入：不看文档就不加载 PDF 控件
-        view = self._docs[key] = DocPreview(full_path, changes, self._fill, self._t, self.stack)
+        view = self._docs[key] = self._make_doc(full_path, changes)
         self._add_file_tab(key, rel_path, view)
+
+    def _make_pane(self) -> QWidget:
+        return PaneView(self.stack)
+
+    def _make_doc(self, full_path: str, changes: Callable[[], list]) -> QWidget:
+        from .doc_preview import DocPreview     # 用到才导入：不看文档就不加载 PDF 控件
+        return DocPreview(full_path, changes, self._fill, self._t, self.stack)
+
+    def _discard(self, view: QWidget):
+        """关掉一份文件 / 文档的正文。"""
+        self.stack.removeWidget(view)
+        view.deleteLater()
 
     def _add_file_tab(self, key: str, rel_path: str, view: QWidget):
         self.stack.addWidget(view)
@@ -711,8 +722,7 @@ class FilePanel(QFrame):
         self._hints.pop(key, None)
         self.tabs.removeTab(index)
         if view is not None:
-            self.stack.removeWidget(view)
-            view.deleteLater()
+            self._discard(view)
         if self.tabs.count() == 0:
             self.close_all()
         else:
@@ -746,12 +756,9 @@ class FilePanel(QFrame):
             view = self._panes.pop(key)
             self._rows.pop(key, None)
             self._spans.pop(key, None)
-            self.stack.removeWidget(view)
-            view.deleteLater()
+            self._discard(view)
         for key in list(self._docs):
-            view = self._docs.pop(key)
-            self.stack.removeWidget(view)
-            view.deleteLater()
+            self._discard(self._docs.pop(key))
         self._hints.clear()
         while self.tabs.count():
             self.tabs.removeTab(0)

@@ -22,7 +22,7 @@ beforeAll(async () => {
 beforeEach(() => { told.length = 0; captured.clear(); });
 
 const tab = (key: string, over: Partial<PanelTab> = {}): PanelTab => ({ key, text: key, tip: '', close: `关闭 ${key}`, icon: '', busy: false, current: false, ...over });
-const show = (tabs: PanelTab[], over: Partial<FileShell> = {}) => apply(['fileShell', { tabs, web: false, expanded: false, banner: '', said: '', path: '', hint: '', background: false, ...over }]);
+const show = (tabs: PanelTab[], over: Partial<FileShell> = {}) => apply(['fileShell', { tabs, web: false, expanded: false, banner: '', said: '', path: '', hint: '', body: '', at: '', ...over }]);
 const tool = (tip: string) => all('button').find(b => b.title.startsWith(tip))!;
 
 it('点标签和 × 报的是它自己的编号，不拿走焦点', () => {

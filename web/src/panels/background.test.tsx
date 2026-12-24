@@ -19,7 +19,7 @@ beforeAll(async () => {
 });
 beforeEach(() => { told.length = 0; });
 
-const shell = (background: boolean) => apply(['fileShell', { tabs: [], web: false, expanded: false, banner: '', said: '', path: '', hint: '', background } satisfies FileShell]);
+const shell = (background: boolean) => apply(['fileShell', { tabs: [], web: false, expanded: false, banner: '', said: '', path: '', hint: '', body: background ? 'background' : '', at: '' } satisfies FileShell]);
 const row = (key: string, over: Partial<BgRow> = {}): BgRow => ({ key, command: key, status: '运行中', color: 'badge_run_text', badge: 'think_on_bg', elapsed: '1 s', tip: '', ...over });
 const page = (rows: BgRow[], over: Partial<BgPage> = {}): PanelOp => ['bgPage', { mine: false, counts: '', stale: false, note: '', tip: '', rows, current: '', split: 220, ...over }];
 const detail = (key: string, over: Partial<BgDetail> = {}): PanelOp => ['bgDetail', {

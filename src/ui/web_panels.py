@@ -1,5 +1,6 @@
-"""网页版右侧面板在 Python 这边的一半：摆在哪，和文件面板的外壳。标签里还是 Qt 的内容（文件差异、文档预览、浏览器、
-调试）浮在外壳留出来的那块上。任务面板在 web_task.py，「后台任务」页在 web_background.py。
+"""网页版右侧面板在 Python 这边的一半：摆在哪，和文件面板的外壳。标签里还是 Qt 的内容（浏览器、调试）浮在外壳留出来的
+那块上，其余也归网页画：文件差异在 web_bodies.py，文档预览在 web_docs.py，「后台任务」页在 web_background.py。任务面板在
+web_task.py。
 
 - `WebFilePanel` 接口和 file_panel.FilePanel 一样（标签怎么开关、浏览器标签怎么跟着走都用它的），自己在布局里只是个
   占位的：不画、鼠标穿过去。各块多宽、谁让位照旧由 control/panels.py 定。
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QStackedWidget, QWidget
 
 from ..control import panels
 from .file_panel import BACKGROUND_KEY, FilePanel, _norm
+from .web_bodies import WebBodies, WebPane
 from .web_message_view import PagePart, _data_url
 
 # 外壳的尺寸，和 Qt 版一样；web/src/panels/panels.css 按同样的数摆（test_web_panels 量着核对）
@@ -32,6 +34,7 @@ class WebPanels(PagePart):
         super().__init__(view, window)
         self.view = view
         self.files = self.task = self.background = None      # WebFilePanel / WebTaskPanel / WebBackground，各自登记
+        self.bodies = WebBodies(lambda key: self.files.body_of(key))      # 差异和预览的点击分给那一份
         self.scrolled = {}              # 哪块滚到哪了：页面重来时照着滚回去
         self._landed = None              # Qt 内容现在按什么摆的：(窗口多大, 文件面板的内容区, 浮层从哪儿开始盖)
         self._aims = []                  # 要挪到的地方，等网页画到：(第几次摆法, 同上三样)
@@ -113,6 +116,8 @@ class WebPanels(PagePart):
         super().restore()
         if self.background is not None:
             self.background.restore()
+        for body in self.files.bodies():
+            body.restore()
         for name, top in self.scrolled.items():
             self._view._send("panelScroll", name, top)
 
@@ -265,8 +270,8 @@ class WebFilePanel(Place, FilePanel):
     # ── 画外壳：都变成「重新算一份发过去」 ──
 
     def _paint_shell(self):
-        """「后台任务」页归网页画：内容区这时只占个位子，看得穿、点得穿。"""
-        through = _norm(self.current_path()) == BACKGROUND_KEY
+        """内容归网页画的标签：内容区这时只占个位子，看得穿、点得穿。"""
+        through = bool(self._body()[0])
         qss = f"#panelContent {{ background: {'transparent' if through else self._t('sidebar_bg')}; }}"
         if self.content.styleSheet() != qss:             # 拖宽时一路都会来，重设一次里面的控件就全重新匹配一遍样式
             self.content.setAttribute(Qt.WA_TransparentForMouseEvents, through)
@@ -304,12 +309,41 @@ class WebFilePanel(Place, FilePanel):
 
     def sync(self):
         path, hint = self._head()
+        body, at = self._body()
         self._paint_shell()
         self._part.show("fileShell", {
             "tabs": [self._tab(i) for i in range(self.tabs.count()) if self.tabs.tabData(i)], "web": self.has_browser(), "expanded": self.is_expanded(),
             "banner": self.banner_kind(), "said": self._banner_said if self.banner_kind() else "", "path": path, "hint": hint,
-            "background": _norm(self.current_path()) == BACKGROUND_KEY})
+            "body": body, "at": at})
         self._moved()                        # 顶上多一行少一行，内容区跟着挪
+
+    # ── 归网页画的内容 ──
+
+    def _body(self) -> tuple:
+        """正看着的标签归网页画的是哪种、哪一份；Qt 控件是空的。"""
+        key = _norm(self.current_path())
+        view = self._panes.get(key) or self._docs.get(key)
+        return ("background" if key == BACKGROUND_KEY else "", "") if view is None else (view.kind, view.key)
+
+    def bodies(self) -> list:
+        return [*self._panes.values(), *self._docs.values()]
+
+    def body_of(self, key):
+        return next((b for b in self.bodies() if b.key == key), None)
+
+    def _make_pane(self):
+        return WebPane(self._view)
+
+    def _make_doc(self, full_path, changes):
+        from .web_docs import WebDoc             # 用到才导入：不看文档就不加载 PDF 那一套
+        return WebDoc(self._view, full_path, changes)
+
+    def _discard(self, view):
+        view.close_body()
+        super()._discard(view)
+
+    def _fill(self, view, rows):
+        view.show_rows(rows, self._spans_for(self._path_of(view), rows), view.goto_line)
 
     def _head(self) -> tuple:
         """文件标签才有的两行：路径和说明。文档的说明在预览里，不写第二遍。"""

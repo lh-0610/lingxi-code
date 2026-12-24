@@ -4,16 +4,16 @@ import { send } from '../shared/bridge';
 import { Edge } from './Edge';
 import { Middle } from './Task';
 
-const keepFocus = (e: MouseEvent) => e.preventDefault();
-const Glyph = ({ d, width = 1.8 }: { d: string; width?: number }) => (
+export const keepFocus = (e: MouseEvent) => e.preventDefault();
+export const Glyph = ({ d, width = 1.8 }: { d: string; width?: number }) => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={width} strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
 );
 const CROSS = 'M4 4l8 8M12 4l-8 8', PLUS = 'M8 3v10M3 8h10', EXPAND = 'M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9',
   RESTORE = 'M13.5 6.5h-4v-4M9.5 6.5L14 2M2.5 9.5h4v4M6.5 9.5L2 14', WARN = 'M8 2a6 6 0 1 0 0 12 6 6 0 1 0 0-12M8 5v3.5M8 11v.2', DONE = 'M3.5 8.5l3 3 6-7',
   LEFT = 'M10 4L6 8l4 4', RIGHT = 'M6 4l4 4-4 4';
 
-function Tool({ cls = 'ftool', tip, on, run, children }: { cls?: string; tip: string; on?: boolean; run: () => void; children: ReactNode }) {
-  return <button type="button" className={cls} title={tip} aria-label={tip} aria-pressed={on} onMouseDown={keepFocus} onClick={e => { e.stopPropagation(); run(); }}>{children}</button>;
+export function Tool({ cls = 'ftool', tip, on, off, run, children }: { cls?: string; tip: string; on?: boolean; off?: boolean; run: () => void; children: ReactNode }) {
+  return <button type="button" className={cls} title={tip} aria-label={tip} aria-pressed={on} disabled={off} onMouseDown={keepFocus} onClick={e => { e.stopPropagation(); run(); }}>{children}</button>;
 }
 
 function Tab({ tab: t }: { tab: PanelTab }) {

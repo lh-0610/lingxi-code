@@ -120,7 +120,7 @@ class TestPlacement:
     def test_the_qt_content_fits_the_hole_in_every_state(self, wide, monkeypatch):
         """外壳顶上几行多高两边各写了一份（web_panels.py、panels.css）：对不上的话内容会盖住标签条或露一条缝。"""
         fp = wide.file_panel
-        bottom = "(() => Math.max(...[...document.querySelectorAll('#file > :not(.edge)')].map(e => e.getBoundingClientRect().bottom + parseFloat(getComputedStyle(e).marginBottom))))()"
+        bottom = "(() => Math.max(...[...document.querySelectorAll('#file > :not(.edge, .fbody)')].map(e => e.getBoundingClientRect().bottom + parseFloat(getComputedStyle(e).marginBottom))))()"
 
         def fits(what):
             settled(wide)
@@ -966,7 +966,7 @@ def open_files_quietly(w, name):
 
 def test_a_new_theme_reaches_the_shell_and_the_content(wide):
     from src.ui.theme import THEMES
-    open_files(wide, "a.py")
+    wide._toggle_debug_inspector()                   # 还是 Qt 控件的那种标签
     was = wide.theme
     wide._toggle_theme()
     try:
@@ -981,8 +981,9 @@ def test_a_new_theme_reaches_the_shell_and_the_content(wide):
 
 
 def test_clicks_on_the_qt_content_stay_there(wide):
-    open_files(wide, "a.py")
+    wide._toggle_debug_inspector()
+    settled(wide)
     js(wide, "(window.hits = 0, addEventListener('mousedown', () => hits++, true), 1)")
     x, y, w, h = place(wide, wide.file_panel.content)
     mouse(wide, x + w // 2, y + h // 2)
-    assert js(wide, "hits") == 0 and wide.childAt(QPoint(x + 20, y + 20)) is wide.file_panel._panes["a.py"].viewport()
+    assert js(wide, "hits") == 0 and wide.file_panel.content.isAncestorOf(wide.childAt(QPoint(x + 20, y + 20)))
