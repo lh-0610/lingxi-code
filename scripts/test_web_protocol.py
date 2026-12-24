@@ -470,7 +470,7 @@ def test_every_outer_op_python_sends_fits_the_protocol(monkeypatch):
     from src.ui import context_menus as cm
     from src.ui import dialogs as d
     from src.ui import shell_view, web_popups, web_settings
-    from PySide6.QtGui import QImage
+    from PIL import Image
     monkeypatch.setattr(shell_view.ShellMessageView, "_load", lambda self: None)
     monkeypatch.setattr(shell_view.shell_clipboard, "pull", lambda: None)
     monkeypatch.setattr(popups, "SETTLE_S", 0)
@@ -507,7 +507,7 @@ def test_every_outer_op_python_sends_fits_the_protocol(monkeypatch):
             v.edit_field(what)
         page.show("footer", "项目", "提示", "用量", "")
         page.search()
-        page.picture(QImage(30, 20, QImage.Format.Format_RGB32))
+        page.picture(Image.new("RGB", (30, 20)))
         assert page.pictured(next(iter(page._pictures)), "data:image/png;base64,AA==")
         page.settings.open()
         page.settings.edit_hook()

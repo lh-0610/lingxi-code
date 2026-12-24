@@ -18,6 +18,7 @@ _Channel.post 发回来。页面没加载好之前的操作先排队，加载好
 Markdown 阶段原始 HTML 当文字；网页端按标签 / 属性白名单重建；CSP 只放行带 nonce 的那一段脚本、
 不许任何网络请求；页面本身禁止导航和开新窗口，请求拦截器只放 data:。
 """
+import base64
 import functools
 import json
 import re
@@ -27,11 +28,12 @@ import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QPoint, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QFile, QIODevice, QPoint, QSize, Qt
+from PySide6.QtGui import QColor, QKeyEvent, QPainter
 from PySide6.QtWidgets import QApplication, QScrollBar, QVBoxLayout, QWidget
 
-from ..loop import Object, QUEUED, Signal, Timer
+from .. import pictures
+from ..loop import QUEUED, Object, Signal, Timer
 from ..paths import logger
 from . import mv_base as _mb
 from . import mv_tool_cards as _tc
@@ -84,12 +86,36 @@ _LIVE_HIGHLIGHT_MAX = 8000   # 还在写的那一截超过这么长就先不着�
 _MAX_CRASHES = 3
 
 
-def _data_url(img: QImage, fmt: str = "PNG") -> str:
-    data = QByteArray()
-    buf = QBuffer(data)
-    buf.open(QIODevice.WriteOnly)
-    img.save(buf, fmt, 88 if fmt == "JPG" else -1)
-    return f"data:image/{'jpeg' if fmt == 'JPG' else 'png'};base64," + bytes(data.toBase64()).decode("ascii")
+def from_qt(img):
+    """Qt 的图 → 字节。空的是 None。"""
+    from PySide6.QtCore import QBuffer, QIODevice
+    if img.isNull():
+        return None
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG", 80)
+    return bytes(buf.data())
+
+
+def _data_url(img) -> str:
+    """Qt 的图标、小图 → data: 地址。"""
+    raw = from_qt(img)
+    return "data:image/png;base64," + base64.b64encode(raw).decode("ascii") if raw else ""
+
+
+def to_qt(picture):
+    """路径、字节、PIL 图 → QPixmap。"""
+    from PySide6.QtGui import QPixmap
+    if isinstance(picture, str):
+        return QPixmap(picture)
+    pm = QPixmap()
+    if not isinstance(picture, bytes):
+        import io
+        out = io.BytesIO()
+        picture.save(out, "PNG")
+        picture = out.getvalue()
+    pm.loadFromData(picture)
+    return pm
 
 
 # ── 页面与通道 ────────────────────────────────────────────────
@@ -239,7 +265,7 @@ class WebMessageView(QWidget):
     side_place = None                 # 侧栏的占位控件；窗口按钮占多宽由顶栏给
     buttons_width = 0
 
-    image_clicked = Signal(QPixmap)
+    image_clicked = Signal(object)               # QPixmap：Qt 版的窗口拿去放大
     file_clicked = Signal(str)
     file_link_clicked = Signal(str)
     user_edit_requested = Signal(int)
@@ -765,10 +791,10 @@ class WebMessageView(QWidget):
     def _tool_image(self, path):
         if self._tool is None or not path:
             return
-        size = web_thumbs.size(path)
+        size = pictures.size(path)
         if size is None:
             return
-        number, src = web_thumbs.want(path, self.devicePixelRatioF(), theme_color("mv_chip_border"))
+        number, src = web_thumbs.want(path, self.devicePixelRatioF())
         if not number and not src:
             return                                            # 试过，画不出来
         key = self._next_id("i")
@@ -877,19 +903,21 @@ class WebMessageView(QWidget):
         self._send("actions", key, on_regen is not None)
 
     # ── 图片、结果卡 ──
-    def add_image(self, pixmap, max_w=320):
-        if pixmap is None:
+    def add_image(self, picture, max_w=320):
+        """picture：路径、字节、PIL 图；Qt 版的窗口给的是 QImage / QPixmap。"""
+        if hasattr(picture, "isNull"):
+            picture = from_qt(picture)
+        size = pictures.size(picture) if picture else None
+        if size is None:
             return
-        img = pixmap.toImage() if isinstance(pixmap, QPixmap) else pixmap
-        if img.isNull():
+        w = min(size[0], max_w)
+        src = pictures.url(pictures.shrink(picture, min(size[0], round(w * self.devicePixelRatioF()))), small=True)
+        if not src:
             return
         key = self._next_id("i")
-        self._images[key] = img
-        w = min(img.width(), max_w)
-        px = min(img.width(), round(w * self.devicePixelRatioF()))
-        shown = img.scaledToWidth(px, Qt.SmoothTransformation) if px < img.width() else img
+        self._images[key] = picture
         self._has_round = True
-        self._send("image", key, _data_url(shown, "PNG" if shown.hasAlphaChannel() else "JPG"), w)
+        self._send("image", key, src, w)
 
     def add_result_card(self, card):
         if card is None:
@@ -952,7 +980,7 @@ class WebMessageView(QWidget):
             if view is not None:
                 self._hook_row(view)
         elif tag == "ai_image":
-            self.add_image(QPixmap(text.strip()))
+            self.add_image(text.strip())
         elif tag == "reset_ai_reply":
             self._end_body()
             self._end_tool()
@@ -1024,8 +1052,8 @@ class WebMessageView(QWidget):
 
     def _got_image(self, key):
         src = self._images.get(key)
-        pm = QPixmap(src) if isinstance(src, str) else QPixmap.fromImage(src) if src is not None else QPixmap()
-        if not pm.isNull():
+        pm = to_qt(src) if src is not None else None
+        if pm is not None and not pm.isNull():
             self.image_clicked.emit(pm)
 
     def _got_user(self, action, index):

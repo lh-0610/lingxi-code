@@ -82,6 +82,7 @@ src/                     # 主代码
   tools_office.py        # write_excel / edit_excel / write_document / edit_document：路径、确认卡（成品读成文字的新旧对比）、写盘走 _locked_write（new_bytes）同一条路、留撤销记录
   doc_convert.py         # 文档看一眼：Word / PPT / Excel → PDF（本机 Office → LibreOffice 兜底，带「是谁排的版」）、PDF → 页面图；按内容缓存 40 份、能停、120 秒放弃
   pdf_pages.py           # 把 PDF 的页画成图（pypdfium2，不碰 Qt）：给模型看文档、右侧预览、核对打印出来几页都用它；一把锁，一次只画一块
+  pictures.py           # 图片：多大、缩放、裁剪、变成 data: 地址（Pillow，不碰 Qt）；网页那半和浏览器工具用，只认常见几种格式
   shell_print.py         # 外壳里排 PDF：交给 Electron 打印，等它回话（见 web-ui.md「外壳」）
   loop.py               # 界面线程的定时器、信号、嵌套等待从哪拿：Qt 的（默认）或自己的 loop_plain.py（不带 Qt 时用，两套过同一组测试 test_loop.py）
   office_host.py         # 看不见的 Office 实例：一种程序一个线程，空闲 60 秒退；只结束自己启动的进程（进程号 + 创建时间 + 命令行），用户用上了就让给用户，异常退出后下次启动收尾

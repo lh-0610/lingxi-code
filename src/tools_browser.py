@@ -1023,25 +1023,26 @@ def _zoom_region(data, w, h, region):
     下载原图用 Python 裁图再 read_image，绕了 6 轮（第九次复测）。"""
     import base64
 
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, Qt
-    from PySide6.QtGui import QImage
+    from . import pictures
     try:
         x, y, cw, ch = (int(float(v)) for v in str(region).replace("，", ",").split(","))
     except ValueError:
         return None, "region 写法是「x,y,宽,高」（图片像素，左上角为原点），如 \"650,130,250,120\""
-    rect = QRect(x, y, cw, ch).intersected(QRect(0, 0, w, h))
-    if cw <= 0 or ch <= 0 or rect.width() < 4 or rect.height() < 4:
+    left, top, right, bottom = max(0, x), max(0, y), min(w, x + cw), min(h, y + ch)
+    if cw <= 0 or ch <= 0 or right - left < 4 or bottom - top < 4:
         return None, f"region 不在图片里（这张图 {w}×{h}）"
-    part = QImage.fromData(base64.b64decode(data)).copy(rect)
-    k = max(1.0, min(_ZOOM_MAX, _ZOOM_TARGET / max(rect.width(), rect.height())))
-    part = part.scaled(round(rect.width() * k), round(rect.height() * k),
-                       Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    buf_data = QByteArray()
-    buf = QBuffer(buf_data)
-    buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    part.save(buf, "PNG")
-    buf.close()
-    return (base64.b64encode(bytes(buf_data)).decode("ascii"), part.width(), part.height(), k), ""
+    k = max(1.0, min(_ZOOM_MAX, _ZOOM_TARGET / max(right - left, bottom - top)))
+    part = pictures.zoom(base64.b64decode(data), left, top, right - left, bottom - top, k)
+    if part is None:
+        return None, "这张图裁不了"
+    return (base64.b64encode(pictures.png(part)).decode("ascii"), part.width, part.height, k), ""
+
+
+def _within(size, side):
+    """等比缩到长边不超过 side 是多大；本来就不超过的原样。"""
+    w, h = size or (1, 1)
+    k = min(1, side / max(w, h))
+    return max(1, round(w * k)), max(1, round(h * k))
 
 
 def _original_image(ref, frame):
@@ -1052,8 +1053,7 @@ def _original_image(ref, frame):
     import time as _time
     from urllib.parse import unquote, urlsplit
 
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-    from PySide6.QtGui import QImage
+    from . import pictures
     r = _lx("imageStart", {"ref": ref}, frame)
     if not r.get("ok"):
         return None, ("" if r.get("notImage") else (r.get("error") or "取不到"))
@@ -1073,20 +1073,12 @@ def _original_image(ref, frame):
         raw = base64.b64decode(data)
     except Exception:
         return None, "图片数据不对"
-    img = QImage.fromData(raw)
-    if img.isNull():                     # svg、页面返回的其实是网页之类：交回去截图
+    img = pictures.shrink(raw, *_within(pictures.size(raw), _IMAGE_MAX_SIDE))
+    if img is None:                      # svg、页面返回的其实是网页之类：交回去截图
         return None, "不是能直接看的图片格式"
-    w, h = img.width(), img.height()
-    if max(w, h) > _IMAGE_MAX_SIDE or mime not in _IMAGE_KEEP_MIME:
-        if max(w, h) > _IMAGE_MAX_SIDE:
-            img = img.scaled(_IMAGE_MAX_SIDE, _IMAGE_MAX_SIDE, Qt.AspectRatioMode.KeepAspectRatio,
-                             Qt.TransformationMode.SmoothTransformation)
-        buf_data = QByteArray()
-        buf = QBuffer(buf_data)
-        buf.open(QIODevice.OpenModeFlag.WriteOnly)
-        img.save(buf, "PNG")
-        buf.close()
-        mime, data, w, h = "image/png", base64.b64encode(bytes(buf_data)).decode("ascii"), img.width(), img.height()
+    w, h = img.size
+    if (w, h) != pictures.size(raw) or mime not in _IMAGE_KEEP_MIME:
+        mime, data = "image/png", base64.b64encode(pictures.png(img)).decode("ascii")
     src = r.get("src") or ""
     name = "内嵌图片" if src.startswith("data:") else (unquote(urlsplit(src).path.rsplit("/", 1)[-1]) or "图片")
     return (mime, data, w, h, name[:80]), ""

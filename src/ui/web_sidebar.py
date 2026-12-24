@@ -7,14 +7,13 @@ control/sessions.py，这里把算好的发给网页、把点击转回去。
 import os
 import time
 
-from PySide6.QtCore import QPoint, QSize, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QPoint
 
-from .. import session as _session
+from .. import pictures, session as _session
 from ..control import kb_view, sidebar_view
 from ._base import BASE_DIR
 from .control_host import control_of
-from .web_message_view import PagePart, _data_url
+from .web_message_view import PagePart
 from .web_protocol import KbCard
 
 _GROUP = ("name", "tip", "active", "current", "listed", "section", "collapsed", "count", "hidden")
@@ -35,10 +34,8 @@ class WebSidebar(PagePart):
         self.show("searchBox", 0, "")
 
     def _icon(self) -> str:
-        """品牌图标：和 Qt 版一样从 .ico 里取大图再缩，不会拿到 16×16 那张。"""
-        px = round(32 * self._view.devicePixelRatioF())
-        pix = QIcon(os.path.join(BASE_DIR, "icon.ico")).pixmap(QSize(256, 256))
-        return "" if pix.isNull() else _data_url(pix.scaled(px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation).toImage())
+        """品牌图标：和 Qt 版一样从 .ico 里取最大的那张再缩。"""
+        return pictures.url(pictures.shrink(os.path.join(BASE_DIR, "icon.ico"), round(32 * self._view.devicePixelRatioF())))
 
     # ── 窗口要画的 ──
 

@@ -11,6 +11,7 @@
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu
 
+from .. import pictures
 from ..control import pinned_limits
 from ..control.popups import Popup, PopupDesk, dialog_view
 from ..control.presence import REPORTS
@@ -117,12 +118,12 @@ class WebPopups(PagePart):
                                typed=typed, submit=form.save)).result
 
     def picture(self, source):
-        """看大图：最多占窗口的 85%，不放大。source：路径或者 QImage。不等结果，用户点一下、按 Esc 收起。"""
+        """看大图：最多占窗口的 85%，不放大。source 见 pictures.py。不等结果，用户点一下、按 Esc 收起。"""
         popup = Popup("picture", {}, {})
         if not self.desk.add(popup):
             return
-        size = web_thumbs.size(source) if isinstance(source, str) else (source.width(), source.height())
-        if not size or not min(size):
+        size = pictures.size(source)
+        if size is None:
             self._view._send("popupPicture", popup.id, "", 0, 0)
             return
         shrink = min(1, self._w.width() * 0.85 / size[0], self._w.height() * 0.85 / size[1])

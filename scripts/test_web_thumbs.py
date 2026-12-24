@@ -9,6 +9,7 @@ import pytest
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtGui import QColor, QImage
 
+from src import pictures
 from src.ui import mv_tool_cards, web_thumbs
 from test_web_message_view import ROOT, app, js, mv, page, start, tool  # noqa: F401 - 夹具
 
@@ -50,13 +51,13 @@ def fresh(app):
 @pytest.fixture()
 def gate(monkeypatch):
     """画到一半停住，开了才接着画。drawn：按什么先后画的、在哪个线程。"""
-    go, drawn, real = threading.Event(), [], mv_tool_cards.thumb_image
+    go, drawn, real = threading.Event(), [], pictures.cover
 
     def slow(path, *a):
         drawn.append((os.path.basename(path), threading.current_thread()))
         assert go.wait(20)
         return real(path, *a)
-    monkeypatch.setattr(mv_tool_cards, "thumb_image", slow)
+    monkeypatch.setattr(pictures, "cover", slow)
     go.drawn = drawn
     yield go
     go.set()
@@ -163,20 +164,32 @@ def test_a_picture_that_cannot_be_read_leaves_nothing(mv, tmp_path, what):
 @pytest.mark.parametrize("fails", [lambda *_a: None, lambda *_a: 1 / 0])
 def test_the_place_goes_away_when_drawing_fails(mv, tmp_path, monkeypatch, fails):
     """看文件头是好的，真画的时候才发现不行：占着的位置要拿掉，后面的照画。"""
-    real = mv_tool_cards.thumb_image
-    monkeypatch.setattr(mv_tool_cards, "thumb_image", lambda path, *a: fails() if "bad" in path else real(path, *a))
+    real = pictures.cover
+    monkeypatch.setattr(pictures, "cover", lambda path, *a: fails() if "bad" in path else real(path, *a))
     start(mv)
     for name in ("a.png", "bad.png", "c.png"):
         shot(mv, png(tmp_path, name))
     spin(lambda: js(mv, THUMBS) == [[36, 26, True]] * 2)
 
 
-def test_the_qt_view_draws_the_same_picture(app, tmp_path):
-    path = png(tmp_path, "a.png", "green", 983, 1287)
-    pm, w, h = mv_tool_cards._render_thumb(path, 1.5)
-    assert (w, h) == (983, 1287)
-    from src.ui.mv_base import _P
-    assert pm.toImage().convertToFormat(QImage.Format.Format_ARGB32) == mv_tool_cards.thumb_image(path, 1.5, _P["chip_border"]).convertToFormat(QImage.Format.Format_ARGB32)
+def test_it_is_the_same_picture_as_the_qt_view(app, tmp_path):
+    """裁哪一块、缩多大和 Qt 版一样（圆角和边框 Qt 版画在图上，网页版由样式画，所以比中间）。上红下蓝的图看得出裁得对不对。"""
+    path = str(tmp_path / "a.png")
+    src = QImage(983, 1287, QImage.Format.Format_RGB32)
+    src.fill(QColor("blue"))
+    from PySide6.QtGui import QPainter
+    p = QPainter(src)
+    p.fillRect(0, 0, 983, 350, QColor("red"))
+    p.fillRect(600, 0, 383, 350, QColor("yellow"))
+    p.end()
+    src.save(path)
+    qt = mv_tool_cards._render_thumb(path, 1.5)[0].toImage()
+    web = pictures.cover(path, 54, 39)
+    assert web.size == (qt.width(), qt.height()) == (54, 39)
+    for x in range(6, 48, 3):
+        for y in range(6, 33, 3):
+            c = qt.pixelColor(x, y)
+            assert max(abs(a - b) for a, b in zip((c.red(), c.green(), c.blue()), web.getpixel((x, y)))) < 90 or 25 < x < 40 or 17 < y < 23, (x, y)
 
 
 def test_quitting_while_it_draws(tmp_path):
@@ -186,7 +199,7 @@ def test_quitting_while_it_draws(tmp_path):
     code = ("import sys, glob; from PySide6.QtCore import QTimer; from PySide6.QtWidgets import QApplication\n"
             "app = QApplication(['x', '-platform', 'offscreen']); from src.ui import web_thumbs as t\n"
             "got = []; t.relay().made.connect(lambda n, s: got.append(n))\n"
-            "[t.want(p, 1.5, '#ccc') for p in glob.glob(sys.argv[1] + '/*.png')]\n"
+            "[t.want(p, 1.5) for p in glob.glob(sys.argv[1] + '/*.png')]\n"
             "QTimer.singleShot(30, app.quit); app.exec(); assert t._thread is None and len(got) < 12; sys.exit(0)")
     t = time.monotonic()
     p = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)

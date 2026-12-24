@@ -7,14 +7,13 @@
 """
 import os
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QApplication
 
+from .. import pictures
 from ..loop import Object, Signal
 from ..slash_commands import SOURCE_BUILTIN, SOURCE_PROJECT
 from .web_cards import WebCards
-from .web_message_view import _data_url
 
 PREVIEW_W = 240              # 悬停看的图多宽
 MAX_FILES = 200              # @ 列表一次最多给这么多，再多让用户接着打字筛
@@ -200,14 +199,10 @@ class WebComposer(Object):
 
     def _thumb(self, item):
         path = item[0]
-        img = QImage(path)
-        if not img.isNull():
-            px = round(PREVIEW_W * self._view.devicePixelRatioF())
-            if img.width() > px:
-                img = img.scaledToWidth(px, Qt.SmoothTransformation)
+        img = pictures.shrink(path, round(PREVIEW_W * self._view.devicePixelRatioF()))
         key = self._view._next_id("p")
         return key, item, {"key": key, "name": os.path.basename(path), "path": path,
-                           "src": "" if img.isNull() else _data_url(img, "PNG" if img.hasAlphaChannel() else "JPG")}
+                           "src": pictures.url(img, small=True)}
 
     def set_quotes(self, texts):
         old = {text: key for key, text in self._quotes}

@@ -163,7 +163,7 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
 .stats { font: 12px/1 var(--mono); color: var(--mv-muted); display: inline-flex; gap: 6px; } .stats .add { color: var(--mv-ok); } .stats .del { color: var(--mv-bad); }
 .status { font-size: 12px; color: var(--tone, var(--mv-muted)); } .clock { font-size: 12px; color: var(--mv-indigo); }
 .th .chev { opacity: 0; color: var(--mv-muted); } .th.can:hover .chev, .tool.open > .th .chev { opacity: 1; }
-.thumb { width: 36px; height: 26px; border-radius: 5px; cursor: zoom-in; }
+.thumb { width: 36px; height: 26px; border-radius: 5px; box-shadow: 0 0 0 1px var(--mv-chip-border); cursor: zoom-in; }
 .thumb:not([src]) { background: var(--mv-header-bg); }
 .tbody { padding: 2px 0 6px; } .tbody > * + * { margin-top: 6px; }
 .box { margin: 0; max-height: calc(16 * 1.45em + 14px); overflow: auto; padding: 6px 10px; font: 12px/1.45 var(--mono); white-space: pre-wrap;

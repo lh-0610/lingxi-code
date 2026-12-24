@@ -7,7 +7,8 @@ import os
 import threading
 
 import pytest
-from PySide6.QtCore import QByteArray
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+from PIL import Image
 from PySide6.QtGui import QColor, QImage
 
 from src import session
@@ -22,7 +23,10 @@ def picture(path, w, h, fmt="PNG", color="#336699"):
     if path is not None:
         assert img.save(str(path), fmt)
         return str(path)
-    return img
+    data = QBuffer()
+    data.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(data, "PNG")
+    return bytes(data.data())
 
 
 def opened(w, source, key="i1"):
@@ -142,7 +146,7 @@ def test_a_card_under_it_waits(ui, tmp_path):  # noqa: F811
 
 def test_thumbnails_still_arrive_while_a_picture_is_open(ui, tmp_path, monkeypatch):  # noqa: F811
     view, sent = ui.chat_area, []
-    number, _src = web_thumbs.want(picture(tmp_path / "t.png", 640, 480), 1.0, "#cccccc")
+    number, _src = web_thumbs.want(picture(tmp_path / "t.png", 640, 480), 1.0)
     view._thumbs[number] = ("tool", "key")
     opened(ui, picture(tmp_path / "a.png", 300, 200))
     spin(lambda: number not in view._thumbs, what="缩略图")
@@ -164,7 +168,7 @@ def test_big_pictures_are_not_kept(ui, tmp_path):  # noqa: F811
 
 
 def test_noise_is_stored_as_jpeg(tmp_path):
-    img = QImage(os.urandom(1400 * 1400 * 4), 1400, 1400, QImage.Format.Format_RGB32)
+    img = Image.frombytes("RGB", (1400, 1400), os.urandom(1400 * 1400 * 3))
     assert web_thumbs._big(img, 5000, 5000).startswith("data:image/jpeg;base64,")
 
 
