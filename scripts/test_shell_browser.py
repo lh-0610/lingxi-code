@@ -163,11 +163,12 @@ def test_only_the_frame_that_was_asked_can_answer(web, base):
     """问顶层的话，子框架（可能是别的网站）拿着编号来答也不算；编号对不上的不算；答过的不再算第二遍。"""
     write(web, base, f"<h1>真的</h1><iframe src='{Handler.cross_base}{FORM}'></iframe>")
     got = web.run("""
-        const t = browser.tab, said = [];
-        const real = t.frame().send.bind(t.frame());
+        const t = browser.tab;
         const main = t.web.mainFrame, inner = main.frames[0];
         const asked = t.lx('readText', {});
+        for (let n = 0; n < 50 && !t.asks.size; n++) await null;         // 一问出去就拿编号，赶在真的回答前面
         const [id] = [...t.asks.keys()];
+        if (!id) throw new Error('没拿到编号，下面的等于没测');
         const forged = JSON.stringify({ ok: true, text: '假的' });
         t.web.ipc.emit('lx-answer', { senderFrame: inner }, id, forged);
         t.web.ipc.emit('lx-answer', { senderFrame: main }, 'x' + id, forged);
