@@ -26,7 +26,11 @@ def validate_url(url: str) -> str:
     """
     if not url or not isinstance(url, str):
         return "无效网址：空。"
-    parsed = urllib.parse.urlparse(url.strip())
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+        _ = parsed.port                   # 端口写得不对，读的时候才报
+    except ValueError:
+        return "无效网址：主机名或端口写得不对。"
     if parsed.scheme not in _ALLOWED_SCHEMES:
         return f"不支持的协议: {parsed.scheme or '(无协议)'}。只允许 http:// 或 https://"
     if not parsed.hostname:
@@ -60,6 +64,7 @@ def parse_origin(url: str) -> str:
     """
     try:
         parsed = urllib.parse.urlparse(url.strip())
+        port = parsed.port
     except ValueError:
         return ""
     if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.hostname:
@@ -67,7 +72,6 @@ def parse_origin(url: str) -> str:
     host = parsed.hostname.lower()
     if ":" in host:                       # IPv6
         host = f"[{host}]"
-    port = parsed.port
     if port is None or port == _DEFAULT_PORTS.get(parsed.scheme):
         return f"{parsed.scheme}://{host}"
     return f"{parsed.scheme}://{host}:{port}"

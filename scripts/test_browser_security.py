@@ -20,7 +20,7 @@ def test_validate_url_allows_http_https(url):
 @pytest.mark.parametrize("url", [
     "file:///C:/Windows/win.ini", "chrome://settings", "data:text/html,<script>",
     "javascript:alert(1)", "blob:http://x/y", "about:blank", "ftp://x/y",
-    "", "http://", "not a url",
+    "", "http://", "not a url", "http://data:text/html,x", "http://a:99999/", "http://[abc",
 ])
 def test_validate_url_rejects_rest(url):
     assert sec.validate_url(url) != ""
@@ -70,6 +70,7 @@ def test_parse_origin_different_ports_are_different():
 def test_parse_origin_invalid_returns_empty():
     assert sec.parse_origin("file:///x") == ""
     assert sec.parse_origin("garbage") == ""
+    assert sec.parse_origin("http://a:99999/") == sec.parse_origin("http://a:x/") == sec.parse_origin("http://[abc") == ""
 
 
 # ── 有后果判定（§6.1 拍板 6）─────────────────────────────────────

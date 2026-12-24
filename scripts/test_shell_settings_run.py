@@ -211,6 +211,7 @@ def test_long_names_and_a_small_window(shell):
             s.until("innerWidth < 700")
         s.open()
         s.button("钩子")
+        s.until("document.querySelector('#popups .hooks .stext')?.getBoundingClientRect().width > 0")       # 机器忙时切过去要等一会儿
         assert s.js("document.querySelector('#popups .hooks .stext').getBoundingClientRect().width") >= 110, size
         wide = "[...document.querySelectorAll('#popups :is(.spage, .srow, .fbody, nav, footer)')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.className)"
         assert s.js(wide) == [], size

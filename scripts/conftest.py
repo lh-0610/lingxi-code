@@ -42,6 +42,9 @@ if sys.platform == "win32":
 # 混跑谁先创建不确定，所以在 conftest 最前面设一次（pytest 先加载本文件，再收集测试模块）。
 # QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu：CI 无 GPU，offscreen 下 WebEngine 进程要能稳定起停。
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+# 测试一律不在用户屏幕上开窗口、不碰他的剪贴板。每份测试自己写也行，但漏写的那份碰巧先建 QApplication 时，同一个进程里后面的全跟着开真窗口。
+# 真要开窗口的自己起子进程、去掉这一项
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if not NO_QT:
     from PySide6.QtCore import QEvent, Qt  # noqa: E402
     from PySide6.QtWidgets import QApplication  # noqa: E402
