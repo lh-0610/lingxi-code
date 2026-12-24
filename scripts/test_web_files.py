@@ -625,6 +625,16 @@ class TestUpdating:
         papers.ready()
         spin(lambda: papers.bar()[".dcount"] == "2 / 2 页", 3000)
 
+    def test_only_the_one_in_front_is_converted(self, wide, papers):
+        """一次开好几份：后面的等点到了再转。"""
+        for i in range(4):
+            wide.file_panel.open_document(f"{i}.docx", str(papers.write(f"{i}.docx")), lambda: [])
+        wide._settle_file_panel()
+        spin(lambda: wide.file_panel._docs["3.docx"]._pdf is not None, 10000)
+        assert [os.path.basename(p) for p in papers.seen] == ["3.docx"]
+        click(wide, tab("0.docx"))
+        spin(lambda: wide.file_panel._docs["0.docx"]._pdf is not None, 10000)
+
     def test_clicks_meant_for_the_old_one_do_not_count(self, wide, papers, monkeypatch):
         used = []
         monkeypatch.setattr(web_docs, "open_with_default_app", used.append)
@@ -705,6 +715,11 @@ class TestUpdating:
         restart(wide)
         papers.ready()
         assert page_place(wide)[1:] == pytest.approx(was[1:], abs=0.002) and papers.bar() == bar and doc.n == 1, "不用重新转"
+        show(wide, many(3), "b.txt")
+        restart(wide)                                    # 这回它被别的标签盖着
+        click(wide, tab("a.docx"))
+        papers.ready()
+        assert page_place(wide)[1:] == pytest.approx(was[1:], abs=0.002) and papers.bar() == bar
 
 
 class TestSaying:

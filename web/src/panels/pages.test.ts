@@ -152,6 +152,27 @@ it('换宽窄、重新转过、藏起来再露出来，停的都是老地方', (
   expect(now()).toBeCloseTo(place, 1);
 });
 
+it('还没露出来就说了停在哪：露出来照它滚', () => {
+  p.close();
+  p = new Pages(box, 'doc1', e => told.push(e));
+  p.use({ n: 1, sizes: Array(20).fill(A4) });
+  p.go(8, 7.5);
+  p.show(true);
+  told.length = 0;
+  scroll(top + 1);
+  vi.advanceTimersByTime(500);
+  expect((at() as { place: number }).place).toBeCloseTo(7.5, 1);
+});
+
+it('放大以后停在哪也报', () => {
+  scroll(3000);
+  vi.advanceTimersByTime(500);
+  told.length = 0;
+  p.scale(2);
+  vi.advanceTimersByTime(500);
+  expect(at()).toBeDefined();
+});
+
 it('刚滚过、还没来得及记就换了大小：不滚回去', () => {
   box.scrollTop = 4000;                        // 滚动事件还没来
   size = [461, 700];

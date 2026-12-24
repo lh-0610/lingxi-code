@@ -126,9 +126,9 @@ export class Pages {
   }
 
   go(page: number, place: number) {
-    if (!this.laid.pages.length) return;
-    this.at = Math.min(page, this.laid.pages.length);
-    this.place = place;
+    this.at = Math.max(1, Math.min(page, this.sizes.length));
+    this.place = place;                 // 还没露出来、没排过版也先记着，露出来照它滚
+    this.hold = null;
     this.settle();
     this.look();
   }
@@ -186,6 +186,7 @@ export class Pages {
       this.box.scrollLeft = (p.x + held.fx * p.w - held.vx) / this.ratio;
       this.box.scrollTop = (p.y + held.fy * p.h - held.vy) / this.ratio;
       this.note();
+      this.tellSoon();
     } else {
       const i = Math.min(Math.floor(this.place), pages.length - 1), p = pages[i]!;
       this.box.scrollTop = this.place <= 0 ? 0 : (p.y - gap + Math.min(1, this.place - i) * p.h) / this.ratio;
@@ -229,10 +230,13 @@ export class Pages {
       this.hold = null;
       this.note();
       const r = this.ratio, at = current(this.laid.pages, this.box.scrollTop * r, this.box.clientHeight * r, this.laid.high);
-      clearTimeout(this.timer);
-      if (at !== this.at) { this.at = at; this.tell(); } else this.timer = setTimeout(this.tell, SETTLED_MS);
+      if (at !== this.at) { this.at = at; clearTimeout(this.timer); this.tell(); } else this.tellSoon();
     }
     this.look();
+  }
+  private tellSoon() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(this.tell, SETTLED_MS);
   }
   private tell = () => { if (this.sizes.length) this.send({ t: 'docAt', key: this.key, n: this.n, page: this.at, place: this.place }); };
 

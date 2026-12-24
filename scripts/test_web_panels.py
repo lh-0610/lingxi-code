@@ -340,7 +340,8 @@ class TestDragging:
         assert wide.file_panel.width() == wide.file_panel.MIN_WIDTH
         mouse(wide, 1490, y + 300, kinds=("Release",))
 
-    def test_only_the_edge_and_only_the_left_button(self, wide):
+    def test_only_the_edge_and_only_the_left_button(self, wide, monkeypatch):
+        monkeypatch.setattr(wide.web_panels, "_got_textMenu", lambda **_k: None)        # 右键松在正文上会弹菜单，没人关就卡住
         open_files(wide, "a.py")
         x, y, w, _h = region(wide, "#file")
         for at, button in ((9, LEFT), (2, Qt.MouseButton.RightButton)):
