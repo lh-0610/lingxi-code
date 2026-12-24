@@ -63,6 +63,7 @@ src/                     # 主代码
     security.py          # 纯逻辑：网址规则（只许 http/https）、来源授权与动作分级、有后果动作判定（提交/POST/回车）
     tree.py              # 纯逻辑：变化行 diff、untrusted 围栏（转义伪造的结束标签）、字符上限
     media.py             # H.264 / AAC 视频转成 WebM 再交给页面
+    shell_engine.py      # 外壳里替 bridge + page 站着的那一套：动作经管道交给 Electron 做；shell_keys.py 按键名字 → 内核要的样子
     tree.js              # 注入到隔离世界的可访问性文字树：snapshot/find/click/type/readText/console/state/info + 动作前后的样式核对 watchPrepare/watchBaseline/watchReport，每文档一个 docId
   tools_codemap.py       # code_map（符号地图）/ find_tests / related_files
   llm_errors.py          # 模型请求错误分类（限流/上下文溢出/鉴权/瞬时）+ Retry-After 解析 + 重试策略
@@ -174,6 +175,7 @@ src/                     # 主代码
     web_cards.py         # 网页版等用户点的卡：发给网页、把点击按编号转给确认台、网页画不了时退回 Qt 卡
     web_popups.py        # 外壳里画在网页上的弹窗和菜单：弹出来、用嵌套事件循环等结果；规则在 control/popups.py，说明见 web-ui.md
     web_settings.py      # 外壳里画在网页上的设置窗口和三个编辑框（自定义模型、命令、钩子），见 web-ui.md「设置窗口」
+    shell_browser.py     # 外壳里文件面板的网页标签（SitePane）、网页露在哪（ShellFilePanel.place_site）
     shell_files.py       # 外壳里的选文件 / 选文件夹 / 另存为：换掉 QFileDialog 的静态函数，由 Electron 主进程开系统的对话框
     web_sidebar.py       # 网页版侧栏：会话列表和编号、菜单、搜索框、知识库卡片
     web_header.py        # 网页版顶栏；窗口最上面那一条哪儿能拖（blank_at）

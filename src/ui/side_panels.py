@@ -276,16 +276,19 @@ class SidePanelsMixin:
         control_of(self).panels.close_overlay()    # 从浮层点的：收起浮层，别挡住刚开的文件
         self._apply_task_panel_collapse()          # 有了文件面板，任务面板可能要让成浮层
         self._apply_file_panel_collapse()
-        if not self.file_panel.isVisible():
+        if self.file_panel.paths() and not self.file_panel.isVisible():
             # 窗口太小，面板放不下：标签页已经开好，窗口宽回来就会显示，这里说清楚
             self._show_toast("窗口太窄，文件面板暂时放不下；拉宽窗口就能看到", 3500)
 
     # ── 文件面板（对话区右边的停靠面板）──────────────────────────
 
+    def _make_web_file_panel(self):
+        from .web_panels import WebFilePanel
+        return WebFilePanel(self.web_panels, self._t)
+
     def _build_file_panel(self):
         if self.web_composer is not None:
-            from .web_panels import WebFilePanel
-            self.file_panel = WebFilePanel(self.web_panels, self._t)
+            self.file_panel = self._make_web_file_panel()
         else:
             from .file_panel import FilePanel
             self.file_panel = FilePanel(None, theme_lookup=self._t)

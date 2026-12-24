@@ -25,7 +25,7 @@ async function presented(web, { secs }) {
   return { span: +span.toFixed(2), count, shown: shown.size, perSec: +(shown.size / span).toFixed(1) };
 }
 
-module.exports = ({ win, marks, DO, picks, out, leave, wantOut, shows, front, opts, backend, page }) => {
+module.exports = ({ win, site, marks, DO, picks, out, leave, wantOut, shows, front, opts, backend, page }) => {
   const web = win.webContents;
   const key = (code, extra = {}) => { for (const type of ['keyDown', 'char', 'keyUp']) if (type !== 'char' || code.length === 1) web.sendInputEvent({ type, keyCode: code, ...extra }); };
   const acts = {
@@ -61,6 +61,8 @@ module.exports = ({ win, marks, DO, picks, out, leave, wantOut, shows, front, op
     front: ({ on }) => front(on),           // 当窗口在最前（自动检查时它拿不到焦点）
     stay: ({ on }) => { opts.stay = on; },  // 后台要露出窗口时别露：好试一直藏着会怎样
     shot: async ({ path }) => { require('node:fs').writeFileSync(path, (await web.capturePage()).toPNG()); },
+    // 侧栏浏览器：在主进程里跑一段，要 return 才有结果
+    site: ({ code }) => new Function('site', 'win', `return (async () => { ${code} })()`)(site, win),
     module: ({ path, args }) => require(path)({ win, app, session, args: args ?? {} }),
   };
   const obey = async line => {

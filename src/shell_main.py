@@ -61,6 +61,7 @@ def main(argv=None) -> int:
         """界面线程这头。收到的话在界面线程里按先后处理，「断了」排在它前面那些后面。"""
         heard, lost = Signal(str), Signal(str)
         first_page = args.page
+        site = None                              # 侧栏浏览器（browser/shell_engine.py），窗口建的时候装上
 
         def tell(self, **words):
             self.send(json.dumps(words, ensure_ascii=False))
@@ -71,6 +72,9 @@ def main(argv=None) -> int:
     wire = Wire()
 
     def on_lost(why):
+        if wire.site is not None:
+            wire.site.shutdown()                 # 等着网页回话的都不等了
+
         def too_late():
             logger.error(f"外壳断开 {GIVE_UP_S} 秒还没退完，直接结束")
             win_job.die(1)
@@ -79,7 +83,15 @@ def main(argv=None) -> int:
         t.start()
         wire.lost.emit(why)
 
-    pipe = shell_pipe.Pipe(fds, wire.heard.emit, on_lost)
+    def on_line(line):
+        # 侧栏浏览器的不绕界面线程：等它的是工作线程，界面忙着也不耽误
+        if line.startswith('{"site":'):
+            if wire.site is not None:
+                wire.site.hear(json.loads(line)["site"])
+        else:
+            wire.heard.emit(line)
+
+    pipe = shell_pipe.Pipe(fds, on_line, on_lost)
 
     from . import single_instance
     if not single_instance.acquire(single_instance.server_name(APP_DIR), lambda: wire.tell(front=True)):

@@ -265,6 +265,23 @@ describe('打字的时候弹出来', () => {
     expect(said(), '自己走到按钮上再按才算').toEqual([{ t: 'popupEnter', id: 'a', on: 'b0', text: '' }]);
   });
 
+  it('字打在侧栏浏览器的网页里（外壳说的）：一样等停手两秒，不停在按钮上；来的卡不接快捷键，接着的也放手', () => {
+    const elsewhere = () => act(() => { dispatchEvent(new Event('lx-elsewhere')); });
+    compose(['waitCards', [card()], true]);
+    expect(document.querySelector('.gate.keys')).not.toBeNull();
+    elsewhere();
+    expect(document.querySelector('.gate.keys')).toBeNull();
+    compose(['waitCards', [], false], ['waitCards', [card('d')], true]);
+    expect(document.querySelector('.gate.keys')).toBeNull();
+    apply(['popup', dialog()]);
+    for (let i = 0; i < 3; i++) { wait(1500); elsewhere(); }
+    expect(layer.contains(document.activeElement)).toBe(false);
+    wait(2300);
+    expect(document.activeElement).toBe($('.pcard'));
+    key('Enter');
+    expect(said()).toEqual([]);
+  });
+
   it('正在选字：不打断，选多久等多久', () => {
     fireEvent.compositionStart(input());
     apply(['popup', dialog()]);

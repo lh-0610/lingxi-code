@@ -537,8 +537,7 @@ class FilePanel(QFrame):
         b = _bpage._browser
         if tab_id in self._bviews or b is None or b.tab(tab_id) is None:
             return False
-        from .browser_panel import BrowserView   # 惰性 import：构造面板不碰 WebEngine
-        view = BrowserView(self.stack, theme_lookup=self.theme_lookup, tab_id=tab_id)
+        view = self._make_browser_view(tab_id)
         self.stack.addWidget(view)
         key = browser_key(tab_id)
         # 新网页标签排在最后一个网页标签后面（文件标签不夹在中间）
@@ -559,6 +558,10 @@ class FilePanel(QFrame):
         self._refresh_browser_tab(tab_id)
         self._sync_new_tab_btn()
         return True
+
+    def _make_browser_view(self, tab_id) -> QWidget:
+        from .browser_panel import BrowserView   # 惰性 import：构造面板不碰 WebEngine
+        return BrowserView(self.stack, theme_lookup=self.theme_lookup, tab_id=tab_id)
 
     def _browser_label(self):
         """标签内容走 LeftSide 按钮而非 tabText：ElideMiddle 对 CJK 会误判余量截成"..."

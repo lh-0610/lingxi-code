@@ -1,0 +1,364 @@
+/** 一个网页标签：页面、导航到哪了、控制台、问页面话、弹框和选文件。
+
+    - **导航按「哪一次」算**：nav 每开始一次加一。打开网页成没成，听的是那次导航自己的回话（Page.navigate）；事件分不清是哪一次的，
+      同一个网址刚失败又重开，上一次迟到的「失败」会落到这一次头上，所以换上新文档时把之前记的都作废。
+    - **问页面话**（ask）：编号只用一次，只收问的那个框架答的；问完页面换了文档，马上算没问到，不傻等。
+    - 接着调试协议（debugger）：跨站子框架里的真点击、网页要选文件、整页截图，Electron 自己的接口都做不到。它和开发者工具能同时开。 */
+const { View, WebContentsView, webFrameMain } = require('electron');
+const { randomBytes } = require('node:crypto');
+const { guardTab } = require('./browser_rules');
+
+const CONSOLE_CAP = 200, TEXT_CAP = 2000;
+const LEAVE_MS = 5000;                  // 我们自己要离开这一页以后，多久内的「确定离开吗」放行
+const ACTIVE_MS = 5000;                 // 用户点过、按过键以后，多久内弹新窗口算他要的（Chromium 自己也是这个数）
+const LEVELS = { error: 'error', warning: 'warn' };
+const BOXES = 8, BOXES_MS = 10000;       // 这么久里最多问这么多个弹框：网站一直循环弹的话，后面的直接取消，不拿去烦人
+const LEAVE_TEXT = '确定离开这个页面吗？页面上有没保存的修改。';
+// 只读的问话：问的时候页面正好换了文档，再问新的那份就是；动手的不重来，免得做两遍
+const READS = new Set('snapshot find readText console state frameBoxes focusInfo watchReport size'.split(' '));
+const UNCHOOSE = `function () {
+  const had = this.files.length; this.value = '';
+  for (const kind of had ? ['input', 'change'] : ['cancel']) this.dispatchEvent(new Event(kind, { bubbles: true }));
+}`;
+const EMPTY_ERROR = 'ERR_HTTP_RESPONSE_CODE_FAILURE';         // 服务器回了 4xx / 5xx、什么内容也没给
+const GONE = Symbol('换了文档');
+
+const wait = ms => new Promise(done => setTimeout(done, ms));
+
+class Tab {
+  /** web：网站自己要开的新窗口，内核已经建好的那个；没有就是我们开的空白标签。 */
+  constructor(browser, id, { opener = null, web = null } = {}) {
+    Object.assign(this, { browser, id, opener });
+    this.view = new WebContentsView({ webPreferences: browser.prefs, ...(web ? { webContents: web } : {}) });
+    this.web = this.view.webContents;
+    this.box = new View();                      // 露出来的那块：比网页窄的时候只是裁掉，网页不重排
+    this.box.addChildView(this.view);
+    this.nav = 0;
+    this.at = '';                               // 最后知道的地址
+    this.committed = 0;                         // 哪一次已经换上新文档了
+    this.loading = false;
+    this.failed = null;                         // 这一次没加载成：{ code, text }
+    this.status = 0;
+    this.cert = null;
+    this.sink = [];
+    this.asks = new Map();
+    this.here = new Set();                      // 哪些框架里有我们那一层（报过到的）
+    this.drawn = false;                         // 现在这份文档确认画出来过
+    this.leaveUntil = this.activeAt = 0;
+    this.upload = null;                         // browser_upload 放好的文件：{ files, taken }
+    this.idle = [];
+    this.boxes = [];                            // 最近几个弹框是什么时候的
+    this.web.setZoomMode('isolated');           // 缩放只管这一个标签：默认是同一个网站的都跟着变
+    this.listen();
+    guardTab(this);
+    this.ready = web ? this.attach() : this.web.loadURL('about:blank').then(() => this.attach());
+  }
+
+  async attach() {
+    const bug = this.web.debugger;
+    bug.attach('1.3');
+    bug.on('message', (_e, name, params, session) => this.heard(name, params, session));
+    await this.watch();
+  }
+
+  /** session：跨站子框架自己的那条通道，没有就是网页本身（空串它不认）。 */
+  cdp(method, params = {}, session = '') { return this.web.debugger.sendCommand(method, params, session || undefined); }
+
+  /** 网页要选文件时先告诉我们，不弹系统的对话框。跨站的子框架在别的进程里，各要说一遍，它们里面再套着的也是。 */
+  watch(session) {
+    const say = (method, params) => this.cdp(method, params, session);
+    return Promise.all([
+      say('Page.enable'), say('Page.setInterceptFileChooserDialog', { enabled: true }),
+      say('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }, { exclude: true }] }),
+    ]);
+  }
+
+  heard(name, params, session) {
+    if (name === 'Target.attachedToTarget') this.watch(params.sessionId).catch(() => {});
+    else if (name === 'Page.fileChooserOpened') this.choose(params, session);
+  }
+
+  // ── 导航 ──
+
+  listen() {
+    const web = this.web, changed = () => this.browser.changed();
+    web.on('did-start-navigation', ({ url, isMainFrame, isSameDocument }) => {
+      if (!isMainFrame || isSameDocument) return;
+      this.nav += 1;
+      this.loading = true;
+      this.failed = this.cert = null;
+      this.status = 0;
+      this.going = url;
+      this.leaveUntil = 0;                      // 真的开始走了，离开确认已经问过：剩下的放行收回来
+      changed();
+    });
+    web.on('did-navigate', (_e, url, status) => {
+      Object.assign(this, { committed: this.nav, status, at: url, drawn: false, failed: null, loading: web.isLoadingMainFrame() });
+      if (this.up) { this.wake(false); this.wake(true); }                  // 新文档是新的一层，藏着的话又睡了：再叫一次
+      changed();
+    });
+    // 框架换上了新文档：问旧文档的话没人答了
+    web.on('did-frame-navigate', (_e, _url, _code, _text, _main, process, routing) => {
+      const node = webFrameMain.fromId(process, routing)?.frameTreeNodeId;
+      for (const [id, ask] of [...this.asks]) if (ask.node === node) this.settle(id, GONE);
+    });
+    web.on('did-navigate-in-page', changed);
+    web.on('page-title-updated', changed);
+    web.on('did-finish-load', () => { if (this.committed === this.nav) this.stopped(); });
+    for (const name of ['did-fail-load', 'did-fail-provisional-load']) {     // 后一个：还没换上新文档就被停下的
+      web.on(name, (_e, code, text, url, main) => {
+        if (!main || (code === -3 && url !== this.going)) return;           // -3：被停下、被顶替的。顶替它的那次还在走
+        this.failed = { code, text };
+        this.stopped();
+      });
+    }
+    web.on('did-stop-loading', () => { if (!web.isLoadingMainFrame()) this.stopped(); });
+    web.on('will-prevent-unload', event => {
+      if (Date.now() < this.leaveUntil) { this.leaveUntil = 0; event.preventDefault(); } else this.browser.tell({ event: ['confirm', this.url(), LEAVE_TEXT] });
+    });
+    web.on('console-message', ({ level, message, lineNumber, sourceId }) => {
+      if (/^(%c)?Electron Security Warning/.test(message)) return;          // 不是网站说的，混进去模型会当成网站的问题
+      this.note(LEVELS[level] ?? 'info', `${message} @ ${sourceId}:${lineNumber}`);
+    });
+    web.on('input-event', (_e, { type }) => {
+      if (type === 'mouseDown' || type === 'rawKeyDown' || type === 'touchStart') this.activeAt = Date.now();
+    });
+    web.on('render-process-gone', (_e, { reason }) => {
+      this.failed = { code: 0, text: `网页崩溃了（${reason}）` };
+      this.note('error', this.failed.text);
+      for (const id of [...this.asks.keys()]) this.settle(id, GONE);
+      this.stopped();
+      changed();
+    });
+    web.on('destroyed', () => this.browser.gone(this));
+    web.setWindowOpenHandler(details => this.browser.popup(this, details));
+    // 弹框都从这里过，不用 Electron 自带的处理：它会真弹一个系统框
+    web.removeAllListeners('-run-dialog');
+    web.on('-run-dialog', ({ dialogType, messageText, defaultPromptText }, answer) => {
+      this.dialog(dialogType, messageText, defaultPromptText).then(([ok, text]) => answer(ok, text));
+    });
+    web.ipc.on('lx-prompt', (event, message, value) => {
+      this.dialog('prompt', message, value).then(([ok, text]) => { event.returnValue = ok ? text : null; });
+    });
+    web.ipc.on('lx-here', event => {
+      if (event.senderFrame) this.here.add(event.senderFrame.frameToken);
+      if (this.here.size > 2000) this.here.delete(this.here.values().next().value);         // 最早的早就没了
+    });
+    web.ipc.on('lx-answer', (event, id, text) => { if (this.asks.get(id)?.frame === event.senderFrame) this.settle(id, text); });
+  }
+
+  stopped() {
+    if (this.loading) { this.loading = false; this.browser.changed(); }
+    for (const go of this.idle.splice(0)) go();
+  }
+
+  /** 等到没有在加载的了。 */
+  async settled() { while (this.loading) await new Promise(done => this.idle.push(done)); }
+
+  /** 页面真正的地址，内核说的：不信页面自己报的。崩掉的网页一读就抛错，用最后知道的那个。 */
+  url(frame) {
+    try { return (frame ?? this.web.mainFrame).url; } catch { return frame ? '' : this.at; }
+  }
+
+  /** 页面里所有的框架，连它自己；崩掉了一个都没有。 */
+  every() { try { return this.web.mainFrame.framesInSubtree; } catch { return []; } }
+
+  leaving() { this.leaveUntil = Date.now() + LEAVE_MS; }
+
+  /** 打开一个网址，等它加载完。改过的代码要跑新的，所以先丢掉留着的旧脚本。 */
+  async open(url, job) {
+    const t0 = performance.now(), say = (ok, more) => ({
+      ok, loaded: true, url: this.url(), title: this.web.getTitle(), loadMs: Math.round(performance.now() - t0), error: null, nav: this.nav, tab: this.id, ...more,
+    });
+    await this.ready;
+    this.opening?.end({ ok: false, error: '被新的导航取代' });
+    this.opening = job;
+    job.onStop(() => { if (!this.web.isDestroyed()) this.web.stop(); });
+    const late = setTimeout(() => job.end(say(false, { loaded: false, error: '加载超时（DOM 可能不完整）' })), job.secs * 1000);
+    try {
+      const at = this.url(), first = at === '' || at === 'about:blank';
+      if (!first && !await this.forget() && !job.over) await this.unstick();
+      if (job.over) return null;
+      this.leaving();
+      const mine = this.nav + 1;
+      const same = new URL(url).hash && at.split('#')[0] === url.split('#')[0];
+      const got = await this.cdp('Page.navigate', { url });
+      if (same && !got.loaderId) {              // 只差 #：内核当成页内跳转，不重新加载；「打开」要的是重新开
+        for (let n = 0; this.url() !== url && n < 100; n += 1) await wait(10);
+        this.leaving();
+        await this.reload();
+      }
+      if (got.isDownload) return say(false, { error: '这个地址是下载文件，不是网页' });
+      const text = (got.errorText ?? '').replace('net::', ''), moved = this.nav > mine;        // moved：网页自己又转走了，看后来那次
+      if (!text) { this.failed = null; this.loading = this.web.isLoadingMainFrame(); }         // 换上新文档了：之前记的是上一次的
+      await Promise.race([this.settled(), ...(text && !moved ? [wait(1000)] : [])]);
+      if (job.over) return null;
+      if (first) this.dropBlank();
+      const why = text && !moved ? text : this.failed?.text;
+      // 服务器回 4xx / 5xx：有没有内容都算打开了，把状态码说清楚
+      if (why === EMPTY_ERROR || (!why && this.status >= 400)) return say(true, { httpStatus: this.status });
+      if (why === 'ERR_ABORTED') return say(false, { error: '加载被停止（面板里点了停止？）' });
+      return why ? say(false, { error: `没打开：${why}` }) : say(true);
+    } finally {
+      clearTimeout(late);
+      if (this.opening === job) this.opening = null;
+    }
+  }
+
+  /** 整页重新加载，不用缓存。等到真的开始了才返回。 */
+  async reload() {
+    const was = this.nav;
+    this.web.reloadIgnoringCache();
+    for (let n = 0; this.nav === was && n < 100; n += 1) await wait(10);
+  }
+
+  /** 建标签时垫的那张空白页不留在历史里，不然第一页也能「后退」。 */
+  dropBlank() {
+    const history = this.web.navigationHistory;
+    if (history.length() > 1 && history.getEntryAtIndex(0)?.url === 'about:blank') history.removeEntryAtIndex(0);
+  }
+
+  /** 丢掉留着的旧脚本。返回页面答没答。 */
+  async forget() {
+    await this.browser.session.clearCache();
+    return Promise.race([Promise.all(this.every().filter(f => this.known(f)).map(f => this.ask(f, 'forget'))).then(() => true), wait(500).then(() => false)]);
+  }
+
+  /** 页面转死了（死循环）：离开它要它先点头，它点不了，一直走不掉——接着调试协议的时候内核不管这个。再等一会儿，还没反应就结束它。
+      和别的标签共用一个进程的不动。 */
+  async unstick() {
+    if (await Promise.race([this.ask(this.frame(), 'size').then(() => true), wait(2500).then(() => false)])) return;
+    const pid = this.web.getOSProcessId();
+    if ([...this.browser.tabs.values()].some(t => t !== this && t.web.getOSProcessId() === pid)) return;
+    const gone = new Promise(done => this.web.once('render-process-gone', done));
+    this.web.forcefullyCrashRenderer();
+    await Promise.race([gone, wait(2000)]);     // 真没了再走：早一步的话，这次导航会跟着它一起断
+  }
+
+  // ── 问页面 ──
+
+  /** f / f.0 / f.0.1：第几个子框架。 */
+  frame(path) {
+    try {
+      let at = this.web.mainFrame;
+      for (const i of path ? path.split('.').slice(1) : []) at = at?.frames[Number(i)];
+      return at && !at.isDestroyed() ? at : null;
+    } catch { return null; }
+  }
+
+  settle(id, got) {
+    const ask = this.asks.get(id);
+    this.asks.delete(id);
+    ask?.done(got);
+  }
+
+  /** 这个框架里有没有我们那一层：报过到的才有。空的、被拦下的框架一直不会有。 */
+  known(frame) { try { return this.here.has(frame.frameToken); } catch { return false; } }
+
+  /** 文档刚换上的话稍等一下。 */
+  async arrived(frame) {
+    for (let n = 0; !this.known(frame); n += 1) {
+      if (n === 15) return false;
+      await wait(20);
+    }
+    return true;
+  }
+
+  /** 问一个框架一句话，回它答的。框架没了、换了文档：只读的再问一次新的，其余说没问到。 */
+  async ask(frame, how, what, again = true) {
+    if (!frame) return { ok: false, error: this.failed?.text ?? '页面没了' };
+    if (!await this.arrived(frame)) return { ok: false, error: '__lx 未注入' };
+    const id = randomBytes(12).toString('hex');
+    let node;
+    const text = await new Promise(done => {
+      try {
+        node = frame.frameTreeNodeId;
+        this.asks.set(id, { frame, node, done });
+        frame.send('lx-ask', id, how, what);
+      } catch { this.asks.delete(id); done(GONE); return; }          // 正好没了
+      this.poll ??= setInterval(() => this.sweep(), 200);
+    });
+    if (text !== GONE) return JSON.parse(text);
+    const now = this.frame();
+    if (again && READS.has(what?.method ?? how) && now?.frameTreeNodeId === node) return this.ask(now, how, what, false);
+    return { ok: false, error: this.failed?.text ?? '页面正好换了，没问到' };
+  }
+
+  /** 框架整个没了的，没有谁会来答。 */
+  sweep() {
+    for (const [id, { frame }] of [...this.asks]) if (frame.isDestroyed() || frame.detached) this.settle(id, GONE);
+    if (!this.asks.size) { clearInterval(this.poll); this.poll = null; }
+  }
+
+  async lx(method, args, path) {
+    const frame = this.frame(path);
+    if (!frame) return { ok: false, error: `frame 不存在 ${path}` };
+    const got = await this.ask(frame, 'lx', { method, args });
+    if (got && typeof got === 'object') {
+      got.qtUrl = path ? this.url(this.frame(path) ?? frame) : this.url();         // 判来源、写围栏用的地址，工具层认这个名字
+      if (got.nextSeq) this.browser.seed = Math.max(this.browser.seed, Number(got.nextSeq) || 0);
+    }
+    return got;
+  }
+
+  /** 第一帧画出来了才收得到点击。 */
+  async painted(ms = 3000) {
+    if (this.drawn) return;
+    const nav = this.nav;
+    if (await Promise.race([this.ask(this.frame(), 'drawn').then(got => got.ok), wait(ms)]) && nav === this.nav) this.drawn = true;
+  }
+
+  // ── 控制台、弹框、选文件 ──
+
+  note(level, text) {
+    this.sink.push({ level, text: String(text).slice(0, TEXT_CAP), t: Date.now() / 1000, nav: this.nav });
+    if (this.sink.length > CONSOLE_CAP) this.sink.shift();
+  }
+
+  async dialog(kind, message, value = '') {
+    if (kind === 'alert') this.note('warn', `alert: ${message}`);
+    this.boxes = this.boxes.filter(at => Date.now() - at < BOXES_MS);
+    this.boxes.push(Date.now());
+    const [ok, text] = (this.boxes.length <= BOXES && await this.browser.ask({ kind, url: this.url(), text: message, value })) || [false, ''];
+    if (kind !== 'alert') this.note(ok ? 'info' : 'warn', `${kind}（${ok ? (kind === 'confirm' ? '用户同意了' : '用户填了') : '已取消'}）: ${message}`);
+    return [ok, text];
+  }
+
+  /** 网页要选文件：browser_upload 放好了就给它；没放的问后台——模型弄出来的不选，用户自己点的开系统对话框。 */
+  async choose({ mode, backendNodeId }, session) {
+    const many = mode === 'selectMultiple';
+    let files = this.upload?.files;
+    if (files) this.upload.taken = true;
+    else files = await this.browser.ask({ kind: 'files', url: this.url(), many }) ?? [];
+    if (this.web.isDestroyed()) return;
+    try {
+      if (files.length) { await this.cdp('DOM.setFileInputFiles', { files: many ? files : files.slice(0, 1), backendNodeId }, session); return; }
+      // 没选：原来选着的跟着清掉，和在系统对话框里点取消一样（给它一个空单子它不理）
+      const { object } = await this.cdp('DOM.resolveNode', { backendNodeId }, session);
+      await this.cdp('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: UNCHOOSE }, session);
+    } catch (e) { this.note('warn', `文件没交给网页: ${e.message}`); }
+  }
+
+  // ── 露不露着 ──
+
+  /** 叫醒：标签没露出来、窗口收着、最小化时，页面照样排版、画、收点击。屏幕上什么都不出现。 */
+  wake(on) {
+    this.up = on;
+    if (!this.web.isDestroyed()) this.web.setBackgroundThrottling(!on);
+  }
+
+  /** 用户刚在这一页点过、按过键：接着弹的一个新窗口算他要的。 */
+  takeActive() {
+    const ok = Date.now() - this.activeAt < ACTIVE_MS;
+    this.activeAt = 0;
+    return ok;
+  }
+
+  close() {
+    clearInterval(this.poll);
+    for (const id of [...this.asks.keys()]) this.settle(id, GONE);
+    if (!this.web.isDestroyed()) this.web.close();
+  }
+}
+
+module.exports = { Tab, wait };

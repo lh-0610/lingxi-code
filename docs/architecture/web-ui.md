@@ -206,7 +206,8 @@ src/control/form_view.py        # 一个字段发给网页长什么样、交上�
 electron/main.js        # 开窗口、起后台、两边传话；page.js 界面页怎么给、怎么关死；preload.js 页面唯一的口子
 electron/outside.js     # 窗口外面的：托盘、气泡、闪任务栏、系统的确认框；place.js 窗口上次摆在哪
 electron/print.js       # 把后台给的 HTML 排成 PDF
-electron/backend.js     # 后台子进程；browser.js 侧栏浏览器那一层；drive.js 自动检查用的遥控（平时不加载）
+electron/backend.js     # 后台子进程；drive.js 自动检查用的遥控（平时不加载）
+electron/browser*.js    # 侧栏浏览器：网页由 Electron 开，见 subsystems.md「侧栏浏览器：外壳里的那一套」
 src/shell_main.py       # 后台入口：整个应用照跑，窗口不出来（offscreen）
 src/shell_pipe.py       # 管道：标准输入输出，一行一条 JSON；win_job.py 后台没了把它起的一起带走
 src/control/presence.py # 窗口露没露着、在不在最前，藏着时点的算不算；leaving.py 退出、重启前问不问；notices.py 通知说什么、什么时候说
@@ -222,7 +223,7 @@ src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.
 - **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
 - **排 PDF 由外壳做**（`electron/print.js`、`shell_print.py`）：外壳里不加载 QtWebEngine，Qt 又是 offscreen、一个字体都没有，所以 `write_document` 出 PDF 走 `pdf_web.outside`。不露面的窗口、单独不落盘的会话，不跑脚本、只放本地文件和 `data:`、嵌的网页不加载；HTML 和 PDF 都走临时文件夹，不经过界面页。做不成就报错，不退回简易排版（会是空白的）
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
-- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
+- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：侧栏浏览器里用户自己点出来的弹框 / 下载 / 登录，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（搜索条、大图遮罩这类）一律不建：开了看不见，却会接走 Esc 和键盘
 - **点 ×、Alt+F4 先问**（`Leaving.close`，用户 2026-12-24 要的，Qt 版是直接收、冒一条提示）：收进托盘还是退出，写明在跑什么，能勾「记住我的选择」（`ui_prefs` 的 `shell_on_close`，托盘菜单的「点 × 时重新问我」改回来）。回车是收进托盘，Esc 是不关了；页面崩了问不出来、后台 4 秒没回话就收进托盘，绝不当成选了退出
 - **收进托盘、最小化不等于没人能点**（`control/presence.py`）。收起来以后对话、命令、等你点的都原样留着：
   - 主进程报 `stand: [露没露着, 在不在最前]`，页面发来的每一条前面也核对一遍，漏听了哪个窗口事件不会一直错着。offscreen 的 Qt 窗口永远「露着」，别问它
@@ -248,7 +249,8 @@ src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.
 - **后台没了**：窗口换成说明页，不在最前就再弹一条（不看通知设置）。没有后台时关窗口就是退出，没东西可留
 - **窗口位置**存在 `userData/window.json`，标题栏那一条落不到现有屏幕上的只留大小
 - **窗口被盖住也不停画**（关掉 `CalculateNativeWinOcclusion`）：不然灵犀在后台点侧栏浏览器，页面收不到
-- 侧栏浏览器（`electron/browser.js`）只验证了做得到，没有接到工具上：现成的 `tree.js` 装在隔离的那一层，点击走 `sendInputEvent`，弹框、上传、整页截图走调试协议，会话单独落盘。页面画出第一帧之前的点击内核不收；收着时不能截图，要借到不上屏的备用窗口里；`prompt()` Electron 不支持，要自己补
+- **侧栏浏览器的网页是盖在界面页上面的单独一层**（`src/ui/shell_browser.py` 的 `place_site`）：画在文件面板给内容留出来的那一块，挪动照旧等界面画到了再挪；弹窗、菜单开着时整个收起来（先说收、再画弹窗，走同一根管道不会乱），任务面板的浮层压着时只露没被压住的那截、里面不重排
+- **键盘在网页里时界面看不见**，由主进程说一声（`main.js` 的 `siteFocus` → `lx-elsewhere`）：确认卡不再接快捷键、新来的弹窗等停手两秒；正拿着键盘的网页被收起来，也等停手两秒才把键盘给界面
 - **自动检查时**（`quiet`）窗口在屏幕外、不碰系统剪贴板、不开系统的选文件对话框：主进程直接回备好的 `picks`。托盘、气泡、闪任务栏、系统的框一样也不真做，本来要做什么记在 `state.did`；`stay` 拦住「自己露出来」，好试一直藏着会怎样
 - 测试：管道 `test_shell_pipe.py`，窗口和规则 `test_shell_view.py`、`test_shell_popups.py`，真后台进程 `test_shell_run.py`，真 Electron `test_shell_electron.py`（没有 electron.exe 就跳过）。托盘、退出、通知：规则 `test_shell_rules.py`，窗口 `test_shell_tray.py`，真 Electron `test_shell_daily.py`；真藏着等五分多钟的那条要设 `LINGXI_SLOW_SHELL=1`
 

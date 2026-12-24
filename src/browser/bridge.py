@@ -1232,6 +1232,13 @@ def _nearly_blank(img, grid: int = 48, spread: int = 6) -> bool:
     return all(hi[k] - lo[k] <= spread for k in range(3))
 
 
+def use(b):
+    """外壳里换上它那一套（shell_engine.install）；None 换回来。"""
+    global _bridge
+    with _bridge_lock:
+        _bridge = b
+
+
 def get_bridge() -> BrowserBridge:
     """模块单例。QObject 须活在主线程：worker 首次创建后 moveToThread(app.thread())，
     signal 自动排队到主线程事件循环。调用方任意线程。"""

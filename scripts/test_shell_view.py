@@ -55,6 +55,7 @@ def window():
     assert app.platformName() == "offscreen", "不然会真的开窗口、改用户的剪贴板"
     mp = pytest.MonkeyPatch()
     from src import mcp_client, models, tools
+    from src.browser import shell_engine
     from src.ui import dialogs, shell_files, shell_guard
     from src.ui.chat_window import ChatUI
     from src.ui.shell_view import ShellUI
@@ -75,6 +76,7 @@ def window():
     yield w
     shell_guard.uninstall()
     shell_files.uninstall()
+    shell_engine.uninstall()
     dialogs.page = pdf_web.outside = None
     if state.ui_ref is w:
         state.ui_ref = None
@@ -325,8 +327,9 @@ def test_the_qt_overlays_are_not_opened(ui):
     top = ui.web_popups.desk.top
     assert top.kind == "picture" and ui.wire.told("blocked") == []
     ui.web_popups.desk.dismiss(top.id)
-    ui._open_browser_in_panel("http://127.0.0.1:1/")
-    assert ui.wire.told("blocked") == ["侧栏浏览器"]
+    ui._toggle_debug_inspector()
+    ui._toggle_debug_inspector()
+    assert ui.wire.told("blocked") == []
 
 
 # ── 别的 ──
@@ -369,8 +372,8 @@ def test_the_web_engine_stays_out():
             "from src.ui.shell_view import ShellUI\n"
             "class W:\n    first_page = 'p'\n    def tell(self, **k): pass\n    def send(self, line): pass\n"
             "w = ShellUI(W()); w.show(); app.processEvents()\n"
-            "from src.browser import page\n"
-            "try: page.get_browser(); print('起来了')\n"
+            "from src.browser import page; page.get_browser(); w.file_panel.open_browser('http://127.0.0.1:1/')\n"
+            "try: from PySide6 import QtWebEngineWidgets; print('起来了')\n"
             "except ImportError as e: print('没有', e)\n"
             "print([m for m in sys.modules if 'WebEngine' in m]); sys.stdout.flush()\n"
             "from src import win_job; win_job.die(0)\n")

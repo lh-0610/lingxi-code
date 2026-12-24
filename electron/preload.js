@@ -17,13 +17,17 @@ addEventListener('drop', e => {
   if (paths.length) ipcRenderer.send('drop', page, paths);
 });
 
+// 键盘在侧栏浏览器的网页里（点进去了、在里面打字）：界面自己看不见，说一声（popup/keyboard.ts、composer/Cards.tsx）
+ipcRenderer.on('elsewhere', () => dispatchEvent(new Event('lx-elsewhere')));
+
 // 底下弹一句话：Qt 版的提示是盖在窗口上的控件，这里看不见它，由外壳画
 let said, fade;
-ipcRenderer.on('toast', (_event, text, ms) => {
+ipcRenderer.on('toast', (_event, text, ms, { left, bottom, width, top }) => {
   said?.remove();
   clearTimeout(fade);
   said = Object.assign(document.createElement('div'), { textContent: text });
-  said.style.cssText = 'position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:99;max-width:70vw;padding:8px 18px;'
+  const spot = top === undefined ? `left:${left}px;bottom:${bottom}px;max-width:min(70vw,${width}px)` : `left:50%;top:${top}px;max-width:70vw`;
+  said.style.cssText = `position:fixed;${spot};transform:translateX(-50%);z-index:99;padding:8px 18px;`
     + 'border-radius:10px;font:12px var(--sans);color:#fff;background:rgba(30,32,40,.92);pointer-events:none';
   document.body.append(said);
   fade = setTimeout(() => said.remove(), ms);

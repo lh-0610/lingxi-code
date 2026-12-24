@@ -69,6 +69,9 @@ export function typing() {
   send({ t: 'typing' });
 }
 
+/** 键盘在侧栏浏览器的网页里（外壳说的）：一样算正忙着打字，新来的卡不接快捷键。 */
+addEventListener('lx-elsewhere', () => { keyAt = performance.now(); });
+
 /** 刚刚还在输入框里打字（或者正在选字）。 */
 export const typedRecently = () => composing || performance.now() - keyAt < RECENT_MS;
 

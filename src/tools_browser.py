@@ -2864,7 +2864,7 @@ def browser_tabs(action: str = "list", tab_id: int | None = None) -> str:
         if not r.get("ok"):
             return _err(r, "关闭标签")
         if r.get("last"):
-            return f"已关闭标签 #{tab_id}，这是最后一个，浏览器也关了（cookie、缓存已清理）。"
+            return f"已关闭标签 #{tab_id}，这是最后一个，浏览器也关了（{page.closed_note()}）。"
         _bridge_call("settle", ms=50)
         lst = _bridge_call("tabs")
         return f"已关闭标签 #{tab_id}。\n" + (_tab_lines(lst) if lst.get("ok") else "")
@@ -2894,4 +2894,5 @@ def browser_close() -> str:
     r = _bridge_call("close", timeout=10)
     if not r.get("ok"):
         return _err(r, "关闭浏览器")
-    return "浏览器已关闭（cookie、缓存已清理）。"
+    from .browser import page
+    return f"浏览器已关闭（{page.closed_note()}）。"

@@ -46,6 +46,7 @@ class WebPopups(PagePart):
         self.desk = PopupDesk(self._draw, self._drop, lambda p, note, bad, ok: view._send("popupNote", p.id, note, bad, ok))
         self._undrawn = set()
         self._pictures = {}                      # 正在画的大图：第几件 → (哪一个, 摆多宽, 多高)
+        self.on_change = lambda: None            # 弹出来、收起来都叫一声：盖在网页上面的东西要让开
         self._hidden = False                     # 窗口收在托盘里、最小化了：页面被放慢，不能拿「多久没画好」来判
         self._late = QTimer(self, singleShot=True, interval=DRAW_WAIT_MS)
         self._late.timeout.connect(lambda: self.lost("等了一阵没画出来"))
@@ -68,6 +69,7 @@ class WebPopups(PagePart):
         if popup.kind == "files":
             self._view.open_files(popup.view)
             return
+        self.on_change()
         self._undrawn.add(popup.id)
         if self._hidden:
             self._w.emerge()                     # 弹窗没有通知，弹在藏着的窗口里没人知道：把窗口拿出来
@@ -79,6 +81,7 @@ class WebPopups(PagePart):
         if popup.kind != "files":
             self._drawn(popup.id)
             self._view._send("popupGone", popup.id)
+            self.on_change()
 
     def _drawn(self, id):
         self._undrawn.discard(id)
@@ -193,6 +196,10 @@ class WebPopups(PagePart):
     def shut(self):
         self._late.stop()
         self.desk.shut()
+
+    def covers(self) -> bool:
+        """有画在网页里的弹窗、菜单开着（系统的选文件对话框不算，它不在这个窗口里）。"""
+        return any(p.kind != "files" for p in self.desk.open)
 
     def lets_in(self, event) -> bool:
         return self.desk.top is None or event in STILL

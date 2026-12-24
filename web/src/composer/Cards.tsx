@@ -67,7 +67,7 @@ export function letGo() { if (store.get().keys) store.set({ keys: '' }); }
 // 用户转去做别的了：在卡以外的地方按了鼠标、焦点去了别处、在输入框里选字或者进了字、翻起右边的文件来
 addEventListener('pointerdown', e => { if (!(e.target as Element).closest?.(`.gate[data-id="${store.get().keys}"]`)) letGo(); }, true);
 addEventListener('focusin', e => { if ((e.target as Element).id !== 'input') letGo(); }, true);
-for (const kind of ['compositionstart', 'input']) addEventListener(kind, letGo, true);
+for (const kind of ['compositionstart', 'input', 'lx-elsewhere']) addEventListener(kind, letGo, true);        // 最后一个：键盘去了侧栏浏览器的网页里（外壳说的）
 addEventListener('wheel', e => { if ((e.target as Element).closest?.('.fbody')) letGo(); }, { capture: true, passive: true });
 
 /** 输入框里按了一个键，它正代哪张卡接着的话就归那张卡：返回 true，字不进输入框。

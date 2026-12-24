@@ -4,13 +4,13 @@
     原样包一层交给后台，绝不拆开当外壳自己的话。
 
     点 × 先问收进托盘还是退出（可以记住）；真的退出、重启走 wantOut：后台说能走才走，后台没了就直接走，没反应、页面画不出来就用系统的框问（outside.js）。 */
-const { app, BaseWindow, BrowserWindow, clipboard, dialog, ipcMain, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, screen, session, shell } = require('electron');
 const { existsSync } = require('node:fs');
 const { randomBytes } = require('node:crypto');
 const { join, normalize } = require('node:path');
 const { SCHEME, pageHtml, plainPage, closeOff } = require('./page');
 const { Backend } = require('./backend');
-const { SideBrowser } = require('./browser');
+const { Browser } = require('./browser');
 const { Outside } = require('./outside');
 const paper = require('./print');
 const place = require('./place');
@@ -36,6 +36,7 @@ const PLACE = join(app.getPath('userData'), 'window.json');
 const MIN = { width: 600, height: 400 };
 
 let win, backend, page = '', html = '';
+let site;                               // 侧栏浏览器（browser.js）
 let leaving = false;                    // 正等后台收拾：退出或者重启
 let then = null;                        // 等它收拾完做什么
 let over = false;                       // 都收拾完了，窗口可以真关
@@ -56,7 +57,12 @@ function show(newPage, content, buttons = []) {
   if (win && !win.isDestroyed()) win.loadURL(address()).catch(() => {});      // 被下一次加载顶掉时会报「中断」，不算事
 }
 const freshId = () => randomBytes(8).toString('hex');
-const say = (text, ms = 2500) => { if (!win.isDestroyed()) win.webContents.send('toast', text, ms); };
+/** 底下弹一句话。侧栏的网页画在界面上面，会盖住它：停靠着就在剩下的那截里居中，放大了就挪到顶栏上。 */
+const say = (text, ms = 2500) => {
+  if (win.isDestroyed()) return;
+  const left = site?.place?.box[0] ?? win.getContentBounds().width;
+  win.webContents.send('toast', text, ms, left > 500 ? { left: left / 2, bottom: 150, width: left - 24 } : { top: 10 });
+};
 
 /** 界面归外壳自己画的时候（后台没了、页面反复崩、正在重启）：换成一页说明，和后台、旧页面都不再有关系。 */
 const explain = (title, text, buttons) => show(freshId(), plainPage(title, text, buttons), buttons.map(([name]) => name));
@@ -96,7 +102,7 @@ const HEARD = {
   pick: request => pick(request),
   print: request => { const from = backend; paper.print(request).then(got => from.tell({ printed: request.id, ...got })); },
   unprint: id => paper.stop(id),
-  browse: () => browse('https://www.bilibili.com/'),
+  site: words => site.hear(words),
   lost: why => {
     explain('对话页面画不出来了', `${why}。等着你确认的操作都已经按「没同意」处理。`, [['reload', '重新加载'], ['quit', '退出']]);
     trouble('灵犀的对话页面画不出来了', '等着你确认的操作都已经按「没同意」处理。点这里看看。');
@@ -118,6 +124,7 @@ function stand(anyway = false) {
   if (said === stood && !anyway) return;
   stood = said;
   backend?.tell({ stand: now });
+  site.changed();                       // 窗口藏着，网页也就不算露着
 }
 
 /** 把窗口拿到眼前。收起来之前是最大化的还是最大化。 */
@@ -148,11 +155,13 @@ function leave() {
   keepPlace();
   win.hide();
   out.close();
+  site.shut();
   wrapUp(bye);
 }
 
 /** 重启：等旧的后台收拾完、让出这份数据，再起新的。没等就起会被它当成「已经有一个」。 */
 function restart() {
+  site.shut();
   explain('正在重新启动', '等刚才的收拾完，马上就好。', []);
   wrapUp(begin);
 }
@@ -166,7 +175,7 @@ function wrapUp(next) {
   waiting = closing = null;
   dropBox();
   backend.tell({ quit: true });
-  backend.end().then(() => then());
+  backend.end().then(() => site.keep()).then(() => then());      // 网站的登录数据写完再走
 }
 
 const go = how => (how === 'restart' ? restart() : leave());
@@ -210,18 +219,23 @@ async function pick({ id, what, title, at, filters }) {
   from.tell({ picked: id, paths });      // 开着的时候后台换过一个的话，这句是说给原来那个的，没人听了
 }
 
-/** 试用侧栏浏览器：原型里先单独开一个窗口。不盖在界面上——盖住了确认卡，看不见的卡就可能收着键盘。 */
-let site;
-function browse(url) {
-  if (site && !site.win.isDestroyed()) return site.win.focus();
-  const own = new BaseWindow({ width: 1150, height: 780, title: '侧栏浏览器（原型）', icon: join(root, 'icon.ico'), show: !opts.quiet, skipTaskbar: !!opts.quiet });
-  own.setMenu(null);
-  site = new SideBrowser(own, root, { opened: next => site.open(next).catch(() => {}) });
-  const fill = () => { const { width, height } = own.getContentBounds(); site.show({ x: 0, y: 0, width, height }); };
-  own.on('resize', fill);
-  own.on('closed', () => site.close());
-  fill();
-  site.open(url).catch(() => {});
+// ── 键盘在网页里还是在界面上 ──
+const TYPING_MS = 2000;                 // 停手这么久才算不打字了（同 web/src/popup/keyboard.ts）
+let siteKeyAt = 0, handing;
+
+/** 键盘进了网页、在网页里按了键：界面上的确认卡不再接快捷键，刚来的弹窗也先不拿键盘。
+    正拿着键盘的网页被收起来（弹窗盖上来、标签关了）：等用户停手了才把键盘给界面，正打着的字落不到弹窗、确认卡上。 */
+function siteFocus(tab, on) {
+  if (on) {
+    if (!tab.web.isFocused()) return;     // 灵犀按的键，键盘其实不在它那儿
+    siteKeyAt = Date.now();
+    clearTimeout(handing);
+    win.webContents.send('elsewhere');
+    backend.tell({ site: { focus: true } });
+    return;
+  }
+  clearTimeout(handing);
+  handing = setTimeout(() => { if (win.isFocused() && !site.hasFocus()) win.webContents.focus(); }, Math.max(0, siteKeyAt + TYPING_MS - Date.now()));
 }
 
 function heard(line) {
@@ -239,6 +253,7 @@ function heard(line) {
 function start() {
   mark('spawn');
   refused = false;
+  site.heard = 0;                       // 新的后台从头数
   out.tip();
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -251,6 +266,7 @@ function start() {
     line: heard,
     gone: why => {
       paper.stopAll();
+      site.shut();                      // 网页跟着后台一起收掉：没人管得着它了
       if (leaving || refused) return;
       if (waiting) return go(wish);      // 正等它回话：没有什么可问的了
       explain('后台进程没了', `${why}。没做完的事都停了，等着你确认的操作一律没有执行。`, [['restart', '重新启动'], ['quit', '退出']]);
@@ -309,6 +325,7 @@ function open() {
     win.setBounds(at);                  // 建的时候按主屏幕的缩放算，落在另一块缩放不同的屏上大小会不对：在那儿再摆一次
     untouched = { put: at, seen: win.getNormalBounds() };      // 没人动过就照原来的存，不然每开一次就大一圈
   }
+  site = new Browser({ win, root, muted: !!opts.quiet, tell: words => backend.tell({ site: words }), focused: siteFocus });
   win.once('ready-to-show', () => { mark('shown'); if (leaving) return; if (last?.maximized && !opts.quiet) win.maximize(); reveal(); });
   const size = () => { const { width, height } = win.getContentBounds(); if (!win.isMinimized()) backend.tell({ size: [width, height] }); };
   win.on('resize', size);
@@ -318,6 +335,7 @@ function open() {
   for (const name of ['show', 'hide', 'minimize', 'restore', 'maximize', 'unmaximize', 'focus', 'blur']) win.on(name, () => stand());
 
   const web = win.webContents;
+  web.on('focus', () => backend?.tell({ site: { focus: false } }));
   const stay = event => {
     event.preventDefault();
     const name = event.url.match(/^lx:\/\/app\/do\/(\w+)$/)?.[1];
@@ -358,6 +376,7 @@ function open() {
   win.on('session-end', () => {
     leaving = true;
     keepPlace();
+    site.keep();
     backend.tell({ quit: true });
     const nap = new Int32Array(new SharedArrayBuffer(4)), until = Date.now() + 4000;
     const alive = () => { try { return process.kill(backend.child.pid, 0); } catch { return false; } };
@@ -379,5 +398,5 @@ app.whenReady().then(() => {
   open();
   start();
   // 只给自动检查用（scripts/run_shell.py --drive）：从标准输入听命令
-  if (opts.drive) require('./drive')({ win, marks, DO, picks, mark, out, leave, wantOut, shows, stand, opts, front: on => { pretend = on; stand(); }, backend: () => backend, page: () => page });
+  if (opts.drive) require('./drive')({ win, site, marks, DO, picks, mark, out, leave, wantOut, shows, stand, opts, front: on => { pretend = on; stand(); }, backend: () => backend, page: () => page });
 });

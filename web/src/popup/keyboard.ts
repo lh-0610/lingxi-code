@@ -55,6 +55,8 @@ const rest = () => { keyAt = -Infinity; };
 addEventListener('pointerdown', rest, true);
 addEventListener('compositionstart', () => { choosing = true; }, true);
 addEventListener('compositionend', () => { choosing = false; }, true);
+/** 外壳里：键盘在侧栏浏览器的网页里，那边的按键这一页看不见，由外壳说。 */
+addEventListener('lx-elsewhere', () => { keyAt = performance.now(); });
 
 // ── 开、收 ──
 

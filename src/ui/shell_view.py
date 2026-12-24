@@ -7,7 +7,7 @@
 - `ShellCards`：**没有备用的 Qt 卡**（画了也没人看得见）。页面崩了、画不出来，等着的卡一律按没同意处理。
 - 弹窗和菜单画在网页里（web_popups），选文件用外壳开的系统对话框（shell_files），底下那行项目和用量也画在网页里。
 - 窗口露没露着、在不在最前由外壳报来（control/presence.py）：藏着时卡和弹窗一直等，网页发来的动作不算。
-- `ShellUI`：还没换成网页的 Qt 浮层（侧栏浏览器）不建，说一声；没换掉的弹窗由 shell_guard 取消。
+- `ShellUI`：盖在窗口里的 Qt 浮层都换成了网页画的；没换掉的弹窗由 shell_guard 取消，说一声。
   托盘、通知、闪任务栏由外壳做，说不说、说什么由这边定；真正退出、重启前先问（control/leaving.py）。
 """
 import json
@@ -18,6 +18,8 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QWidget
 
 from .. import config, pdf_web
+from ..browser import shell_engine
+from ..browser.bridge import get_bridge
 from ..control.leaving import Leaving
 from ..control.presence import Presence
 from ..paths import logger
@@ -25,6 +27,7 @@ from ..prefs import _load_ui_prefs, _save_ui_prefs
 from ..shell_print import ShellPrinter
 from . import dialogs, shell_clipboard, shell_files, shell_guard
 from .chat_window import ChatUI
+from .shell_browser import ShellFilePanel
 from .theme import color as theme_color
 from .web_cards import WebCards
 from .web_message_view import WebMessageView
@@ -72,7 +75,7 @@ class ShellCards(WebCards):
             self._wait.stop()
 
     def _take_keyboard(self):
-        return not self.hidden and super()._take_keyboard()
+        return not self.hidden and not get_bridge().focused and super()._take_keyboard()        # 键盘在侧栏的网页里：不抢
 
     def window(self, shown):
         self.hidden = not shown
@@ -196,6 +199,7 @@ class ShellUI(ChatUI):
     def __init__(self, wire):
         self._wire = wire
         pdf_web.outside = self.printer = ShellPrinter(wire.tell)
+        wire.site = shell_engine.install(lambda words: wire.tell(site=words))      # 在有人碰浏览器之前
         super().__init__()
         self.setUpdatesEnabled(False)            # 看不见，不用画；摆法照算
         self.leaving = Leaving(self._running_work_summary, lambda: wire.tell(front=True), self.web_popups.ask_leaving,
@@ -212,6 +216,7 @@ class ShellUI(ChatUI):
         self.presence = view.presence
         self.web_popups = dialogs.page = WebPopups(view, self)
         shell_files.install(self.web_popups.files)
+        self.web_popups.on_change = lambda: hasattr(self, "file_panel") and self.file_panel.place_site()
         return self._listen_to_page(view)
 
     # ── 外壳报来的 ──
@@ -351,18 +356,26 @@ class ShellUI(ChatUI):
         self._wire.tell(open=url.toLocalFile() if url.isLocalFile() else url.toString())
         return True
 
-    # ── 还没换成网页的 Qt 浮层：看不见，不建 ──
-    def _not_yet(self, name):
-        self._wire.tell(blocked=name)
-
+    # ── Qt 版盖在窗口里的浮层：换成网页画的 ──
     def _toggle_search(self):
         self.web_popups.search()
 
     def _show_image_dialog(self, pixmap):
         self.web_popups.picture(pixmap.toImage())
 
-    def _open_browser_from_header(self):
-        self._wire.tell(browse=True)             # 原型里外壳先单独开一个窗口给用户试
+    # ── 侧栏浏览器 ──
+    def _make_web_file_panel(self):
+        from PySide6.QtWidgets import QFileDialog
 
-    def _open_browser_in_panel(self, _url, _sess=None):
-        self._not_yet("侧栏浏览器")
+        from ..browser import page
+        panel = ShellFilePanel(self.web_panels, self._t, self.web_popups.covers, lambda text: self._show_toast(text, 3500))
+        page.set_ui_hooks(files=lambda many: QFileDialog.getOpenFileNames(self, "选择要上传的文件")[0] if many
+                          else [p for p in [QFileDialog.getOpenFileName(self, "选择要上传的文件")[0]] if p])
+        get_bridge().stopped.connect(self._site_stopped)
+        return panel
+
+    def _site_stopped(self, kind, url, _text):
+        """用户自己在网页上点出来、这一步还没有界面可答的。"""
+        said = {"cert": "证书不受信任，没有打开", "confirm": "网页问要不要离开，先按不离开处理"}.get(kind)
+        if said:
+            self._show_toast(f"{said}：{QUrl(url).host()}", 3500)

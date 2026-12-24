@@ -24,6 +24,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 _TREE_JS_PATH = os.path.join(os.path.dirname(__file__), "tree.js")
 _browser = None
+_engine = None           # 外壳里网页由 Electron 开：换上的那一套（shell_engine.ShellBridge）；None 就是下面的 QtWebEngine
 _profile = None          # 常驻：模块持有、无 parent，不挂到会先销毁的控件下
 _lock = threading.RLock()
 _page_cls = None
@@ -163,6 +164,8 @@ def allow_certificate(url: str):
     from . import security
     if security.is_localhost(url):
         _cert_allowed.add(_host_key(QUrl(url)))
+        if _engine is not None:
+            _engine.trust(_host_key(QUrl(url)))
 
 
 def script_world() -> int:
@@ -615,9 +618,18 @@ def _release_tab(tab):
     tab.page = None
 
 
+def use_engine(engine):
+    """外壳里换上 Electron 那一套（shell_engine.install）；None 换回来。"""
+    global _engine
+    _engine = engine
+
+
 def get_browser() -> Browser:
-    """首次使用时在主线程构造浏览器；之后复用。调用方须在主线程（bridge dispatch）。"""
+    """首次使用时在主线程构造浏览器；之后复用。调用方须在主线程（bridge dispatch）。
+    外壳里网页是外壳开的，这里只有它报来的状态，没开着就是 None。"""
     global _browser
+    if _engine is not None:
+        return _browser
     with _lock:
         if _browser is None:
             _browser = Browser()
@@ -702,6 +714,9 @@ def set_current_tab(tab_id):
 
 def close_tab(tab_id):
     """关一个标签（主线程）。最后一个标签走 close_browser：清 cookie、在途请求回「已关闭」。"""
+    if _engine is not None:
+        _engine.close_tab(tab_id)
+        return
     b = _browser
     if b is None or tab_id not in b.tabs:
         return
@@ -716,11 +731,20 @@ def close_tab(tab_id):
         bridge.notify_tab_closed()
 
 
+def closed_note() -> str:
+    """关掉浏览器以后，登录和缓存怎样了：写进工具结果，两版不一样。"""
+    return "登录状态还留着，下次打开接着用" if _engine is not None else "cookie、缓存已清理"
+
+
 def close_browser():
     """关闭并释放 view/page（主线程），profile 常驻复用。下次 get_browser() 重新构造页面。
     关闭时清 cookie / visited links，HTTP 缓存标脏留给下一次导航先清（和导航重叠会卡死它）；
-    localStorage 无清除 API，留到进程退出（off-the-record 只在内存、不落盘，§11.6）。"""
+    localStorage 无清除 API，留到进程退出（off-the-record 只在内存、不落盘，§11.6）。
+    外壳里登录数据单独落盘，关了不清（shell_engine.clear_data 才清）。"""
     global _browser
+    if _engine is not None:
+        _engine.close_browser()
+        return
     with _lock:
         if _browser is not None:
             _browser.release()

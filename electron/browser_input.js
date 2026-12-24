@@ -1,0 +1,89 @@
+/** 往网页发真的鼠标、键盘、滚轮（网页里 isTrusted 是真），坐标是页面的 CSS 像素。
+
+    走调试协议，不用 sendInputEvent：跨站的子框架在另一个进程里，那条路送不进去。都不动系统鼠标，也不抢键盘——用户正在
+    灵犀输入框里打字，字照样进输入框。 */
+const { wait } = require('./browser_tab');
+
+const HOLD_DELAY_MS = 500, HOLD_EVERY_MS = 50;       // 按住多久开始连发、隔多久一下（同常见键盘）
+const STEP_MS = 16;
+const MODS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
+const BUTTONS = { left: 1, right: 2, middle: 4 };
+
+const bits = names => (names ?? []).reduce((all, name) => all | (MODS[name] ?? 0), 0);
+const mouse = (tab, type, x, y, more = {}) => tab.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'none', ...more });
+
+/** 落点在不在露出来的那块里。 */
+function inside(tab, x, y) {
+  const { width, height } = tab.view.getBounds(), zoom = tab.web.getZoomFactor();
+  return x >= 0 && y >= 0 && x * zoom < width && y * zoom < height;
+}
+
+async function click(tab, { x, y, button = 'left', double, modifiers, move_only: only }) {
+  if (!inside(tab, x, y)) return { ok: false, error: '点击点不在可见区域里' };
+  await tab.painted();
+  const modifiers_ = bits(modifiers), held = BUTTONS[button] ?? 1;
+  await mouse(tab, 'mouseMoved', x, y, { modifiers: modifiers_ });
+  if (only) return { ok: true };
+  if (button === 'right') tab.modelMenuAt = Date.now();         // 网页的右键菜单照出；灵犀自己给用户的那个不弹
+  for (const clickCount of double ? [1, 2] : [1]) {
+    await mouse(tab, 'mousePressed', x, y, { button, buttons: held, clickCount, modifiers: modifiers_ });
+    await mouse(tab, 'mouseReleased', x, y, { button, clickCount, modifiers: modifiers_ });
+  }
+  return { ok: true };
+}
+
+/** key 是后台拆好的：{ key, code, vk, text, mods }（src/browser/shell_keys.py）。 */
+async function press(tab, { key, hold_ms: hold = 0 }, job) {
+  await tab.painted();
+  const { key: name, code, vk, text, mods } = key;
+  const send = (type, more) => tab.cdp('Input.dispatchKeyEvent', { type, key: name, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: bits(mods), ...more });
+  const down = again => send(text ? 'keyDown' : 'rawKeyDown', { ...(text ? { text } : {}), autoRepeat: again });
+  await down(false);
+  try {
+    const until = Date.now() + hold, from = Date.now() + HOLD_DELAY_MS;
+    while (!job.over && Date.now() < until) {
+      await wait(Math.min(HOLD_EVERY_MS, until - Date.now()));
+      if (!job.over && Date.now() >= from && Date.now() < until) await down(true);
+    }
+  } finally { await send('keyUp'); }             // 叫停了也要松开，不然网页以为一直按着
+  return { ok: true };
+}
+
+/** 拖：移到起点、按下、分几步移过去、抬起。网页自己的拖放（draggable）本来要交给系统，那是跟着用户真鼠标走的，
+    所以拦下来，在网页里替它走完。 */
+async function drag(tab, { x1, y1, x2, y2, steps }, job) {
+  if (!inside(tab, x1, y1) || !inside(tab, x2, y2)) return { ok: false, error: '起点或终点不在可见区域里' };
+  await tab.painted();
+  const n = Math.max(2, Math.min(Number(steps) || 12, 60)), held = { button: 'left', buttons: 1, clickCount: 1 };
+  let data = null, entered = false;
+  const caught = (_e, name, params) => { if (name === 'Input.dragIntercepted') data = params.data; };
+  const over = (type, x, y) => tab.cdp('Input.dispatchDragEvent', { type, x, y, data });
+  tab.web.debugger.on('message', caught);
+  await tab.cdp('Input.setInterceptDrags', { enabled: true });
+  let x = x1, y = y1;
+  try {
+    await mouse(tab, 'mouseMoved', x1, y1);
+    await mouse(tab, 'mousePressed', x1, y1, held);
+    for (let i = 1; i <= n && !job.over; i += 1) {
+      await wait(STEP_MS);
+      [x, y] = [x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n];
+      if (data) { if (!entered) await over('dragEnter', x, y); entered = true; await over('dragOver', x, y); } else await mouse(tab, 'mouseMoved', x, y, { button: 'left', buttons: 1 });
+    }
+    if (data && !job.over) { if (!entered) { await over('dragEnter', x, y); await over('dragOver', x, y); } await over('drop', x, y); } else if (data) await over('dragCancel', x, y);
+  } finally {
+    await mouse(tab, 'mouseReleased', x, y, { button: 'left', clickCount: 1 }).catch(() => {});
+    tab.web.debugger.off('message', caught);
+    await tab.cdp('Input.setInterceptDrags', { enabled: false }).catch(() => {});
+  }
+  return { ok: true };
+}
+
+/** 真滚轮：dx / dy 是想让内容滚多少像素（正 = 向右 / 向下）。 */
+async function wheel(tab, { x, y, dx = 0, dy = 0 }) {
+  if (!inside(tab, x, y)) return { ok: false, error: '滚动落点不在可见区域里' };
+  await tab.painted();
+  await mouse(tab, 'mouseWheel', x, y, { deltaX: Number(dx) || 0, deltaY: Number(dy) || 0 });
+  return { ok: true };
+}
+
+module.exports = { click, press, drag, wheel };
