@@ -16,7 +16,7 @@ from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget
 
 from ..control import panels
-from .file_panel import BACKGROUND_KEY, FilePanel, _norm
+from .file_panel import BACKGROUND_KEY, DEBUG_KEY, FilePanel, _norm
 from .web_bodies import COLOUR_MAX, WebBodies, WebPane
 from .web_message_view import PagePart, _data_url
 
@@ -33,7 +33,7 @@ class WebPanels(PagePart):
     def __init__(self, view, window):
         super().__init__(view, window)
         self.view = view
-        self.files = self.task = self.background = None      # WebFilePanel / WebTaskPanel / WebBackground，各自登记
+        self.files = self.task = self.background = self.debug = None      # WebFilePanel / WebTaskPanel / WebBackground / WebDebug，各自登记
         self.bodies = WebBodies(lambda key: self.files.body_of(key))      # 差异和预览的点击分给那一份
         self.scrolled = {}              # 哪块滚到哪了：页面重来时照着滚回去
         self._landed = None              # Qt 内容现在按什么摆的：(窗口多大, 文件面板的内容区, 浮层从哪儿开始盖)
@@ -334,7 +334,7 @@ class WebFilePanel(Place, FilePanel):
         """正看着的标签归网页画的是哪种、哪一份；Qt 控件是空的。"""
         key = _norm(self.current_path())
         view = self._panes.get(key) or self._docs.get(key)
-        return ("background" if key == BACKGROUND_KEY else "", "") if view is None else (view.kind, view.key)
+        return ({BACKGROUND_KEY: "background", DEBUG_KEY: "debug"}.get(key, ""), "") if view is None else (view.kind, view.key)
 
     def bodies(self) -> list:
         return [*self._panes.values(), *self._docs.values()]

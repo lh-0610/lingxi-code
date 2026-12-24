@@ -659,8 +659,12 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             return
         insp = getattr(self, "_debug_inspector", None)
         if insp is None:
-            from .debug_inspector import DebugInspector
-            insp = DebugInspector(self.file_panel)
+            if self.web_panels is not None:
+                from .web_debug import WebDebug
+                insp = WebDebug(self.web_panels)
+            else:
+                from .debug_inspector import DebugInspector
+                insp = DebugInspector(self.file_panel)
             self._debug_inspector = insp
         self.file_panel.open_widget_tab(
             DEBUG_KEY, "调试", insp, header="调试",

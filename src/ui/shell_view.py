@@ -7,7 +7,7 @@
 - `ShellCards`：**没有备用的 Qt 卡**（画了也没人看得见）。页面崩了、画不出来，等着的卡一律按没同意处理。
 - 弹窗和菜单画在网页里（web_popups），选文件用外壳开的系统对话框（shell_files），底下那行项目和用量也画在网页里。
 - 窗口露没露着、在不在最前由外壳报来（control/presence.py）：藏着时卡和弹窗一直等，网页发来的动作不算。
-- `ShellUI`：还没换成网页的那些 Qt 浮层（浏览器、调试）不建，说一声；没换掉的弹窗由 shell_guard 取消。
+- `ShellUI`：还没换成网页的 Qt 浮层（侧栏浏览器）不建，说一声；没换掉的弹窗由 shell_guard 取消。
   托盘、通知、闪任务栏由外壳做，说不说、说什么由这边定；真正退出、重启前先问（control/leaving.py）。
 """
 import json
@@ -337,9 +337,6 @@ class ShellUI(ChatUI):
 
     def _toggle_search(self):
         self.web_popups.search()
-
-    def _toggle_debug_inspector(self):
-        self._not_yet("调试面板")
 
     def _open_browser_from_header(self):
         self._wire.tell(browse=True)             # 原型里外壳先单独开一个窗口给用户试

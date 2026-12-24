@@ -10,12 +10,24 @@ import { color, Middle } from './Task';
 
 const keepFocus = (e: MouseEvent) => e.preventDefault();
 
-function Btn({ cls = '', tip, icon, disabled, pressed, run, children }: {
+export function Btn({ cls = '', tip, icon, disabled, pressed, run, children }: {
   cls?: string; tip?: string; icon?: string; disabled?: boolean; pressed?: boolean; run: () => void; children: ReactNode;
 }) {
   return <button type="button" className={`bbtn ${cls}`} title={tip} disabled={disabled} aria-pressed={pressed} onMouseDown={keepFocus} onClick={run}>
     {icon && <Icon name={icon} />}{children}</button>;
 }
+
+export const Tick = ({ on, set, children }: { on: boolean; set: (on: boolean) => void; children: string }) => (
+  <button type="button" className="bfollow" role="checkbox" aria-checked={on} onMouseDown={keepFocus} onClick={() => set(!on)}>
+    <i>{on && <svg viewBox="0 0 14 14"><path d="M3.5 7.3L6 9.8 10.5 4.5" /></svg>}</i>{children}</button>);
+
+/** 点过列表以后方向键能上下选（同 Qt 版）。at：现在第几个；pick：选第几个。 */
+export const walk = (at: number, count: number, pick: (i: number) => void) => (e: KeyboardEvent) => {
+  const to = { ArrowUp: Math.max(at - 1, 0), ArrowDown: Math.min(at + 1, count - 1), Home: 0, End: count - 1 }[e.key];
+  if (to === undefined || to < 0 || to >= count) return;
+  e.preventDefault();
+  if (to !== at) pick(to);
+};
 
 const Row = memo(function Row({ row: r, on }: { row: BgRow; on: boolean }) {
   return (
@@ -32,7 +44,7 @@ export const selectAll = Object.assign(() => {
   const at = selectAll.last;
   if (at?.isConnected) at.matches('.diff') ? pickAll(at) : getSelection()?.selectAllChildren(at);
 }, { last: null as Element | null });
-const own = (e: KeyboardEvent) => {
+export const own = (e: KeyboardEvent) => {
   if (e.key !== 'a' || !(e.ctrlKey || e.metaKey)) return;
   e.preventDefault();
   getSelection()?.selectAllChildren(e.currentTarget);
@@ -49,13 +61,13 @@ const Log = memo(function Log() {
 const MIN_LIST = 120, MIN_DETAIL = 330;
 
 /** 列表和详情之间那条缝能上下拖。 */
-function Split({ height }: { height: number }) {
+export function Split({ height, moved = height => send({ t: 'bgSplit', height }) }: { height: number; moved?: (height: number) => void }) {
   const from = useRef<[number, number] | null>(null);
   const move = (e: PointerEvent) => {
     if (!(e.buttons & 1)) from.current = null;          // 松手那一下没收到
     if (!from.current) return;
     const room = e.currentTarget.parentElement!.clientHeight - MIN_DETAIL;
-    send({ t: 'bgSplit', height: Math.round(Math.max(MIN_LIST, Math.min(Math.max(room, MIN_LIST), from.current[1] + e.clientY - from.current[0]))) });
+    moved(Math.round(Math.max(MIN_LIST, Math.min(Math.max(room, MIN_LIST), from.current[1] + e.clientY - from.current[0]))));
   };
   return <div className="bsplit" onPointerDown={e => { if (e.button) return; e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); from.current = [e.clientY, height]; }}
     onPointerMove={move} onLostPointerCapture={() => { from.current = null; }} />;
@@ -84,13 +96,6 @@ export function Background({ page: p, detail: d, shown }: { page: BgPage; detail
   useLayoutEffect(() => { if (shown) settleScroll(); }, [shown]);
   const at = p.rows.findIndex(r => r.key === p.current);
   useLayoutEffect(() => { list.current!.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); }, [p.current]);
-  /** 点过列表以后方向键能上下选（同 Qt 版）。 */
-  const walk = (e: KeyboardEvent) => {
-    const to = { ArrowUp: Math.max(at - 1, 0), ArrowDown: Math.min(at + 1, p.rows.length - 1), Home: 0, End: p.rows.length - 1 }[e.key];
-    if (to === undefined || !p.rows[to]) return;
-    e.preventDefault();
-    if (to !== at) send({ t: 'bgPick', key: p.rows[to].key });
-  };
   return (
     <div className="bg" hidden={!shown}>
       <div className="btools">
@@ -102,14 +107,13 @@ export function Background({ page: p, detail: d, shown }: { page: BgPage; detail
       </div>
       <div className="bsum"><span>{p.counts}</span><span className="blive">{p.stale ? '暂未取得最新状态' : '● 每 0.5 秒刷新'}</span></div>
       {p.note && <div className="bempty" title={p.tip || undefined}>{p.note}</div>}
-      <div ref={list} className="blist" role="listbox" aria-label="后台命令" tabIndex={0} onKeyDown={walk} style={{ height: p.split }}>{p.rows.map(r => <Row key={r.key} row={r} on={r.key === p.current} />)}</div>
+      <div ref={list} className="blist" role="listbox" aria-label="后台命令" tabIndex={0} onKeyDown={walk(at, p.rows.length, i => send({ t: 'bgPick', key: p.rows[i]!.key }))} style={{ height: p.split }}>{p.rows.map(r => <Row key={r.key} row={r} on={r.key === p.current} />)}</div>
       <Split height={p.split} />
       <div className="bdetail">
         <Detail d={d} />
         <div className="blog">
           <div className="blogtop"><b>运行输出</b>
-            <button type="button" className="bfollow" role="checkbox" aria-checked={d.follow} onMouseDown={keepFocus} onClick={() => send({ t: 'bgFollow', on: !d.follow })}>
-              <i>{d.follow && <svg viewBox="0 0 14 14"><path d="M3.5 7.3L6 9.8 10.5 4.5" /></svg>}</i>跟随输出</button></div>
+            <Tick on={d.follow} set={on => send({ t: 'bgFollow', on })}>跟随输出</Tick></div>
           {d.note && <div className={`bwarn ${d.warn ? 'on' : ''}`} data-pick>{d.note}</div>}
           <Log />
         </div>

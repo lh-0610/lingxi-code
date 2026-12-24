@@ -1,14 +1,15 @@
-/** 右侧面板：任务面板，文件面板的外壳（标签条、提示条、路径）和里面的文件差异、文档预览、「后台任务」页。浏览器和调试是 Qt 控件，
+/** 右侧面板：任务面板，文件面板的外壳（标签条、提示条、路径）和里面的文件差异、文档预览、「后台任务」页、「调试」。浏览器是 Qt 控件，
     浮在外壳留出来的那块上。
     只画、只报「点了哪个编号」；摆在哪、多宽由 shell/layout 按 Python 说的放。所有文字一律按纯文本画。 */
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import type { BgDetail, BgPage, FileShell, PanelOp, Setup, TaskEvidence, TaskFile, TaskView } from '../protocol.gen';
+import type { BgDetail, BgPage, DbgDetail, DbgPage, FileShell, PanelOp, Setup, TaskEvidence, TaskFile, TaskView } from '../protocol.gen';
 import { send, type Op } from '../shared/bridge';
 import { createStore } from '../shared/store';
 import { Config, Contain } from '../shared/ui';
 import { Background, selectAll } from './Background';
 import { Bodies, open, putTile, type Body } from './Bodies';
+import { Debug } from './Debug';
 import { pickedText } from './held';
 import { Edge } from './Edge';
 import { output } from './output';
@@ -21,7 +22,7 @@ type Args<K extends PanelOp[0]> = Extract<PanelOp, [op: K, ...unknown[]]> extend
 const store = createStore({
   config: { css: {}, icons: {}, hint: '', hintAfter: 0, clockAfter: 0 } as Setup, shell: null as FileShell | null,
   scene: 0, task: null as TaskView | null, evidence: { rows: [] as TaskEvidence[], more: '' }, files: { rows: [] as TaskFile[], total: 0, more: '' }, running: false,
-  bg: null as BgPage | null, detail: null as BgDetail | null, bodies: {} as Record<string, Body>,
+  bg: null as BgPage | null, detail: null as BgDetail | null, dbg: null as DbgPage | null, call: null as DbgDetail | null, whole: { key: '', text: '' }, bodies: {} as Record<string, Body>,
 });
 
 const body = (key: string, patch: Body) => { const { bodies } = store.get(); store.set({ bodies: { ...bodies, [key]: { ...bodies[key], ...patch } } }); };
@@ -35,6 +36,9 @@ const does: { [K in PanelOp[0]]: (...args: Args<K>) => void } = {
   bgPage: bg => store.set({ bg }),
   bgDetail: detail => store.set({ detail }),
   bgOutput: (cut, text) => { later.push(() => output.patch(cut, text)); },
+  dbgPage: dbg => store.set({ dbg }),
+  dbgDetail: call => store.set({ call }),
+  dbgWhole: (key, text) => store.set({ whole: { key, text } }),
   textSelectAll: selectAll,
   panelScroll: (name, top) => { later.push(() => scrollBack(name, top)); },
   diff: (key, diff) => body(key, { diff }),
@@ -60,10 +64,11 @@ export function apply(batch: PanelOp[]) {
 }
 
 function Files() {
-  const { config, shell, bg, detail, bodies } = store.use();
+  const { config, shell, bg, detail, dbg, call, whole, bodies } = store.use();
   return <Config value={config}>
     {shell && <Contain what="文件面板" watch={shell}><Shell view={shell} /></Contain>}
     {bg && detail && <Contain what="后台任务" watch={detail}><Background page={bg} detail={detail} shown={shell?.body === 'background'} /></Contain>}
+    {dbg && <Contain what="调试" watch={call}><Debug page={dbg} detail={call} whole={whole} shown={shell?.body === 'debug'} /></Contain>}
     <Bodies bodies={bodies} at={shell?.at ?? ''} />
   </Config>;
 }

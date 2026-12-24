@@ -329,11 +329,14 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
     from test_doc_convert import make_pdf
 
     from src import background as bg
-    from src import session, tools
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from src import debug_log, session, tools
     app = QApplication.instance() or QApplication([])
     from src.ui import web_message_view as wmv
     from src.ui.theme import THEMES
     from src.ui.web_background import WebBackground
+    from src.ui.web_debug import WebDebug
     from src.ui.web_panels import WebFilePanel, WebPanels
     from src.ui.web_task import WebTaskPanel
     from test_background_panel import register
@@ -372,6 +375,14 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
         bg_id = register(command="npm run dev")
         back.refresh()
         back._got_bgPick(back._keys[bg_id])
+        debug = WebDebug(part)
+        debug._draw()
+        call = debug_log.make_record("m", "p", "", [HumanMessage("问"), AIMessage("", tool_calls=[{"name": "t", "args": {}, "id": "1"}])], ["t"], "s")
+        call["response"], call["error"] = {"text": "答", "thinking": "想", "tool_calls": [{"name": "t", "args": {}}], "usage": {}}, "错"
+        debug._added(call)
+        debug._draw()
+        debug._got_dbgWhole(call["id"], True)
+        debug_log.recorder.record_added.disconnect(debug._added)
         v._send("textSelectAll")            # 右键菜单里点的，菜单在 test_web_background.py
         part.scrolled["task"] = 40
         fp.set_tab_badge("lingxi:background", 2)
@@ -388,7 +399,7 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
         monkeypatch.undo()
         with bg._LOCK:
             bg._tasks.clear()
-        for x in (v, host, footer):
+        for x in (v, host, footer, debug):
             x.deleteLater()
         app.processEvents()
     ops = {n: fn for part in (web_protocol.PanelOps, web_protocol.ShellOps) for n, fn in gen_web_protocol.members(part)}
@@ -404,10 +415,11 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
 def test_every_panel_event_has_a_handler_with_the_same_arguments():
     from src.ui.web_background import WebBackground
     from src.ui.web_bodies import WebBodies
+    from src.ui.web_debug import WebDebug
     from src.ui.web_panels import WebPanels
     from src.ui.web_task import WebTaskPanel
     events = dict(gen_web_protocol.members(web_protocol.PanelEvents))
-    where = {n: cls for cls in (WebPanels, WebTaskPanel, WebBackground, WebBodies) for n in vars(cls) if n.startswith("_got_")}
+    where = {n: cls for cls in (WebPanels, WebTaskPanel, WebBackground, WebDebug, WebBodies) for n in vars(cls) if n.startswith("_got_")}
     assert {n.removeprefix("_got_") for n in where} == set(events)
     for name, fn in events.items():
         got = [p for p in inspect.signature(getattr(where["_got_" + name], "_got_" + name)).parameters if p != "self"]

@@ -331,14 +331,14 @@ class HeaderEvents:
 
 # ── 右侧面板 ──
 #
-# 文件面板的外壳（标签条、提示条、路径、左边缘的拖动条）、文件差异、文档预览和「后台任务」页归网页画；浏览器和调试还是 Qt 控件，
+# 文件面板的外壳（标签条、提示条、路径、左边缘的拖动条）、文件差异、文档预览和「后台任务」页归网页画；调试也是；浏览器还是 Qt 控件，
 # 浮在外壳留出来的那块上面。任务面板整个归网页画。
 #
 # 每个标签、步骤、文件、命令、「撤销任务切换」各有一个编号，由 Python 发、只认它自己；路径、网址、停的是哪条命令由
 # Python 查。color 是主题里的键（CSS 变量名把下划线换成短横）。
 
 PanelName = Literal["file", "task"]
-ScrollName = Literal["task", "bgList", "bgOutput"]
+ScrollName = Literal["task", "bgList", "bgOutput", "dbgList", "dbgDetail"]
 
 
 class PanelTab(TypedDict):
@@ -359,7 +359,7 @@ class FileShell(TypedDict):
     said: str
     path: str                                # 空：看的不是文件，没有路径和说明这两行
     hint: str
-    body: Literal["", "background", "diff", "doc"]     # 内容也归网页画的是哪种；空：Qt 控件浮在上面
+    body: Literal["", "background", "debug", "diff", "doc"]     # 内容也归网页画的是哪种；空：Qt 控件浮在上面
     at: str                                  # 看的是哪一份差异 / 文档
 
 
@@ -504,6 +504,46 @@ class BgDetail(TypedDict):
     follow: bool                             # 跟着新输出滚
 
 
+class DbgRow(TypedDict):
+    key: str
+    text: str
+    bad: bool                                # 失败的
+
+
+class DbgPage(TypedDict):
+    """「调试」标签的列表：最近几次模型调用，新的在前。"""
+    rows: list[DbgRow]
+    current: str
+    follow: bool                             # 来了新的就选它
+    split: int                               # 列表多高
+
+
+class DbgMessage(TypedDict):
+    head: str
+    color: str
+    text: str
+    calls: str
+
+
+class DbgDetail(TypedDict):
+    """选中的那一次。都是模型、工具、网页来的字，只当文字画。"""
+    key: str
+    bad: bool
+    error: str
+    facts: list[tuple[str, str]]
+    asked: str
+    system_note: str
+    system: str
+    messages: list[DbgMessage]
+    tools_note: str
+    tools: str
+    text_note: str
+    text: str
+    thinking_note: str                       # 空：没有思考
+    thinking: str
+    calls: list[str]
+
+
 class PanelOps:
     def fileShell(view: FileShell): ...
     def taskPanel(scene: int, view: TaskView | None): "没有任务时是 null，画空状态。scene：第几次换会话"
@@ -513,6 +553,9 @@ class PanelOps:
     def bgPage(view: BgPage): ...
     def bgDetail(view: BgDetail): ...
     def bgOutput(cut: int, text: str): "输出：开头去掉 cut 个字（按 UTF-16 数），后面接上 text；cut 是 -1 就整个换掉"
+    def dbgPage(view: DbgPage): ...
+    def dbgDetail(view: DbgDetail | None): "null：一条都没有"
+    def dbgWhole(key: str, text: str): "这一次的完整记录（JSON），点开才发；空就是收着"
     def panelScroll(name: ScrollName, top: int): "页面重新加载后滚回原来的地方"
     def textSelectAll(): "全选刚才点了右键的那一框字"
     # 文件差异和文档预览。key：哪一份，每开一次换一个
@@ -552,6 +595,13 @@ class PanelEvents:
     def bgSplit(height: int): ...
     def bgStop(key: str): "停这一条：编号是按钮画出来时看着的那条"
     def bgOpen(key: str): "在侧栏浏览器里打开它起的本机服务"
+    # 调试
+    def dbgPick(key: str): ...
+    def dbgFollow(on: bool): ...
+    def dbgClear(): ...
+    def dbgCopy(key: str): "复制这一次的完整记录，复制的是 Python 自己那份"
+    def dbgWhole(key: str, on: bool): "点开、收起完整记录"
+    def dbgSplit(height: int): ...
     # 文件差异和文档预览
     def bodyScrolled(key: str, top: int, left: int): ...
     def docTab(key: str, changes: bool): "看页面 / 看改动"

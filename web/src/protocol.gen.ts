@@ -191,7 +191,7 @@ export interface FileShell {
   said: string;
   path: string;
   hint: string;
-  body: "" | "background" | "diff" | "doc";
+  body: "" | "background" | "debug" | "diff" | "doc";
   at: string;
 }
 
@@ -330,6 +330,44 @@ export interface BgDetail {
   note: string;
   warn: boolean;
   follow: boolean;
+}
+
+export interface DbgRow {
+  key: string;
+  text: string;
+  bad: boolean;
+}
+
+export interface DbgPage {
+  rows: DbgRow[];
+  current: string;
+  follow: boolean;
+  split: number;
+}
+
+export interface DbgMessage {
+  head: string;
+  color: string;
+  text: string;
+  calls: string;
+}
+
+export interface DbgDetail {
+  key: string;
+  bad: boolean;
+  error: string;
+  facts: [string, string][];
+  asked: string;
+  system_note: string;
+  system: string;
+  messages: DbgMessage[];
+  tools_note: string;
+  tools: string;
+  text_note: string;
+  text: string;
+  thinking_note: string;
+  thinking: string;
+  calls: string[];
 }
 
 export interface Attachment {
@@ -590,7 +628,10 @@ export type PanelOp =
   | [op: "bgPage", view: BgPage]
   | [op: "bgDetail", view: BgDetail]
   | [op: "bgOutput", cut: number, text: string]
-  | [op: "panelScroll", name: "task" | "bgList" | "bgOutput", top: number]
+  | [op: "dbgPage", view: DbgPage]
+  | [op: "dbgDetail", view: DbgDetail | null]
+  | [op: "dbgWhole", key: string, text: string]
+  | [op: "panelScroll", name: "task" | "bgList" | "bgOutput" | "dbgList" | "dbgDetail", top: number]
   | [op: "textSelectAll"]
   | [op: "diff", key: string, view: DiffView]
   | [op: "bodyScroll", key: string, top: number, left: number]
@@ -685,7 +726,7 @@ export type PanelEvent =
   | { t: "grabEdge"; panel: "file" | "task"; x: number }
   | { t: "dragEdge"; panel: "file" | "task"; x: number }
   | { t: "dropEdge"; panel: "file" | "task" }
-  | { t: "panelScrolled"; name: "task" | "bgList" | "bgOutput"; top: number }
+  | { t: "panelScrolled"; name: "task" | "bgList" | "bgOutput" | "dbgList" | "dbgDetail"; top: number }
   | { t: "textMenu"; x: number; y: number; text: string }
   | { t: "taskUndo"; key: string }
   | { t: "taskStep"; key: string }
@@ -700,6 +741,12 @@ export type PanelEvent =
   | { t: "bgSplit"; height: number }
   | { t: "bgStop"; key: string }
   | { t: "bgOpen"; key: string }
+  | { t: "dbgPick"; key: string }
+  | { t: "dbgFollow"; on: boolean }
+  | { t: "dbgClear" }
+  | { t: "dbgCopy"; key: string }
+  | { t: "dbgWhole"; key: string; on: boolean }
+  | { t: "dbgSplit"; height: number }
   | { t: "bodyScrolled"; key: string; top: number; left: number }
   | { t: "docTab"; key: string; changes: boolean }
   | { t: "docStep"; key: string; n: number; by: number }

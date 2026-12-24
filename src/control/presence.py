@@ -12,7 +12,7 @@ SETTLE_S = 0.45
 
 REPORTS = frozenset((
     "ready painted clickable scroll find composerHeight cardDrawn panelScrolled bodyScrolled docAt docWant "
-    "typed typing cardText askOther searchSessions askCommands askFiles grabEdge dragEdge dropEdge bgSplit "
+    "typed typing cardText askOther searchSessions askCommands askFiles grabEdge dragEdge dropEdge bgSplit dbgSplit "
     "popupDrawn popupText fieldCopied").split())
 DECIDES = frozenset("cardPress askPick askGo askNext planMode".split())
 NO = frozenset("deny cancel skip".split())

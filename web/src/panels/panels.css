@@ -98,6 +98,20 @@
 #file .bout::-webkit-scrollbar-corner { background: transparent; }
 #file .bfoot { margin-top: 12px; font-size: 12px; line-height: 16px; color: var(--text-dim); }
 
+/* ── 「调试」标签（尺寸同 ui/debug_inspector.py） ── */
+#file .dbg { overflow: hidden; } #file .gtools { flex-wrap: wrap; align-items: center; } #file .gtools > span { flex: 1; min-width: 160px; font-size: 12px; color: var(--mv-text-sec); }
+#file .dbg .brow { height: 34px; font-size: 12px; } #file .dbg .brow span { overflow: hidden; text-overflow: ellipsis; white-space: pre; } #file .dbg .brow.on { color: var(--mv-indigo); } #file .dbg .brow.bad { color: var(--mv-bad); }
+#file .gdetail { flex: 1 1 0; min-height: 0; padding: 10px; overflow: hidden scroll; outline: 0; border: 1px solid var(--mv-card-border); border-radius: 6px; font-size: 12px; line-height: 18px; color: var(--mv-text); background: var(--mv-view-bg); }
+#file .gdetail :is(p, h4, pre) { margin: 4px 0; } #file .gdetail p { margin-top: 8px; color: var(--mv-text-sec); overflow-wrap: anywhere; }
+#file .gdetail h4 { margin-top: 14px; padding: 6px 12px; border-radius: 5px; font-size: 13px; font-weight: 600; color: var(--mv-indigo); background: var(--mv-indigo-soft); }
+#file .gsum { padding: 12px 16px; border-radius: 8px; overflow-wrap: anywhere; background: var(--mv-header-bg); } #file .gsum .ok { color: var(--mv-ok); } #file .gsum .bad { color: var(--mv-bad); }
+#file .gdetail pre { padding: 10px 12px; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+#file .gdetail .gerr { border-radius: 6px; color: var(--mv-err-text); background: var(--mv-err-bg); }
+#file .gcode { color: var(--mv-text-sec); background: var(--mv-result-bg); } #file .gthink { color: var(--mv-indigo); background: var(--mv-indigo-soft); }
+#file .gmsg { margin: 4px 0; padding: 6px 10px; border-left: 3px solid currentColor; background: var(--mv-result-bg); } #file .gmsg div { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--mv-text); }
+#file .gmore { margin-top: 14px; padding: 4px 0; font-size: 13px; font-weight: 600; color: var(--mv-indigo); }
+#file .gwhole { color: #e8e2d4; background: #1e1e1e; } #file .gwhole span { display: block; content-visibility: auto; }
+
 /* ── 文件差异（尺寸同 ui/file_panel.PaneView）。行高和 diff.ts 的 LINE 一样，改一边两边都要改 ── */
 #file .fbody { flex: 1; min-height: 0; margin-bottom: 8px; display: flex; flex-direction: column; }
 #file .diff { flex: 1; min-height: 0; padding: 4px 0; overflow: auto; overflow-anchor: none; font: 12px/16px var(--mono); tab-size: 8; background: var(--mv-view-bg); }

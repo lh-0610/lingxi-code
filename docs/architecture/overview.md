@@ -134,6 +134,7 @@ src/                     # 主代码
     remote_confirm.py    # 手机（Telegram）确认的登记、推送和决出，和电脑先点先到
     popups.py            # 画在网页里的弹窗和菜单：开着哪几个、点的算不算数（外壳用，见 web-ui.md）
     presence.py          # 外壳的窗口露没露着、在不在最前；藏着时网页发来的算不算
+    debug_view.py        # 「调试」标签写什么
     leaving.py           # 真正退出、重启之前问不问、问什么
     notices.py           # 桌面通知说什么、什么时候说（Qt 版和外壳共用）
     replay.py            # 重画历史：哪些消息不画、工具卡配哪条结果、计划推演，正在生成的那一轮怎么接上
@@ -180,6 +181,7 @@ src/                     # 主代码
     pdf_tiles.py         # 把 PDF 按需画成一块块图给网页：排队、只留最新要的，画和压都在一个后台线程，退出前停干净。真正画的是 pdf_pages.py
     web_task.py          # 网页版任务面板
     web_background.py    # 网页版「后台任务」页：输出只发新增的那一截
+    web_debug.py         # 网页版「调试」标签（F12）
     web_protocol.py      # 网页和 Python 之间消息的唯一定义，web/src/protocol.gen.ts 由它生成
     web_markdown.py      # 网页版用的 Markdown → 语义化 HTML（预处理复用 markdown_render）、代码着色、流式时切出已写定的部分
     web/                 # 网页界面的构建产物（源码在仓库根的 web/，由 scripts/web_build.py 构建；加文件要同步写进 lingxi.spec）
