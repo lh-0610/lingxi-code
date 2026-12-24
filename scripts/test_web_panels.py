@@ -371,6 +371,24 @@ class TestDragging:
         wide.web_panels._got_grabEdge("file", 100.0)       # 放大前按下、放大后才到
         assert not wide.file_panel.is_dragging()
 
+    def test_hiding_or_enlarging_the_panel_lets_go_of_the_edge(self, wide, monkeypatch):
+        """按着边缘的时候面板收起来、放大了（机器忙时那一下还会晚到）：网页上那条边没了，松手不会再来，得当作已经松了。"""
+        open_files(wide, "a.py")
+        fp, part = wide.file_panel, wide.web_panels
+        part._got_grabEdge("file", 100.0)
+        assert fp.is_dragging()
+        fp.collapse()
+        assert not fp.is_dragging()
+        part._got_grabEdge("file", 100.0)
+        assert not fp.is_dragging(), "藏着的时候才到的也不算"
+        open_files(wide, "a.py")
+        part._got_grabEdge("file", 100.0)
+        monkeypatch.setattr(fp, "has_browser", lambda: True)
+        wide._set_browser_expanded(True)
+        assert not fp.is_dragging()
+        wide._set_browser_expanded(False)
+        settled(wide)
+
     def test_a_drag_cut_short_does_not_stick(self, wide):
         """拖到一半页面没了：收不到松手，不能一直以为还在拖（那样面板再也不跟着窗口变窄）。"""
         open_files(wide, "a.py")

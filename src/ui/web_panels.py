@@ -202,6 +202,7 @@ class Place:
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._drag_from = None               # 藏起来就当松手了：网页上那条边没了，松手那一下不会再来
         self._moved()
 
     def grab_edge(self, x):
@@ -318,6 +319,11 @@ class WebFilePanel(Place, FilePanel):
 
     def _paint_expand_btn(self):
         self.sync()
+
+    def set_expanded(self, on):
+        if on:
+            self._drag_from = None           # 铺满了没有宽度可拖：放大前按住的、机器忙时晚到的，都当松手
+        super().set_expanded(on)
 
     def _draw_banner(self):
         self.sync()
