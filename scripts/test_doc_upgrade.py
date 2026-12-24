@@ -15,7 +15,7 @@ import pytest
 from src import doc_convert as C
 from src import doc_upgrade as U
 from src import doc_writers as W
-from src import office_host, tools
+from src import office_host, tools, win_apart
 from test_doc_convert import make_pdf  # noqa: F401
 from test_doc_sanitize import add_external, repack
 from test_office_real import server  # noqa: F401  夹具按名字导入才会生效
@@ -227,9 +227,8 @@ def _linked_doc(tmp_path, server):  # noqa: F811
         files["word/document.xml"] = re.sub(rb'r:embed="[^"]+"', b'r:link="rId98"', files["word/document.xml"], count=1)
     src = tmp_path / "linked.docx"
     src.write_bytes(repack(buf.getvalue(), link))
-    subprocess.run([C.soffice_path(), "--headless", "--norestore", (tmp_path / "造").as_uri().join(["-env:UserInstallation=", ""]),
-                    "--convert-to", "doc", "--outdir", str(tmp_path), str(src)], timeout=90, env={**os.environ, **C.LO_NO_PRINTER}, stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    win_apart.popen([C.soffice_path(), "--headless", "--norestore", (tmp_path / "造").as_uri().join(["-env:UserInstallation=", ""]),
+                     "--convert-to", "doc", "--outdir", str(tmp_path), str(src)], {**os.environ, **C.LO_NO_PRINTER}).wait(90)       # 普通地起会清掉用户的剪贴板
     path = tmp_path / "linked.doc"
     assert (server.base + "/linked.png").encode() in path.read_bytes(), "没造出链接图片，后面的就白测了"
     return path

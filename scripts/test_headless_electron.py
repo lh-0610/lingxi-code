@@ -241,10 +241,13 @@ def test_copy_and_paste_stay_inside(run, base):
             "function go() { navigator.clipboard.writeText('网站写的').catch(() => {}); a.select(); document.execCommand('copy'); }</script><button onclick=go()>复制</button>")
     press = [{"action": "click", "name": "复制"}, {"action": "click", "name": "甲"}, {"action": "press_key", "key": "Control+a"}, {"action": "press_key", "key": "Control+x"},
              {"action": "click", "name": "乙"}, {"action": "press_key", "key": "Control+v"}, {"action": "press_key", "key": "Control+v"}]
-    before = ctypes.windll.user32.GetClipboardSequenceNumber()
-    run.go([_call("browser_open", url=f"{base}/page?{quote(page)}"), _call("browser_steps", steps=press), _call("browser_read_text")], "--mode", "bypass")
-    assert run.code == 0 and "甲[]乙[原来的原来的]" in run.results[-1], run.results
-    assert ctypes.windll.user32.GetClipboardSequenceNumber() == before
+    for _ in range(3):                           # 剪贴板是整台机器共用的，用户自己可能正好在复制：真是我们动的，每遍都会动
+        before = ctypes.windll.user32.GetClipboardSequenceNumber()
+        run.go([_call("browser_open", url=f"{base}/page?{quote(page)}"), _call("browser_steps", steps=press), _call("browser_read_text")], "--mode", "bypass")
+        assert run.code == 0 and "甲[]乙[原来的原来的]" in run.results[-1], run.results
+        if ctypes.windll.user32.GetClipboardSequenceNumber() == before:
+            return
+    pytest.fail("用户的剪贴板每次都被动了")
 
 
 @NEEDS
