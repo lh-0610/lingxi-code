@@ -252,10 +252,33 @@ def test_what_shows_on_the_desktop_goes_through_one_place():
                 assert not re.findall(r"new Tray|displayBalloon|flashFrame|showMessageBox|showErrorBox", f.read()), name
 
 
+def test_an_icon_windows_did_not_take_is_not_a_tray():
+    """Windows 不收图标时 Electron 不报错，照样给一个对象。当真的话，点 × 窗口就没了、也找不回来（用户遇到过）。
+    taken：每次问「占着位置吗」的回答。返回 [open 的结果, 手里有没有, 建了几个, 拆了几个]。"""
+    got = node("""
+        const run = (taken, then) => {
+          let made = 0, gone = 0;
+          class Tray { constructor() { made++; } getBounds() { return { x: 0, y: 0, width: taken.shift() ? 32 : 0, height: 0 }; } setToolTip() {} setContextMenu() {} on() {} destroy() { gone++; } }
+          const load = require('node:module')._load; delete require.cache[require.resolve('./outside.js')];
+          require('node:module')._load = (what, ...more) => (what === 'electron' ? { Tray, Menu: { buildFromTemplate: x => x }, dialog: {} } : load(what, ...more));
+          const { Outside } = require('./outside.js'); require('node:module')._load = load; console.error = () => {};
+          const o = new Outside({ icon: 'x', quiet: false, noTray: false, answers: [] }, { click() {}, quit() {} }), first = o.open(), second = then ? o.open() : null;
+          return [first, second, !!o.tray, made, gone];
+        };
+        console.log(JSON.stringify([run([1]), run([0]), run([1, 1], true), run([1, 0, 1], true), run([1, 0, 0], true), run([0, 1], true)]));
+    """)
+    assert got == [[True, None, True, 1, 0],          # 挂上了
+                   [False, None, False, 1, 1],        # 没收：不留着，关窗口照退出办
+                   [True, True, True, 1, 0],          # 还在：不重建
+                   [True, True, True, 2, 1],          # 后来没了（资源管理器重启过）：重挂一个
+                   [True, False, False, 2, 2],        # 重挂也不行
+                   [False, True, True, 2, 1]]         # 刚开机没挂上，点 × 的时候再试一次就行了
+
+
 def test_checking_never_shows_anything_for_real():
     """quiet 时把 outside.js 的每一样都做一遍：真的托盘、气泡、闪、框一下也没碰。"""
     got = node("""
-        const touched = [], trap = name => new Proxy(function () {}, { construct() { touched.push(name); return trap(name + '#'); }, apply() { touched.push(name); }, get: (_t, k) => (k === 'then' ? undefined : trap(name + '.' + String(k))) });
+        const touched = [], trap = name => new Proxy(function () {}, { construct() { touched.push(name); return trap(name + '#'); }, apply() { touched.push(name); }, get: (_t, k) => (k === 'then' ? undefined : k === 'getBounds' ? () => ({ width: 32 }) : trap(name + '.' + String(k))) });
         require('node:module')._load = (load => (what, ...more) => (what === 'electron' ? { Tray: trap('Tray'), Menu: trap('Menu'), dialog: trap('dialog') } : load(what, ...more)))(require('node:module')._load);
         const { Outside } = require('./outside.js'), win = { flashFrame: trap('flashFrame') };
         const go = async quiet => {

@@ -70,11 +70,12 @@ const HEARD = {
   blocked: name => say(`原型里还没有「${name}」，按取消处理`, 3500),
   clip: text => { if (opts.quiet) marks.clip = text; else clipboard.writeText(text); },
   front: () => reveal(),
-  // 来了要点的卡、弹窗：收在托盘里就露出来，最小化的只闪一下（和 Qt 版一样）
+  // 来了弹窗，或者来了要点的卡、而确认的通知关着：收在托盘里就露出来，最小化的只闪一下
   emerge: () => { marks.emerge = (marks.emerge ?? 0) + 1; if (win.isMinimized()) out.flash(win, true); else if (!opts.stay) reveal(); },
   // 后台按它知道的判过一遍「在不在最前」；这会儿正好切回来了就不弹
   notify: ([title, text]) => { if (!inFront()) { out.balloon(title, text, () => { reveal(); backend.tell({ noticed: true }); }); out.flash(win, true); } },
   balloon: ([title, text]) => out.balloon(title, text, reveal),
+  waiting: on => out.waits(on && !shows()),
   out: (verdict, { how, title, text, yes }) => {
     clearTimeout(waiting);
     waiting = null;
@@ -106,6 +107,7 @@ const inFront = () => shows() && (opts.quiet ? pretend : win.isFocused());
 function stand(anyway = false) {
   const now = [shows(), inFront()], said = JSON.stringify(now);
   if (now[1]) out.flash(win, false);
+  if (now[0]) out.waits(false);
   if (said === stood && !anyway) return;
   stood = said;
   backend?.tell({ stand: now });
@@ -237,6 +239,7 @@ function start() {
       if (leaving || refused) return;
       if (waiting) return go(wish);      // 正等它回话：没有什么可问的了
       explain('后台进程没了', `${why}。没做完的事都停了，等着你确认的操作一律没有执行。`, [['restart', '重新启动'], ['quit', '退出']]);
+      out.waiting = false;
       out.tip('灵犀的后台停了（点击查看）');
       trouble('灵犀的后台停了', '没做完的事都停了，等着你确认的操作一律没有执行。点这里看看。');
     },
@@ -328,7 +331,7 @@ function open() {
   win.on('close', event => {
     if (over) return;
     event.preventDefault();
-    if (!out.tray || (backend.gone && !leaving)) return wantOut();
+    if (leaving ? !out.tray : !out.open() || backend.gone) return wantOut();      // 收起来之前核对图标真在，没有就找不回来了
     keepPlace();
     win.hide();
     backend.tell({ tucked: true });

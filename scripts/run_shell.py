@@ -7,7 +7,8 @@
   --data 目录      换个地方放对话和设置
   --web / --qt     不开外壳，用同一份数据开现在的网页版 / Qt 版，好放在一起比
 
-Electron 用仓库上层 .claude/tools/electron/ 里已经下好的，别处的用环境变量 LINGXI_ELECTRON 指。
+Electron 先找用户目录的 .lingxi/electron/<版本>/，再找仓库上层的 .claude/tools/electron/<版本>/，别处的用环境变量 LINGXI_ELECTRON 指。
+放在仓库里的那份在有的机器上挂不上托盘图标（见 web-ui.md「外壳」），要试托盘就放用户目录。
 """
 import argparse
 import json
@@ -24,14 +25,18 @@ def electron() -> str:
     given = os.environ.get("LINGXI_ELECTRON")
     if given:
         return given if os.path.isfile(given) else ""
+    def inside(tools):
+        for version in sorted(os.listdir(tools), reverse=True) if os.path.isdir(tools) else ():
+            exe = os.path.join(tools, version, "electron.exe")
+            if os.path.isfile(exe):
+                return exe
+        return ""
+    if home := inside(os.path.join(os.path.expanduser("~"), ".lingxi", "electron")):
+        return home
     at = ROOT
     while True:
-        tools = os.path.join(at, ".claude", "tools", "electron")
-        if os.path.isdir(tools):
-            for version in sorted(os.listdir(tools), reverse=True):
-                exe = os.path.join(tools, version, "electron.exe")
-                if os.path.isfile(exe):
-                    return exe
+        if exe := inside(os.path.join(at, ".claude", "tools", "electron")):
+            return exe
         if os.path.dirname(at) == at:
             return ""
         at = os.path.dirname(at)

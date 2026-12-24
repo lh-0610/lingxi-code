@@ -66,7 +66,7 @@ class WebPopups(PagePart):
             return
         self._undrawn.add(popup.id)
         if self._hidden:
-            self._w.activateWindow()             # 弹在藏着的窗口里没人看得见：把窗口拿出来
+            self._w.emerge()                     # 弹窗没有通知，弹在藏着的窗口里没人知道：把窗口拿出来
         else:
             self._late.start()
         self._view._send("popup", popup.view)

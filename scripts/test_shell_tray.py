@@ -224,12 +224,50 @@ def test_the_shell_says_whether_it_is_in_front(ui):  # noqa: F811
 
 
 @pytest.mark.parametrize("kind,words", [("command", "灵犀在等你确认"), ("edit", "灵犀在等你确认"), ("ask", "灵犀想问你")])
-def test_a_card_is_announced_and_the_window_comes_out(ui, kind, words):  # noqa: F811
+def test_a_card_is_announced_and_does_not_interrupt(ui, kind, words):  # noqa: F811
+    """收着、或者被别的窗口挡着：右下角说一声，窗口不自己跳出来；托盘图标上也写着在等。"""
+    for shown in (False, True):
+        ui.wire.said.clear()
+        ui._notices.told.clear()
+        stand(ui, shown)
+        _holder, done = show(ui, kind, session.get_active())
+        assert ui.wire.told("notify")[0][0].startswith(words) and ui.wire.told("waiting")[-1] is True
+        assert not ui.wire.told("emerge") and not ui.wire.told("front") and not done.is_set()
+
+
+def test_with_that_notice_off_the_window_still_comes_out(ui, monkeypatch):  # noqa: F811
+    """通知关了还不露出来，就没人知道它在等了。"""
+    monkeypatch.setattr(config, "DESKTOP_NOTIFY_CONFIRM", False)
     stand(ui, False)
-    show(ui, kind, session.get_active())
-    assert ui.wire.told("notify")[0][0].startswith(words)
-    said = [next(iter(m)) for m in ui.wire.said]
-    assert said.index("notify") < said.index("emerge") and "front" not in said
+    show(ui, "command", session.get_active())
+    assert ui.wire.told("emerge") and not ui.wire.told("notify")
+
+
+def test_the_tray_says_somebody_waits_as_long_as_somebody_does(ui):  # noqa: F811
+    stand(ui, False)
+    assert ui.wire.told("waiting") == [False], "没有在等的"
+    show(ui, "command", session.get_active())
+    ui.wire.said.clear()
+    stand(ui, True)
+    stand(ui, False)                             # 看了一眼没点，又收起来
+    assert ui.wire.told("waiting") == [False, True]
+    stand(ui, True)
+    ui.chat_area.presence.since = 0.0
+    post(ui, t="cardPress", id=card_id(ui, "command"), action="deny")
+    ui.wire.said.clear()
+    stand(ui, False)
+    assert ui.wire.told("waiting") == [False]
+    other = session.Session()
+    session.register(other)
+    try:
+        show(ui, "command", other)               # 停在别的会话上的也算
+        ui.wire.said.clear()
+        stand(ui, True)
+        stand(ui, False)
+        assert ui.wire.told("waiting") == [False, True]
+    finally:
+        other.pending_confirm = None
+        session.drop(other.key)
 
 
 def test_a_background_card_stays_with_its_conversation(ui):  # noqa: F811
@@ -261,9 +299,12 @@ def test_clicking_it_goes_to_that_conversation(ui, monkeypatch):  # noqa: F811
 
 
 def test_the_first_time_it_is_tucked_away(ui, isolated_memory):  # noqa: F811
+    """只说一次。Qt 版说过的不算：从那边换过来，第一次点 × 不说的话像是真关掉了（用户遇到过）。"""
+    prefs._save_ui_prefs({"tray_hint_shown": True})
     ui.heard('{"tucked": true}')
     ui.heard('{"tucked": true}')
-    assert ui.wire.told("balloon") == [list(notices.STILL_RUNNING)] and prefs._load_ui_prefs()["tray_hint_shown"]
+    assert ui.wire.told("balloon") == [list(notices.STILL_RUNNING)]
+    assert "^" in notices.STILL_RUNNING[1], "新的托盘图标 Windows 默认收在里面"
 
 
 # ── 退出、重启 ──

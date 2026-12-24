@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QWidget
 
+from .. import config
 from ..control.leaving import Leaving
 from ..control.presence import Presence
 from ..paths import logger
@@ -222,6 +223,7 @@ class ShellUI(ChatUI):
         if changed:
             self.web_composer.cards.window(shown)
             self.web_popups.window(shown)
+            self._wire.tell(waiting=not shown and self._someone_waits())
         if came_back:
             self._notices.came_back()
 
@@ -249,14 +251,33 @@ class ShellUI(ChatUI):
 
     # ── 窗口自己的事交给外壳 ──
     def activateWindow(self):
-        """来了要点的卡、弹窗：收在托盘里就露出来，最小化的不动（和 Qt 版一样）。用户自己要窗口的那种走 front。"""
+        """来了要点的卡：右下角说一声就行，不跳出来打断用户，卡原样等着（用户 2026-12-24 定的，Qt 版会跳出来）。
+        确认的通知关了的话没人说，还是把窗口拿出来，不然谁也不知道它在等。"""
+        if not config.DESKTOP_NOTIFY_CONFIRM:
+            self.emerge()
+
+    def emerge(self):
+        """收在托盘里就露出来，最小化的只闪一下。用户自己要窗口的那种走 front。"""
         self._wire.tell(emerge=True)
+
+    def _desktop_notify(self, sess, kind, detail=""):
+        said = super()._desktop_notify(sess, kind, detail)
+        if kind != "done":
+            self._wire.tell(waiting=True)        # 开着「勿扰」时通知弹不出来：托盘图标上也写着
+        return said
+
+    def _someone_waits(self) -> bool:
+        """有没有等着用户点的卡，前台的、停靠在别的会话上的都算。"""
+        from .. import session as _session
+        return bool(self._cards.open) or any(getattr(s, "pending_confirm", None) is not None for s in _session.live_sessions())
 
     def _app_in_front(self):
         return self.presence.front
 
     def _say_outside(self, title, body):
         self._wire.tell(notify=[title, body])
+
+    _tray_hint = "shell_tray_hint_shown"     # 和 Qt 版分开记：从那边换过来的，这边第一次收起也要说
 
     def showMessage(self, title, body):
         """托盘冒个气泡，不闪任务栏（_hint_still_running 当托盘用）。"""

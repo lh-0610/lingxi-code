@@ -159,13 +159,14 @@ def _on(s, find):
 
 def test_a_card_that_comes_while_tucked_away(make):
     """收着的时候才来的确认：页面照样画好、一直等；说一声；露出来点了才写。长回复收着也不缺字。"""
-    s = make(stay=True)
+    s = make()
     s.send("长回复")
     s.until("document.querySelector('#send').classList.contains('stop')")
     s.send("写文件")                                  # 排着队，等长回复完了才轮到
     s.ask("x")
     s.until(CARD, 30)
-    assert not s.state["visible"] and s.state["marks"]["emerge"], "本来要把窗口露出来（stay 拦着）"
+    assert not s.state["visible"] and "emerge" not in s.state["marks"], "不自己跳出来"
+    assert "在等你确认" in s.did("tip")[-1][0]
     assert all(f"第 {i} 节" in s.js(STILL) for i in range(1, 9)), "收着的时候流的字一个不少"
     time.sleep(9)
     assert s.js(CARD) and not s.file() and "没人能点" not in s.log()
@@ -174,6 +175,7 @@ def test_a_card_that_comes_while_tucked_away(make):
     assert "写文件" not in str(says[1:]) and "hello" not in str(says) and says[2][1] == "点这里回到灵犀处理", "默认不带内容"
     s.ask("balloon")
     assert s.state["visible"], "点了通知，窗口出来"
+    assert "在等你确认" not in s.did("tip")[-1][0]
     time.sleep(0.7)
     s.click("接受并写入")
     s.until(f"{STILL}.includes('做完了')")

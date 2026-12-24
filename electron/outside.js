@@ -6,7 +6,7 @@
     - 资源管理器重启以后图标由 Electron 自己补上（notify_icon_host.cc 听 TaskbarCreated）。 */
 const { Menu, Tray, dialog } = require('electron');
 
-const TIP = '灵犀（点击打开窗口，右键 → 退出）';
+const TIP = '灵犀（点击打开窗口，右键 → 退出）', WAITS = '灵犀在等你确认（点击打开窗口）';
 
 class Outside {
   /** click：点了图标、点了「打开对话」；quit：点了「退出」。 */
@@ -17,12 +17,15 @@ class Outside {
     this.did = [];
     this.tray = null;
     this.then = null;                   // 点了气泡做什么：只认最近那一条
-    this.flashing = false;
+    this.flashing = this.waiting = false;
   }
 
-  /** 挂上托盘图标。挂不上返回 false：关窗口就得照退出办，不然窗口没了还找不回来。 */
+  /** 挂上托盘图标，已经挂着的核对一遍还在不在。没有返回 false：关窗口就得照退出办，不然窗口没了还找不回来。
+      **Windows 不收这个图标时 Electron 不报错**，只在日志里写一句（用户遇到过：放在有的文件夹里就挂不上，点 × 窗口像是
+      直接关了），所以要问系统它到底占没占着位置。 */
   open() {
-    if (this.tray) return true;
+    if (this.tray && this.there()) return true;
+    if (this.tray) { this.tray.destroy(); this.tray = null; }
     try {
       if (this.noTray) throw new Error('检查用：当作挂不上');
       if (this.quiet) { this.did.push(['tray']); this.tray = {}; return true; }
@@ -32,9 +35,13 @@ class Outside {
       tray.on('click', this.click);
       tray.on('balloon-click', () => this.clicked());
       this.tray = tray;                 // 要一直攥着：没人拿着就被回收，图标跟着没了
+      if (!this.there()) { tray.destroy(); this.tray = null; throw new Error('Windows 没有收下这个图标'); }
     } catch (e) { console.error('托盘挂不上：', e); }
     return !!this.tray;
   }
+
+  /** 图标真在不在：收在「^」里的也有位置，没挂上的是一块空的。 */
+  there() { return this.quiet || this.tray.getBounds().width > 0; }
 
   close() {
     if (this.tray && !this.quiet) this.tray.destroy();
@@ -44,6 +51,13 @@ class Outside {
   tip(text = TIP) {
     if (this.quiet) this.did.push(['tip', text]);
     else this.tray?.setToolTip(text);
+  }
+
+  /** 收着的时候有没有等用户点的：写在图标上，通知没弹出来（「勿扰」）、错过了也看得到。 */
+  waits(on) {
+    if (on === this.waiting) return;
+    this.waiting = on;
+    this.tip(on ? WAITS : TIP);
   }
 
   /** 右下角弹一条，字都当纯文字。then：点了它做什么。 */
