@@ -306,6 +306,12 @@ def _append_quarantine(existing_entries, progress, reason):
     return entries
 
 
+def read_session_file(path):
+    """读一个会话文件。按字节读、一次转成文字：带截图的有十几兆，按文本模式读光换行转换就慢三倍，而打开一次要读两遍。"""
+    with open(path, "rb") as f:
+        return json.loads(f.read().decode("utf-8"))
+
+
 def _read_existing_session(path, session_id=""):
     """读旧文件，用于保留未知字段并检查格式版本。
 
@@ -315,8 +321,7 @@ def _read_existing_session(path, session_id=""):
     if not os.path.exists(path):
         return {}          # 真的是新文件，放心写
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            old = json.load(f)
+        old = read_session_file(path)
     except Exception as e:
         # 存在但读不出来 → 中止。不能退化成"当新文件写"，那会把读不到的内容连同
         # 它的格式版本一起抹掉，而版本保护正是靠读这一步生效的。
@@ -1258,8 +1263,7 @@ def load_session(session_id, *, session=None):
         _repair_pending_index_entries()
         if not os.path.exists(session_file):
             return False
-        with open(session_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = read_session_file(session_file)
 
     # 分类字段：旧会话缺失 → 默认 code / 空；未知 kind → 按 code 处理并告警。
     _kind = data.get("session_kind", "code")

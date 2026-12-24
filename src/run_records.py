@@ -1282,8 +1282,8 @@ def _load_receipts_from_disk(session_id):
     if not os.path.exists(path):
         return None, []
     try:
-        with open(path, "r", encoding="utf-8") as stream:
-            data = json.load(stream)
+        from .memory import read_session_file
+        data = read_session_file(path)
     except Exception:
         return None, []
     progress = data.get("progress") if isinstance(data, dict) else None
