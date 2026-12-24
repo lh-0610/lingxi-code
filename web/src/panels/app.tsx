@@ -9,7 +9,7 @@ import { createStore } from '../shared/store';
 import { Config, Contain } from '../shared/ui';
 import { Background, selectAll } from './Background';
 import { Bodies, open, putTile, type Body } from './Bodies';
-import { pickedIn, pickedText } from './diff';
+import { pickedText } from './held';
 import { Edge } from './Edge';
 import { output } from './output';
 import { scrollBack } from './scrolled';
@@ -78,13 +78,6 @@ export function mount(file: HTMLElement, task: HTMLElement) {
   for (const [at, what, part] of parts) {
     const root = createRoot(at, { onUncaughtError: e => console.error(`${what}出错: ${(e as Error)?.stack ?? e}`) });
     flushSync(() => root.render(<Contain what={what} watch={0}>{part}</Contain>));
-    // 按住 Ctrl 滚：网页内核会把整个界面放大，和 Qt 的摆法错开（实测）。文档预览自己接着用它缩放
-    at.addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
-    at.addEventListener('copy', e => {
-      if (!pickedIn()) return;
-      e.clipboardData?.setData('text/plain', pickedText());
-      e.preventDefault();
-    });
     at.addEventListener('contextmenu', e => {
       const pick = (e.target as Element).closest('[data-pick]');
       e.stopPropagation();

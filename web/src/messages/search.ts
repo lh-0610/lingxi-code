@@ -11,7 +11,9 @@ export const lazy = new Set<Lazy>();
 
 let last: { needle: string; i: number } | null = null;
 
-export function forget() { last = null; CSS.highlights.clear(); }
+/** 只清自己画的：文件差异里选中的字也是高亮（panels/held.ts）。 */
+const clear = () => { CSS.highlights.delete('found'); CSS.highlights.delete('current'); };
+export function forget() { last = null; clear(); }
 
 export function reveal(target: Element) {
   const layers: Element[] = [];
@@ -43,7 +45,7 @@ function hitsIn(box: Element, needle: string): Range[] {
 }
 
 export function search(text: string, back: boolean) {
-  CSS.highlights.clear();
+  clear();
   const needle = text.toLowerCase();
   if (!needle) { last = null; return; }
   flushSync(() => lazy.forEach(x => { if (x.has(needle)) x.build(); }));

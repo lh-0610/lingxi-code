@@ -19,9 +19,9 @@ from src import session
 from src.ui import doc_jobs, pdf_tiles, web_docs
 from test_doc_convert import make_pdf
 from test_web_cards import idle
-from test_web_composer import js, press, spin, texts, typing, ui, value, window  # noqa: F401 - 夹具
+from test_web_composer import ime, js, press, spin, texts, typing, ui, value, window  # noqa: F401 - 夹具
 from test_web_panels import click, open_files, settled, tab, tabs, tool, wide  # noqa: F401 - 夹具
-from test_web_shell import mouse, region
+from test_web_shell import middle, mouse, region
 
 K = Qt.Key
 NOW = "#file .fbody:not([hidden]) "
@@ -74,6 +74,13 @@ def drag(w, start, end, *, drop=True):
         QTest.qWait(10)
     if drop:
         send(QEvent.Type.MouseButtonRelease, end, left, none)
+    taken(w)
+
+
+def taken(w):
+    """松手以后，网页等浏览器定完选择才接手（panels/held.ts）。"""
+    js(w, "1")
+    QTest.qWait(40)
     js(w, "1")
 
 
@@ -182,12 +189,13 @@ class TestDiff:
         assert js(wide, f"(b => b.querySelector('.dblock > div:nth-child(2)').getBoundingClientRect().width - b.clientWidth)(document.querySelector({NOW + '.diff'!r}))") == pytest.approx(0, abs=1)
 
     def test_ctrl_and_the_wheel_do_not_blow_up_the_window(self, wide):
+        """整页都是：侧栏、顶栏、对话区、输入框、右侧面板。放大了就和 Python 的摆法对不上。"""
         show(wide, many(300))
         left, top, *_ = region(wide, NOW + ".diff")
         was = js(wide, "[innerWidth, devicePixelRatio]")
-        for x, y in ((left + 50, top + 50), (left + 50, top - 30)):
+        for x, y in ((left + 50, top + 50), (left + 50, top - 30), *(middle(wide, s) for s in ("#side", "#top", "#col", "#input"))):
             wheel(wide, x, y, 120, CTRL)
-        assert js(wide, "[innerWidth, devicePixelRatio]") == was
+            assert js(wide, "[innerWidth, devicePixelRatio]") == was, (x, y)
 
     def test_a_new_theme_is_not_sent_again(self, wide, monkeypatch):
         show(wide, many(5))
@@ -254,7 +262,37 @@ class TestSelecting:
         x, y = self.line(wide, 1, 60)
         for _ in range(2):
             mouse(wide, x + 40, y)
+            taken(wide)
         assert copied(wide).strip() == "beta"
+
+    def test_shift_click_goes_on_from_the_last_click(self, wide):
+        show(wide, many(50))
+        at = [self.line(wide, n, 200) for n in (4, 6)]
+        mouse(wide, *at[0])
+        taken(wide)
+        for kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            p, down = QPointF(*at[1]), kind == QEvent.Type.MouseButtonPress
+            QApplication.sendEvent(wide.windowHandle(), QMouseEvent(kind, p, QPointF(wide.mapToGlobal(p.toPoint())), Qt.MouseButton.LeftButton,
+                                                                    Qt.MouseButton.LeftButton if down else Qt.MouseButton.NoButton, Qt.KeyboardModifier.ShiftModifier))
+        taken(wide)
+        assert copied(wide) == "\n第 5 行\n第 6 行"
+
+    def test_a_click_on_picked_words_lets_them_go(self, wide):
+        """浏览器要等松手以后才取消选择，这时再把键盘还回去。"""
+        show(wide, many(50))
+        drag(wide, self.line(wide, 8, 50), self.line(wide, 10, 200))
+        mouse(wide, *self.line(wide, 9, 70))
+        taken(wide)
+        assert copied(wide) is None and js(wide, "document.activeElement.id") == "input"
+
+    def test_picked_words_look_picked(self, wide):
+        """键盘走了，选中的样子是自己画的：底色一样，行号不上色；对话里搜索也不会把它清掉。"""
+        show(wide, many(120))
+        drag(wide, self.line(wide, 12, 50), self.line(wide, 13, 200))
+        look = "(s => { const e = document.querySelector(s), p = document.createElement('i'); p.style.background = 'var(--input-sel-bg)'; document.body.append(p);" \
+               "const want = getComputedStyle(p).backgroundColor; p.remove(); return getComputedStyle(e, '::highlight(picked)').backgroundColor === want; })"
+        assert js(wide, f"{look}({NOW + '.dblock > div:not(.dno)'!r})") is True and js(wide, f"{look}({NOW + '.dno'!r})") is False
+        assert js(wide, "CSS.highlights.has('picked')") is True         # js 自己就先搜了一次
 
     def test_a_selection_survives_other_tabs(self, wide):
         show(wide, many(30))
@@ -308,15 +346,46 @@ class TestKeyboard:
         mouse(wide, *self.line(wide, 9))                 # 别点上一条点过的地方：会算成双击，选中一个词
         assert js(wide, "document.activeElement.closest('.ssearch') !== null")
 
-    def test_picked_words_keep_it_until_you_type(self, wide):
+    def test_picked_words_leave_it_in_the_box_too(self, wide):
         show(wide, many(50))
         drag(wide, self.line(wide, 2, 50), self.line(wide, 3, 200))
-        assert js(wide, "document.activeElement.className") == "diff", "留在这儿才按得了 Ctrl+C"
+        assert js(wide, "document.activeElement.id") == "input" and copied(wide) == "第 2 行\n第 3 行"
         press(wide, K.Key_A, "a", CTRL)
         js(wide, "1")
         assert copied(wide) == "".join(f"第 {i} 行\n" for i in range(1, 51)), "全选只选正文"
         typing(wide, "x")
-        assert value(wide) == "x"
+        assert value(wide) == "x" and copied(wide) is None
+
+    def test_the_input_method_is_ready_before_the_first_letter(self, wide):
+        """选了字，键盘也在输入框里：输入法只在能打字的地方才开。等按下第一个字母再切过去就晚了，那个字母直接成了英文。"""
+        def ready():
+            return wide.chat_area.view.focusProxy().inputMethodQuery(Qt.InputMethodQuery.ImEnabled)
+        show(wide, many(50))
+        js(wide, "(document.activeElement.blur(), 1)")
+        spin(lambda: ready() is False, 3000, "不在能打字的地方时是关的，不然这条测不出什么")
+        drag(wide, self.line(wide, 14, 50), self.line(wide, 15, 200))
+        spin(ready, 3000, "输入法开着")
+        assert copied(wide) == "第 14 行\n第 15 行"
+        ime(wide, "ni")
+        ime(wide, commit="你")
+        js(wide, "1")
+        assert value(wide) == "你" and copied(wide) is None, "又打字了，就不选了"
+
+    def test_the_real_ctrl_c(self, wide):
+        """键盘在输入框里、输入框什么都没选，浏览器也照样把 Ctrl+C 交给网页。"""
+        if QApplication.platformName() != "offscreen":
+            pytest.skip("别动真的剪贴板")
+        clip = QApplication.clipboard()
+        clip.setText("原来的")
+        show(wide, many(50))
+        drag(wide, self.line(wide, 5, 50), self.line(wide, 6, 200))
+        press(wide, K.Key_C, "\x03", CTRL)
+        spin(lambda: clip.text() == "第 5 行\n第 6 行", 3000, "复制到选中的字")
+        typing(wide, "x")
+        clip.setText("原来的")
+        press(wide, K.Key_C, "\x03", CTRL)
+        js(wide, "1")
+        assert clip.text() == "原来的"
 
     def test_pages_never_take_it(self, wide, papers):
         typing(wide, "a")

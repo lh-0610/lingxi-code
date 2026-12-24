@@ -1,6 +1,7 @@
 import { beforeEach, expect, it } from 'vitest';
 import type { DiffRun, DiffView } from '../protocol.gen';
-import { BLOCK, blocks, fill, LINE, pickedText, topOf, widest } from './diff';
+import { BLOCK, blocks, fill, LINE, topOf, widest } from './diff';
+import { pickedText } from './held';
 
 const run = (text: string, over: Partial<DiffRun> = {}): DiffRun => {
   const rows = text.split('\n').length - 1;

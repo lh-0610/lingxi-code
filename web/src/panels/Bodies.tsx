@@ -1,13 +1,13 @@
 /** 文件面板里归网页画的正文：文件差异、文档预览。每开一份各有各的，切走只是藏起来：滚到哪、选中的字都留着。
 
-    **看文件不抢输入框的键盘**：点一下，键盘还回原来打字的地方；选了字才留在这儿（要按 Ctrl+C），再打字又回到输入框。 */
+    **看文件不抢输入框的键盘**：点一下、选了字，松手就还回原来打字的地方（held.ts）。用 Tab 走到这儿的除外，一打字也回到输入框。 */
 import { memo, useEffect, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
 import type { DiffView, DocBar, DocSheets, DocTile } from '../protocol.gen';
 import * as editor from '../composer/editor';
 import { send } from '../shared/bridge';
 import { Contain } from '../shared/ui';
-import { own } from './Background';
 import { fill, topOf } from './diff';
+import { pickAll, press } from './held';
 import { Pages } from './pages';
 import { startPicking } from './picking';
 import { Glyph, keepFocus, Tool } from './Shell';
@@ -17,14 +17,8 @@ export interface Body { diff?: DiffView; bar?: DocBar; sheets?: DocSheets | null
 export const open = { diffs: new Map<string, (top: number, left: number) => void>(), pages: new Map<string, Pages>() };
 export const putTile = (key: string, n: number, tile: DocTile, src: string) => open.pages.get(key)?.tile(n, tile, src);
 
-let before: Element | null = null;      // 按下鼠标之前谁拿着键盘
-function giveBack() {
-  if (!getSelection()?.isCollapsed) return;
-  if (before instanceof HTMLElement && before.isConnected && before.matches('input, textarea')) before.focus({ preventScroll: true });
-  else editor.focus();
-}
-const keys = (e: KeyboardEvent) => {
-  own(e);
+const keys = (e: KeyboardEvent<HTMLElement>) => {
+  if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); pickAll(e.currentTarget); return; }
   if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && e.key !== ' ') editor.focus();       // 在打字：这个字也落在输入框里
 };
 const Diff = memo(function Diff({ id, view, shown }: { id: string; view: DiffView; shown: boolean }) {
@@ -48,7 +42,7 @@ const Diff = memo(function Diff({ id, view, shown }: { id: string; view: DiffVie
   }, [id]);
   useScrolledBody(id, ref, shown);
   return <div ref={ref} className="diff" data-pick tabIndex={0} aria-label="文件内容" onKeyDown={keys}
-    onPointerDownCapture={() => { before = document.activeElement; }} onMouseDown={e => startPicking(ref.current!, e.nativeEvent)} onClick={giveBack} />;
+    onMouseDownCapture={e => press(ref.current!, e.clientX, e.clientY)} onMouseDown={e => startPicking(ref.current!, e.nativeEvent)} />;
 });
 
 /** 停下来报给 Python，页面重新加载后它再说一遍。 */

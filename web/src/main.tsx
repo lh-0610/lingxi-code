@@ -27,6 +27,9 @@ connect(batch => {
   messages.apply(batch.filter(messages.isMine));
 });
 
+/** 按住 Ctrl 滚、触摸板双指缩放：网页内核会把整个界面放大，和 Python 的摆法错开（实测）。文档预览自己接着用它缩放。 */
+addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+
 /** 没人接的 Esc 交给窗口：收起浮层、关搜索、停下这一轮。网页没接的键 QtWebEngine 本来会往外传，唯独真键盘的 Esc 不传
     （它带着一个控制字符，实测），所以自己报。 */
 addEventListener('keydown', e => {

@@ -85,10 +85,10 @@ it('看改动时页面藏着，说明和那句话也不出来', () => {
 
 it('按住 Ctrl 滚：一格一档，触摸板的小步攒够了才算；不按 Ctrl 不管', () => {
   doc('doc1');
-  const roll = (deltaY: number, ctrlKey = true) => { const e = new WheelEvent('wheel', { deltaY, ctrlKey, bubbles: true, cancelable: true }); $('.dsheets').dispatchEvent(e); return e.defaultPrevented; };
-  expect(roll(-100, false)).toBe(false);
+  const roll = (deltaY: number, ctrlKey = true) => { const e = new WheelEvent('wheel', { deltaY, ctrlKey, bubbles: true, cancelable: true }); $('.dsheets').dispatchEvent(e); };
+  roll(-100, false);
   expect(told).toEqual([]);
-  expect(roll(-100)).toBe(true);
+  roll(-100);
   roll(100);
   expect(told.map(e => (e as { by: number }).by)).toEqual([1, -1]);
   told.length = 0;
@@ -119,6 +119,8 @@ it('在看文件：最近一次点、滚都在正文上；在别处点了、打�
   expect(isReading()).toBe(true);
   fireEvent.keyDown($('.diff'), { key: 'ArrowDown' });
   expect(isReading()).toBe(true);
+  for (const e of [{ key: 'Control', ctrlKey: true }, { key: 'c', ctrlKey: true }]) fireEvent.keyDown(box, e);
+  expect(isReading(), '键盘在输入框里，复制的是文件里的字').toBe(true);
   fireEvent.keyDown(box, { key: 'a' });
   expect(isReading()).toBe(false);
   fireEvent.wheel($('.dblock'));

@@ -13,7 +13,7 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/shell/               # 窗口的摆法：各块离窗口四边多远（layout）、最上面那一条哪儿能点（clickable）
   src/side/                # 侧栏：app 应用操作和整块布局 · List 会话列表 · SearchBox
   src/header/              # 顶栏
-  src/panels/              # 右侧面板：app 应用操作 · Shell 文件面板的外壳 · Bodies 文件差异和文档预览 · diff 差异正文 · pages 文档的页面 · picking 拖着选字 · Task 任务面板 · Background 后台任务页 · output 命令输出 · Edge 左边缘的拖动条
+  src/panels/              # 右侧面板：app 应用操作 · Shell 文件面板的外壳 · Bodies 文件差异和文档预览 · diff 差异正文 · pages 文档的页面 · picking 拖着选字 · held 选中的字 · Task 任务面板 · Background 后台任务页 · output 命令输出 · Edge 左边缘的拖动条
   src/messages/            # 消息区：state 状态推导 → app 应用操作 → Round / blocks / Tools / ResultCard / Welcome 画
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
@@ -96,13 +96,13 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **面板可能比正文晚露出来**（摆法是另一批发的）：滚到哪一行要等 `ResizeObserver` 说真有大小了再做，不然滚不动，静悄悄停在开头
 - **拖着选字自己接管**（`picking.ts`）：鼠标滑出正文时选到离它最近的字，停在外面接着滚。浏览器自己会一下选到文件末尾，松手时还会把对话里的字选进来（实测）
 - **复制走自己那份**（`pickedText`）：行号不算，块和块之间不多出换行
-- **看文件不抢输入框的键盘**：点一下，键盘还给刚才打字的地方；选了字才留在正文上（要按 Ctrl+C），再打字又回输入框
+- **看文件不抢输入框的键盘**（`panels/held.ts`）：点一下、选了字，松手键盘就还给刚才打字的地方，选中的样子用 CSS 高亮自己画，Ctrl+C、Ctrl+A、右键照样认它；打了字、在别处按了鼠标就不选了。**键盘不能等打字时再切回去**：输入法只在能打字的地方才开，按下第一个字母才切的话，那个字母直接成了英文（实测 `ImEnabled` 是关的）
 - **正看着文件时来的确认卡不拿键盘**（`shared/reading.ts`、`Cards.busy`）：最近一次点、滚轮在正文上就算在看，回车、1 不是给卡的，点一下卡才算；在别处点了、打了字就不算了
 - **网页版预览只有 `pdf_tiles.py` 认得 QtPdf**，对外只有普通数据：PDF 的字节进去，页数、每页宽高、`data:` 图出来，`QImage` 这类类型不出这个文件（有测试守着）。以后换别的 PDF 库只换它，接口写在文件开头
 - **页面图按需画**（`pdf_tiles.py`）：网页报看得见的几块（边长 1024 个屏幕像素），Python 画好以 `data:` 图发过去。画在 Qt 自己的渲染线程、压 PNG 在后台线程，界面线程最长停 5 毫秒；在 Python 线程里直接调 `QPdfDocument.render` 会攥着解释器锁，停 67 毫秒。又说了一遍要什么，之前没画的就作废，飞快翻过去的页不补画
 - **只有眼前几页在页面上**（`pages.ts`），走远的连图一起扔。位置和大小按屏幕像素取整，图和格子一比一。换大小、重新转过时旧图拉伸着顶上，新的来齐了再换，不闪白
 - **退出前要停干净**（`pdf_tiles._stop`）：正画着时退出，解释器收尾会段错误、还拖八秒（实测）
-- **按住 Ctrl 滚**：网页内核会把整个界面放大，和 Qt 的摆法错开（实测）。`#file` 里拦下了，文档预览自己接着用它缩放；别处还没拦
+- **按住 Ctrl 滚**：网页内核会把整个界面放大，和 Qt 的摆法错开（实测）。整页拦下（`main.tsx`），文档预览自己接着用它缩放
 - **关标签时结果可能已经排在队里**，断开信号挡不住（`WebDoc._on_done` 看 `key` 还在不在）
 - PDF 只有像素到页面上，里面的脚本和链接到不了；网页照旧不联网、不读文件
 - 测试：规则 `test_pane_rules.py`，真页面 `test_web_files.py`，Qt 版现状 `test_pane_window_rules.py`
