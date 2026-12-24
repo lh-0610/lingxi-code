@@ -89,11 +89,11 @@ export function opened(given: Omit<Open, 'state' | 'came'>, idle: () => void): (
     // 不在最上面的先没了：上面那个收起时，焦点该回到它原来要回的地方
     if (!mine) { for (const q of stack) if (q.came && p.el.contains(q.came)) q.came = p.came; return; }
     if (next) settle();                 // 底下那个又露出来，按钮刚出现在鼠标底下
+    if (next?.state === 'waiting') wait(next);
     if (p.state === 'waiting') return;  // 键盘一直没拿过
     if (p.came instanceof HTMLElement && p.came !== document.body && p.came.isConnected) p.came.focus({ preventScroll: true });
     else if (next) next.el.focus({ preventScroll: true });
     else idle();
-    if (next?.state === 'waiting') wait(next);
   };
 }
 
@@ -166,7 +166,7 @@ function takes(p: Open, e: globalThis.KeyboardEvent): boolean {
   if (combo || isField(target) || key.length !== 1) return false;
   if (key !== ' ') settle();                                    // 在打字、没看见弹窗：接着等，后面跟着的空格、回车不算
   else if (settling()) settle();
-  else return !button || e.repeat;                              // 空格按焦点所在的按钮，浏览器自己会点它
+  else { early = false; return !button || e.repeat; }           // 空格按焦点所在的按钮，浏览器自己会点它
   return true;
 }
 

@@ -145,8 +145,8 @@ class ShellUI(ChatUI):
     def _make_message_view(self, host=None):
         view = ShellMessageView(host=host, wire=self._wire)
         view.buttons_width = WINDOW_BUTTONS
-        dialogs.page = WebPopups(view, self)
-        shell_files.install(dialogs.page.files)
+        self.web_popups = dialogs.page = WebPopups(view, self)
+        shell_files.install(self.web_popups.files)
         return self._listen_to_page(view)
 
     # ── 外壳报来的 ──
@@ -176,7 +176,7 @@ class ShellUI(ChatUI):
         logger.info(f"外壳：{why}，退出")
         self._quitting = True
         self._cards.shut()
-        self.chat_area.popups.shut()
+        self.web_popups.shut()
         self._cancel_queue_edit()
         from .. import session as _session
         for sess in _session.live_sessions():
@@ -196,7 +196,7 @@ class ShellUI(ChatUI):
         btn, usage = getattr(self, "project_btn", None), getattr(self, "token_usage_label", None)
         if btn is not None and usage is not None:
             shown = not usage.isHidden()
-            self.chat_area.popups.show("footer", btn.text(), btn.toolTip(), usage.text() if shown else "", usage.toolTip() if shown else "")
+            self.web_popups.show("footer", btn.text(), btn.toolTip(), usage.text() if shown else "", usage.toolTip() if shown else "")
 
     def _refresh_project_indicator(self):
         super()._refresh_project_indicator()

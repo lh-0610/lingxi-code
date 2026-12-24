@@ -130,9 +130,13 @@ describe('危险操作', () => {
     key('Tab');
     expect(document.activeElement).toBe(button('删除'));
     expect(key(' '), '拦下').toBe(false);
+    fireEvent.pointerDown($('.pcard'));                              // 早早按了一下空白处，不影响后面用键盘点的
+    act(() => button('删除').focus());
     wait(600);
     expect(key(' ', button('删除'), { repeat: true })).toBe(false);
     expect(key(' ', button('删除')), '放给浏览器去点').toBe(true);
+    fireEvent.click(button('删除'));
+    expect(said()).toEqual([{ t: 'popupPress', id: 'a', key: 'b1', text: '' }]);
   });
 });
 
@@ -259,6 +263,15 @@ describe('打字的时候弹出来', () => {
     fireEvent.compositionEnd(input());
     wait(2300);
     expect([document.activeElement, said()]).toEqual([$('.pcard'), []]);
+  });
+
+  it('打字时接连来两个：上面的收起以后，底下的照样等停手了再拿键盘', () => {
+    type('a');
+    apply(['popup', plain()], ['popup', plain({ id: 'b' })], ['popupGone', 'b']);
+    wait(1000);
+    expect(document.activeElement).toBe(input());
+    wait(1300);
+    expect(document.activeElement).toBe($('.pcard'));
   });
 
   it('点一下弹窗就归它；点在按钮上的那一下照样算', () => {
