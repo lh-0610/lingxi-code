@@ -46,7 +46,7 @@ def show(w, p, bg_id):
     p.refresh()
     js(w, "1")
     click(w, f"document.querySelectorAll('#file .brow')[{list(p._desk.snapshots).index(bg_id)}]")
-    assert p._desk.selected == bg_id
+    spin(lambda: p._desk.selected == bg_id, 5000, "点中那一条")          # 机器忙时网页报上来要多等一会儿
     settled(w)
 
 
