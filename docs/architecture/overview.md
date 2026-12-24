@@ -119,7 +119,7 @@ src/                     # 主代码
   win_subprocess.py      # 没有控制台时（pythonw / 打包版）启动即给 subprocess.Popen 默认补 CREATE_NO_WINDOW：起 git、命令、测试等控制台程序不再闪黑框；有控制台（终端运行、-p）不装；调用方要新控制台 / DETACHED 的不动
 
   prefs.py               # 界面偏好持久化（面板宽度、上次的权限模式等），不碰 Qt
-  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话；换会话 / 项目 / 工作区的先后顺序（sessions）、撤销和隔离（undo）；侧栏、顶栏、知识库卡片、任务面板、后台任务页画什么（*_view），右侧面板怎么摆（panels）。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
+  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话；换会话 / 项目 / 工作区的先后顺序（sessions）、撤销和隔离（undo）；侧栏、顶栏、知识库卡片、任务面板、后台任务页、文件差异、文档预览画什么（*_view），右侧面板怎么摆（panels）。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
     __init__.py          # ChatControl：把下面几块合成一个对象，一个窗口一个；状态都在这里初始化
     ui_port.py           # 控制逻辑要界面提供的能力（ControlUI / MessagesUI）和 worker 推给界面线程的事件表 EVENTS
     send.py              # 发送入口（按钮/回车/遥控）、知识库拦截、起 worker 跑 agent_loop、视觉桥接、一轮结束后的收尾、强制停止
@@ -166,6 +166,9 @@ src/                     # 主代码
     web_sidebar.py       # 网页版侧栏：会话列表和编号、菜单、搜索框、知识库卡片
     web_header.py        # 网页版顶栏；窗口最上面那一条哪儿能拖（blank_at）
     web_panels.py        # 网页版右侧面板摆在哪、文件面板的外壳（WebFilePanel）；标签里的 Qt 内容等网页画好了再挪
+    web_bodies.py        # 网页版文件差异，和差异、文档预览共用的那部分：每开一份一个编号
+    web_docs.py          # 网页版文档预览
+    pdf_tiles.py         # 把 PDF 按需画成一块块图给网页：画在 Qt 的渲染线程，压图在后台线程，退出前停干净
     web_task.py          # 网页版任务面板
     web_background.py    # 网页版「后台任务」页：输出只发新增的那一截
     web_protocol.py      # 网页和 Python 之间消息的唯一定义，web/src/protocol.gen.ts 由它生成

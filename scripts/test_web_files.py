@@ -138,6 +138,7 @@ class TestDiff:
             wide.file_panel.open_file(name, many(500), line=line)
         wide._settle_file_panel()
         settled(wide)
+        restart(wide)                                    # 还没看过它，页面就重来了
         click(wide, tab("a.txt"))
         assert scroll(wide)[0] > 5000
 
@@ -180,6 +181,14 @@ class TestDiff:
         show(wide, [(1, "add", "短"), (2, "ctx", "x")])
         assert js(wide, f"(b => b.querySelector('.dblock > div:nth-child(2)').getBoundingClientRect().width - b.clientWidth)(document.querySelector({NOW + '.diff'!r}))") == pytest.approx(0, abs=1)
 
+    def test_ctrl_and_the_wheel_do_not_blow_up_the_window(self, wide):
+        show(wide, many(300))
+        left, top, *_ = region(wide, NOW + ".diff")
+        was = js(wide, "[innerWidth, devicePixelRatio]")
+        for x, y in ((left + 50, top + 50), (left + 50, top - 30)):
+            wheel(wide, x, y, 120, CTRL)
+        assert js(wide, "[innerWidth, devicePixelRatio]") == was
+
     def test_a_new_theme_is_not_sent_again(self, wide, monkeypatch):
         show(wide, many(5))
         told, real = [], wide.chat_area._send
@@ -197,7 +206,7 @@ class TestDiff:
         fresh = show(wide, many(5))
         assert fresh.key != key
         wide.web_panels.bodies._got_bodyScrolled(key, 50, 0)
-        assert fresh._scroll == (0, 0), "关掉的那份迟到的话，不算到新开的这份头上"
+        assert fresh._scroll is None, "关掉的那份迟到的话，不算到新开的这份头上"
 
 
 class TestSelecting:
@@ -671,6 +680,20 @@ class TestUpdating:
         doc_preview._relay().done.disconnect(watch)
         js(wide, "1")
         assert doc._pdf is None and js(wide, "document.querySelectorAll('#file .fbody').length") == 0
+
+    def test_closing_when_the_answer_is_already_on_its_way(self, wide, papers, monkeypatch):
+        """转好的消息排在队里，这时关掉：不能又冒出来一份没有编号的。"""
+        papers.hold()
+        papers.open("a.docx", wait=False)
+        spin(lambda: papers.seen, 5000)
+        told, real = [], wide.chat_area._send
+        monkeypatch.setattr(wide.chat_area, "_send", lambda *op: (told.append(op[:2]), real(*op)))
+        papers.release()
+        for t in [t for t in threading.enumerate() if t.name == "doc-preview-pages"]:
+            t.join(10)                                   # 不转事件循环，结果就停在队里
+        wide.file_panel.close_file("a.docx")
+        js(wide, "1")
+        assert not [op for op in told if op[1:] == ("",)] and js(wide, "document.querySelectorAll('#file .fbody').length") == 0
 
     def test_after_the_page_starts_over(self, wide, papers):
         doc = papers.open("a.docx")

@@ -75,14 +75,13 @@ const Sheets = memo(function Sheets({ id, sheets, zoom, shown }: { id: string; s
     let turned = 0;
     const wheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return;
-      e.preventDefault();                                   // 不许连整个网页一起放大
       turned = Math.sign(turned) === Math.sign(e.deltaY) ? turned + e.deltaY : e.deltaY;
       if (Math.abs(turned) < 50) return;                    // 触摸板一下来几十个小的：攒够了才算一档
       p.holdAt(e.clientX, e.clientY);
       send({ t: 'docScale', key: id, n: at.current, by: turned > 0 ? -1 : 1, scale: p.scaleNow() });
       turned = 0;
     };
-    box.addEventListener('wheel', wheel, { passive: false });
+    box.addEventListener('wheel', wheel, { passive: true });
     return () => { open.pages.delete(id); p.close(); box.removeEventListener('wheel', wheel); };
   }, [id]);
   const at = useRef(sheets.n);

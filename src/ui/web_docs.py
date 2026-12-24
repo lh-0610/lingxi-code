@@ -52,6 +52,8 @@ class WebDoc(WebBody):
         self._draw()
 
     def _on_done(self, ticket, kind, result):
+        if not self.key:                 # 关掉了：正在转的让它转完进缓存。消息可能早就排在队里，断开信号挡不住
+            return
         desk = self._desk
         if kind == "changes":
             if desk.compared(ticket, result):
@@ -105,7 +107,6 @@ class WebDoc(WebBody):
     def close_body(self):
         super().close_body()
         self._poll.stop()
-        doc_preview._relay().done.disconnect(self._on_done)          # 正在转的让它转完进缓存，这份不等了
         if self._pdf is not None:
             self._pdf.close()
             self._pdf = None

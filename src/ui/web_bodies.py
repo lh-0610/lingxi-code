@@ -57,7 +57,7 @@ class WebBody(QWidget):
         self._view = view
         self.key = f"{self.kind}{next(_numbers)}"
         self._told = {}                  # 操作名 → 上次发的，页面重来照着再发一遍
-        self._scroll = (0, 0)
+        self._scroll = None              # 滚到哪了；还没滚过、没露出来过是 None，停在打开时该停的那一行
         self._rows = None                # 差异正文里是哪一份
 
     def apply_theme(self, *_colors):
@@ -72,7 +72,7 @@ class WebBody(QWidget):
         """换上这份内容。同一份（换主题时会再来一遍）不重发；重新打开的另算，要重新滚到那一行。"""
         if rows is self._rows:
             return
-        self._rows, self._scroll = rows, (0, 0)
+        self._rows, self._scroll = rows, None
         self._told.pop("diff", None)
         self.tell("diff", diff_of(rows, spans, line))
 
@@ -83,7 +83,7 @@ class WebBody(QWidget):
         """页面重新加载：照着再发一遍，滚回原来的地方。"""
         for name, args in self._told.items():
             self._view._send(name, self.key, *args)
-        if "diff" in self._told:
+        if self._scroll is not None:
             self._view._send("bodyScroll", self.key, *self._scroll)
 
     def close_body(self):
