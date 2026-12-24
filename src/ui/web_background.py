@@ -7,11 +7,11 @@
   再和手里那份逐字核对，对不上就整份重发，不丢段。
 - 看不见（切到别的标签、面板收起、窗口进托盘）只停刷新，不停命令。
 """
-from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QWidget
 
 from .. import session as _session
 from ..control.background_view import BackgroundDesk, owner_session
+from ..loop import QUEUED, Signal, Timer
 
 
 def _lines(text) -> str:
@@ -36,12 +36,12 @@ class WebBackground(QWidget):
         part.background = self
         self.open_browser_fn = None          # 窗口给：(网址, 会话) → 开浏览器面板、信任这个来源
         self._desk = BackgroundDesk(self._stopped.emit)
-        self._stopped.connect(self._stop_finished, Qt.QueuedConnection)
+        self._stopped.connect(self._stop_finished, QUEUED)
         self._last_running = None
         self._keys, self._ids = {}, {}       # 后台编号 ↔ 发给网页的编号
         self._expanded, self._follow, self._split = False, True, 220
         self._sent = None                    # 网页上那份输出：(哪一条, 从总共读到的第几个字起, 正文, 网页上的样子)
-        self._timer = QTimer(self, interval=500)
+        self._timer = Timer(self, interval=500)
         self._timer.timeout.connect(self.refresh)
 
     def apply_theme(self):

@@ -7,10 +7,11 @@
 """
 import os
 
-from PySide6.QtCore import QObject, QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
+from ..loop import Object, Signal
 from ..slash_commands import SOURCE_BUILTIN, SOURCE_PROJECT
 from .web_cards import WebCards
 from .web_message_view import _data_url
@@ -20,7 +21,7 @@ MAX_FILES = 200              # @ 列表一次最多给这么多，再多让用�
 PLACEHOLDER = "向灵犀提问…  Enter 发送，Shift+Enter 换行，@ 引用文件，可拖入或粘贴图片"
 
 
-class WebEntry(QObject):
+class WebEntry(Object):
     """窗口上的 `entry`：网页里那个输入框的影子，接口取宿主用到的那几个 QTextEdit 方法。
 
     字在网页里，这里是它最近一次报上来的。Python 要改（发出去后清空、填建议）时先改自己这份、版本号
@@ -135,7 +136,7 @@ class WebQueuePanel:
                 "editing": editing, "text": r["text"] if editing else ""}
 
 
-class WebComposer(QObject):
+class WebComposer(Object):
     """接在 WebMessageView 上：`view.composer`。window 是主窗口（ChatUI）。"""
 
     def __init__(self, view, window):

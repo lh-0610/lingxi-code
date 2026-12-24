@@ -1,6 +1,6 @@
 """把一份 PDF 按需画成图，给网页用（web_docs.py）：网页说要哪几块，就画哪几块。真正画的是 pdf_pages.py（PDFium），这里管排队。
 
-对外只有普通数据（test_web_files.py 守着）；QObject 和信号只是为了把结果送回界面线程：
+对外只有普通数据（test_web_files.py 守着）；Object 和信号只是为了把结果送回界面线程：
 
     tiles = PdfTiles(data: bytes, parent)          # 开一份
     tiles.total: int, tiles.locked: bool           # 几页，打不开是 0；是不是设了打开密码
@@ -19,17 +19,17 @@ import threading
 import weakref
 from collections import deque
 
-import shiboken6
-from PySide6.QtCore import QCoreApplication, QObject, Signal
+from PySide6.QtCore import QCoreApplication
 
 from .. import pdf_pages
+from ..loop import alive, Object, Signal
 from ..paths import logger
 
 TILE = 1024                      # web/src/panels/pages.ts 按同样的数切
 _WANT_MAX, _SIDE_MAX = 200, 200_000      # 网页报上来的数不可信：一次最多要几块、一页最多画多宽多高
 
 
-class _Relay(QObject):
+class _Relay(Object):
     """后台线程 → 界面线程。整个进程一个、不销毁：线程手里不攥着预览。"""
     made = Signal(int, str)          # 第几件、图；画不出来是空的
 
@@ -61,7 +61,7 @@ def _stop():
     """退出前停干净：手上这块画完，开着的都关掉。解释器收尾时线程还在画的话会段错误。"""
     global _thread
     for tiles in list(_open):
-        if shiboken6.isValid(tiles):
+        if alive(tiles):
             tiles.close()
     if _thread is not None:
         _put(None)
@@ -90,7 +90,7 @@ def _work(relay):
         relay.made.emit(number, src)
 
 
-class PdfTiles(QObject):
+class PdfTiles(Object):
     """一份打开着的 PDF。画好一块发 made(那一块, 图)。"""
 
     made = Signal(object, str)

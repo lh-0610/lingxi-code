@@ -9,10 +9,11 @@
 import sys
 from itertools import groupby
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
 
 from ..control.card_view import describe
+from ..loop import Object, Timer
 from ..paths import logger
 from ..tools_ask import PLAN_EXEC_MODES
 from .control_host import control_of
@@ -21,7 +22,7 @@ from .web_protocol import WaitCard
 DRAW_WAIT_MS = 8000          # 等网页画出卡最多多久（切长会话、机器很忙时页面也要两三秒）
 
 
-class WebCards(QObject):
+class WebCards(Object):
     """接在 WebComposer 上：`composer.cards`。window 是主窗口。"""
 
     def __init__(self, composer, window):
@@ -30,7 +31,7 @@ class WebCards(QObject):
         self._cards = []                 # 交给网页画着的 Card，按弹出的先后
         self._undrawn = set()            # 其中还没听到「画出来了」的编号
         self.lost = False                # 网页画不了：卡都画成 Qt 的
-        self._wait = QTimer(self, singleShot=True, interval=DRAW_WAIT_MS)
+        self._wait = Timer(self, singleShot=True, interval=DRAW_WAIT_MS)
         self._wait.timeout.connect(lambda: self.give_up("等了一阵没画出来"))
 
     @property

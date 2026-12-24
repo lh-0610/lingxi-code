@@ -8,7 +8,7 @@
 """
 import os
 
-from PySide6.QtCore import QObject, QUrl
+from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog
 
@@ -20,6 +20,7 @@ from ..control import settings_form as sf
 from ..control import settings_lists as lists
 from ..control.popups import Popup
 from ..control.settings_view import SettingsSheet
+from ..loop import Object
 from . import dialogs
 
 NOT_SAVED = "还没有保存"
@@ -219,7 +220,7 @@ class SettingsWindow(Form):
             QDesktopServices.openUrl(QUrl(sf.SOURCE_URL))
 
 
-class WebSettings(QObject):
+class WebSettings(Object):
     def __init__(self, popups, window):
         super().__init__(popups)
         self._popups, self._w = popups, window

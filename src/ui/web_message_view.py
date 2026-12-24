@@ -27,10 +27,11 @@ import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QObject, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QScrollBar, QVBoxLayout, QWidget
 
+from ..loop import Object, QUEUED, Signal, Timer
 from ..paths import logger
 from . import mv_base as _mb
 from . import mv_tool_cards as _tc
@@ -108,7 +109,7 @@ class _FreshEdge(QWidget):
         self._drawn = host.size()            # 网页画到多大了
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.hide()
-        self._over = QTimer(self, singleShot=True, interval=self.GIVE_UP_MS)
+        self._over = Timer(self, singleShot=True, interval=self.GIVE_UP_MS)
         self._over.timeout.connect(lambda: self._settle(self.parentWidget().size()))
 
     def host_resized(self, size):
@@ -122,7 +123,7 @@ class _FreshEdge(QWidget):
         self._over.start()
 
     def painted(self, width, height):
-        QTimer.singleShot(self.LATE_MS, self, lambda: self._settle(QSize(width, height)))
+        Timer.singleShot(self.LATE_MS, self, lambda: self._settle(QSize(width, height)))
 
     def _settle(self, size):
         self._drawn = size.boundedTo(self.size())
@@ -149,7 +150,7 @@ class _FreshEdge(QWidget):
         p.end()
 
 
-class PagePart(QObject):
+class PagePart(Object):
     """网页里的一块（侧栏、顶栏、右侧面板）在 Python 这边的一半：每样东西发过什么记着，没变就不再发，页面重来照着再发一遍。"""
 
     def __init__(self, view, window):
@@ -202,7 +203,7 @@ class _Tool:
         return self._running
 
 
-class WebResultCard(QObject):
+class WebResultCard(Object):
     """结果卡：接口同 result_card.ResultCard（四个信号、view、set_continue_busy、mark_continued）。"""
 
     view_diff_requested = Signal(object)
@@ -296,9 +297,9 @@ class WebMessageView(QWidget):
         # 宿主照旧看滚动条决定要不要露「回到底部」：放一根看不见的，数值跟着网页走
         self._bar = QScrollBar(Qt.Vertical, self)
         self._bar.hide()
-        self._flush_timer = QTimer(self, singleShot=True, interval=0)
+        self._flush_timer = Timer(self, singleShot=True, interval=0)
         self._flush_timer.timeout.connect(self._flush)
-        self._stream_timer = QTimer(self, singleShot=True)
+        self._stream_timer = Timer(self, singleShot=True)
         self._stream_timer.timeout.connect(self._paint_stream)
         self._stream_cost = 0.0
         self._closed = False
@@ -316,7 +317,7 @@ class WebMessageView(QWidget):
         view, self._page, self._channel = web_page_qt.open_page(parent, self)
         # 排队处理，不在通道的调用里直接做：有的操作会弹对话框（嵌套事件循环），堵在里面的话
         # 对话框开着时网页发来的消息一条也到不了（实测）
-        self._channel.posted.connect(self._on_post, Qt.QueuedConnection)
+        self._channel.posted.connect(self._on_post, QUEUED)
         self._page.loadFinished.connect(self._on_loaded)
         self._page.renderProcessTerminated.connect(self._on_crash)
         return view
@@ -374,7 +375,7 @@ class WebMessageView(QWidget):
             self.page_lost.emit("页面反复崩溃")
             return                       # 一分钟里反复崩：不再重来，免得刷屏
         self._queue.clear()
-        QTimer.singleShot(0, self, self._recover)
+        Timer.singleShot(0, self, self._recover)
 
     def reload(self):
         """用户要求重来：崩过几次从头数。"""
@@ -429,7 +430,7 @@ class WebMessageView(QWidget):
         这之后才画，不会晚一帧。"""
         if not self._placing and self._host is not None:
             self._placing = True
-            QTimer.singleShot(0, self, self.tell_layout)
+            Timer.singleShot(0, self, self.tell_layout)
 
     def tell_layout(self):
         """哪块区域换了地方就告诉网页，当场送出去。先让布局摆完：等它自己来就多错开一帧。"""
@@ -999,7 +1000,7 @@ class WebMessageView(QWidget):
         self.ready.emit()
         if not self._warm:
             self._warm = True
-            QTimer.singleShot(_WARM_MS, self, self._warm_up)
+            Timer.singleShot(_WARM_MS, self, self._warm_up)
 
     def _warm_up(self):
         """排版和高亮用的库第一次用要准备 0.1 秒：趁刚启动、用户还没点开对话先备好，不留给第一次打开。"""

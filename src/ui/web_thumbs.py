@@ -9,16 +9,17 @@ import threading
 from collections import OrderedDict, deque
 from itertools import count
 
-from PySide6.QtCore import QBuffer, QByteArray, QCoreApplication, QIODevice, QObject, Qt, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QCoreApplication, QIODevice, Qt
 from PySide6.QtGui import QImage, QImageReader
 
+from ..loop import Object, Signal
 from ..paths import logger
 
 _KEEP = 400                      # 最多留多少张，一张几 KB
 _BIG_MAX = 4 * 1024 * 1024       # 大图存成 PNG 超过这么大就改存 JPEG（满屏照片的那种）
 
 
-class _Relay(QObject):
+class _Relay(Object):
     """后台线程 → 界面线程。整个进程一个、不销毁：线程手里不攥着界面对象。"""
     made = Signal(int, str)          # 第几件、图；画不出来是空的
 

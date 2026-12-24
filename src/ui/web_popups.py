@@ -8,13 +8,13 @@
   打了什么字、滚到哪了这类只报个数的照收，不然两边对不上。
 - 编号、按钮代表什么、复制哪段字，都查自己这份，网页不传。
 """
-from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu
 
 from ..control import pinned_limits
 from ..control.popups import Popup, PopupDesk, dialog_view
 from ..control.presence import REPORTS
+from ..loop import EventLoop, Timer
 from ..paths import logger
 from . import web_thumbs
 from .web_message_view import PagePart
@@ -48,7 +48,7 @@ class WebPopups(PagePart):
         self._pictures = {}                      # 正在画的大图：第几件 → (哪一个, 摆多宽, 多高)
         self.on_change = lambda: None            # 弹出来、收起来都叫一声：盖在网页上面的东西要让开
         self._hidden = False                     # 窗口收在托盘里、最小化了：页面被放慢，不能拿「多久没画好」来判
-        self._late = QTimer(self, singleShot=True, interval=DRAW_WAIT_MS)
+        self._late = Timer(self, singleShot=True, interval=DRAW_WAIT_MS)
         self._late.timeout.connect(lambda: self.lost("等了一阵没画出来"))
         self.settings = WebSettings(self, window)      # 设置窗口和三个编辑框（web_settings.py）
         view.popups = self
@@ -57,7 +57,7 @@ class WebPopups(PagePart):
 
     def wait(self, popup) -> Popup:
         """弹出来，等到有结果才返回。没人能点时当场返回，结果是取消。"""
-        loop = QEventLoop()
+        loop = EventLoop()
         popup.wake = loop.quit
         if self.desk.add(popup) and not popup.done:
             loop.exec()

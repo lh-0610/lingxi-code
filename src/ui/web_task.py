@@ -3,11 +3,12 @@
 **点击要落在画出来的那一份上**：「撤销任务切换」、每一步、每个文件各有一个编号，只认它自己；换过会话、换过计划以后
 才到的，编号已经不在了，整个当没点。撤销还要再核对一遍切换记录：横幅刷新之前模型可能又切了一次任务。
 """
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 
 from .. import session as _session
 from ..control import panels, task_view
+from ..loop import Signal, Timer
 from .task_panel import edit_constraints
 from .web_panels import Place
 
@@ -35,7 +36,7 @@ class WebTaskPanel(Place, QWidget):
         self._keys = {}                      # (种类, 第几次换, …) → 编号
         self._steps, self._files, self._undo = {}, {}, ""       # 现在画着的：编号 → 第几步 / 哪个文件
         self._expanded = {"files": False, "evidence": False}
-        self._timer = QTimer(self, interval=2000)       # 工具跑完、后台命令走秒：不必等下一次计划更新
+        self._timer = Timer(self, interval=2000)       # 工具跑完、后台命令走秒：不必等下一次计划更新
         self._timer.timeout.connect(self._refresh)
 
     def _key(self, kind, *of) -> str:

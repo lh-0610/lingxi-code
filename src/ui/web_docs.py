@@ -3,9 +3,9 @@ pdf_tiles.py 按需画；这里发给网页、把点击转回去。藏着的时�
 """
 import os
 
-from PySide6.QtCore import QTimer
 
 from ..control.doc_view import POLL_MS, ZOOM_STEP, DocDesk
+from ..loop import Timer
 from . import doc_jobs
 from .helpers import open_with_default_app, reveal_in_folder
 from .pdf_tiles import PdfTiles
@@ -26,7 +26,7 @@ class WebDoc(WebBody):
         self.n = 0
         self._place = 0.0                # 顶上露着的是哪儿，同 docGo
         doc_jobs.relay().done.connect(self._on_done)
-        self._poll = QTimer(self, interval=POLL_MS)
+        self._poll = Timer(self, interval=POLL_MS)
         self._poll.timeout.connect(self._look)
         self._draw()
 
@@ -35,7 +35,7 @@ class WebDoc(WebBody):
     def showEvent(self, event):
         super().showEvent(event)
         # 一次开好几份时，每份都会露一下再被下一份盖住：等这一轮开完，还露着的那份才转
-        QTimer.singleShot(0, self, self._on_shown)
+        Timer.singleShot(0, self, self._on_shown)
 
     def _on_shown(self):
         if self.isVisible():
