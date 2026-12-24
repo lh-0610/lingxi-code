@@ -128,6 +128,31 @@ def test_a_conversation_and_then_the_shell_is_gone(backend):
     assert "Traceback" not in b.log(), b.log()[-2000:]
 
 
+def test_a_dialog_nobody_answered_does_not_hold_the_exit(backend, tmp_path):
+    """开着删除确认、上面又叠着一层选文件，外壳没了：马上退干净，什么都没删。"""
+    b = backend
+    b.say("你好")
+    b.until(lambda: any(op[0] == "final" for op in b.ops) and b.last("sendButton")[1] == "disabled", "说完")       # 还在生成时「删除」是灰的
+    row = b.until(lambda: next((g["rows"][0] for g in (b.last("sessions") or [0, {"groups": []}])[1]["groups"] if g["rows"]), None), "存进列表")
+
+    def popup(kind):
+        return b.until(lambda: next((op[1] for op in b.ops if op[0] == "popup" and op[1]["kind"] == kind), None), kind)
+    b.post(t="sessionMenu", key=row["key"], x=100, y=100)
+    menu = popup("menu")
+    b.post(t="popupPress", id=menu["id"], key=next(i["key"] for i in menu["items"] if i["text"] == "删除会话"), text="")
+    asked = popup("dialog")
+    assert asked["danger"] and asked["buttons"][0]["key"] == asked["focus"]
+    b.post(t="popupPress", id=asked["id"], key="b1", text="")                # 紧跟着的第二下：不到半秒
+    b.post(t="newChat")                                                      # 底下的点击
+    saved = os.path.join(str(tmp_path), "chat_memory")
+    kept = [f for f in os.listdir(saved) if f.endswith(".json")]
+    t = time.monotonic()
+    b.p.stdin.close()
+    assert b.p.wait(12) == 0 and time.monotonic() - t < 8, "嵌套的循环都停了"
+    assert set(kept) <= set(os.listdir(saved)) and "Traceback" not in b.log(), b.log()[-2000:]
+    assert "底下的点击没算数：newChat" in b.log()
+
+
 def test_the_backend_is_killed(backend):
     b = backend
     kids = start_something(b)

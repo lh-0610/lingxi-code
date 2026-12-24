@@ -6,6 +6,7 @@ import { configure, isMine as isComposers } from '../composer/app';
 import { configure as configureHeader, isMine as isHeaders } from '../header/app';
 import { isMine as isShells } from '../shell/layout';
 import { configure as configurePanels, isMine as isPanels } from '../panels/app';
+import { configure as configurePopups, isMine as isOuters } from '../popup/app';
 import { configure as configureSide, isMine as isSides } from '../side/app';
 import { send, type Op } from '../shared/bridge';
 import { Config, Contain } from '../shared/ui';
@@ -42,7 +43,7 @@ function App() {
   );
 }
 
-export const isMine = (op: Op): op is PageOp => !isComposers(op) && !isShells(op) && !isSides(op) && !isHeaders(op) && !isPanels(op);
+export const isMine = (op: Op): op is PageOp => !isComposers(op) && !isShells(op) && !isSides(op) && !isHeaders(op) && !isPanels(op) && !isOuters(op);
 
 export function apply(batch: PageOp[]) {
   let next = store;
@@ -57,6 +58,7 @@ export function apply(batch: PageOp[]) {
           configureSide(op[1]);
           configureHeader(op[1]);
           configurePanels(op[1]);
+          configurePopups(op[1]);
           break;
         case 'toEnd': draw(); toEnd(); break;
         case 'toStep': draw(); toStep(op[1], op[2]); break;

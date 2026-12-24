@@ -195,6 +195,8 @@
 - 命令行的成败只认最后那行退出码（`ToolCallCard._command_outcome`）：输出里有一行以 ❌ 开头不算失败；被拒绝、没跑起来（只有一段、没有退出码）才看开头
 
 ## 主题弹窗（src/ui/dialogs.py）
+> 界面画在 Electron 外壳里时（`dialogs.page` 不是 None），同样的入口改由网页画，右键菜单也是，见 [web-ui.md](web-ui.md)「弹窗和菜单」。下面说的是 Qt 版。
+
 - **`src/ui/` 里不用原生 QMessageBox / QInputDialog**，一律走 `dialogs`（守它的是 `scripts/test_themed_dialogs.py::test_no_native_message_or_input_boxes_in_ui`，按 tokenize 只看代码里的名字）。QFileDialog 文件选择框和托盘气泡保留原生。设计稿是画布「灵犀弹窗设计」：无边框、背后一层变暗的遮罩、中间一张宽 440 圆角 14 的卡片；颜色全取 `theme` 的 `dlg_*` token（打开那一刻按当前主题取），明暗两套 key 必须一一对应
 - **实现：窗内覆盖层**（`_OverlayMixin`，ThemedDialog / CardDialog 共用）：有可见的父窗口时，弹窗是**父窗口里的子控件**（`Qt.Widget`），盖满客户区画遮罩，卡片在中间偏上（上下留白 4:6）。最早做成盖在父窗口上的无边框顶层窗，结果是应用级模态——Windows 下主窗口标题栏的最小化 / 最大化 / 关闭都点不动（用户实测），窗口放大后遮罩也不跟着变。现在：自绘标题栏的最小化 / 最大化 / 关闭键照常可点（它们画在窗口里，遮罩用 `setMask` 在那一块开口，`_spare_window_buttons`），顶栏空白处照常能拖（`titlebar.hit_test` 认遮罩上的 `lxOverlay` 属性），顶栏其余按钮仍被遮罩挡着；父窗口装事件过滤器，缩放时遮罩和卡片跟着重排；遮罩吞掉鼠标；Tab 焦点只在弹窗里转（`focusNextPrevChild`）；`ShortcutOverride` 在弹窗接住，主窗口的快捷键不会越过弹窗触发；没处理的按键不往主窗口冒；关掉后焦点还给打开前的控件。仍是 `exec()`（QDialog 自己的局部事件循环），调用处保持同步写法，只能在主线程调。父窗口不可见（最小化 / 进托盘）或没给 parent 时退回无边框顶层窗：只开卡片大小、屏幕居中、不画遮罩
 - **API 对齐 QMessageBox**：`question / information / warning / critical / success` 返回 `StandardButton`（数值与 QMessageBox 一致），`labels={dialogs.Yes: "删除"}` 改按钮字；`choose` 多出口返回动作 key（Esc / 关闭返回 None）；`get_text` 同 `QInputDialog.getText` 返回 `(文本, 是否确定)`；`confirm_danger` 返回 bool。图标底色表示类型：info 靛蓝 / success 绿 / warning 琥珀 / error 红，`glyph` 另选图形（rewind / trash / folder …）。路径和报错放 `detail`（灰色等宽框，带「复制」，长路径无空格也能折行：用 QTextEdit 不用 QLabel）

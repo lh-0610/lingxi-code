@@ -37,9 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import memory
-from .. import task_state as _ts
-from ..control import panels, task_view
+from ..control import panels, pinned_limits, task_view
 from . import dialogs as _dialogs
 from .fonts import MONO_CSS
 from .theme import color as _theme_color
@@ -49,7 +47,7 @@ _EVIDENCE_MAX = task_view.EVIDENCE_MAX
 
 
 class EditConstraintsDialog(_dialogs.CardDialog):
-    """编辑固定限制对话框。
+    """编辑固定限制对话框。数字数、存不存得成在 control/pinned_limits.py。
 
     - 仅用户可修改或删除
     - 实时字符计数，上限 1000 字符，超限拒绝保存并提示
@@ -57,9 +55,9 @@ class EditConstraintsDialog(_dialogs.CardDialog):
     """
 
     def __init__(self, parent: QWidget | None, sess: Any, on_saved: Callable[[], None] | None = None):
-        super().__init__(parent, title="编辑固定限制", width=460, height=430)
-        self.sess = sess
+        super().__init__(parent, title=pinned_limits.TITLE, width=460, height=430)
         self.on_saved = on_saved
+        self.form = pinned_limits.LimitsForm(sess)
 
         layout = QVBoxLayout(self.body)
         layout.setContentsMargins(24, 16, 24, 14)
@@ -67,23 +65,18 @@ class EditConstraintsDialog(_dialogs.CardDialog):
         self._apply_style()
 
         # 提示说明：行首的 -、*、编号也按原文保存，写在悬停提示里，不占地方
-        hint = QLabel("每行一条，按原文保存，从下一轮起对这个任务一直生效。只有你能在这里改，模型改不了。", self.body)
+        hint = QLabel(pinned_limits.HINT, self.body)
         hint.setObjectName("dlgHint")
         hint.setWordWrap(True)
-        hint.setToolTip("行首的 -、*、编号等字符都算内容；已保存的条目再次保存不会被改动。")
+        hint.setToolTip(pinned_limits.HINT_TIP)
         layout.addWidget(hint)
 
         # 文本框
         self.editor = QPlainTextEdit(self.body)
         self.editor.setAccessibleName("固定限制")
-        self.editor.setPlaceholderText("每行一条，例如：\n必须兼容 Windows\n不改对外行为，测试要全部通过\n导出格式必须支持 CSV")
-        task = getattr(sess, "current_task", None)
-        # 对话框编辑的是**打开时**的那个任务。对话框是模态的，但 worker 不受它影响，
-        # 编辑期间模型完全可能切换任务；保存时要核对，不能把 A 的限制写到 B 上。
-        self._task_id = task.get("id") if isinstance(task, dict) else None
-        existing = (task.get("pinned_constraints") or []) if isinstance(task, dict) else []
-        if existing:
-            self.editor.setPlainText("\n".join(existing))
+        self.editor.setPlaceholderText(pinned_limits.PLACEHOLDER)
+        if self.form.text:
+            self.editor.setPlainText(self.form.text)
         self.editor.textChanged.connect(self._on_text_changed)
         layout.addWidget(self.editor, 1)
 
@@ -116,79 +109,43 @@ class EditConstraintsDialog(_dialogs.CardDialog):
             self.char_count_label.style().polish(self.char_count_label)
 
     def _on_text_changed(self):
-        # 计数与保存校验走同一个函数：各算各的话，界面说"没超"、保存却被拒（或反过来）。
-        _, _, cleaned = _ts.validate_pinned_constraints(self.editor.toPlainText())
-        total_chars = sum(len(c) for c in cleaned)
-        limit = _ts.PINNED_CONSTRAINTS_MAX_CHARS
-        self.char_count_label.setText(f"{total_chars} / {limit} 字")
-        over = total_chars > limit
+        said, over = self.form.count(self.editor.toPlainText())
+        self.char_count_label.setText(said)
         self._set_count_error(over)
         self.save_btn.setEnabled(not over)
 
     def _on_save(self):
-        text = self.editor.toPlainText()
-        valid, error_msg, cleaned = _ts.validate_pinned_constraints(text)
-        if not valid:
-            self._show_error(error_msg)
+        why = self.form.save(self.editor.toPlainText())
+        if why:
+            self.char_count_label.setText(why)
+            self._set_count_error(True)
             return
-
-        with self.sess.snapshot_lock:
-            task = getattr(self.sess, "current_task", None)
-            current_id = task.get("id") if isinstance(task, dict) else None
-            if current_id != self._task_id:
-                # 打开之后任务变了（切换、撤销，或模型建立了首个任务）。不替用户决定这些
-                # 限制属于哪个任务：拒绝这一次，改为指向现在的任务，再点一次才保存到它上面。
-                self._task_id = current_id
-                self._show_error(
-                    "打开编辑后当前任务已变化，本次未保存。编辑框里的内容保留；"
-                    "确认这些限制适用于现在的任务后再点一次保存。")
-                return
-            created = current_id is None
-            if created:
-                task = _ts.create_or_attach_task(self.sess)
-                self._task_id = task["id"]
-            before = list(task.get("pinned_constraints") or [])
-            task["pinned_constraints"] = cleaned
-
-        outcome = memory.save_session_report(session=self.sess)
-        if outcome.error is not None and not outcome.body_written:
-            # 正文没写进磁盘才算没保存：把内存改回去，免得界面显示"已生效"、重开却不见了，
-            # 或者被之后某次无关的保存悄悄写进去。对话框保持打开，用户可以重试。
-            with self.sess.snapshot_lock:
-                if created and self.sess.current_task is task:
-                    self.sess.current_task = None
-                    self._task_id = None
-                elif self.sess.current_task is task:
-                    task["pinned_constraints"] = before
-            self._show_error(f"保存失败，限制未生效：{str(outcome.error)[:80]}")
-            return
-
-        # 正文已落盘而索引没更新（body_written=True 仍带 error）：限制确实已经存下、重开也在，
-        # 不能回滚内存——那样内存说"没保存"、磁盘上却有，下次保存前退出就是反的结论。
-        self.save_warning = (
-            f"限制已保存并生效，但会话列表索引更新失败（{str(outcome.error)[:80]}），"
-            "下次读取会话列表时会自动修复。" if outcome.error is not None else "")
         if self.on_saved:
             self.on_saved()
         self.accept()
 
-    save_warning = ""
-
-    def _show_error(self, text: str):
-        self.char_count_label.setText(text)
-        self._set_count_error(True)
+    @property
+    def save_warning(self) -> str:
+        return self.form.warning
 
 
 def edit_constraints(panel):
     """任务面板上点了「编辑限制 / 添加固定限制」（两版共用）。"""
     from .. import session as _session_mod
     sess = _session_mod.get_active()
-    dlg = EditConstraintsDialog(panel.window(), sess, on_saved=lambda: panel.render_session(sess))
-    dlg.exec()
-    if dlg.save_warning:
+    if _dialogs.page is not None:
+        form = pinned_limits.LimitsForm(sess)
+        if _dialogs.page.edit_limits(form):
+            panel.render_session(sess)
+        warning = form.warning
+    else:
+        dlg = EditConstraintsDialog(panel.window(), sess, on_saved=lambda: panel.render_session(sess))
+        dlg.exec()
+        warning = dlg.save_warning
+    if warning:
         show = getattr(panel.window(), "show_message", None)
         if callable(show):
-            show(dlg.save_warning, "error")
+            show(warning, "error")
 
 
 _STEP_NAMES = {"done": "完成", "in_progress": "进行中"}

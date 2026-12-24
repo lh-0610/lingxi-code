@@ -5,7 +5,8 @@
 - `ShellMessageView`：页面不在 Qt 里，操作和点击走管道（shell_pipe）。每加载一次页面换一个编号，点击带着它回来，
   旧页面、上一个后台的迟到点击一律不收。
 - `ShellCards`：**没有备用的 Qt 卡**（画了也没人看得见）。页面崩了、画不出来，等着的卡一律按没同意处理。
-- `ShellUI`：还没换成网页的那些 Qt 浮层（搜索框、看大图、浏览器、调试）不建，说一声；弹窗由 shell_guard 取消。
+- 弹窗和菜单画在网页里（web_popups），选文件用外壳开的系统对话框（shell_files），底下那行项目和用量也画在网页里。
+- `ShellUI`：还没换成网页的那些 Qt 浮层（搜索框、看大图、浏览器、调试）不建，说一声；没换掉的弹窗由 shell_guard 取消。
 """
 import json
 import secrets
@@ -15,11 +16,12 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QWidget
 
 from ..paths import logger
-from . import shell_clipboard, shell_guard
+from . import dialogs, shell_clipboard, shell_files, shell_guard
 from .chat_window import ChatUI
 from .theme import color as theme_color
 from .web_cards import WebCards
 from .web_message_view import WebMessageView
+from .web_popups import WebPopups
 
 WINDOW_BUTTONS = 138             # 外壳右上角系统画的那三个按钮多宽（titleBarOverlay，每个 46）
 
@@ -68,6 +70,8 @@ class ShellMessageView(WebMessageView):
 
     def _load(self):
         self._ready = False
+        if self.popups is not None:
+            self.popups.lost("换了一页")
         first, self._wire.first_page = self._wire.first_page, ""
         self._page_id = first or secrets.token_hex(8)
         if not first:
@@ -90,6 +94,20 @@ class ShellMessageView(WebMessageView):
             return
         self._on_post(raw)
 
+    def edit_field(self, what):
+        """文字框的右键菜单：由页面自己做，剪切、复制到的字报回来再写进剪贴板。粘贴的字由这里读。"""
+        text = ""
+        if what == "Paste":
+            shell_clipboard.pull()
+            text = QApplication.clipboard().text()
+        self._send("fieldDo", what[0].lower() + what[1:], text)
+
+    def can_paste(self):
+        return shell_clipboard.has_something()
+
+    def open_files(self, request):
+        self._wire.tell(pick=request)
+
     def _got_paste(self):
         """先把系统剪贴板抄过来，其余照旧（WebComposer）。"""
         shell_clipboard.pull()
@@ -97,6 +115,8 @@ class ShellMessageView(WebMessageView):
 
     def _got_ready(self):
         super()._got_ready()
+        if self.popups is not None:
+            self.popups.page_ready()
         if self.composer is not None:
             self.composer.focus()            # 打开就能打字；新页面的焦点默认谁也不在
 
@@ -106,6 +126,8 @@ class ShellMessageView(WebMessageView):
             return
         if self.composer is not None:
             self.composer.cards.give_up(why)
+        if self.popups is not None:
+            self.popups.lost(why)
         self._on_crash(why, 0)
 
 
@@ -123,6 +145,8 @@ class ShellUI(ChatUI):
     def _make_message_view(self, host=None):
         view = ShellMessageView(host=host, wire=self._wire)
         view.buttons_width = WINDOW_BUTTONS
+        dialogs.page = WebPopups(view, self)
+        shell_files.install(dialogs.page.files)
         return self._listen_to_page(view)
 
     # ── 外壳报来的 ──
@@ -137,8 +161,11 @@ class ShellUI(ChatUI):
             view.page_gone(msg["n"], msg["gone"])
         elif "reload" in msg:
             view.reload()
+        elif "picked" in msg:
+            view.popups.desk.files(msg["picked"], [p for p in msg["paths"] if isinstance(p, str) and p])
         elif "drop" in msg:
-            self._accept_local_files([p for p in msg["drop"] if isinstance(p, str)])
+            if view.popups.desk.top is None:         # 弹窗开着，底下的输入框不收
+                self._accept_local_files([p for p in msg["drop"] if isinstance(p, str)])
         elif "quit" in msg:
             self.close_down("关了窗口")
 
@@ -149,6 +176,7 @@ class ShellUI(ChatUI):
         logger.info(f"外壳：{why}，退出")
         self._quitting = True
         self._cards.shut()
+        self.chat_area.popups.shut()
         self._cancel_queue_edit()
         from .. import session as _session
         for sess in _session.live_sessions():
@@ -162,6 +190,25 @@ class ShellUI(ChatUI):
     def _show_toast(self, text, duration=1500):
         from .helpers import strip_emoji
         self._wire.tell(toast=strip_emoji(text), ms=duration)
+
+    # ── 底下那行：Qt 的那行照样建、照样更新，只是看不见，把它写的字交给网页画 ──
+    def _tell_footer(self):
+        btn, usage = getattr(self, "project_btn", None), getattr(self, "token_usage_label", None)
+        if btn is not None and usage is not None:
+            shown = not usage.isHidden()
+            self.chat_area.popups.show("footer", btn.text(), btn.toolTip(), usage.text() if shown else "", usage.toolTip() if shown else "")
+
+    def _refresh_project_indicator(self):
+        super()._refresh_project_indicator()
+        self._tell_footer()
+
+    def _update_token_usage(self, *usage):
+        super()._update_token_usage(*usage)
+        self._tell_footer()
+
+    def _refresh_token_label_from_session(self):
+        super()._refresh_token_label_from_session()
+        self._tell_footer()
 
     def _open_outside(self, url) -> bool:
         """用系统的程序打开网址、文件。由外壳去开：从这里开的会跟着后台一起被结束（win_job）。"""

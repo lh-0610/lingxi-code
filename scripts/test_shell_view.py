@@ -55,7 +55,7 @@ def window():
     assert app.platformName() == "offscreen", "不然会真的开窗口、改用户的剪贴板"
     mp = pytest.MonkeyPatch()
     from src import mcp_client, models, tools
-    from src.ui import shell_guard
+    from src.ui import dialogs, shell_files, shell_guard
     from src.ui.chat_window import ChatUI
     from src.ui.shell_view import ShellUI
 
@@ -74,6 +74,8 @@ def window():
     w.show()
     yield w
     shell_guard.uninstall()
+    shell_files.uninstall()
+    dialogs.page = None
     if state.ui_ref is w:
         state.ui_ref = None
     w.chat_area.shutdown()
@@ -234,37 +236,43 @@ def test_a_worker_waiting_for_the_answer_gets_no(ui, isolated_memory, monkeypatc
 # ── 看不见的 Qt 弹窗 ──
 
 def _menu(w):
-    from src.ui import context_menus as cm
-    menu, picked = cm.make_menu(w), []
-    cm.add_item(menu, "删除", lambda: picked.append(1))
+    from PySide6.QtWidgets import QMenu
+    menu, picked = QMenu(w), []
+    menu.addAction("删除").triggered.connect(lambda: picked.append(1))
     got = menu.exec()
     menu.deleteLater()
     return picked or got
 
 
 def _dialogs(w):
-    """还没换成网页的 Qt 弹窗，和「没同意」时各自该是什么。加了新的弹窗要补进来。"""
-    from src.ui import dialogs as d
-    ctl = w._chat_control.ui
+    """还没换成网页的 Qt 弹窗，和「没同意」时各自该是什么。加了新的弹窗要补进来。换掉了的在 test_shell_popups.everything。"""
+    from src.ui import browser_dialogs, hook_dialog, slash_menu
+    from src.ui.settings_dialog import SettingsDialog, _CustomModelEditor
+    from src.ui.widgets import QuitConfirmDialog
+
+    def run(make):
+        def go():
+            dlg = make()
+            try:
+                return dlg.exec()
+            finally:
+                dlg.deleteLater()
+        return go
+    no = QDialog.Rejected
     return {
-        "删除会话": (lambda: ctl.confirm_delete_session("x"), False),
-        "移除项目": (lambda: ctl.confirm_remove_project("x", "D:/x"), False),
-        "改到别的目录": (lambda: ctl.confirm_relocate("why", "D:/x"), False),
-        "跳过权限确认": (lambda: w._confirm_bypass_mode(), False),
-        "重命名": (lambda: ctl.ask_session_title("旧名"), None),
-        "回退对话": (lambda: ctl.choose("t", "x", [("go", "回退", d.DANGER), ("no", "取消", d.TEXT)], []), None),
-        "编辑排队消息": (lambda: w._show_queue_edit_dialog({"text": "旧的", "id": "q", "images": []}), None),
-        "危险确认": (lambda: d.confirm_danger(w, "t", "x", "删除"), False),
-        "一般确认": (lambda: d.question(w, "t", "x"), d.No),
-        "提示": (lambda: d.warning(w, "t", "x"), d.Ok),
-        "选目录": (lambda: ctl.pick_directory("t"), ""),
-        "选文件": (lambda: QFileDialog.getOpenFileNames(w, "t"), ([], "")),
-        "菜单": (lambda: _menu(w), None),
+        "设置": (run(lambda: SettingsDialog(w)), no),
+        "自定义模型": (run(lambda: _CustomModelEditor(w, {})), no),
+        "钩子": (run(lambda: hook_dialog.HookDialog(w)), no),
+        "自定义命令": (run(lambda: slash_menu.CommandDialog(w)), no),
+        "退出前确认": (run(lambda: QuitConfirmDialog("1 个对话还在运行", w)), no),
+        "网页的弹框": (run(lambda: browser_dialogs.PageDialog(w, "alert", "https://a.b", "x")), no),
+        "网页要登录": (run(lambda: browser_dialogs.AuthDialog(w, "a.b", "")), no),
+        "没走公共入口的菜单": (lambda: _menu(w), None),
+        "没走公共入口的选文件": (lambda: QFileDialog(w).exec(), no),
     }
 
 
-@pytest.mark.parametrize("name", ["删除会话", "移除项目", "改到别的目录", "跳过权限确认", "重命名", "回退对话", "编辑排队消息", "危险确认",
-                                  "一般确认", "提示", "选目录", "选文件", "菜单"])
+@pytest.mark.parametrize("name", ["设置", "自定义模型", "钩子", "自定义命令", "退出前确认", "网页的弹框", "网页要登录", "没走公共入口的菜单", "没走公共入口的选文件"])
 def test_a_dialog_nobody_can_see_is_a_no(ui, name):
     stuck = []
 

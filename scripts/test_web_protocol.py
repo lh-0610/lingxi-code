@@ -233,8 +233,8 @@ def test_every_composer_event_has_a_handler_with_the_same_arguments():
 def test_names_are_not_shared_between_the_parts_of_the_page():
     """同一条通道、按名字分给谁：重名的会悄悄送错地方。"""
     P = web_protocol
-    for parts in ((P.PageOps, P.ShellOps, P.SideOps, P.HeaderOps, P.PanelOps, P.ComposerOps, P.CardOps),
-                  (P.HostEvents, P.ShellEvents, P.SideEvents, P.HeaderEvents, P.PanelEvents, P.ComposerEvents, P.CardEvents)):
+    for parts in ((P.PageOps, P.ShellOps, P.SideOps, P.HeaderOps, P.PanelOps, P.ComposerOps, P.CardOps, P.OuterOps),
+                  (P.HostEvents, P.ShellEvents, P.SideEvents, P.HeaderEvents, P.PanelEvents, P.ComposerEvents, P.CardEvents, P.OuterEvents)):
         names = [n for cls in parts for n, _fn in gen_web_protocol.members(cls)]
         assert len(names) == len(set(names))
 
@@ -445,4 +445,56 @@ def test_every_card_event_has_a_handler_with_the_same_arguments():
     assert {n.removeprefix("_got_") for n in vars(WebCards) if n.startswith("_got_")} == set(events)
     for name, fn in events.items():
         got = [p for p in inspect.signature(getattr(WebCards, "_got_" + name)).parameters if p != "self"]
+        assert got == list(inspect.signature(fn).parameters), name
+
+
+# ── 外壳才用的：弹窗、菜单、底下那一行 ──
+
+def test_every_outer_op_python_sends_fits_the_protocol(monkeypatch):
+    from PySide6.QtWidgets import QApplication, QWidget
+    app = QApplication.instance() or QApplication([])
+    from src.control import popups
+    from src.ui import context_menus as cm
+    from src.ui import dialogs as d
+    from src.ui import shell_view, web_popups
+    monkeypatch.setattr(shell_view.ShellMessageView, "_load", lambda self: None)
+    monkeypatch.setattr(shell_view.shell_clipboard, "pull", lambda: None)
+    monkeypatch.setattr(popups, "SETTLE_S", 0)
+    host, sent = QWidget(), []
+    v = shell_view.ShellMessageView(host=host, wire=types.SimpleNamespace(tell=lambda **k: None, first_page=""))
+    monkeypatch.setattr(v, "_send", lambda *op: sent.append(json.loads(json.dumps(op))))
+    page = web_popups.WebPopups(v, host)
+    monkeypatch.setattr(d, "page", page)
+    monkeypatch.setattr(web_popups.WebPopups, "wait", lambda self, p: (self.desk.add(p), self.desk.write(p.id, "x"), self.desk.release_all(), p)[-1])
+    try:
+        d.confirm_danger(host, "t", "x", "删除", detail="D:/x", detail_label="目录", footnote="注", informative="补充", copyable=False)
+        d.critical(host, "t", "x", detail="错")
+        d.choose(host, "t", "x", [(1, "甲", d.PRIMARY), (2, "乙", d.DANGER), ("no", "关闭", d.TEXT)], bullets=["目录：D:/x", "话"])
+        d.get_text(host, "t", "名字", "旧", placeholder="提示", multiline=True, banner="提醒")
+        d.show_text(host, "t", "长")
+        page.edit_limits(types.SimpleNamespace(text="", warning="", count=lambda t: ("0 字", False), save=lambda t: ""))
+        menu = cm.make_menu(host)
+        cm.show_icon(cm.add_item(menu, "甲", shortcut="Ctrl+C"), "search.svg", danger=True)
+        menu.addSeparator()
+        menu.exec(host.mapToGlobal(host.rect().center()), right=True)
+        for what in ("Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll"):
+            v.edit_field(what)
+        page.show("footer", "项目", "提示", "用量", "")
+    finally:
+        monkeypatch.undo()
+        for x in (v, host):
+            x.deleteLater()
+        app.processEvents()
+    ops = {n: fn for n, fn in gen_web_protocol.members(web_protocol.OuterOps)}
+    for op in sent:
+        _fits(op, ops)
+    assert set(ops) == {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
+
+
+def test_every_outer_event_has_a_handler_with_the_same_arguments():
+    from src.ui.web_popups import WebPopups
+    events = dict(gen_web_protocol.members(web_protocol.OuterEvents))
+    assert {n.removeprefix("_got_") for n in vars(WebPopups) if n.startswith("_got_")} == set(events)
+    for name, fn in events.items():
+        got = [p for p in inspect.signature(getattr(WebPopups, "_got_" + name)).parameters if p != "self"]
         assert got == list(inspect.signature(fn).parameters), name

@@ -467,6 +467,58 @@ export interface WaitCard {
   ask?: AskView;
 }
 
+export interface PopupButton {
+  key: string;
+  text: string;
+  look: "primary" | "secondary" | "danger" | "text";
+}
+
+export interface PopupField {
+  label: string;
+  text: string;
+  placeholder: string;
+  multiline: boolean;
+  rows: number;
+}
+
+export interface PopupItem {
+  key: string;
+  text: string;
+  shortcut: string;
+  icon: string;
+  danger: boolean;
+  checked: boolean;
+  enabled: boolean;
+  tip: string;
+}
+
+export interface PopupView {
+  id: string;
+  kind: "dialog" | "sheet" | "menu";
+  title?: string;
+  buttons?: PopupButton[];
+  focus?: string;
+  danger?: boolean;
+  tone?: "info" | "success" | "warning" | "error";
+  glyph?: string;
+  text?: string;
+  info?: string;
+  infoTip?: string;
+  bullets?: [string, string][];
+  banner?: string;
+  detail?: string;
+  detailLabel?: string;
+  copyable?: boolean;
+  footnote?: string;
+  stacked?: boolean;
+  field?: PopupField;
+  note?: string;
+  items?: PopupItem[];
+  x?: number;
+  y?: number;
+  right?: boolean;
+}
+
 /** Python → 网页 */
 export type PageOp =
   | [op: "setup", o: Setup]
@@ -569,6 +621,14 @@ export type ComposerOp =
 export type CardOp =
   | [op: "waitCards", cards: WaitCard[], keyboard: boolean];
 
+/** Python → 外壳才用的 */
+export type OuterOp =
+  | [op: "popup", view: PopupView]
+  | [op: "popupGone", id: string]
+  | [op: "popupNote", id: string, note: string, bad: boolean, ok: boolean]
+  | [op: "fieldDo", what: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll", text: string]
+  | [op: "footer", project: string, tip: string, usage: string, usageTip: string];
+
 /** 网页 → Python */
 export type HostEvent =
   | { t: "ready" }
@@ -654,7 +714,7 @@ export type ComposerEvent =
   | { t: "removeImage"; key: string }
   | { t: "removeQuote"; key: string }
   | { t: "composerHeight"; h: number }
-  | { t: "inputMenu"; x: number; y: number; selected: boolean; empty: boolean }
+  | { t: "inputMenu"; x: number; y: number; selected: boolean; empty: boolean; undo?: boolean; redo?: boolean }
   | { t: "askMenu"; name: "plus" | "model" | "effort" | "more" | "mode" }
   | { t: "pickMenu"; key: string }
   | { t: "askCommands"; prefix: string }
@@ -677,3 +737,14 @@ export type CardEvent =
   | { t: "askOther"; id: string; rev: number; text: string }
   | { t: "askGo"; id: string; q: number; to: number }
   | { t: "askNext"; id: string; q: number };
+
+/** 外壳才用的 → Python */
+export type OuterEvent =
+  | { t: "popupDrawn"; id: string }
+  | { t: "popupPress"; id: string; key: string; text: string }
+  | { t: "popupEnter"; id: string; on: string; text: string }
+  | { t: "popupClose"; id: string }
+  | { t: "popupText"; id: string; text: string }
+  | { t: "popupCopy"; id: string }
+  | { t: "fieldCopied"; text: string }
+  | { t: "projectMenu" };

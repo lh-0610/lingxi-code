@@ -39,7 +39,7 @@ from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoj
 from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
 from .theme import THEMES, active_theme
 from .theme import color as theme_color
-from .web_protocol import CardOps, CardView, ComposerOps, HeaderOps, PanelOps, ShellOps, SideOps
+from .web_protocol import CardOps, CardView, ComposerOps, HeaderOps, OuterOps, PanelOps, ShellOps, SideOps
 
 _ASSETS = Path(__file__).with_name("web")
 _ICONS = {
@@ -50,8 +50,8 @@ _ICONS = {
     "globe": _mb.SVG_GLOBE, "clipboard": _mb.SVG_CLIPBOARD, "question": _mb.SVG_QUESTION,
 }
 _ICON_NAME = {svg: name for name, svg in _ICONS.items()}
-# 清空消息区时不能跟着丢的：窗口的摆法、侧栏、顶栏、右侧面板、输入区和等用户点的卡
-_NOT_MESSAGES = {n for part in (ShellOps, SideOps, HeaderOps, PanelOps, ComposerOps, CardOps) for n in vars(part) if not n.startswith("_")}
+# 清空消息区时不能跟着丢的：窗口的摆法、侧栏、顶栏、右侧面板、输入区、等用户点的卡和弹窗
+_NOT_MESSAGES = {n for part in (ShellOps, SideOps, HeaderOps, PanelOps, ComposerOps, CardOps, OuterOps) for n in vars(part) if not n.startswith("_")}
 
 
 @functools.cache
@@ -62,8 +62,16 @@ def _file_icons() -> dict:
              "circle-help", "clipboard-list", "anchor", "check", "triangle-alert",
              "book-open", "book", "square-pen", "search", "chevron-right-sm", "chevron-down-sm", "ellipsis", "settings_lucide",
              "terminal", "panel-left", "undo-2", "lock", "unlock", "user", "moon", "sun", "globe", "panel-right",
-             "refresh_cw_lucide", "square-stop")
+             "refresh_cw_lucide", "square-stop", "circle_lucide", "id_card_lucide", "rotate_ccw_lucide")
     return {f"{n}.svg": Path(BASE_DIR, "icons", f"{n}.svg").read_text(encoding="utf-8") for n in names}
+
+
+@functools.cache
+def _dialog_icons() -> dict:
+    """弹窗标题旁边那个图标：和 Qt 弹窗同一组路径。"""
+    from .dialogs import _GLYPHS
+    return {f"dlg-{name}": f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{2.2 if name == "check" else 2}" '
+                           f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>' for name, body in _GLYPHS.items()}
 
 
 _STREAM_MS = 40              # 流式正文最多这么久刷一次
@@ -250,6 +258,7 @@ class WebMessageView(QWidget):
         self.replaying = False
         self.composer = None              # 同一页里的输入区（web_composer.WebComposer），宿主要才有
         self.sidebar = self.header = self.panels = None    # 同一页里的侧栏、顶栏、右侧面板（web_sidebar / web_header / web_panels），同上
+        self.popups = None                # 弹窗和菜单（web_popups），只有外壳里才画在网页上
         self.bottom_inset = 0             # 输入区占了底下多高
         self.meta_provider = None
         self._queue = []
@@ -325,6 +334,15 @@ class WebMessageView(QWidget):
         """页面还没画出来时露的底色。"""
         self._page.setBackgroundColor(color)
 
+    def edit_field(self, what):
+        """刚才点了右键的那个文字框撤销、剪切、粘贴……：交给浏览器自己的命令。what 是 QWebEnginePage.WebAction 里的名字。"""
+        from PySide6.QtWebEngineCore import QWebEnginePage
+        self._page.triggerAction(QWebEnginePage.WebAction[what])
+
+    def can_paste(self) -> bool:
+        mime = QApplication.clipboard().mimeData()
+        return mime is not None and (mime.hasText() or mime.hasImage() or mime.hasUrls())
+
     # ── 加载、排队、恢复 ──
     def _on_loaded(self, ok):
         loading, self._page.loading = self._page.loading, False
@@ -364,7 +382,7 @@ class WebMessageView(QWidget):
         self._send_theme()
         if self._placed is not None:
             self._send_layout()
-        for part in (self.sidebar, self.header, self.panels, self.composer):
+        for part in (self.sidebar, self.header, self.panels, self.composer, self.popups):
             if part is not None:
                 part.restore()
         self.content_lost.emit()
@@ -514,17 +532,16 @@ class WebMessageView(QWidget):
         pal = THEMES[active_theme()]
         css = {k.replace("_", "-"): v for k, v in pal.items()
                if k.startswith(("mv_", "md_", "chat_scroll_", "scroll_btn_", "input_", "send_", "badge_done_", "badge_warn_", "ask_",
-                                "sb_", "kb_", "sidebar_", "header_b"))
+                                "sb_", "kb_", "sidebar_", "header_b", "dlg_", "menu_"))
                and isinstance(v, str)}
         css.update({k.replace("_", "-"): pal[k] for k in ("warn", "ai_label", "del_btn_hover_bg", "text", "text_dim", "history_label",
-                                                         "scrollbar_handle", "scrollbar_handle_hover", "dlg_nav_active_text",
-                                                         "dlg_hover_bg", "dlg_ok_bg", "dlg_input_focus", "win_bg", "text_subtle",
+                                                         "scrollbar_handle", "scrollbar_handle_hover", "win_bg", "text_subtle",
                                                          "new_chat_bg", "history_active_bg", "history_active_border", "history_active_text",
-                                                         "history_hover_bg", "badge_run_text", "think_on_bg")})
+                                                         "history_hover_bg", "badge_run_text", "think_on_bg", "footer")})
         css.update({f"tok-{cat}": pal[token] for cat, token in TOKEN_BY_CATEGORY.items()})
         css.update({"sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
                     "side": f"{_mb.COLUMN_SIDE}px", "gutter": f"{_mb.GUTTER}px"})
-        self._send("setup", {"css": css, "icons": _ICONS | _file_icons(), "hint": QUEUE_HINT, "hintAfter": QUEUE_HINT_AFTER_S,
+        self._send("setup", {"css": css, "icons": _ICONS | _file_icons() | _dialog_icons(), "hint": QUEUE_HINT, "hintAfter": QUEUE_HINT_AFTER_S,
                              "clockAfter": _tc.ToolCallCard.CLOCK_AFTER_S})
 
     # ── 空白页 ──
@@ -936,8 +953,12 @@ class WebMessageView(QWidget):
     def _on_post(self, raw):
         try:
             msg = json.loads(raw)
-            name = "_got_" + msg.pop("t")
-            parts = (self, self.composer, getattr(self.composer, "cards", None), self.sidebar, self.header, self.panels,
+            event = msg.pop("t")
+            if self.popups is not None and not self.popups.lets_in(event):
+                logger.info(f"弹窗开着，底下的点击没算数：{event}")
+                return
+            name = "_got_" + event
+            parts = (self, self.composer, getattr(self.composer, "cards", None), self.sidebar, self.header, self.panels, self.popups,
                      getattr(self.panels, "task", None), getattr(self.panels, "background", None), getattr(self.panels, "bodies", None))
             getattr(next((x for x in parts if hasattr(x, name)), None), name)(**msg)
         except Exception:

@@ -2,10 +2,10 @@
 
     界面页当不可信的看：它里面有模型写的字。沙箱、隔离、不许跳走、不许开窗、不许联网（page.js），传回来的只当「点了哪个」，
     原样包一层交给后台，绝不拆开当外壳自己的话。 */
-const { app, BaseWindow, BrowserWindow, clipboard, ipcMain, protocol, screen, session, shell } = require('electron');
+const { app, BaseWindow, BrowserWindow, clipboard, dialog, ipcMain, protocol, screen, session, shell } = require('electron');
 const { existsSync } = require('node:fs');
 const { randomBytes } = require('node:crypto');
-const { join } = require('node:path');
+const { join, normalize } = require('node:path');
 const { SCHEME, pageHtml, plainPage, closeOff } = require('./page');
 const { Backend } = require('./backend');
 const { SideBrowser } = require('./browser');
@@ -15,7 +15,7 @@ delete process.env.LX_SHELL;
 const root = opts.root ?? join(__dirname, '..');
 const t0 = process.getCreationTime();
 
-// quiet：自动检查用。窗口放在所有屏幕外面、不进任务栏、不要焦点、不碰剪贴板、出错也不弹框——用户多半正用着这台电脑
+// quiet：自动检查用。窗口放在所有屏幕外面、不进任务栏、不要焦点、不碰剪贴板、不开选文件的对话框（用 picks 里备好的）、出错也不弹框——用户多半正用着这台电脑
 if (opts.quiet) process.on('uncaughtException', e => { console.error(e); app.exit(70); });
 if (opts.userData) app.setPath('userData', opts.userData);
 app.enableSandbox();
@@ -59,10 +59,25 @@ const HEARD = {
     else if (/^https?:\/\//i.test(target)) shell.openExternal(target);
     else if (existsSync(target)) shell.openPath(target);
   },
+  pick: request => pick(request),
   browse: () => browse('https://www.bilibili.com/'),
   lost: why => explain('对话页面画不出来了', `${why}。等着你确认的操作都已经按「没同意」处理。`, [['reload', '重新加载'], ['quit', '退出']]),
   refused: why => explain('没能打开', why, [['quit', '退出']]),
 };
+
+/** 选文件、选文件夹、另存为：系统的对话框（只认反斜杠的路径）。选了哪些只从这里交给后台，不经过页面。没选、出错都是空的。 */
+const picks = opts.picks ?? [], asked = marks.asked = [];
+async function pick({ id, what, title, at, filters }) {
+  const given = { title: title || undefined, defaultPath: at ? normalize(at) : undefined, filters: filters.length ? filters : undefined };
+  const from = backend;
+  let paths = [];
+  try {
+    if (opts.quiet) { asked.push({ what, ...given }); paths = picks.shift() ?? []; }
+    else if (what === 'save') paths = [(await dialog.showSaveDialog(win, given)).filePath].filter(Boolean);
+    else paths = (await dialog.showOpenDialog(win, { ...given, properties: [what === 'folder' ? 'openDirectory' : 'openFile', ...(what === 'opens' ? ['multiSelections'] : [])] })).filePaths;
+  } catch (e) { console.error(e); }
+  from.tell({ picked: id, paths });      // 开着的时候后台换过一个的话，这句是说给原来那个的，没人听了
+}
 
 /** 试用侧栏浏览器：原型里先单独开一个窗口。不盖在界面上——盖住了确认卡，看不见的卡就可能收着键盘。 */
 let site;
@@ -97,7 +112,7 @@ function start() {
   const id = freshId();
   backend = new Backend({
     python: opts.python ?? 'python', root, logs: opts.logs ?? join(app.getPath('userData'), 'logs'), env,
-    args: ['--page', id, '--scale', String(screen.getDisplayMatching(win.getBounds()).scaleFactor), '--size', String(width), String(height)],
+    args: ['--page', id, '--scale', String(screen.getDisplayMatching(win.getBounds()).scaleFactor), '--size', String(width), String(height), ...(opts.quiet ? ['--quiet'] : [])],
   }, {
     line: heard,
     gone: why => { if (!leaving) explain('后台进程没了', `${why}。没做完的事都停了，等着你确认的操作一律没有执行。`, [['restart', '重新启动'], ['quit', '退出']]); },
@@ -148,9 +163,10 @@ function open() {
   // about:blank 不问 will-navigate 就跳过去了（实测，Qt 那边也这样）：当页面没了处理，重新加载、重画
   web.on('did-navigate', (_event, url) => { if (url !== address()) lost('页面被换掉了'); });
   web.on('did-finish-load', () => mark('loaded'));
-  // 空白处拖窗口：能点的都不算。改写在这里，不改网页的样式——Qt 那版不认这个
+  // 空白处拖窗口：能点的都不算。改写在这里，不改网页的样式——Qt 那版不认这个。弹窗开着时顶上空白处照样能拖；
+  // 菜单开着时哪儿都不能拖，点一下是收起它
   web.on('dom-ready', () => web.insertCSS(`
-    #top, #side { -webkit-app-region: drag } #top :is(button, a, input, [role]), #side > :not(.brand), #file, #task { -webkit-app-region: no-drag }`));
+    #top, #side { -webkit-app-region: drag } #top :is(button, a, input, [role]), #side > :not(.brand), #file, #task, #popups .pscrim > *, #popups .pback { -webkit-app-region: no-drag }`));
   const lost = why => {
     if (leaving) return;
     if (backend.gone) explain('页面没了', why, [['restart', '重新启动'], ['quit', '退出']]);
@@ -176,5 +192,5 @@ app.whenReady().then(() => {
   open();
   start();
   // 只给自动检查用（scripts/run_shell.py --drive）：从标准输入听命令
-  if (opts.drive) require('./drive')({ win, marks, DO, mark, backend: () => backend, page: () => page });
+  if (opts.drive) require('./drive')({ win, marks, DO, picks, mark, backend: () => backend, page: () => page });
 });

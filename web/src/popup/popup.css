@@ -1,0 +1,89 @@
+/* 弹窗、菜单和底下那行（外壳用）。照 ui/dialogs.py、context_menus.make_menu 的样子，颜色是 theme.py 的 dlg_* / menu_*。一律带 #popups / #foot 前缀。 */
+#popups { position: fixed; inset: 0; z-index: 60; pointer-events: none; font: 14px/21px var(--sans); }
+#popups > * { position: absolute; inset: 0; pointer-events: auto; }
+#popups :is(button, input, textarea, pre):focus-visible { outline: 0; }
+#popups svg { display: block; }
+
+/* 遮罩：顶上的窗口按钮是系统画的，盖不住；卡片在中间偏上（上下留白 4:6） */
+#popups .pscrim { display: grid; grid-template: minmax(16px, 4fr) auto minmax(16px, 6fr) / minmax(0, 1fr); justify-items: center; background: var(--dlg-scrim); }
+#popups .pscrim ~ .pscrim { background: none; }                         /* 叠着的只暗一层 */
+#popups .pscrim > * { grid-row: 2; outline: 0; background: var(--dlg-bg); border: 1px solid var(--dlg-border); color: var(--dlg-title); overflow-wrap: anywhere; user-select: none; }
+#popups [data-pick] { user-select: text; white-space: pre-wrap; }
+#popups .notice { align-self: start; }
+
+#popups .pcard { position: relative; display: flex; flex-direction: column; gap: 16px; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 24px 0; border-radius: 14px;
+                 box-shadow: 0 18px 48px var(--dlg-shadow); }
+#popups .pmid { min-height: 0; padding: 0 24px; overflow-y: auto; display: flex; flex-direction: column; }
+#popups .phead { display: flex; gap: 12px; }
+#popups .ptile { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: var(--tone-fg); background: var(--tone-bg); border: 1px solid var(--tone-border); }
+#popups .ptile .ic, #popups .ptile svg { width: 18px; height: 18px; }
+#popups .pcard, #popups .info { --tone-fg: var(--dlg-info-fg); --tone-bg: var(--dlg-info-bg); --tone-border: var(--dlg-info-border); }
+#popups .success { --tone-fg: var(--dlg-ok-fg); --tone-bg: var(--dlg-ok-bg); --tone-border: var(--dlg-ok-border); }
+#popups .warning { --tone-fg: var(--dlg-warn-fg); --tone-bg: var(--dlg-warn-bg); --tone-border: var(--dlg-warn-border); }
+#popups .error { --tone-fg: var(--dlg-err-fg); --tone-bg: var(--dlg-err-bg); --tone-border: var(--dlg-err-border); }
+#popups .pwords { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding-right: 28px; }
+#popups .lead .pwords { padding-top: 2px; }
+#popups .pwords b { font-size: 16px; font-weight: 600; line-height: 22px; }
+#popups .ptext { color: var(--dlg-body); }
+#popups .pinfo { font-size: 13px; line-height: 20px; color: var(--dlg-body); }
+#popups ul { margin: 2px 0 0; padding: 0; list-style: none; }
+#popups li { position: relative; padding: 0 0 4px 18px; } #popups li::before { content: '•'; position: absolute; left: 0; }
+#popups li code { padding: 0 5px; border-radius: 4px; font: 13px var(--mono); color: var(--dlg-code-text); background: var(--dlg-code-bg); }
+#popups .pclose { position: absolute; top: 18px; right: 16px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--dlg-body); }
+#popups .pclose:hover { background: var(--dlg-hover-bg); }
+#popups .pclose svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+#popups .pbanner { display: flex; gap: 8px; margin-top: 14px; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 20px; color: var(--dlg-warn-text); background: var(--dlg-warn-bg); border: 1px solid var(--dlg-warn-border); }
+#popups .pbanner .ic, #popups .pbanner svg { flex: none; width: 16px; height: 16px; } #popups .pbanner .ic { margin-top: 2px; color: var(--dlg-warn-fg); }
+#popups .pdetail { margin-top: 16px; } #popups .lead :is(.pdetail, .pfoot) { margin-left: 48px; } #popups .pfoot { margin-top: 10px; }
+#popups .pcaprow { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 8px; }
+#popups .pcap { font-size: 12px; line-height: 18px; color: var(--dlg-body); }
+#popups .pcopy { min-height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12px; color: var(--dlg-link); } #popups .pcopy:hover { background: var(--dlg-hover-bg); }
+#popups .pcopy:focus-visible { box-shadow: inset 0 0 0 1px var(--dlg-focus-ring); }
+#popups .pdetail pre { max-height: 180px; margin: 0; padding: 9px 12px; overflow: auto; border-radius: 8px; font: 13px/19px var(--mono); overflow-wrap: anywhere; color: var(--dlg-code-text); background: var(--dlg-code-bg); border: 1px solid var(--dlg-code-border); }
+#popups .error .pdetail pre { font-size: 12px; line-height: 18px; }
+#popups .pfield { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+#popups .pinput { display: block; width: 100%; padding: 0 12px; border-radius: 10px; font: 14px/22px var(--sans); color: var(--dlg-title); background: var(--dlg-input-bg); border: 1px solid var(--dlg-input-border); }
+#popups input.pinput { height: 40px; } #popups textarea.pinput { padding: 9px 11px; resize: none; }
+#popups .pinput:focus { outline: 0; border-color: var(--dlg-input-focus); } #popups .pinput::placeholder { color: var(--mv-muted2); }
+#popups .pnote { margin-top: 10px; font-size: 12px; line-height: 18px; color: var(--mv-text-sec); } #popups .pnote.bad { font-weight: 600; color: var(--mv-err-text); }
+
+#popups footer { flex: none; display: flex; justify-content: flex-end; gap: 10px; padding: 0 24px; }
+#popups .pbtn { min-height: 36px; padding: 0 18px; border-radius: 10px; font-size: 14px; line-height: 20px; border: 1px solid transparent; }
+#popups .pbtn.primary { font-weight: 600; color: var(--dlg-primary-text); background: var(--dlg-primary-bg); } #popups .pbtn.primary:hover { background: var(--dlg-primary-hover); }
+#popups .pbtn.danger { font-weight: 600; color: var(--dlg-danger-text); background: var(--dlg-danger-bg); } #popups .pbtn.danger:hover { background: var(--dlg-danger-hover); }
+#popups .pbtn.secondary { color: var(--dlg-secondary-text); background: var(--dlg-secondary-bg); border-color: var(--dlg-secondary-border); } #popups .pbtn.secondary:hover { background: var(--dlg-secondary-hover); }
+#popups .pbtn.text { min-height: 32px; padding: 0 16px; border-radius: 8px; font-size: 13px; color: var(--dlg-body); } #popups .pbtn.text:hover { background: var(--dlg-hover-bg); }
+#popups .pbtn:focus { outline: 0; box-shadow: 0 0 0 3px var(--dlg-focus-ring); }
+#popups .pbtn:disabled { opacity: .45; cursor: default; }
+#popups .settling .pbtn.danger { opacity: .6; }                          /* 刚出来的半秒点了不算，也看得出来 */
+#popups .pstack { flex: 1; display: flex; flex-wrap: wrap; gap: 8px; } #popups .pstack .pbtn { flex: 1 0 100%; } #popups .pstack .pbtn.secondary { flex: 1 0 40%; }
+
+/* 带标题栏和底栏的大框 */
+#popups .psheet { display: flex; flex-direction: column; width: min(760px, calc(100vw - 64px)); height: min(520px, calc(100vh - 64px)); border-radius: 16px; box-shadow: 0 24px 64px var(--dlg-shadow); }
+#popups .psheet.edit { width: min(460px, calc(100vw - 64px)); height: min(430px, calc(100vh - 64px)); }
+#popups .psheet header { flex: none; position: relative; display: flex; align-items: center; height: 56px; padding: 0 56px 0 24px; border-bottom: 1px solid var(--dlg-border); }
+#popups .psheet header b { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#popups .psheet .pclose { top: 10px; right: 12px; width: 36px; height: 36px; }
+#popups .psheet footer { align-items: center; height: 64px; border-top: 1px solid var(--dlg-border); }
+#popups .psbody { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 20px; } #popups .edit .psbody { padding: 16px 24px 14px; }
+#popups .plong { flex: 1; min-height: 0; margin: 0; padding: 8px 10px; overflow: auto; outline: 0; border-radius: 10px; font: 13px/19px var(--mono); color: var(--dlg-title); background: var(--dlg-code-bg); border: 1px solid var(--dlg-code-border); }
+#popups .edit .pfield { flex: 1; min-height: 0; margin-top: 10px; } #popups .edit textarea { flex: 1; height: auto !important; }
+#popups .psheet .pcopy { min-height: 36px; padding: 0 18px; border-radius: 10px; font-size: 14px; color: var(--dlg-secondary-text); border: 1px solid var(--dlg-secondary-border); } #popups .psheet .pcopy:hover { background: var(--dlg-secondary-hover); }
+
+/* 菜单 */
+#popups .pmenu { position: absolute; left: 0; top: 0; min-width: 210px; max-width: min(460px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px; border-radius: 10px; outline: 0; user-select: none;
+                 background: var(--menu-bg); border: 1px solid var(--menu-border); box-shadow: 0 6px 20px rgb(0 0 0 / .12); }
+#popups .pmenu > div { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 5px 12px 5px 10px; border-radius: 6px; font-size: 13px; line-height: 20px; color: var(--menu-text); cursor: pointer; outline: 0; }
+#popups .pmenu > div:focus { color: var(--menu-sel-text); background: var(--menu-sel-bg); }
+#popups .pmenu > [aria-disabled] { color: var(--menu-disabled); cursor: default; }
+#popups .pmenu .ic, #popups .pmenu svg { flex: none; width: 16px; height: 16px; } #popups .pmenu .danger .ic { color: var(--sb-danger); }
+#popups .pitem { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#popups .pcheck { color: var(--mv-indigo); } #popups .pmenu kbd { margin-left: 18px; font: inherit; color: var(--menu-disabled); }
+#popups .pmenu hr { height: 1px; margin: 5px 4px; border: 0; background: var(--menu-separator); }
+
+/* 对话区底下那行：和输入框左右对齐 */
+#foot { position: absolute; left: var(--chat-left, 0); right: var(--chat-right, 0); bottom: 0; height: var(--chat-bottom, 0); padding: 0 var(--side); overflow: hidden; }
+#foot .footline { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 100%; max-width: var(--column); margin: 0 auto; padding: 0 0 6px var(--gutter); font-size: 12px; line-height: 16px; white-space: nowrap; }
+#foot button { min-width: 0; padding: 2px 10px; border: 1px solid transparent; border-radius: 8px; overflow: hidden; text-overflow: ellipsis; color: var(--text-dim); }
+#foot button:hover { color: var(--text); background: var(--history-hover-bg); border-color: var(--sidebar-border); }
+#foot span { flex: none; color: var(--footer); }

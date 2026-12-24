@@ -29,6 +29,7 @@ def _parse(argv):
     p.add_argument("--page", default="")
     p.add_argument("--scale", type=float, default=1.0)
     p.add_argument("--size", type=int, nargs=2, default=(1200, 820))
+    p.add_argument("--quiet", action="store_true", help="自动检查用：不碰系统剪贴板")
     return p.parse_args(argv)
 
 
@@ -88,7 +89,9 @@ def main(argv=None) -> int:
         return 3
 
     from .ui.fonts import ui_font
+    from .ui import shell_clipboard
     from .ui.shell_view import ShellUI
+    shell_clipboard.quiet = args.quiet
     app.setFont(ui_font(13))
     window = ShellUI(wire)
     window.resize(*args.size)

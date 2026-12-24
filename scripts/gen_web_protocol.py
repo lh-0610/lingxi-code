@@ -59,7 +59,7 @@ def generate(P=None) -> str:
         out += ["}", ""]
     for comment, name, cls in (("Python → 网页", "PageOp", P.PageOps), ("窗口的摆法", "ShellOp", P.ShellOps), ("Python → 侧栏", "SideOp", P.SideOps),
                                ("Python → 顶栏", "HeaderOp", P.HeaderOps), ("Python → 右侧面板", "PanelOp", P.PanelOps), ("Python → 输入区", "ComposerOp", P.ComposerOps),
-                               ("Python → 等用户点的卡", "CardOp", P.CardOps)):
+                               ("Python → 等用户点的卡", "CardOp", P.CardOps), ("Python → 外壳才用的", "OuterOp", P.OuterOps)):
         out += [f"/** {comment} */", f"export type {name} ="]
         for op, fn in members(cls):
             hints = typing.get_type_hints(fn)
@@ -69,7 +69,7 @@ def generate(P=None) -> str:
         out.append("")
     for comment, name, cls in (("网页 → Python", "HostEvent", P.HostEvents), ("窗口的摆法", "ShellEvent", P.ShellEvents), ("侧栏 → Python", "SideEvent", P.SideEvents),
                                ("顶栏 → Python", "HeaderEvent", P.HeaderEvents), ("右侧面板 → Python", "PanelEvent", P.PanelEvents), ("输入区 → Python", "ComposerEvent", P.ComposerEvents),
-                               ("等用户点的卡 → Python", "CardEvent", P.CardEvents)):
+                               ("等用户点的卡 → Python", "CardEvent", P.CardEvents), ("外壳才用的 → Python", "OuterEvent", P.OuterEvents)):
         out += [f"/** {comment} */", f"export type {name} ="]
         for event, fn in members(cls):
             hints = typing.get_type_hints(fn)

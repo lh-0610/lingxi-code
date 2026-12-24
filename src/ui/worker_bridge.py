@@ -31,10 +31,8 @@ class WorkerBridgeMixin:
     # ── 界面线程 ──
 
     def _show_text_dialog(self, title, text):
-        from .dialogs import TextViewerDialog
-        dlg = TextViewerDialog(self, title, text)
-        dlg.exec()
-        dlg.deleteLater()
+        from .dialogs import show_text
+        show_text(self, title, text)
 
     def _on_plan_update(self, sess, items):
         ChatControl.on_plan_update(control_of(self), sess, items)

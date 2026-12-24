@@ -2,7 +2,7 @@
 
 > Qt 界面正在一块块换成 React + TypeScript。Qt 窗口先留着当外壳，每换一块，旧的留开关能切回。
 > 已换：侧栏、顶栏、消息区、输入区（含空白页、排队面板）、等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任）、任务面板、文件面板（外壳、文件差异、文档预览）、「后台任务」页，都在同一个网页里，网页铺满整个窗口。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
-> 还是 Qt 的：右上角的窗口按钮、文件面板标签里的浏览器和调试、对话框、右键和「⋯」菜单、对话区底下那行项目和用量。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
+> 还是 Qt 的：右上角的窗口按钮、文件面板标签里的浏览器和调试、对话框、右键和「⋯」菜单、对话区底下那行项目和用量。后三样在外壳里已经换成网页，见「弹窗和菜单」。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
 
 ## 工程
 ```
@@ -15,6 +15,7 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/header/              # 顶栏
   src/panels/              # 右侧面板：app 应用操作 · Shell 文件面板的外壳 · Bodies 文件差异和文档预览 · diff 差异正文 · pages 文档的页面 · picking 拖着选字 · held 选中的字 · Task 任务面板 · Background 后台任务页 · output 命令输出 · Edge 左边缘的拖动条
   src/messages/            # 消息区：state 状态推导 → app 应用操作 → Round / blocks / Tools / ResultCard / Welcome 画
+  src/popup/               # 外壳才用：app 应用操作 · keyboard 键盘归谁、半秒内不算 · Dialog 弹窗 · Menu 菜单；底下那行项目和用量也在这里
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
 src/ui/web/messages.{js,css}   # 构建产物，一起提交（逐字节比对，见 .gitattributes）
@@ -31,6 +32,7 @@ src/ui/web_background.py   # Python 端的「后台任务」页（文件面板�
 src/ui/web_bodies.py       # Python 端的文件差异，和差异、预览共用的那部分
 src/ui/web_docs.py         # Python 端的文档预览；页面图由 pdf_tiles.py 按需画
 src/ui/web_cards.py        # Python 端的卡：接在输入区上（composer.cards）；网页画不了时退回 Qt 卡也在这里
+src/ui/web_popups.py       # Python 端的弹窗和菜单（外壳的 view.popups、dialogs.page）：弹出来、等结果
 src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式切分
 ```
 - **改了 `web/` 源码**：`python scripts/web_build.py`（类型检查 + 构建 + 记指纹），产物一起提交。忘了构建或手改产物，`test_web_protocol.py` 和 `installer/build.py` 会报出来；CI 从源码重新构建一遍逐字节比
@@ -142,6 +144,25 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **窗口矮的时候**先压排队面板，再压卡中间那块（在里面滚），按钮和输入框总是完整的
 - 样式名别和消息区撞（`.wait` 撞过：内容全挤在中间，点击、按键的测试照样过），`test_card_fills_the_column_like_the_box_does` 守着
 
+## 弹窗和菜单（control/popups.py + web_popups.py + web/src/popup，只有外壳用）
+确认、提示、报错、填字、多选一、看全文、编辑固定限制、所有右键和「⋯」菜单、角色和项目菜单。**默认的 Qt 版和 `--web-chat` 照旧用 Qt 弹窗**：在那里网页垫在最底层，Qt 面板会盖住画在网页里的弹窗。
+- **调用处不用改**：`dialogs.question / confirm_danger / choose / get_text / show_text …`、`context_menus.make_menu` / `add_item` 的入口和返回值都一样。`dialogs.page` 不是 None 时改由网页画。菜单拿到的是 `WebMenu`（QMenu 的子类，只换掉 `exec`；`QMenu.exec` 本身在 PySide 里换不掉），图标另用 `context_menus.show_icon` 记名字；直接写 `QMenu(self)` 的地方改成 `web_menu(self) or QMenu(self)`
+- **等结果用嵌套的事件循环**（`WebPopups.wait`）。等的时候别的会话照跑、又来一个就叠上去。**一定等得到**：页面崩了、换过页、八秒没画出来、断线、要退出，`PopupDesk` 从上往下全按取消结束，循环跟着停；没人能点的时候新来的当场算取消，不进循环
+- **算不算数由 Python 定**（`control/popups.py`，不碰 Qt）：每开一个换一个编号，对不上、已经关掉、不是最上面那层的都不算；网页只报按了哪个按钮的编号，没给过的、灰着的不收；危险操作回车一律等于取消；刚露出来不到半秒的只收取消
+- **弹窗开着时底下的点击不算**（`WebPopups.lets_in`）：Python 已经弹了、网页还没画出来的几毫秒里，点到底下的「允许」「发送」要丢掉。打了什么字、滚到哪了这类照收。加了新事件要在 `STILL` 或测试的 `HELD` 里二选一（`test_every_event_is_either_a_report_or_held_back`）
+- **键盘**（`popup/keyboard.ts`，在 `main.tsx` 里排第一个导入，按键先归它）：
+  - 只归最上面那个，底下的输入框、确认卡、窗口的 Esc 都收不到；焦点被别的代码拿走了就拿回来；Tab 只在里面转
+  - **不抢正在打的字**：弹窗来的时候用户在打字、在选字，焦点留在原处，字照样进去，回车不算。停手两秒后才拿键盘，而且不停在按钮上，要点一下或按 Tab 才接回车、空格。用户自己点出来的马上拿
+  - 刚露出来的半秒里点击、回车、空格不算，还在按就重新等；Esc 和 × 只会取消，随时都算
+  - 收起后焦点回原来的地方；确认卡重新等半秒，而且要点一下才接快捷键
+- **字一律当纯文本**，`rich_text` 不认（现在只有设置里的「关于」用，设置还没换）。复制的是 Python 自己那份，网页只说要复制
+- **要填的框**：`typed` 回一行字数、能不能交，`submit` 回没成的原因、留在原处（编辑固定限制，规则在 `control/pinned_limits.py`，和 Qt 版同一份）
+- **文字框的右键菜单**：外壳里没有 QtWebEngine 的编辑命令，由网页自己做（`fieldDo`），剪切、复制到的字报回来由 Python 写剪贴板，粘贴的字由 Python 读
+- **选文件、选文件夹、另存为**（`shell_files.py`）：换掉 `QFileDialog` 的四个静态函数，让主进程开系统的对话框。路径只从主进程来（`picked`），不经过页面；选的时候一样算弹窗开着
+- 编辑、回退对话时对话框开着换了会话、又跑起来了、那条不在了：这次不做（`TimelineMixin._timeline_moved`，两版都是）
+- 和 Qt 版不同的几处：右键菜单放不下时翻到另一边；多行框里光标停在末尾；编辑固定限制能用 Ctrl+回车 存；菜单和弹窗出不了窗口
+- 测试：规则 `test_popups.py`，窗口 `test_shell_popups.py`，组件 `popup.test.tsx`，真后台退出 `test_shell_run.py`，真 Electron `test_shell_electron.py`
+
 ## 外壳（Electron 原型：electron/、src/shell_*.py、src/ui/shell_*.py）
 `python scripts/run_shell.py`：同一套界面画在 Electron 窗口里，默认用假模型、数据在 `.shell-data/`，不碰平时的。**原型，没有合进默认启动**；`main.py` 和 `--web-chat` 不变。
 ```
@@ -149,7 +170,7 @@ electron/main.js        # 开窗口、起后台、两边传话；page.js 界面�
 electron/backend.js     # 后台子进程；browser.js 侧栏浏览器那一层；drive.js 自动检查用的遥控（平时不加载）
 src/shell_main.py       # 后台入口：整个应用照跑，窗口不出来（offscreen）
 src/shell_pipe.py       # 管道：标准输入输出，一行一条 JSON；win_job.py 后台没了把它起的一起带走
-src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.py 看不见的 Qt 弹窗按取消；shell_clipboard.py
+src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.py 没换掉的 Qt 弹窗按取消；shell_clipboard.py；shell_files.py 选文件
 ```
 - **和 `--web-chat` 只差「网页在哪、怎么连」**：`WebMessageView` 的 `_open_page` / `_load` / `_put` / `_drop_page` / `_paint_behind` 五个方法换掉，消息定义（`web_protocol.py`）、规则、摆法都是同一份。网页那边只有 `shared/bridge.ts` 认得两种接法；页面模板 `ui/web/page.html` 两边共用，CSP 一样
 - **外壳里不许加载 QtWebEngine**（`shell_main._NoWebEngine`）：多占上百 MB、画了也没人看见。新代码要用它就在函数里导入，别放模块顶层
@@ -160,10 +181,11 @@ src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.
 - **断线就退**（`ShellUI.close_down` → `CardDesk.shut`）：显示着的、停靠在各会话上的、之后才到的一律没同意；都停下、收掉子进程；十秒退不完直接结束自己
 - **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
-- **看不见的 Qt 弹窗一律按取消**（`shell_guard`），并在界面上说一声。加了新弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（对话内搜索、看大图、调试、浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
+- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：设置、自定义模型、钩子、自定义命令、退出前确认、侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（对话内搜索、看大图、调试、浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
 - **窗口被盖住也不停画**（关掉 `CalculateNativeWinOcclusion`）：不然灵犀在后台点侧栏浏览器，页面收不到
 - 侧栏浏览器（`electron/browser.js`）只验证了做得到，没有接到工具上：现成的 `tree.js` 装在隔离的那一层，点击走 `sendInputEvent`，弹框、上传、整页截图走调试协议，会话单独落盘。页面画出第一帧之前的点击内核不收；收着时不能截图，要借到不上屏的备用窗口里；`prompt()` Electron 不支持，要自己补
-- 测试：管道 `test_shell_pipe.py`，窗口和规则 `test_shell_view.py`，真后台进程 `test_shell_run.py`，真 Electron `test_shell_electron.py`（没有 electron.exe 就跳过）
+- **自动检查时**（`quiet`）窗口在屏幕外、不碰系统剪贴板、不开系统的选文件对话框：主进程直接回备好的 `picks`
+- 测试：管道 `test_shell_pipe.py`，窗口和规则 `test_shell_view.py`、`test_shell_popups.py`，真后台进程 `test_shell_run.py`，真 Electron `test_shell_electron.py`（没有 electron.exe 就跳过）
 
 ## 页面里
 - **内容在 `state.ts` 的纯函数 `reduce` 里推导**（不碰 DOM、不读时钟，Vitest 直接测）；没变的部分共用同一个对象，组件靠 `memo` 跳过。展开 / 收起这类只关乎画面的状态放组件自己身上

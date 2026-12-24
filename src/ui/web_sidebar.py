@@ -154,6 +154,9 @@ class WebSidebar(PagePart):
         """菜单和 Qt 版同一份，右上角贴着 (x, y)。收起后告诉网页：那一行的悬停样子一直留到这时。"""
         if menu:
             at = self._view.view.mapToGlobal(QPoint(int(x), int(y)))
-            menu.exec(at - QPoint(menu.sizeHint().width(), 0))
+            if self._view.popups is not None:
+                menu.exec(at, right=True)        # 多宽由网页画出来才知道
+            else:
+                menu.exec(at - QPoint(menu.sizeHint().width(), 0))
             menu.deleteLater()
         self._view._send("sideMenuClosed")

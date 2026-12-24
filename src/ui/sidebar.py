@@ -460,9 +460,9 @@ class SidebarMixin:
         from .. import projects as _projects
         if project_path not in [p["path"] for p in _projects.list_projects()]:
             return None
-        from .context_menus import make_menu
+        from .context_menus import make_menu, show_icon
         menu = make_menu(self)
-        a_remove = QAction("从列表移除此项目", menu)
+        a_remove = show_icon(QAction("从列表移除此项目", menu), "trash_lucide.svg", danger=True)
         a_remove.setIcon(self._svg_icon("trash_lucide.svg", self._t("sb_danger")))
 
         a_remove.triggered.connect(lambda: self._remove_listed_project(project_path))
@@ -474,16 +474,16 @@ class SidebarMixin:
     def _session_row_menu(self, session_id, title, generating=False):
         """会话「⋯」和右键共用的菜单：重命名 / 删除会话。生成中的会话删除置灰——
         要删先停（和早先「生成中不给 ×」同一条规则）。单独成函数，测试能直接拿到菜单项。"""
-        from .context_menus import add_item, make_menu
+        from .context_menus import add_item, make_menu, show_icon
         menu = make_menu(self)
         a_rename = add_item(menu, "重命名",
                             lambda s=session_id, t=title: self._rename_session_dialog(s, t))
-        a_rename.setIcon(self._svg_icon("square-pen.svg", self._t("menu_text")))
+        show_icon(a_rename, "square-pen.svg").setIcon(self._svg_icon("square-pen.svg", self._t("menu_text")))
         menu.addSeparator()
         a_del = add_item(menu, "删除会话",
                          lambda s=session_id, t=title: self._confirm_delete_session(s, t),
                          enabled=not generating)
-        a_del.setIcon(self._svg_icon("trash_lucide.svg", self._t("sb_danger")))
+        show_icon(a_del, "trash_lucide.svg", danger=True).setIcon(self._svg_icon("trash_lucide.svg", self._t("sb_danger")))
         if generating:
             a_del.setToolTip("正在生成，先停止再删")
             menu.setToolTipsVisible(True)
@@ -603,14 +603,15 @@ class SidebarMixin:
             self._show_toast("知识库模式下不切换项目——请先在左侧切回「编码」工作区")
             return
         from .. import projects as _projects
-        menu = QMenu(self)
+        from .context_menus import show_icon, web_menu
+        menu = web_menu(self) or QMenu(self)
 
         current = _projects.get_current()
         all_projects = _projects.list_projects()
 
         # "无项目（全局）" 永远在最上
         a_none = QAction("无项目（全局）", menu)
-        a_none.setIcon(self._svg_icon("circle_lucide.svg", self._t("menu_text")))
+        show_icon(a_none, "circle_lucide.svg").setIcon(self._svg_icon("circle_lucide.svg", self._t("menu_text")))
         a_none.setCheckable(True)
         a_none.setChecked(current is None)
         a_none.triggered.connect(lambda: self._switch_project(None))
@@ -620,7 +621,7 @@ class SidebarMixin:
             menu.addSeparator()
             for p in all_projects:
                 a = QAction(p["name"], menu)
-                a.setIcon(self._svg_icon("folder_lucide.svg", self._t("menu_text")))
+                show_icon(a, "folder_lucide.svg").setIcon(self._svg_icon("folder_lucide.svg", self._t("menu_text")))
                 a.setCheckable(True)
                 a.setChecked(current == p["path"])
                 a.setToolTip(p["path"])
@@ -630,13 +631,13 @@ class SidebarMixin:
         menu.addSeparator()
 
         a_add = QAction("添加项目...", menu)
-        a_add.setIcon(self._svg_icon("plus_lucide.svg", self._t("menu_text")))
+        show_icon(a_add, "plus_lucide.svg").setIcon(self._svg_icon("plus_lucide.svg", self._t("menu_text")))
         a_add.triggered.connect(self._add_project)
         menu.addAction(a_add)
 
         if current is not None:
             a_remove = QAction("从列表移除当前项目", menu)
-            a_remove.setIcon(self._svg_icon("trash_lucide.svg", self._t("menu_text")))
+            show_icon(a_remove, "trash_lucide.svg").setIcon(self._svg_icon("trash_lucide.svg", self._t("menu_text")))
             a_remove.triggered.connect(self._remove_current_project)
             menu.addAction(a_remove)
 

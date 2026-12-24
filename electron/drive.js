@@ -25,7 +25,7 @@ async function presented(web, { secs }) {
   return { span: +span.toFixed(2), count, shown: shown.size, perSec: +(shown.size / span).toFixed(1) };
 }
 
-module.exports = ({ win, marks, DO, backend, page }) => {
+module.exports = ({ win, marks, DO, picks, backend, page }) => {
   const web = win.webContents;
   const key = (code, extra = {}) => { for (const type of ['keyDown', 'char', 'keyUp']) if (type !== 'char' || code.length === 1) web.sendInputEvent({ type, keyCode: code, ...extra }); };
   const acts = {
@@ -50,6 +50,7 @@ module.exports = ({ win, marks, DO, backend, page }) => {
     focus: () => web.focus(),
     trace: args => presented(web, args),
     press: ({ name }) => DO[name](),
+    picks: ({ next }) => { picks.push(...next); },
     close: () => win.close(),
     shot: async ({ path }) => { require('node:fs').writeFileSync(path, (await web.capturePage()).toPNG()); },
     module: ({ path, args }) => require(path)({ win, app, session, args: args ?? {} }),

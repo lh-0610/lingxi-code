@@ -22,11 +22,11 @@ export function IconButton(p: Omit<ButtonProps, 'cls'>) {
 }
 
 /** 里面画不出来就换成一句话，不连累外面：React 里一处抛错、没人接，整页都会被清空。
-    watch 变了（内容更新了）就再试一次。 */
-export class Contain extends Component<{ what: string; watch: unknown; children: ReactNode }, { failed: boolean }> {
+    watch 变了（内容更新了）就再试一次。failed：没画出来时另外要做的。 */
+export class Contain extends Component<{ what: string; watch: unknown; failed?: () => void; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
-  override componentDidCatch(e: Error) { console.error(`${this.props.what}没画出来: ${e.stack ?? e}`); }
+  override componentDidCatch(e: Error) { console.error(`${this.props.what}没画出来: ${e.stack ?? e}`); this.props.failed?.(); }
   override componentDidUpdate(prev: { watch: unknown }) {
     if (this.state.failed && prev.watch !== this.props.watch) this.setState({ failed: false });
   }

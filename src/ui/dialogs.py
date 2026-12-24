@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
+from ..control import popups as _popups
 from . import theme as _theme
 from .fonts import MONO_CSS, UI_CSS, mono_font
 
@@ -86,10 +87,13 @@ _GLYPHS = {
     "rewind": '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>',
     "folder": ('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
 }
-_DEFAULT_GLYPH = {"info": "info", "success": "check", "warning": "warning", "error": "error"}
 _CLOSE_GLYPH = '<path d="M4 4l8 8M12 4l-8 8"/>'
 
 _open_dialogs: list = []
+
+# 界面画在外壳里时，由 shell_view 放上 web_popups.WebPopups：下面的便捷函数、看全文改由网页画，入口和返回值不变；
+# 右键菜单（context_menus.web_menu）也看它。None：用这里的 Qt 弹窗
+page = None
 
 
 # ── 小工具 ───────────────────────────────────────────────────────────
@@ -177,16 +181,13 @@ def _dpr(parent) -> float:
     return float(screen.devicePixelRatio()) if screen is not None else 1.0
 
 
-_PATHISH = re.compile(r"([A-Za-z]:[\\/]|[\\/]{2}|~?/)\S")
-
-
 def _bullet_html(item: str) -> str:
     """列表项：「说明：路径」里的路径部分套灰色等宽底（设计稿的内联 code 样式）。"""
-    head, sep, tail = item.partition("：")
-    if sep and _PATHISH.match(tail.strip()):
+    head, path = _popups.split_bullet(item)
+    if path:
         code = (f"<span style=\"font-family:{MONO_CSS}; font-size:13px; color:{tok('dlg_code_text')};"
-                f" background-color:{tok('dlg_code_bg')};\">&nbsp;{html.escape(tail.strip())}&nbsp;</span>")
-        return html.escape(head + sep) + code
+                f" background-color:{tok('dlg_code_bg')};\">&nbsp;{html.escape(path)}&nbsp;</span>")
+        return html.escape(head) + code
     return html.escape(item)
 
 
@@ -479,20 +480,12 @@ class ThemedDialog(_OverlayMixin, QDialog):
 
         self._build(title=title, text=text, informative=informative, bullets=bullets or [],
                     detail_label=detail_label, footnote=footnote, banner=banner,
-                    glyph=glyph or _DEFAULT_GLYPH[self.tone], stacked=stacked, rich_text=rich_text,
+                    glyph=glyph or _popups.DEFAULT_GLYPH[self.tone], stacked=stacked, rich_text=rich_text,
                     input_label=input_label, input_text=input_text,
                     input_placeholder=input_placeholder, show_icon=show_icon,
                     copyable=copyable, dpr=_dpr(parent))
 
-        # 默认按钮：危险对话框永远是取消（Esc 那个）；其余按调用方给的，没给就是主按钮
-        keys = [a.key for a in self._actions]
-        if danger and escape in keys:
-            default = escape
-        elif default not in keys:
-            primary = [a.key for a in self._actions if a.role == PRIMARY]
-            default = (primary[0] if primary
-                       else escape if escape in keys else keys[-1] if keys else None)
-        self.default_key = default
+        self.default_key = default = _popups.default_key([(a.key, a.role) for a in self._actions], default, escape, danger)
         if default in self.buttons:
             # 标成 default：findChildren 一眼能看出默认是谁；Enter 仍由 keyPressEvent 统一处理
             self.buttons[default].setDefault(True)
@@ -1094,11 +1087,16 @@ def active_dialog():
     return _open_dialogs[-1] if _open_dialogs else None
 
 
-def _run(dlg: ThemedDialog):
+def _ask(parent, **spec) -> tuple:
+    """弹一个、等到有结果。返回 (按了哪个的 key, 输入框里的字)。"""
+    if page is not None:
+        return page.ask(**spec)
+    dlg = ThemedDialog(parent, **spec)
     dlg.exec()
-    key = dlg.result_key
+    box = dlg.input
+    text = "" if box is None else box.toPlainText() if isinstance(box, QPlainTextEdit) else box.text()
     dlg.deleteLater()
-    return key
+    return dlg.result_key, text
 
 
 # ── 对齐 QMessageBox 的便捷入口 ─────────────────────────────────────
@@ -1133,9 +1131,8 @@ def message(parent, title, text, *, tone="info", buttons=Ok, default=NoButton, l
     esc = _escape_of(std)
     if len(std) == 1:
         esc = std[0]           # 只有一个按钮：Esc 也是它（「知道了」）
-    dlg = ThemedDialog(parent, title=title, text=text, actions=acts, tone=tone,
-                       default=default or None, escape=esc, danger=danger, **extra)
-    key = _run(dlg)
+    key, _text = _ask(parent, title=title, text=text, actions=acts, tone=tone,
+                      default=default or None, escape=esc, danger=danger, **extra)
     return StandardButton(key) if key is not None else esc
 
 
@@ -1185,9 +1182,8 @@ def choose(parent, title, text="", actions=(), *, tone="warning", glyph=None, st
     acts = [a if isinstance(a, Action) else Action(*a) for a in actions]
     esc_keys = [a.key for a in acts if a.role == TEXT]
     escape = esc_keys[-1] if esc_keys else None
-    dlg = ThemedDialog(parent, title=title, text=text, actions=acts, tone=tone, glyph=glyph,
-                       escape=escape, stacked=stacked, **extra)
-    key = _run(dlg)
+    key, _text = _ask(parent, title=title, text=text, actions=acts, tone=tone, glyph=glyph,
+                      escape=escape, stacked=stacked, **extra)
     return None if key == escape else key
 
 
@@ -1196,15 +1192,18 @@ def get_text(parent, title, label, text="", *, placeholder="", ok_text="确定",
     """输入框，用法同 ``QInputDialog.getText``：返回 ``(文本, 是否确定)``。
     单行时 Enter 确定；多行时 Ctrl+Enter 确定。Esc 取消。"""
     acts = [Action(Cancel, cancel_text, SECONDARY), Action(Ok, ok_text, PRIMARY)]
-    dlg = ThemedDialog(parent, title=title, actions=acts, tone="info", show_icon=False,
-                       escape=Cancel, default=Ok, input_label=label, input_text=text,
-                       input_placeholder=placeholder, multiline=multiline, banner=banner,
-                       input_rows=rows)
+    key, value = _ask(parent, title=title, actions=acts, tone="info", show_icon=False,
+                      escape=Cancel, default=Ok, input_label=label, input_text=text,
+                      input_placeholder=placeholder, multiline=multiline, banner=banner,
+                      input_rows=rows)
+    return value, key == Ok
+
+
+def show_text(parent, title, text):
+    """看一段长文字（验证输出、完整日志）。"""
+    if page is not None:
+        page.show_text(title, text)
+        return
+    dlg = TextViewerDialog(parent, title, text)
     dlg.exec()
-    if isinstance(dlg.input, QPlainTextEdit):
-        value = dlg.input.toPlainText()
-    else:
-        value = dlg.input.text()
-    ok = dlg.result_key == Ok
     dlg.deleteLater()
-    return value, ok

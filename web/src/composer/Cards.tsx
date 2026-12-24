@@ -10,6 +10,7 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { send } from '../shared/bridge';
 import { Html } from '../shared/html';
+import { isOpen } from '../popup/keyboard';
 import { isReading } from '../shared/reading';
 import { createStore } from '../shared/store';
 import { Contain, Icon } from '../shared/ui';
@@ -37,7 +38,7 @@ function settle() {
 /** 用户正忙着打字或挑菜单：键盘不能给刚弹出来的卡。只有闲着的空输入框才让。 */
 function busy(): boolean {
   const at = document.activeElement;
-  if (menus.get().menu || isReading()) return true;                // 正在右边看文件：回车、1 不是给卡的
+  if (menus.get().menu || isOpen() || isReading()) return true;    // 弹窗盖着它；正在右边看文件：回车、1 不是给卡的
   if (at?.closest('#side, #top, #file, #task')) return true;        // 正用键盘在侧栏、顶栏、右侧面板里走：接下来的回车是给那儿的
   if (!(at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement)) return false;
   return at.id !== 'input' || at.value !== '' || editor.typedRecently();

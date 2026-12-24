@@ -159,6 +159,13 @@ class TimelineMixin:
         return (f"文件恢复在第 {done + 1}/{total} 处停下：{outcome['stopped']}"
                 f"（已恢复 {done} 处，其余保持现状）"), bool(changed)
 
+    def _timeline_moved(self, sess, index) -> bool:
+        """对话框开着的时候这段对话变了（换了会话、又跑起来了、那条不在了）：这次不做，说一声。"""
+        if sess is _session.get_active() and not self._timeline_busy(sess) and self._human_at(index) is not None:
+            return False
+        self._show_toast("对话在这期间变了，没有改动", 3000)
+        return True
+
     def _on_user_edit(self, index):
         sess = _session.get_active()
         if self._timeline_busy(sess):
@@ -173,7 +180,7 @@ class TimelineMixin:
         if self._message_has_images(msg):
             note = "这条消息原本带有图片。编辑重发只发送文字，图片不会保留；如需图片请重新上传。"
         new_text = self._show_timeline_edit_dialog(self._user_message_text(msg), note=note)
-        if not new_text:
+        if not new_text or self._timeline_moved(sess, index):
             return
         agent.truncate_history(sess, index)
         self._reset_render_state()
@@ -195,7 +202,7 @@ class TimelineMixin:
         plan = _fh.plan_rewind(sid, root, self._rewind_message_ids(sess, index)) if sid else {}
         self._rewind_root = root
         choice = self._confirm_rewind(plan)
-        if choice is None:
+        if choice is None or self._timeline_moved(sess, index):
             return
         note = ""
         if choice == self.REWIND_BOTH and (plan.get("records") and not plan.get("conflicts")):

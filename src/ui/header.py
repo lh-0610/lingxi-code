@@ -357,12 +357,13 @@ class HeaderMixin:
     def _load_role_card(self, at=None):
         """角色菜单。at：弹在屏幕哪里（网页版给按钮的左下角），默认贴着角色按钮。"""
         # 弹出菜单：roles/ 快捷切换 / 导入 / 清除
-        menu = QMenu(self)
+        from .context_menus import show_icon, web_menu
+        menu = web_menu(self) or QMenu(self)
         role_actions = {}
         current = agent.get_current_role_name()
         role_files = role_choices(os.path.join(BASE_DIR, "roles"))
         for name, path, on in role_files:
-            action = menu.addAction(self._svg_icon("id_card_lucide.svg", self._t("menu_text")), name)
+            action = show_icon(menu.addAction(self._svg_icon("id_card_lucide.svg", self._t("menu_text")), name), "id_card_lucide.svg")
             action.setCheckable(True)
             action.setChecked(on)
             role_actions[action] = path
@@ -370,7 +371,9 @@ class HeaderMixin:
         if role_files:
             menu.addSeparator()
         load_action = menu.addAction(self._svg_icon("folder_open_lucide.svg", self._t("menu_text")), "导入角色卡 (.md)")
+        show_icon(load_action, "folder_open_lucide.svg")
         clear_action = menu.addAction(self._svg_icon("rotate_ccw_lucide.svg", self._t("menu_text")), "恢复默认角色")
+        show_icon(clear_action, "rotate_ccw_lucide.svg")
 
         # 显示当前角色
         if current:

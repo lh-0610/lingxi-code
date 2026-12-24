@@ -249,26 +249,22 @@ class WebComposer(QObject):
     def _got_composerHeight(self, h):
         self._view.bottom_inset = h
 
-    def _got_inputMenu(self, x, y, selected, empty):
+    def _got_inputMenu(self, x, y, selected, empty, undo=False, redo=False):
         """右键菜单：同 Qt 输入框那份（context_menus.build_text_menu）。排队消息的编辑框也用它，
         所以粘贴走浏览器自己的命令——贴到光标所在的那个框里，主输入框会再转成 paste 事件。"""
-        from PySide6.QtWebEngineCore import QWebEnginePage
-
         from . import context_menus as cm
-        page, act = self._view._page, QWebEnginePage.WebAction
         menu = cm.make_menu(self._view)
 
-        def add(text, action, shortcut, enabled=True):
-            cm.add_item(menu, text, lambda: page.triggerAction(action), shortcut=shortcut, enabled=enabled)
-        add("撤销", act.Undo, "Ctrl+Z", page.action(act.Undo).isEnabled())
-        add("重做", act.Redo, "Ctrl+Y", page.action(act.Redo).isEnabled())
+        def add(text, what, shortcut, enabled=True):
+            cm.add_item(menu, text, lambda: self._view.edit_field(what), shortcut=shortcut, enabled=enabled)
+        add("撤销", "Undo", "Ctrl+Z", undo)
+        add("重做", "Redo", "Ctrl+Y", redo)
         menu.addSeparator()
-        add("剪切", act.Cut, "Ctrl+X", selected)
-        add("复制", act.Copy, "Ctrl+C", selected)
-        mime = QApplication.clipboard().mimeData()
-        add("粘贴", act.Paste, "Ctrl+V", mime is not None and (mime.hasText() or mime.hasImage() or mime.hasUrls()))
+        add("剪切", "Cut", "Ctrl+X", selected)
+        add("复制", "Copy", "Ctrl+C", selected)
+        add("粘贴", "Paste", "Ctrl+V", self._view.can_paste())
         menu.addSeparator()
-        add("全选", act.SelectAll, "Ctrl+A", not empty)
+        add("全选", "SelectAll", "Ctrl+A", not empty)
         menu.exec(self._view.view.mapToGlobal(QPoint(int(x), int(y))))
         menu.deleteLater()
 

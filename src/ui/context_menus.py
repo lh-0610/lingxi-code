@@ -75,8 +75,24 @@ def suspended():
             app.installEventFilter(_filter)
 
 
+def web_menu(parent: QWidget | None = None) -> QMenu | None:
+    """界面画在外壳里时用的菜单（web_popups.WebMenu）：照样 addAction、exec，画和选在网页里。别的时候是 None。"""
+    from . import dialogs
+    return dialogs.page.menu(parent) if dialogs.page is not None else None
+
+
+def show_icon(action: QAction, name: str, danger: bool = False) -> QAction:
+    """记下这一项的图标叫什么（icons/ 里的文件名）：网页自己按名字画，用不了 QIcon。"""
+    action.setProperty("lx_icon", name)
+    action.setProperty("lx_danger", danger)
+    return action
+
+
 def make_menu(parent: QWidget | None = None) -> QMenu:
     """主题右键菜单的外壳：圆角 10、内边距 6、项高 32、选中靛蓝浅底（设计稿）。"""
+    menu = web_menu(parent)
+    if menu is not None:
+        return menu
     menu = QMenu(parent)
     menu.setObjectName("lxContextMenu")
     # 圆角要透明底；系统阴影是方的，和圆角对不上，关掉用描边

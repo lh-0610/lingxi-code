@@ -164,6 +164,94 @@ def test_the_keys_go_to_the_card_while_the_box_keeps_the_input_method(shell):
     assert os.path.exists(os.path.join(s.work, "hello.txt")) and s.js("document.querySelector('#input').value") == ""
 
 
+def center(s, find):
+    return s.js(f"(r => [r.left + r.width / 2, r.top + r.height / 2].map(Math.round))(({find}).getBoundingClientRect())")
+
+
+def tap(s, find, button="left"):
+    x, y = center(s, find)
+    s.ask("mouse", events=[{"type": t, "x": x, "y": y, "button": button, "clickCount": 1} for t in ("mouseMove", "mouseDown", "mouseUp")])
+
+
+def named(selector, words):
+    return f"[...document.querySelectorAll({json.dumps(selector)})].filter(e => e.innerText.includes({json.dumps(words)})).at(-1)"
+
+
+def test_menus_and_dialogs_really_work(shell, tmp_path):
+    """真页面、真鼠标键盘事件：菜单 → 改名，菜单 → 删除（回车是取消、点了才删），选文件走主进程，弹窗开着时底下点不到。"""
+    s = shell
+    menu, dialog = "#popups .pmenu > div", "#popups .pbtn"
+    shut = "!document.querySelector('#popups > *')"
+    s.say("写文件")                                               # 留一张没回答的确认卡
+    row = "document.querySelector('#side .srow')"
+    s.until(f"!!{row}")
+
+    def pick(words):
+        tap(s, row, "right")
+        s.until(f"!!({named(menu, words)})")
+        tap(s, named(menu, words))
+        s.until("!!document.querySelector('#popups .pcard')")
+    pick("重命名")
+    assert s.js("document.activeElement.className") == "pinput"
+    s.js("(document.execCommand('insertText', false, '<b>新名字</b>'), 1)")
+    tap(s, named(".gate button", "接受并写入"))                       # 盖着呢
+    time.sleep(0.6)
+    s.ask("key", code="Return")
+    s.until(f"{shut} && {row}.innerText.includes('<b>新名字</b>')")
+    assert s.js("!!document.querySelector('.gate')") and not os.path.exists(os.path.join(s.work, "hello.txt"))
+    tap(s, named(".gate button", "接受并写入"))
+    time.sleep(0.2)
+    assert not os.path.exists(os.path.join(s.work, "hello.txt")), "刚重新露出来的半秒里不算"
+    time.sleep(0.5)
+    tap(s, named(".gate button", "接受并写入"))
+    s.until("!document.querySelector('.gate') && !document.querySelector('#send').classList.contains('stop')")
+    assert os.path.exists(os.path.join(s.work, "hello.txt"))
+
+    pick("删除会话")
+    tap(s, named(dialog, "删除"))                                     # 刚弹出来
+    time.sleep(0.7)
+    assert not s.js(shut)
+    s.ask("key", code="Return")
+    s.until(shut)
+    assert s.js(f"!!{row}"), "回车是取消"
+    pick("删除会话")
+    time.sleep(0.7)
+    tap(s, named(dialog, "删除"))
+    s.until(f"{shut} && !{row}")
+
+    folder = str(tmp_path / "另一个项目")
+    os.makedirs(folder)
+    s.ask("picks", next=[[folder]])
+    tap(s, "document.querySelector('#foot button')")
+    s.until(f"!!({named(menu, '添加项目')})")
+    tap(s, named(menu, "添加项目"))
+    s.until("document.querySelector('#foot button').innerText.includes('另一个项目')")
+    assert s.ask("state")["marks"]["asked"] == [{"what": "folder", "title": "选择项目根目录"}], "没有真弹系统的对话框"
+
+    tap(s, row.replace(".srow", ".brand"))                             # 菜单开着时关窗口：马上退干净
+    tap(s, "document.querySelector('#foot button')")
+    s.until(f"!!({named(menu, '添加项目')})")
+    pids = [s.ask("state")["pid"]]
+    s.ask("close")
+    s.p.stdin.close()
+    s.nothing_left(pids)
+    assert s.p.wait(10) == 0
+
+
+def test_the_page_crashes_with_a_dialog_open(shell):
+    s = shell
+    tap(s, "document.querySelector('#foot button')")
+    s.until(f"!!({named('#popups .pmenu > div', '从列表移除当前项目')})")
+    tap(s, named("#popups .pmenu > div", "从列表移除当前项目"))
+    s.until("!!document.querySelector('#popups .pcard')")
+    s.ask("kill", what="renderer")
+    s.ready()
+    assert s.js("document.querySelectorAll('#popups > *').length") == 0
+    assert "work" in s.js("document.querySelector('#foot button').innerText"), "没移除"
+    tap(s, "document.querySelector('#foot button')")
+    s.until("!!document.querySelector('#popups .pmenu')")
+
+
 def test_the_window_process_is_killed(shell):
     pids = shell.leave_a_question()
     shell.p.kill()

@@ -79,12 +79,29 @@ export function rest(): boolean {
   return true;
 }
 
+let clicked: HTMLTextAreaElement | HTMLInputElement | null = null;
+
 /** 在一个文字框上点了右键：菜单由 Python 弹。 */
 export function rightClick(e: MouseEvent<HTMLTextAreaElement | HTMLInputElement>) {
   e.preventDefault();
   e.stopPropagation();
-  const el = e.currentTarget;
-  tell({ t: 'inputMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), selected: el.selectionStart !== el.selectionEnd, empty: !el.value });
+  const el = clicked = e.currentTarget, can = (what: string) => document.queryCommandEnabled?.(what) ?? false;
+  tell({ t: 'inputMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), selected: el.selectionStart !== el.selectionEnd, empty: !el.value, undo: can('undo'), redo: can('redo') });
+}
+
+/** 右键菜单里选的那一项，对刚才点了右键的那个框做（外壳用；画在 Qt 里时交给浏览器自己的命令）。 */
+export function fieldDo(what: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'selectAll', text: string) {
+  const el = clicked;
+  if (!el?.isConnected) return;
+  el.focus({ preventScroll: true });
+  if (what === 'selectAll') el.select();
+  else if (what === 'paste') { if (el === field) tell({ t: 'paste' }); else document.execCommand('insertText', false, text); }
+  else if (what === 'undo' || what === 'redo') document.execCommand(what);
+  else {
+    const picked = el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0);
+    if (picked) send({ t: 'fieldCopied', text: picked });
+    if (picked && what === 'cut') document.execCommand('delete');
+  }
 }
 
 export function setDraft(n: number, text: string, was: string) {

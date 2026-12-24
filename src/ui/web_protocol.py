@@ -10,7 +10,8 @@
 - `SideOps` / `SideEvents`：侧栏（web_sidebar.py）；`HeaderOps` / `HeaderEvents`：顶栏（web_header.py）；
   `PanelOps` / `PanelEvents`：右侧面板（web_panels.py）；
 - `ComposerOps` / `ComposerEvents`：同样两种，管的是同一页下面的输入区（web_composer.py）；
-  `CardOps` / `CardEvents`：输入框上方等用户点的卡（web_cards.py）。都走同一条通道，名字不能重。
+  `CardOps` / `CardEvents`：输入框上方等用户点的卡（web_cards.py）；
+- `OuterOps` / `OuterEvents`：界面画在外壳里时才用的弹窗、菜单和底下那一行（web_popups.py）。都走同一条通道，名字不能重。
 
 这几个类只当类型说明用，不实例化。本模块不 import Qt。
 """
@@ -665,7 +666,7 @@ class ComposerEvents:
     def removeImage(key: str): ...
     def removeQuote(key: str): ...
     def composerHeight(h: int): "输入区占了页面底下多高"
-    def inputMenu(x: int, y: int, selected: bool, empty: bool): "输入框上点了右键"
+    def inputMenu(x: int, y: int, selected: bool, empty: bool, undo: bool = False, redo: bool = False): "在文字框上点了右键。undo / redo：有没有可撤销、重做的"
     def askMenu(name: MenuName): ...
     def pickMenu(key: str): ...
     def askCommands(prefix: str): ...
@@ -775,3 +776,82 @@ class CardEvents:
     def askOther(id: str, rev: int, text: str): "「其他」框里的字变了"
     def askGo(id: str, q: int, to: int): "在第 q 题上切到第 to 题"
     def askNext(id: str, q: int): "在第 q 题上点了「下一题 / 提交」"
+
+
+# ── 外壳才用的：画在网页里的弹窗和菜单，对话区底下那一行 ──
+#
+# 每弹一个一个只用一次的编号（id），下面每个 popup 开头的事件都带着它；对不上、不是最上面那层的 Python 都丢掉。
+# 按钮、菜单项只有编号，代表什么由 Python 查自己存的那份（control/popups.py）。所有的字都按纯文本画。
+
+class PopupButton(TypedDict):
+    key: str
+    text: str
+    look: Literal["primary", "secondary", "danger", "text"]
+
+
+class PopupField(TypedDict):
+    """要填的框。"""
+    label: str
+    text: str
+    placeholder: str
+    multiline: bool                          # 多行：回车换行，Ctrl+回车才算交
+    rows: int
+
+
+class PopupItem(TypedDict):
+    key: str                                 # 空：一条分隔线
+    text: str
+    shortcut: str                            # 只写给人看
+    icon: str
+    danger: bool                             # 图标用警示色
+    checked: bool
+    enabled: bool
+    tip: str
+
+
+class PopupView(TypedDict):
+    id: str
+    kind: Literal["dialog", "sheet", "menu"]          # sheet：带标题栏和底栏的大框（看全文、编辑固定限制）
+    title: NotRequired[str]
+    buttons: NotRequired[list[PopupButton]]
+    focus: NotRequired[str]                  # 默认按钮：一打开焦点在它上面（有框的在框里）
+    danger: NotRequired[bool]                # 危险操作：回车一律等于取消
+    # 弹窗
+    tone: NotRequired[Literal["info", "success", "warning", "error"]]
+    glyph: NotRequired[str]                  # 图标；空 = 不要图标那一列
+    text: NotRequired[str]                   # 正文；sheet 里是那一整段长文字
+    info: NotRequired[str]
+    infoTip: NotRequired[str]
+    bullets: NotRequired[list[tuple[str, str]]]      # [说明, 路径]，路径画成等宽字、垫底色
+    banner: NotRequired[str]                 # 输入框上方的琥珀色提醒
+    detail: NotRequired[str]                 # 灰底等宽框里的路径、报错
+    detailLabel: NotRequired[str]
+    copyable: NotRequired[bool]              # 给「复制」：dialog 复制 detail，sheet 复制 text
+    footnote: NotRequired[str]
+    stacked: NotRequired[bool]               # 按钮竖着排
+    field: NotRequired[PopupField]
+    note: NotRequired[str]                   # 框底下的一行：字数、没存成的原因
+    # 菜单
+    items: NotRequired[list[PopupItem]]
+    x: NotRequired[int]
+    y: NotRequired[int]
+    right: NotRequired[bool]                 # 右上角贴着 (x, y)，不是左上角
+
+
+class OuterOps:
+    def popup(view: PopupView): "弹在最上面"
+    def popupGone(id: str): "收起"
+    def popupNote(id: str, note: str, bad: bool, ok: bool): "框底下那行改成 note；bad：是提醒；ok：能不能交"
+    def fieldDo(what: Literal["undo", "redo", "cut", "copy", "paste", "selectAll"], text: str): "刚才点了右键的那个文字框做这件事；text：要粘贴的字"
+    def footer(project: str, tip: str, usage: str, usageTip: str): "对话区底下那一行：当前项目（点了弹菜单）、用量"
+
+
+class OuterEvents:
+    def popupDrawn(id: str): "画出来了。等不到它，Python 就当没人能点，按取消算"
+    def popupPress(id: str, key: str, text: str): "按了按钮、选了菜单里的一项；text：框里现在的字"
+    def popupEnter(id: str, on: str, text: str): "按了回车，on 是焦点所在的按钮（空：不在按钮上）。算哪个由 Python 定"
+    def popupClose(id: str): "按了 Esc、点了 ×、点在菜单外面"
+    def popupText(id: str, text: str): "框里的字变了（选字期间不报）"
+    def popupCopy(id: str): "复制路径 / 报错 / 全文：复制的是 Python 自己那份"
+    def fieldCopied(text: str): "fieldDo 的剪切、复制拿到的字"
+    def projectMenu(): ...
