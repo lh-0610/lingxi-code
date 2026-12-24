@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 
+from . import pdf_pages
 from .paths import logger
 
 TIMEOUT_S = 60
@@ -236,7 +237,7 @@ def _make_printer():
                 result["error"] = error or "打印出来是空的"
             else:
                 result["pdf"] = data
-                result["pages"] = _page_count(data)
+                result["pages"] = pdf_pages.page_count(data)
             req["holder"]["result"] = result
             req["ev"].set()
             if page is not None:
@@ -245,22 +246,6 @@ def _make_printer():
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
     return _Printer()
-
-
-def _page_count(data: bytes) -> int:
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-    from PySide6.QtPdf import QPdfDocument
-    try:
-        buf = QBuffer()
-        buf.setData(QByteArray(data))
-        buf.open(QIODevice.OpenModeFlag.ReadOnly)
-        doc = QPdfDocument()
-        doc.load(buf)
-        n = doc.pageCount()
-        doc.close()
-        return n
-    except Exception:
-        return 0
 
 
 def _get_printer(app):

@@ -17,6 +17,7 @@ PySide6>=6.7
 markdown>=3.5
 requests>=2.31
 pillow>=10.0
+pypdfium2>=5.15          # 把 PDF 页画成图（给模型看文档、右侧预览）
 numpy>=1.24
 
 # RAG 知识库：向量库（chat_memory/rag_index/chroma）

@@ -9,13 +9,13 @@ import threading
 import time
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QImage, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from src import doc_convert as C
-from src import session
+from src import pdf_pages, session
 from src.ui import doc_jobs, pdf_tiles, web_docs
 from test_doc_convert import make_pdf
 from test_web_cards import idle
@@ -532,7 +532,7 @@ class TestPages:
         doc = papers.open("a.docx")
         for _ in range(4):
             press_tool(wide, "放大")
-        spin(lambda: js(wide, f"document.querySelectorAll({NOW + '.dtile'!r}).length") >= 1 and not doc._pdf._wanted and not doc._pdf._pressing, 8000)
+        spin(lambda: js(wide, f"document.querySelectorAll({NOW + '.dtile'!r}).length") >= 1 and not doc._pdf._asked, 8000)
         QTest.qWait(200)
         tiles = js(wide, f"[...document.querySelectorAll({NOW + '.dtile'!r})].map(e => [e.src, e.naturalWidth, e.getBoundingClientRect().width * devicePixelRatio, e.style.left, e.style.top,"
                          "e.parentElement.getBoundingClientRect().width * devicePixelRatio, e.parentElement.getBoundingClientRect().height * devicePixelRatio])")
@@ -540,12 +540,7 @@ class TestPages:
         for src, natural, shown, left, top, w, h in tiles:
             assert abs(natural - shown) < 0.02
             image = QImage.fromData(base64.b64decode(src.split(",", 1)[1])).convertToFormat(QImage.Format.Format_RGB32)
-            whole = QImage(round(w), round(h), QImage.Format.Format_RGB32)
-            whole.fill(0xFFFFFFFF)
-            from PySide6.QtGui import QPainter
-            p = QPainter(whole)
-            p.drawImage(0, 0, doc._pdf._doc.render(0, QSize(round(w), round(h))))
-            p.end()
+            whole = QImage.fromData(pdf_pages.pack(doc._pdf._pdf.draw(1, round(w), round(h)))[1]).convertToFormat(QImage.Format.Format_RGB32)
             x, y = round(float(left[:-2]) * ratio), round(float(top[:-2]) * ratio)
             assert whole.copy(x, y, image.width(), image.height()) == image
         assert len(tiles) >= 1
@@ -638,21 +633,21 @@ class TestPages:
         papers.pages = 200
         doc = papers.open("a.docx")
         pdf = doc._pdf
-        spin(lambda: not (pdf._wanted or pdf._drawing or pdf._pressing), 5000)
+        spin(lambda: not pdf._asked, 5000)
 
         def tile(page):
             return {"page": page, "wide": 600, "high": 849, "col": 0, "row": 0}
         for page in range(1, 100):
             pdf.want([tile(page), tile(page + 1)])
-        assert len(pdf._wanted) <= 2 and len(pdf._drawing) + len(pdf._pressing) <= pdf_tiles._AT_ONCE
-        assert [t["page"] for t in pdf._wanted][-1] == 100
+        assert len(pdf._asked) <= 3, "正画着的一块，加上最后说的两块"
+        assert [t["page"] for t in pdf._asked.values()][-1] == 100
 
     @pytest.mark.parametrize("bad", [{"page": 0}, {"page": 6}, {"wide": 0}, {"wide": 10 ** 7}, {"high": -1}, {"col": 5}, {"row": -1}, {"row": 9}])
     def test_absurd_requests_are_dropped(self, wide, papers, bad):
         doc = papers.open("a.docx")
-        spin(lambda: not (doc._pdf._wanted or doc._pdf._drawing or doc._pdf._pressing), 5000)
+        spin(lambda: not doc._pdf._asked, 5000)
         doc.want([{"page": 1, "wide": 600, "high": 849, "col": 0, "row": 0} | bad])
-        assert not doc._pdf._wanted and not doc._pdf._drawing
+        assert not doc._pdf._asked
 
 
 class TestUpdating:
@@ -680,7 +675,7 @@ class TestUpdating:
             watch.observe(document.querySelector({NOW + '.dsheets'!r}), {{childList: true, subtree: true}}), 1)""")
         doc._desk.refresh()
         spin(lambda: doc.n == 2, 5000)
-        spin(lambda: js(wide, f"document.querySelectorAll({NOW + '.dpage:first-child .dtile'!r}).length") == 1 and not doc._pdf._pressing, 5000)
+        spin(lambda: js(wide, f"document.querySelectorAll({NOW + '.dpage:first-child .dtile'!r}).length") == 1 and not doc._pdf._asked, 5000)
         QTest.qWait(200)
         assert js(wide, "(watch.disconnect(), blank)") == 0
 
@@ -862,10 +857,9 @@ class TestSaying:
 
 
 class TestOneReader:
-    """认得 PDF 库的只有 pdf_tiles.py：以后换掉 QtPdf（Electron 外壳里不带 PySide6）时只换这一个文件。"""
+    """画 PDF 只走 pdf_pages.py（PDFium）；还认得 QtPdf 的只剩 Qt 版的预览，跟着 Qt 版一起删。"""
 
     def test_nothing_else_on_this_path_knows_qtpdf(self):
-        """QtPdf 出现在哪几个文件写死：doc_preview 是 Qt 版，doc_convert 给模型看图，pdf_web 给浏览器放 PDF，都是原有的。"""
         import ast
         from pathlib import Path
         root, found = Path(web_docs.__file__).parents[1], set()
@@ -874,7 +868,7 @@ class TestOneReader:
                 names = [node.module or ""] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names] if isinstance(node, ast.Import) else []
                 if any(n.startswith("PySide6.QtPdf") for n in names):
                     found.add(path.relative_to(root).as_posix())
-        assert found == {"ui/pdf_tiles.py", "ui/doc_preview.py", "doc_convert.py", "pdf_web.py"}
+        assert found == {"ui/doc_preview.py"}
 
     def test_the_web_version_does_not_load_the_qt_viewer(self):
         """看代码、看文档都不把 QPdfView 那一套拉进来；没看文档时连 QtPdf 都不加载。"""
@@ -885,7 +879,7 @@ class TestOneReader:
                 "print(first, sorted(m for m in sys.modules if m.startswith('PySide6.QtPdf')), 'src.ui.doc_preview' in sys.modules)")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         done = subprocess.run([sys.executable, "-c", code], cwd=root, env=os.environ | {"QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": root}, timeout=60, stdin=subprocess.DEVNULL, capture_output=True)
-        assert done.stdout.decode().splitlines()[-1] == "[] ['PySide6.QtPdf'] False", done.stderr[-500:]
+        assert done.stdout.decode().splitlines()[-1] == "[] [] False", done.stderr[-500:]
 
     def test_only_plain_data_comes_out(self, wide, tmp_path):
         with open(make_pdf(tmp_path / "a.pdf", pages=2), "rb") as f:
@@ -904,15 +898,15 @@ class TestOneReader:
 
 class TestLeaving:
     def test_everything_is_stopped_before_it_quits(self, wide, papers):
-        """退出时正画着：先停渲染线程和压图线程，再放掉 PDF。停过以后（测试里）再开还能用。"""
+        """退出时正画着：手上这块画完就停，PDF 都关掉。停过以后（测试里）再开还能用。"""
         doc = papers.open("a.docx")
         pdf = doc._pdf
         pdf.want([{"page": 1, "wide": 6000, "high": 8490, "col": c, "row": r} for c in range(5) for r in range(5)])
-        thread = pdf_tiles._thread
+        thread, inner = pdf_tiles._thread, pdf._pdf
         pdf_tiles._stop()
-        assert not thread.is_alive() and pdf._renderer is None and pdf._doc.pageCount() == 0 and not pdf_tiles._open
+        assert not thread.is_alive() and pdf._pdf is None and inner._doc is None and not pdf_tiles._open and not pdf_tiles._jobs
         pdf.want([{"page": 1, "wide": 600, "high": 849, "col": 0, "row": 0}])
-        assert not pdf._drawing
+        assert not pdf._asked
         wide.file_panel.close_file("a.docx")
         papers.open("b.docx")
 

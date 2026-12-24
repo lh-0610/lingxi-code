@@ -25,7 +25,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import office_host
+from . import office_host, pdf_pages
 from .doc_formats import OLD_FORMATS
 from .doc_sanitize import BadDocument, make_safe_copy, scan_workbook
 from .office_host import OfficeError, Stopped, TimedOut
@@ -419,7 +419,6 @@ def _make_pdf(src, workdir, program, book_info, should_stop) -> Converted:
 # ══════════════════════════════════════
 
 LONG_EDGE = 1568                # 图的长边；再大多数模型也会自己缩小
-_PNG_MAX = 2 * 1024 * 1024      # 超过就改存 JPEG（满页照片的那种）
 
 
 def parse_pages(text: str, default: int, limit: int):
@@ -438,51 +437,23 @@ def parse_pages(text: str, default: int, limit: int):
 
 
 def _page_count(pdf: str) -> int:
-    from PySide6.QtPdf import QPdfDocument
-    doc = QPdfDocument()
-    doc.load(pdf)
-    try:
-        return doc.pageCount()
-    finally:
-        doc.close()
+    return pdf_pages.page_count(pdf)
+
+
+_CANNOT = {"locked": "PDF 设了打开密码，看不了", "security": "PDF 的加密方式不支持，看不了", "missing": "文件不在了"}
 
 
 def render_pages(pdf: str, pages: list):
     """把 PDF 的几页渲染成图。返回 (总页数, [(页码, mime, 图片字节)])，超出范围的页码跳过。"""
-    from PySide6.QtCore import QBuffer, QIODevice, QSize
-    from PySide6.QtGui import QImage, QPainter
-    from PySide6.QtPdf import QPdfDocument
-    doc = QPdfDocument()
     try:
-        problem = doc.load(pdf)
-        if problem != QPdfDocument.Error.None_:
-            raise ConvertError({QPdfDocument.Error.IncorrectPassword: "PDF 设了打开密码，看不了",
-                                QPdfDocument.Error.UnsupportedSecurityScheme: "PDF 的加密方式不支持，看不了",
-                                QPdfDocument.Error.FileNotFound: "文件不在了",
-                                }.get(problem, "PDF 打不开，可能已损坏"))
-        total, out = doc.pageCount(), []
-        for page in pages:
-            if not 1 <= page <= total:
-                continue
-            size = doc.pagePointSize(page - 1)
-            scale = LONG_EDGE / max(size.width(), size.height(), 1)
-            image = doc.render(page - 1, QSize(max(1, round(size.width() * scale)), max(1, round(size.height() * scale))))
-            if image.isNull():
-                raise ConvertError(f"第 {page} 页渲染失败")
-            # PDF 没画底色的地方是透明的，垫上白纸
-            sheet = QImage(image.size(), QImage.Format.Format_RGB32)
-            sheet.fill(0xFFFFFFFF)
-            painter = QPainter(sheet)
-            painter.drawImage(0, 0, image)
-            painter.end()
-            for mime, fmt, quality in (("image/png", "PNG", -1), ("image/jpeg", "JPEG", 85)):
-                buf = QBuffer()
-                buf.open(QIODevice.OpenModeFlag.WriteOnly)
-                sheet.save(buf, fmt, quality)
-                raw = bytes(buf.data())
-                if len(raw) <= _PNG_MAX:
-                    break
-            out.append((page, mime, raw))
-        return total, out
-    finally:
-        doc.close()
+        with pdf_pages.Pdf(pdf) as doc:
+            out, sizes = [], doc.sizes()
+            for page in pages:
+                if not 1 <= page <= doc.total:
+                    continue
+                w, h = sizes[page - 1]
+                scale = LONG_EDGE / max(w, h, 1)
+                out.append((page, *pdf_pages.pack(doc.draw(page, max(1, round(w * scale)), max(1, round(h * scale))))))
+            return doc.total, out
+    except pdf_pages.PdfError as e:
+        raise ConvertError(_CANNOT.get(e.why) or (str(e) if "渲染失败" in str(e) else "PDF 打不开，可能已损坏")) from e
