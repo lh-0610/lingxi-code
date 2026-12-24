@@ -11,9 +11,9 @@ web_task.py。
 - 网页只报点了哪个编号，路径和网址由这里查。
 """
 import shiboken6
-from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QRegion
-from PySide6.QtWidgets import QStackedWidget, QWidget
+from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget
 
 from ..control import panels
 from .file_panel import BACKGROUND_KEY, FilePanel, _norm
@@ -143,6 +143,17 @@ class WebPanels(PagePart):
 
     def _got_collapsePanel(self):
         self.files.collapse()
+
+    def _got_textMenu(self, x, y, text):
+        """文件正文、命令输出、路径这些能选的字上点了右键。"""
+        from . import context_menus as cm
+        menu = cm.make_menu(self._view)
+        cm.add_item(menu, "复制", lambda: QApplication.clipboard().setText(text), shortcut="Ctrl+C", enabled=bool(text))
+        cm._quote_item(menu, text)
+        menu.addSeparator()
+        cm.add_item(menu, "全选", lambda: self._view._send("textSelectAll"), shortcut="Ctrl+A")
+        menu.exec(self._view.view.mapToGlobal(QPoint(x, y)))
+        menu.deleteLater()
 
     def _panel(self, name):
         return self.files if name == "file" else self.task

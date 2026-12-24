@@ -511,8 +511,8 @@ class PanelOps:
     def bgPage(view: BgPage): ...
     def bgDetail(view: BgDetail): ...
     def bgOutput(cut: int, text: str): "输出：开头去掉 cut 个字（按 UTF-16 数），后面接上 text；cut 是 -1 就整个换掉"
-    def bgSelectAll(): "全选刚才点了右键的那一框字"
     def panelScroll(name: ScrollName, top: int): "页面重新加载后滚回原来的地方"
+    def textSelectAll(): "全选刚才点了右键的那一框字"
     # 文件差异和文档预览。key：哪一份，每开一次换一个
     def diff(key: str, view: DiffView): "差异正文（文档的「改动」也是它），整份换掉"
     def bodyScroll(key: str, top: int, left: int): "页面重新加载后，差异正文滚回原来的地方"
@@ -534,6 +534,7 @@ class PanelEvents:
     def dragEdge(panel: PanelName, x: float): ...
     def dropEdge(panel: PanelName): "松手了，或者没法再拖下去（窗口失去焦点）"
     def panelScrolled(name: ScrollName, top: int): ...
+    def textMenu(x: int, y: int, text: str): "在能选的字上点了右键，text 是选中的"
     # 任务面板
     def taskUndo(key: str): "撤销任务切换"
     def taskStep(key: str): "在对话里找到这一步"
@@ -547,7 +548,6 @@ class PanelEvents:
     def bgInfo(on: bool): ...
     def bgFollow(on: bool): ...
     def bgSplit(height: int): ...
-    def bgMenu(x: int, y: int, text: str): "在能选的字上点了右键，text 是选中的"
     def bgStop(key: str): "停这一条：编号是按钮画出来时看着的那条"
     def bgOpen(key: str): "在侧栏浏览器里打开它起的本机服务"
     # 文件差异和文档预览

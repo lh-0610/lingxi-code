@@ -105,14 +105,18 @@ export function fill(box: HTMLElement, view: DiffView) {
 /** 第 row 行摆在正中间；-1：开头。 */
 export const topOf = (row: number, height: number) => (row < 0 ? 0 : Math.max(0, row * LINE - (height - LINE) / 2));
 
+/** 在哪一份差异里选中了字。 */
+export function pickedIn(): Element | null {
+  const picked = getSelection();
+  if (!picked?.rangeCount || picked.isCollapsed) return null;
+  const at = picked.getRangeAt(0).commonAncestorContainer;
+  return (at instanceof Element ? at : at.parentElement)?.closest('.diff') ?? null;
+}
+
 /** 选中的字，照原样：行号不算，一块块之间不多出换行。 */
 export function pickedText(): string {
-  const picked = getSelection();
-  if (!picked?.rangeCount || picked.isCollapsed) return '';
-  const range = picked.getRangeAt(0), at = range.commonAncestorContainer;
-  const box = (at instanceof Element ? at : at.parentElement)?.closest('.diff');
-  if (!box) return picked.toString();
-  const got = range.cloneContents();
+  if (!pickedIn()) return getSelection()?.toString() ?? '';
+  const got = getSelection()!.getRangeAt(0).cloneContents();
   for (const no of got.querySelectorAll('.dno')) no.remove();
   return got.textContent ?? '';
 }

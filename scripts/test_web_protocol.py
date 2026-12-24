@@ -371,7 +371,7 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
         bg_id = register(command="npm run dev")
         back.refresh()
         back._got_bgPick(back._keys[bg_id])
-        v._send("bgSelectAll")               # 右键菜单里点的，菜单在 test_web_background.py
+        v._send("textSelectAll")            # 右键菜单里点的，菜单在 test_web_background.py
         part.scrolled["task"] = 40
         fp.set_tab_badge("lingxi:background", 2)
         fp.set_expanded(True)

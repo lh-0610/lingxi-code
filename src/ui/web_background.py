@@ -7,8 +7,8 @@
   再和手里那份逐字核对，对不上就整份重发，不丢段。
 - 看不见（切到别的标签、面板收起、窗口进托盘）只停刷新，不停命令。
 """
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QWidget
 
 from .. import session as _session
 from ..control.background_view import BackgroundDesk, owner_session
@@ -153,13 +153,3 @@ class WebBackground(QWidget):
         url = dev_server_url(snap) if snap is not None else ""
         if url and self.open_browser_fn is not None:
             self.open_browser_fn(url, owner_session(snap) or _session.get_active())
-
-    def _got_bgMenu(self, x, y, text):
-        from . import context_menus as cm
-        menu = cm.make_menu(self._view)
-        cm.add_item(menu, "复制", lambda: QApplication.clipboard().setText(text), shortcut="Ctrl+C", enabled=bool(text))
-        cm._quote_item(menu, text)
-        menu.addSeparator()
-        cm.add_item(menu, "全选", lambda: self._view._send("bgSelectAll"), shortcut="Ctrl+A")
-        menu.exec(self._view.view.mapToGlobal(QPoint(x, y)))
-        menu.deleteLater()

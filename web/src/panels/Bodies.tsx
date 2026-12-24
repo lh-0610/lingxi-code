@@ -34,26 +34,24 @@ addEventListener('blur', () => picking(false));
 
 const Diff = memo(function Diff({ id, view, shown }: { id: string; view: DiffView; shown: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  const due = useRef<[number, number] | null>(null);        // 藏着的时候滚不动：露出来再滚。第一个数是负的：摆到第几行
-  const settle = () => {
+  const due = useRef<[number, number] | 'row' | null>(null);      // 该滚到哪儿：打开时要停的那一行，或者页面重来前的老地方
+  /** 藏着的时候滚不动，等真露出来再滚：自己的标签露出来了，整个面板可能还没有。 */
+  const settle = useRef(() => {});
+  settle.current = () => {
     const box = ref.current!, to = due.current;
-    if (!to || !box.clientHeight) return;
+    if (!to || !shown || !box.clientHeight) return;
     due.current = null;
-    box.scrollTop = to[0];
-    box.scrollLeft = to[1];
+    [box.scrollTop, box.scrollLeft] = to === 'row' ? [topOf(view.row, box.clientHeight), 0] : to;
   };
-  useLayoutEffect(() => { fill(ref.current!, view); due.current = null; }, [view]);
+  useLayoutEffect(() => { fill(ref.current!, view); due.current = 'row'; }, [view]);
+  useLayoutEffect(() => settle.current(), [view, shown]);
   useLayoutEffect(() => {
-    if (!shown || !ref.current!.clientHeight) return;
-    if (fresh.current !== view) { fresh.current = view; due.current ??= [topOf(view.row, ref.current!.clientHeight), 0]; }
-    settle();
-  }, [view, shown]);
-  const fresh = useRef<DiffView | null>(null);              // 哪一份已经摆到打开时该停的那一行了
+    open.diffs.set(id, (top, left) => { due.current = [top, left]; settle.current(); });
+    const seen = new ResizeObserver(() => settle.current());
+    seen.observe(ref.current!);
+    return () => { open.diffs.delete(id); seen.disconnect(); };
+  }, [id]);
   useScrolledBody(id, ref, shown);
-  useEffect(() => {
-    open.diffs.set(id, (top, left) => { due.current = [top, left]; fresh.current = view; settle(); });
-    return () => { open.diffs.delete(id); };
-  }, [id, view]);
   return <div ref={ref} className="diff" data-pick tabIndex={0} aria-label="文件内容" onKeyDown={keys}
     onPointerDownCapture={e => { before = document.activeElement; if (!e.button) picking(true); }} onClick={giveBack} />;
 });

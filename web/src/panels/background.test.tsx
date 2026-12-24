@@ -130,12 +130,12 @@ it('Ctrl+A 只选点着的那一框；右键报选中的字', () => {
   fireEvent.keyDown($('.bcmd'), { key: 'a', ctrlKey: true });
   expect(getSelection()!.toString()).toBe('npm run dev');
   expect(fireEvent.contextMenu($('.bcmd')), '不弹浏览器自己的菜单').toBe(false);
-  expect(told).toMatchObject([{ t: 'bgMenu', text: 'npm run dev' }]);
+  expect(told).toMatchObject([{ t: 'textMenu', text: 'npm run dev' }]);
   told.length = 0;
   fireEvent.contextMenu($('.btools'));
   expect(told, '不能选字的地方没有菜单').toEqual([]);
   getSelection()!.removeAllRanges();
-  apply(['bgSelectAll']);
+  apply(['textSelectAll']);
   expect(getSelection()!.toString()).toBe('npm run dev');
 });
 

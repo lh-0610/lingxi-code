@@ -9,7 +9,7 @@ import { createStore } from '../shared/store';
 import { Config, Contain } from '../shared/ui';
 import { Background, selectAll } from './Background';
 import { Bodies, open, putTile, type Body } from './Bodies';
-import { pickedText } from './diff';
+import { pickedIn, pickedText } from './diff';
 import { Edge } from './Edge';
 import { output } from './output';
 import { scrollBack } from './scrolled';
@@ -35,7 +35,7 @@ const does: { [K in PanelOp[0]]: (...args: Args<K>) => void } = {
   bgPage: bg => store.set({ bg }),
   bgDetail: detail => store.set({ detail }),
   bgOutput: (cut, text) => { later.push(() => output.patch(cut, text)); },
-  bgSelectAll: selectAll,
+  textSelectAll: selectAll,
   panelScroll: (name, top) => { later.push(() => scrollBack(name, top)); },
   diff: (key, diff) => body(key, { diff }),
   bodyScroll: (key, top, left) => { later.push(() => open.diffs.get(key)?.(top, left)); },
@@ -79,16 +79,15 @@ export function mount(file: HTMLElement, task: HTMLElement) {
     const root = createRoot(at, { onUncaughtError: e => console.error(`${what}出错: ${(e as Error)?.stack ?? e}`) });
     flushSync(() => root.render(<Contain what={what} watch={0}>{part}</Contain>));
     at.addEventListener('copy', e => {
-      const text = pickedText();
-      if (!text || !(getSelection()!.anchorNode?.parentElement)?.closest('.diff')) return;
-      e.clipboardData?.setData('text/plain', text);
+      if (!pickedIn()) return;
+      e.clipboardData?.setData('text/plain', pickedText());
       e.preventDefault();
     });
     at.addEventListener('contextmenu', e => {
       const pick = (e.target as Element).closest('[data-pick]');
       e.stopPropagation();
       e.preventDefault();
-      if (pick) selectAll.last = pick, send({ t: 'bgMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), text: pickedText() });
+      if (pick) selectAll.last = pick, send({ t: 'textMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), text: pickedText() });
     });
   }
 }

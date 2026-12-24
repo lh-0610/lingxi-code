@@ -536,8 +536,8 @@ export type PanelOp =
   | [op: "bgPage", view: BgPage]
   | [op: "bgDetail", view: BgDetail]
   | [op: "bgOutput", cut: number, text: string]
-  | [op: "bgSelectAll"]
   | [op: "panelScroll", name: "task" | "bgList" | "bgOutput", top: number]
+  | [op: "textSelectAll"]
   | [op: "diff", key: string, view: DiffView]
   | [op: "bodyScroll", key: string, top: number, left: number]
   | [op: "docBar", key: string, view: DocBar]
@@ -622,6 +622,7 @@ export type PanelEvent =
   | { t: "dragEdge"; panel: "file" | "task"; x: number }
   | { t: "dropEdge"; panel: "file" | "task" }
   | { t: "panelScrolled"; name: "task" | "bgList" | "bgOutput"; top: number }
+  | { t: "textMenu"; x: number; y: number; text: string }
   | { t: "taskUndo"; key: string }
   | { t: "taskStep"; key: string }
   | { t: "taskFile"; key: string }
@@ -633,7 +634,6 @@ export type PanelEvent =
   | { t: "bgInfo"; on: boolean }
   | { t: "bgFollow"; on: boolean }
   | { t: "bgSplit"; height: number }
-  | { t: "bgMenu"; x: number; y: number; text: string }
   | { t: "bgStop"; key: string }
   | { t: "bgOpen"; key: string }
   | { t: "bodyScrolled"; key: string; top: number; left: number }
