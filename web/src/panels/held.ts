@@ -65,12 +65,16 @@ export function pickAll(box: Element) {
   giveBack();
 }
 
-// 松手那一下浏览器还要按鼠标底下的东西定一次选择，等它定完
+// 松手那一下浏览器还要按鼠标底下的东西定一次选择，等它定完。什么都没选（只点了一下）就不用等，键盘当场还回去
+let settle: (() => void) | null = null;
 addEventListener('mouseup', () => {
   const box = from;
   from = null;
-  if (box) setTimeout(() => { if (box.isConnected && !from) { keep(box); giveBack(); } });
+  if (!box) return;
+  settle = () => { settle = null; if (box.isConnected && !from) { keep(box); giveBack(); } };
+  setTimeout(() => settle?.());
 }, true);
+addEventListener('click', () => { if (getSelection()?.isCollapsed) settle?.(); }, true);
 // 在别处按了鼠标、打了字：和浏览器自己的选择一样，不选了。不拿焦点的按钮不算
 addEventListener('mousedown', e => {
   if (diffOf(e.target as Node)) return;

@@ -45,6 +45,16 @@ it('只点一下：没选中什么，复制不归它管', async () => {
   expect(copy()).toBeUndefined();
 });
 
+it('只点一下：键盘当场就还，马上打的字不会落空', () => {
+  press(box, 1, 1);
+  box.tabIndex = 0;
+  box.focus();
+  getSelection()!.collapse(words, 2);
+  fire(box, 'mouseup');
+  fire(box, 'click');
+  expect(document.activeElement).toBe(input);
+});
+
 it('回到按下之前打字的那个框，不一定是输入框', async () => {
   const other = $('#wrap').appendChild(document.createElement('input'));
   other.focus();

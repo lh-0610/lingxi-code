@@ -548,7 +548,7 @@ class TestCommands:
         self._write(isolated_memory, "review", "检查 $ARGUMENTS")
         typing(ui, "/rev")
         press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        spin(lambda: value(ui) == "/review ", 3000, "选上这条命令")          # 列表还没回来时按的 Enter 先记着，回来了才算：机器忙时不止一个来回
         assert text(ui) == "/review " and sent() == []
         typing(ui, "a.py")
         press(ui, Qt.Key.Key_Return, "\r")
