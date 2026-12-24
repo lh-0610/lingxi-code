@@ -1,5 +1,15 @@
 """把一份 PDF 按需画成图，给网页用（web_docs.py）：网页说要哪几块，就画哪几块。
 
+**网页版预览只有这个文件认得 QtPdf**，以后整个换成别的 PDF 库时只换它。对外只有普通数据，QImage、QSize、QPdfDocument 不出这个文件
+（test_web_files.py 守着）：
+
+    tiles = PdfTiles(data: bytes, parent)          # 开一份
+    tiles.total: int, tiles.locked: bool           # 几页，打不开是 0；是不是设了打开密码
+    tiles.sizes() -> [(宽, 高), …]                 # 每页多大，1/72 英寸，float
+    tiles.want([{page, wide, high, col, row}, …])  # 现在要这几块（web_protocol.DocTile，都是 int），急的在前；之前要的作废
+    tiles.made(那一块, "data:image/png;base64,…")  # 信号：画好一块
+    tiles.close()
+
 - **只画要的**：一页切成边长 TILE 个屏幕像素的块，适合宽度时一页就一块，放得很大时只画看得见的那几块——整页画出来的话，
   放到五倍的一页要两百 MB。
 - **界面线程不等**：画在 Qt 自己的渲染线程（QPdfPageRenderer，界面线程每次停不到 2 毫秒；在 Python 线程里直接调
@@ -18,7 +28,6 @@ from PySide6.QtGui import QImage, QPainter
 from PySide6.QtPdf import QPdfDocument, QPdfDocumentRenderOptions, QPdfPageRenderer
 
 from ..paths import logger
-from .doc_preview import open_pdf
 
 TILE = 1024                      # web/src/panels/pages.ts 按同样的数切
 _AT_ONCE = 3                     # 同时画着、压着的最多几块
@@ -97,8 +106,13 @@ class PdfTiles(QObject):
 
     def __init__(self, data: bytes, parent=None):
         super().__init__(parent)
-        self._doc = QPdfDocument(self)
-        self._buffer, self.total, self.locked = open_pdf(self._doc, data, self)
+        self._doc, self._buffer = QPdfDocument(self), QBuffer(self)          # 文档读着这块内存，要一直留着
+        self._buffer.setData(QByteArray(data))
+        self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+        self._doc.load(self._buffer)
+        ready = self._doc.status() == QPdfDocument.Status.Ready
+        self.total = self._doc.pageCount() if ready else 0
+        self.locked = not ready and self._doc.error() == QPdfDocument.Error.IncorrectPassword
         self._renderer = None
         self._wanted = []                # 还没开始画的
         self._drawing, self._pressing = {}, {}          # 编号 → 那一块

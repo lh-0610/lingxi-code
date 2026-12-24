@@ -5,8 +5,8 @@ import os
 
 from PySide6.QtCore import QTimer
 
-from ..control.doc_view import ZOOM_STEP, DocDesk
-from . import doc_preview
+from ..control.doc_view import POLL_MS, ZOOM_STEP, DocDesk
+from . import doc_jobs
 from .helpers import open_with_default_app, reveal_in_folder
 from .pdf_tiles import PdfTiles
 from .web_bodies import WebBody
@@ -21,12 +21,12 @@ class WebDoc(WebBody):
         super().__init__(view)
         self.path = path
         self._changes = changes
-        self._desk = DocDesk(path, lambda kind: doc_preview.start(self._desk, kind, self._changes))
+        self._desk = DocDesk(path, lambda kind: doc_jobs.start(self._desk, kind, self._changes))
         self._pdf = None                 # PdfTiles；没有页面可看是 None
         self.n = 0
         self._place = 0.0                # 顶上露着的是哪儿，同 docGo
-        doc_preview._relay().done.connect(self._on_done)
-        self._poll = QTimer(self, interval=doc_preview._POLL_MS)
+        doc_jobs.relay().done.connect(self._on_done)
+        self._poll = QTimer(self, interval=POLL_MS)
         self._poll.timeout.connect(self._look)
         self._draw()
 

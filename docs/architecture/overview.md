@@ -168,7 +168,8 @@ src/                     # 主代码
     web_panels.py        # 网页版右侧面板摆在哪、文件面板的外壳（WebFilePanel）；标签里的 Qt 内容等网页画好了再挪
     web_bodies.py        # 网页版文件差异，和差异、文档预览共用的那部分：每开一份一个编号
     web_docs.py          # 网页版文档预览
-    pdf_tiles.py         # 把 PDF 按需画成一块块图给网页：画在 Qt 的渲染线程，压图在后台线程，退出前停干净
+    doc_jobs.py          # 文档预览的两件后台活（转页面、对比改动），Qt 版和网页版共用
+    pdf_tiles.py         # 把 PDF 按需画成一块块图给网页：画在 Qt 的渲染线程，压图在后台线程，退出前停干净。网页版预览里认得 QtPdf 的只有它
     web_task.py          # 网页版任务面板
     web_background.py    # 网页版「后台任务」页：输出只发新增的那一截
     web_protocol.py      # 网页和 Python 之间消息的唯一定义，web/src/protocol.gen.ts 由它生成

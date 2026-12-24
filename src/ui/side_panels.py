@@ -253,7 +253,7 @@ class SidePanelsMixin:
 
         from .. import session as _session
         from ..tools_git import doc_diff_lines, file_diff_lines
-        from .doc_preview import is_previewable
+        from ..control.doc_view import is_previewable
         sess = _session.get_active()
         work = work_dir or self._undo_workspace_for(sess)
         if is_previewable(rel_path):

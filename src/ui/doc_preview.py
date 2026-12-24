@@ -11,10 +11,9 @@
 from __future__ import annotations
 
 import os
-import threading
 from typing import Callable
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPointF, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
@@ -24,11 +23,10 @@ from PySide6.QtWidgets import (
 
 from ..control import doc_view
 from ..control.doc_view import ZOOM_STEP, DocDesk
-from ..doc_formats import OLD_FORMATS
+from .doc_jobs import relay as _relay
+from .doc_jobs import start
 from .helpers import open_with_default_app, reveal_in_folder
 
-# 这些走预览；老格式由 doc_convert 先转成新格式
-PREVIEW_EXTS = frozenset({".pdf", ".docx", ".pptx", ".xlsx", ".xlsm", *OLD_FORMATS})
 _POLL_MS = doc_view.POLL_MS
 
 _GLYPHS = {
@@ -39,48 +37,6 @@ _GLYPHS = {
     "open": '<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M11.5 9.5v3a1 1 0 01-1 1h-7a1 1 0 01-1-1v-7a1 1 0 011-1h3"/>',
     "folder": '<path d="M2 4.5a1 1 0 011-1h3l1.5 1.5H13a1 1 0 011 1v6a1 1 0 01-1 1H3a1 1 0 01-1-1z"/>',
 }
-
-
-def is_previewable(path: str) -> bool:
-    return os.path.splitext(path or "")[1].lower() in PREVIEW_EXTS
-
-
-class _Relay(QObject):
-    """后台线程 → 主线程。整个进程一个、不销毁：线程手里不攥着预览控件，关了标签也不会在后台线程里拆界面对象。"""
-    done = Signal(int, str, object)         # 第几次请求、哪种活（pages / changes）、结果
-
-
-_relay_obj = None
-
-
-def _relay() -> _Relay:
-    global _relay_obj
-    if _relay_obj is None:
-        _relay_obj = _Relay()
-    return _relay_obj
-
-
-_tickets = iter(range(1, 1 << 62))
-
-
-def _in_background(kind: str, work) -> int:
-    """在后台线程跑 work()，结果（或异常）从 _Relay.done 回来。返回这次的编号。"""
-    ticket, relay = next(_tickets), _relay()
-
-    def run():
-        try:
-            result = work()
-        except Exception as e:
-            result = e
-        relay.done.emit(ticket, kind, result)
-    threading.Thread(target=run, name=f"doc-preview-{kind}", daemon=True).start()
-    return ticket
-
-
-def start(desk, kind, changes) -> int:
-    """后台做一件活（DocDesk 要的）：转页面，或者算「改动」。"""
-    path = desk.path
-    return _in_background(kind, changes if kind == "changes" else lambda: doc_view.convert(path))
 
 
 def open_pdf(doc: QPdfDocument, data: bytes, parent) -> tuple:

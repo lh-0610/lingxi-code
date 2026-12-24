@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from src import doc_convert as C
 from src import session
-from src.ui import doc_preview, pdf_tiles, web_docs
+from src.ui import doc_jobs, pdf_tiles, web_docs
 from test_doc_convert import make_pdf
 from test_web_cards import idle
 from test_web_composer import js, press, spin, texts, typing, ui, value, window  # noqa: F401 - 夹具
@@ -429,7 +429,7 @@ class Papers:
 def papers(wide, tmp_path, monkeypatch):
     made = Papers(wide, tmp_path)
     monkeypatch.setattr(C, "convert", made.convert)
-    monkeypatch.setattr(doc_preview, "_POLL_MS", 60)
+    monkeypatch.setattr(web_docs, "POLL_MS", 60)
     yield made
     made.release()
 
@@ -683,11 +683,11 @@ class TestUpdating:
         doc = papers.open("a.docx", wait=False)
         spin(lambda: papers.seen, 5000)
         done = []
-        watch = doc_preview._relay().done.connect(lambda *a: done.append(a))
+        watch = doc_jobs.relay().done.connect(lambda *a: done.append(a))
         wide.file_panel.close_file("a.docx")
         papers.release()
         spin(lambda: done, 5000)
-        doc_preview._relay().done.disconnect(watch)
+        doc_jobs.relay().done.disconnect(watch)
         js(wide, "1")
         assert doc._pdf is None and js(wide, "document.querySelectorAll('#file .fbody').length") == 0
 
@@ -790,6 +790,47 @@ class TestSaying:
         wide.chat_area.file_clicked.emit(str(papers.folder / "报告 1&2.docx"))
         settled(wide)
         assert tabs(wide) == ["报告 1&2.docx"] and texts(wide, "#file .fhint") == []
+
+
+class TestOneReader:
+    """认得 PDF 库的只有 pdf_tiles.py：以后换掉 QtPdf（Electron 外壳里不带 PySide6）时只换这一个文件。"""
+
+    def test_nothing_else_on_this_path_knows_qtpdf(self):
+        """QtPdf 出现在哪几个文件写死：doc_preview 是 Qt 版，doc_convert 给模型看图，pdf_web 给浏览器放 PDF，都是原有的。"""
+        import ast
+        from pathlib import Path
+        root, found = Path(web_docs.__file__).parents[1], set()
+        for path in root.rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                names = [node.module or ""] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names] if isinstance(node, ast.Import) else []
+                if any(n.startswith("PySide6.QtPdf") for n in names):
+                    found.add(path.relative_to(root).as_posix())
+        assert found == {"ui/pdf_tiles.py", "ui/doc_preview.py", "doc_convert.py", "pdf_web.py"}
+
+    def test_the_web_version_does_not_load_the_qt_viewer(self):
+        """看代码、看文档都不把 QPdfView 那一套拉进来；没看文档时连 QtPdf 都不加载。"""
+        import subprocess
+        import sys
+        code = ("import sys\nfrom src.ui import side_panels, web_bodies, web_panels\nfrom src.control import doc_view\ndoc_view.is_previewable('a.docx')\n"
+                "first = [m for m in sys.modules if m.startswith('PySide6.QtPdf')]\nfrom src.ui import web_docs\n"
+                "print(first, sorted(m for m in sys.modules if m.startswith('PySide6.QtPdf')), 'src.ui.doc_preview' in sys.modules)")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        done = subprocess.run([sys.executable, "-c", code], cwd=root, env=os.environ | {"QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": root}, timeout=60, stdin=subprocess.DEVNULL, capture_output=True)
+        assert done.stdout.decode().splitlines()[-1] == "[] ['PySide6.QtPdf'] False", done.stderr[-500:]
+
+    def test_only_plain_data_comes_out(self, wide, tmp_path):
+        with open(make_pdf(tmp_path / "a.pdf", pages=2), "rb") as f:
+            tiles, got = pdf_tiles.PdfTiles(f.read()), []
+        ask = {"page": 2, "wide": 300, "high": 424, "col": 0, "row": 0}
+        tiles.made.connect(lambda *a: got.append(a))
+        tiles.want([ask])
+        spin(lambda: got, 5000)
+        try:
+            assert type(tiles.total) is int and tiles.total == 2 and tiles.locked is False
+            assert [type(n) for size in tiles.sizes() for n in size] == [float] * 4
+            assert got == [(ask, got[0][1])] and type(got[0][0]) is dict and type(got[0][1]) is str and got[0][1].startswith("data:image/png;base64,")
+        finally:
+            tiles.close()
 
 
 class TestLeaving:

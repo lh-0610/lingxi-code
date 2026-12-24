@@ -9,10 +9,17 @@ import os
 from typing import Callable
 
 from .. import doc_convert
+from ..doc_formats import OLD_FORMATS
 
+# 这些走预览；老格式由 doc_convert 先转成新格式
+PREVIEW_EXTS = frozenset({".pdf", ".docx", ".pptx", ".xlsx", ".xlsm", *OLD_FORMATS})
 POLL_MS = 1000                                   # 多久看一眼文件变没变
 ZOOM_STEP, ZOOM_MIN, ZOOM_MAX = 1.25, 0.25, 5.0
 _ARROWS_FROM, _PERCENT_FROM = 400, 340           # 窄了先让出翻页箭头（滚动也能翻），再让缩放比例
+
+
+def is_previewable(path: str) -> bool:
+    return os.path.splitext(path or "")[1].lower() in PREVIEW_EXTS
 
 
 def signature(path):
