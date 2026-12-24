@@ -37,23 +37,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..control import panels
+from ..control import diff_view, panels
 from . import syntax_highlight
 from ._base import plain_tip
 from .fonts import CAPTION, MONO_CSS, mono_font
-
-# 每一类行的前景色主题键：新增绿、删除红，其余走常规文字色
-_ROW_COLOR = {
-    "add": "mv_ok",
-    "del": "mv_bad",
-    "hunk": "mv_indigo",
-    "meta": "mv_muted",
-    "ctx": "mv_text",
-    "note": "mv_text_sec",
-}
-# 需要铺一层淡底的行：绿 / 红各按主题色和面板底色混出来，亮暗两套都能看清
-_TINTED = {"add": "mv_ok", "del": "mv_bad", "hunk": "mv_indigo_soft"}
-
 
 def _norm(path: str) -> str:
     """同一个文件的两种写法（反斜杠 / 正斜杠）算同一个标签页。"""
@@ -1041,9 +1028,7 @@ class FilePanel(QFrame):
     def _fill(self, view: PaneView, rows: list):
         """把 [(行号, 种类, 文本)] 画进正文：等宽、带行号、按种类上色。
 
-        行号宽度按最大行号定（最少 3 位），没有行号的行（删除行、hunk 头）留空位，
-        正文左边因此始终对齐。
-
+        颜色、行号那一栏、滚到哪一行由 control/diff_view.py 定（网页版 web_docs.py 用同一份）。
         能高亮的行（新增 / 删除 / 上下文）文字改用语法色，整行底色和行号色调不变；
         没被语法覆盖的部分仍按行种类上色（新增绿、删除红），和以前一样。
         """
@@ -1051,31 +1036,26 @@ class FilePanel(QFrame):
         spans = self._spans_for(self._path_of(view), rows)
         span_colors: dict[str, QColor] = {}
         bg = self._t("mv_view_bg")
-        numbers = [no for no, _kind, _text in rows if isinstance(no, int)]
-        width = max(3, len(str(max(numbers)))) if numbers else 0
+        width = diff_view.number_width(rows)
         num_fg = QColor(self._t("mv_muted2"))
         doc = view.document()
         doc.clear()
         cursor = QTextCursor(doc)
-        target_pos = None
+        target_pos, target_row = None, diff_view.row_of(rows, view.goto_line)
         for index, (no, kind, text) in enumerate(rows):
-            if target_pos is None and view.goto_line and no == view.goto_line:
+            if index == target_row:
                 target_pos = cursor.position()     # 带行号打开：记下这一行的位置
             block = QTextBlockFormat()
-            tint = _TINTED.get(kind)
-            if tint:
-                block.setBackground(QColor(self._t(tint)) if tint == "mv_indigo_soft"
-                                    else _mix(self._t(tint), bg, 0.14))
+            ground, percent = diff_view.ground(kind)
+            if ground:
+                block.setBackground(_mix(self._t(ground), bg, percent / 100))
             cursor.setBlockFormat(block)
             if width:
                 num_fmt = QTextCharFormat()
                 num_fmt.setForeground(num_fg)
                 cursor.setCharFormat(num_fmt)
-                cursor.insertText((str(no).rjust(width) if isinstance(no, int) else " " * width)
-                                  + " │ ")
-            runs = spans.get(index) or []
-            row_fg = QColor(self._t(_ROW_COLOR.get(kind, "mv_text")))
-            self._insert_highlighted(cursor, text, runs, row_fg, span_colors)
+                cursor.insertText(diff_view.number(no, width))
+            self._insert_highlighted(cursor, text, spans.get(index) or [], QColor(self._t(diff_view.color(kind))), span_colors)
             cursor.insertBlock()
         cursor.setCharFormat(QTextCharFormat())
         if target_pos is None:

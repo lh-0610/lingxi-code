@@ -2,9 +2,8 @@
 
 - 页面来自 doc_convert，和模型用 read_image 看的是同一份转换结果：它说「第 2 页」，这里翻到第 2 页就是那一页。
   谁排的版一直写在上面（LibreOffice 排的和用 Office 打开会有出入）。
-- 转换在后台线程，界面不等；转的时候可以先看「改动」。PDF 读进内存再显示，不占着缓存里的文件。
-- 文件变了自动重新转，停在正看的那一页：露在外面时每秒看一眼文件的时间和大小，变了、再等一秒没有继续变才转，
-  一次只转一个——连着改好几次只转最后那次。藏着的时候不看，露出来再补。
+- 转换在后台线程，界面不等。什么时候转、停在哪一页、放大的上下限、上面写什么在 control/doc_view.py（网页版 web_docs.py
+  用同一份），这里画。
 - 只能看，不能改。关标签不打断正在转的：转完进缓存，再打开就是现成的。
 
 预览看的是磁盘上的那一份：在 Word 里改了还没保存的内容不会出现。
@@ -23,13 +22,14 @@ from PySide6.QtWidgets import (
     QButtonGroup, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from ..control import doc_view
+from ..control.doc_view import ZOOM_STEP, DocDesk
 from ..doc_formats import OLD_FORMATS
 from .helpers import open_with_default_app, reveal_in_folder
 
 # 这些走预览；老格式由 doc_convert 先转成新格式
 PREVIEW_EXTS = frozenset({".pdf", ".docx", ".pptx", ".xlsx", ".xlsm", *OLD_FORMATS})
-_POLL_MS = 1000
-_ZOOM_STEP, _ZOOM_MIN, _ZOOM_MAX = 1.25, 0.25, 5.0
+_POLL_MS = doc_view.POLL_MS
 
 _GLYPHS = {
     "prev": '<path d="M10 3.5L5.5 8l4.5 4.5"/>',
@@ -77,24 +77,20 @@ def _in_background(kind: str, work) -> int:
     return ticket
 
 
-def _load_pages(path: str):
-    """后台线程里：转换，把 PDF 读进内存。"""
-    from .. import doc_convert
-    made = doc_convert.convert(path)
-    data = b""
-    if made.pdf:
-        with open(made.pdf, "rb") as f:
-            data = f.read()
-    return made, data
+def start(desk, kind, changes) -> int:
+    """后台做一件活（DocDesk 要的）：转页面，或者算「改动」。"""
+    path = desk.path
+    return _in_background(kind, changes if kind == "changes" else lambda: doc_view.convert(path))
 
 
-def _signature(path: str):
-    """文件的时间和大小；不在了返回 None。"""
-    try:
-        st = os.stat(path)
-        return st.st_mtime_ns, st.st_size
-    except OSError:
-        return None
+def open_pdf(doc: QPdfDocument, data: bytes, parent) -> tuple:
+    """把读进内存的 PDF 打开。返回 (它读着的那块内存，要一直留着, 几页，打不开是 0, 是不是设了密码)。"""
+    buffer = QBuffer(parent)
+    buffer.setData(QByteArray(data))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    doc.load(buffer)
+    ready = doc.status() == QPdfDocument.Status.Ready
+    return buffer, doc.pageCount() if ready else 0, not ready and doc.error() == QPdfDocument.Error.IncorrectPassword
 
 
 class DocPreview(QWidget):
@@ -106,13 +102,9 @@ class DocPreview(QWidget):
         self.setObjectName("docPreview")
         self.path = path
         self._changes, self._fill, self._t = changes, fill, theme
-        self._made = None               # 现在显示的转换结果
+        self._desk = DocDesk(path, lambda kind: start(self._desk, kind, self._changes))
         self._buffer = None             # QPdfDocument 读着它，要一直留着
-        self._shown_sig = None          # 正在显示（或正在转）的是文件的哪个版本
-        self._last_sig = None           # 上次看到的版本：连着两次一样才算改完了
-        self._pages_ticket = self._changes_ticket = 0
-        self._changes_sig = None        # 「改动」是按文件的哪个版本算的
-        self._rows = []
+        self._filled = self._desk.rows      # 「改动」里画着的是哪一份
         self._build_ui()
         self._doc = QPdfDocument(self)
         self.pages.setDocument(self._doc)
@@ -146,14 +138,14 @@ class DocPreview(QWidget):
         self.page_label = QLabel(self.bar)
         self.page_label.setObjectName("docPage")
         self.next_btn = self._tool("next", "下一页", lambda: self.go_to(self.current_page() + 1))
-        self.zoom_out_btn = self._tool("minus", "缩小", lambda: self.zoom_by(1 / _ZOOM_STEP))
+        self.zoom_out_btn = self._tool("minus", "缩小", lambda: self.zoom_by(1 / ZOOM_STEP))
         self.zoom_label = QPushButton("适合宽度", self.bar)
         self.zoom_label.setObjectName("docZoom")
         self.zoom_label.setCursor(Qt.PointingHandCursor)
         self.zoom_label.setFocusPolicy(Qt.NoFocus)
         self.zoom_label.setToolTip("点一下回到适合宽度（按住 Ctrl 滚动也能缩放）")
         self.zoom_label.clicked.connect(self.fit_width)
-        self.zoom_in_btn = self._tool("plus", "放大", lambda: self.zoom_by(_ZOOM_STEP))
+        self.zoom_in_btn = self._tool("plus", "放大", lambda: self.zoom_by(ZOOM_STEP))
         for w in (self.prev_btn, self.page_label, self.next_btn):
             row.addWidget(w)
         row.addSpacing(6)
@@ -264,11 +256,15 @@ class DocPreview(QWidget):
         palette.setColor(QPalette.ColorRole.Dark, QColor(t("mv_header_bg")))     # QPdfView 拿它铺页面四周
         self.pages.setPalette(palette)
         self.changes_view.apply_theme(t("mv_view_bg"), t("mv_text"))
-        self._fill(self.changes_view, self._rows)
+        self._fill(self.changes_view, self._desk.rows)
         if self.spinner is not None:
             self.spinner._color = QColor(t("mv_indigo"))
 
     # ── 文件变没变 ──
+    @property
+    def _pages_ticket(self):
+        return self._desk.pages_ticket
+
     def showEvent(self, event):
         super().showEvent(event)
         # 一次开好几份时，每份都会露一下再被下一份盖住：等这一轮开完，还露着的那份才转
@@ -278,155 +274,84 @@ class DocPreview(QWidget):
         if not self.isVisible():
             return
         self._poll.start()
-        if _signature(self.path) != self._shown_sig or (self._made is None and not self._pages_ticket):
-            self.refresh()
-        self._sync_changes()
+        self._desk.shown()
+        self._draw()
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self._poll.stop()
 
     def check_file(self):
-        """露着的时候每秒一次：变了、而且这一秒里没有接着变，才重新转；上一次还没转完就等它。"""
-        sig = _signature(self.path)
-        settled, self._last_sig = sig == self._last_sig, sig
-        if sig != self._shown_sig and settled and not self._pages_ticket:
-            self.refresh()
-        self._sync_changes()
+        self._desk.check()
+        self._draw()
 
     def refresh(self):
-        """按文件现在的样子重新转。"""
-        if self._pages_ticket:
-            return
-        self._shown_sig = self._last_sig = _signature(self.path)
-        if self._shown_sig is None:
-            self._made = None
-            self._show_message("文件不在了（被删掉、移走或改了名）", can_open=False)
-            return
-        path = self.path
-        self._pages_ticket = _in_background("pages", lambda: _load_pages(path))
-        if self._made is None:
-            self._show_message("正在转换…\n这时可以先看「改动」", busy=True, can_open=False)
-        self._sync_bar()
+        self._desk.refresh()
+        self._draw()
 
     def _on_done(self, ticket, kind, result):
-        if kind == "pages" and ticket == self._pages_ticket:
-            self._pages_ticket = 0
-            self._show_pages(result)
-        elif kind == "changes" and ticket == self._changes_ticket:
-            self._changes_ticket = 0
-            self._rows = ([(None, "note", f"对比失败：{result}")] if isinstance(result, Exception) else result)
-            self._fill(self.changes_view, self._rows)
-            self._sync_changes()
+        if kind == "changes":
+            if self._desk.compared(ticket, result):
+                self._draw()
+            return
+        place = self._place() if self.has_pages() else None
+        data = self._desk.converted(ticket, result)
+        if data is not None:
+            self._doc.close()
+            if self._buffer is not None:
+                self._buffer.deleteLater()
+            self._buffer, total, locked = open_pdf(self._doc, data, self)
+            page = self._desk.opened(total, locked=locked)
+            if place is not None and total:
+                # 等新页面排好再滚过去
+                QTimer.singleShot(0, self, lambda: self._restore(place) if page is None else self.go_to(page))
+        self._draw()
 
-    def _show_pages(self, result):
-        from .. import doc_convert
-        if isinstance(result, Exception):
-            self._made = None
-            text = str(result) if isinstance(result, doc_convert.ConvertError) else f"预览失败：{result}"
-            self._show_message(text, can_open=_signature(self.path) is not None)
-            return
-        made, data = result
-        if not data:
-            self._made = None
-            self._show_message("\n".join(made.notes) or "没有页面可看")
-            return
-        place = self._place() if self._made is not None else None
-        buffer = QBuffer(self)
-        buffer.setData(QByteArray(data))
-        buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-        self._doc.close()
-        if self._buffer is not None:
-            self._buffer.deleteLater()
-        self._buffer = buffer
-        self._doc.load(buffer)
-        if self._doc.status() != QPdfDocument.Status.Ready:
-            self._made = None
-            locked = self._doc.error() == QPdfDocument.Error.IncorrectPassword
-            self._show_message("这份 PDF 设了打开密码，看不了" if locked else "PDF 打不开，可能已损坏")
-            return
-        self._made = made
-        self._show_message("")
-        if place is not None:
-            QTimer.singleShot(0, self, lambda: self._restore(place))      # 等新页面排好再滚过去
-        self._sync_bar()
-
-    # ── 「改动」：切过去才算 ──
     def show_tab(self, index: int):
         self.tabs.button(index).setChecked(True)
-        self._show_body()
-        self._sync_changes()
-
-    def _sync_changes(self):
-        if not self.change_tab.isChecked() or self._changes_ticket:
-            return
-        sig = (_signature(self.path),)
-        if sig == self._changes_sig:
-            return
-        if self._changes_sig is None:
-            self._fill(self.changes_view, [(None, "note", "正在对比…")])
-        self._changes_sig = sig
-        self._changes_ticket = _in_background("changes", self._changes)
+        self._desk.changes_open = index == 1
+        self._desk.compare()
+        self._draw()
 
     # ── 显示 ──
-    def _show_message(self, text: str, *, busy=False, can_open=True):
-        """页面那一栏换成一句话；空串 = 有页面可看。"""
-        self.message_text.setText(text)
-        self.message_btn.setVisible(can_open)
-        if busy and self.spinner is None:
+    def _draw(self):
+        desk = self._desk
+        if self._filled is not desk.rows:
+            self._filled = desk.rows
+            self._fill(self.changes_view, desk.rows)
+        self.message_text.setText(desk.message)
+        self.message_btn.setVisible(desk.can_open)
+        if desk.busy and self.spinner is None:
             from .widgets import LoadingSpinner
             self.spinner = LoadingSpinner(size=22, color=self._t("mv_indigo"), parent=self.message)
             self.message.layout().insertWidget(1, self.spinner, 0, Qt.AlignHCenter)
-        if not busy and self.spinner is not None:
+        if not desk.busy and self.spinner is not None:
             self.spinner.setParent(None)
             self.spinner.deleteLater()
             self.spinner = None
-        self._show_body()
-        self._sync_bar()
-
-    def _show_body(self):
-        self.body.setCurrentWidget(self.changes_view if self.change_tab.isChecked() else
-                                   self.message if self.message_text.text() else self.pages)
+        self.body.setCurrentWidget(self.changes_view if desk.changes_open else self.message if desk.message else self.pages)
         self._sync_bar()
 
     def has_pages(self) -> bool:
-        return self._made is not None
+        return self._desk.made is not None
 
     def note_text(self) -> str:
-        made = self._made
-        if made is None:
-            return ""
-        parts = []
-        if made.engine:
-            parts.append(f"由 {made.engine} 排版" + ("，和用 Office 打开可能有出入" if made.engine == "LibreOffice" else ""))
-        sheet = made.page_sheets[self.current_page() - 1] if len(made.page_sheets) >= self.current_page() else ""
-        if sheet:
-            parts.insert(0, f"工作表「{sheet}」")
-        if made.removed:
-            parts.append(f"去掉了 {made.removed} 处外部引用（远程模板、链接的图片或数据），和原样可能有出入")
-        parts += [n for n in made.notes if "#### " not in n]          # 写给模型的核对说明不放这里
-        if self._pages_ticket:
-            parts.append("文件变了，正在更新…")
-        return " · ".join(parts)
+        return self._desk.note()
 
     def _sync_bar(self):
-        on = self.has_pages() and not self.change_tab.isChecked()
-        wide, roomy = self.width() >= 400, self.width() >= 340      # 拖窄时先让出翻页箭头（滚动也能翻），再让缩放比例
-        total, page = self._doc.pageCount(), self.current_page()
+        self._desk.page = self.current_page()
+        v = self._desk.describe(self.width())
         for w in (self.prev_btn, self.next_btn):
-            w.setVisible(on and wide and total > 1)
-        self.prev_btn.setEnabled(page > 1)
-        self.next_btn.setEnabled(page < total)
-        self.page_label.setVisible(on)
-        self.page_label.setText(f"{page} / {total} 页")
-        for w in (self.zoom_out_btn, self.zoom_in_btn):
-            w.setVisible(on)
-        self.zoom_label.setVisible(on and roomy)
-        fit = self.pages.zoomMode() == QPdfView.ZoomMode.FitToWidth
-        self.zoom_label.setText("适合宽度" if fit else f"{round(self.pages.zoomFactor() * 100)}%")
-        note = "" if self.change_tab.isChecked() else self.note_text()
-        self.note.setText(note)
-        self.note.setVisible(bool(note))
+            w.setVisible(v["arrows"])
+        self.prev_btn.setEnabled(v["prev"])
+        self.next_btn.setEnabled(v["next"])
+        for w in (self.page_label, self.zoom_out_btn, self.zoom_in_btn):
+            w.setVisible(v["tools"])
+        self.page_label.setText(v["page"])
+        self.zoom_label.setVisible(v["percent"])
+        self.zoom_label.setText(v["zoom"])
+        self.note.setText(v["note"])
+        self.note.setVisible(bool(v["note"]))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -437,21 +362,17 @@ class DocPreview(QWidget):
         return self.pages.pageNavigator().currentPage() + 1
 
     def go_to(self, page: int):
-        if 1 <= page <= self._doc.pageCount():
+        if self._desk.has_page(page):
             self.pages.pageNavigator().jump(page - 1, QPointF(0, 0), 0)
             self._sync_bar()
 
-    def _place(self):
+    def _place(self) -> float:
         bar = self.pages.verticalScrollBar()
-        return self.current_page(), self._doc.pageCount(), bar.value() / max(1, bar.maximum())
+        return bar.value() / max(1, bar.maximum())
 
     def _restore(self, place):
-        page, total, ratio = place
-        if self._doc.pageCount() == total:
-            bar = self.pages.verticalScrollBar()
-            bar.setValue(round(ratio * bar.maximum()))
-        else:
-            self.go_to(min(page, self._doc.pageCount()))
+        bar = self.pages.verticalScrollBar()
+        bar.setValue(round(place * bar.maximum()))
         self._sync_bar()
 
     def _scale(self) -> float:
@@ -462,22 +383,25 @@ class DocPreview(QWidget):
         return (self.pages.viewport().width() - 12) / (points * self.logicalDpiX() / 72)
 
     def zoom_by(self, ratio: float):
-        if not self.has_pages():
-            return
-        place, scale = self._place(), max(_ZOOM_MIN, min(_ZOOM_MAX, self._scale() * ratio))
-        self.pages.setZoomMode(QPdfView.ZoomMode.Custom)
-        self.pages.setZoomFactor(scale)
-        self._restore(place)
+        if self.has_pages():
+            self._desk.zoom_by(ratio, self._scale())
+            self._zoomed()
 
     def fit_width(self):
-        place = self._place()
-        self.pages.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+        self._desk.zoom = None
+        self._zoomed()
+
+    def _zoomed(self):
+        place, zoom = self._place(), self._desk.zoom
+        self.pages.setZoomMode(QPdfView.ZoomMode.FitToWidth if zoom is None else QPdfView.ZoomMode.Custom)
+        if zoom is not None:
+            self.pages.setZoomFactor(zoom)
         self._restore(place)
 
     def eventFilter(self, obj, event):
         if (obj is self.pages.viewport() and event.type() == event.Type.Wheel
                 and event.modifiers() & Qt.ControlModifier and event.angleDelta().y()):
-            self.zoom_by(_ZOOM_STEP if event.angleDelta().y() > 0 else 1 / _ZOOM_STEP)
+            self.zoom_by(ZOOM_STEP if event.angleDelta().y() > 0 else 1 / ZOOM_STEP)
             return True
         return super().eventFilter(obj, event)
 
