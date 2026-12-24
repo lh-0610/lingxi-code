@@ -10,12 +10,10 @@
 """
 import json
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 
 from .. import config, loop, pdf_web
 from ..box_plain import Box, Point
 from ..browser import page, shell_engine
-from ..browser.bridge import get_bridge
 from ..control import layout
 from ..control.leaving import Leaving
 from ..control.message_text import strip_emoji
@@ -373,22 +371,4 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
         panel = ShellFilePanel(self.web_panels, self._t, self.web_popups.covers, lambda text: self._show_toast(text, 3500))
         page.set_ui_hooks(files=lambda many: FileDialog.getOpenFileNames(self, "选择要上传的文件")[0] if many
                           else [p for p in [FileDialog.getOpenFileName(self, "选择要上传的文件")[0]] if p])
-        page.set_ui_hooks(**self._no_dialogs())
-        get_bridge().stopped.connect(self._site_stopped)
         return panel
-
-    def _no_dialogs(self) -> dict:
-        """网页弹的框、下载、登录还没有界面可问：**一律当取消**，不等、更不能当成同意；说一声，用户才知道为什么点了没反应。"""
-        def no(name, answer):
-            def hook(*_asked):
-                logger.warning(f"外壳里还没有这个界面，按取消处理：{name}")
-                self._wire.tell(blocked=name)
-                return answer
-            return hook
-        return {"js_dialog": no("网页弹的框", (False, "", False)), "download": no("下载", None), "auth": no("网页要登录", None)}
-
-    def _site_stopped(self, kind, url, _text):
-        """用户自己在网页上点出来、这一步还没有界面可答的。"""
-        said = {"cert": "证书不受信任，没有打开", "confirm": "网页问要不要离开，先按不离开处理"}.get(kind)
-        if said:
-            self._show_toast(f"{said}：{urlsplit(url).hostname or ''}", 3500)

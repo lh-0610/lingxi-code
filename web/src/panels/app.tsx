@@ -1,9 +1,9 @@
-/** 右侧面板：任务面板，文件面板的外壳（标签条、提示条、路径）和里面的文件差异、文档预览、「后台任务」页、「调试」。浏览器是 Qt 控件，
-    浮在外壳留出来的那块上。
+/** 右侧面板：任务面板，文件面板的外壳（标签条、提示条、路径）和里面的文件差异、文档预览、「后台任务」页、「调试」。浏览器在 Qt 窗口里时是 Qt 控件，
+    浮在外壳留出来的那块上；在外壳里时网页由外壳画在那块上，工具条这些在 Site.tsx。
     只画、只报「点了哪个编号」；摆在哪、多宽由 shell/layout 按 Python 说的放。所有文字一律按纯文本画。 */
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import type { BgDetail, BgPage, DbgDetail, DbgPage, FileShell, PanelOp, Setup, TaskEvidence, TaskFile, TaskView } from '../protocol.gen';
+import type { BgDetail, BgPage, DbgDetail, DbgPage, FileShell, PanelOp, Setup, SiteView, TaskEvidence, TaskFile, TaskView } from '../protocol.gen';
 import { send, type Op } from '../shared/bridge';
 import { createStore } from '../shared/store';
 import { Config, Contain } from '../shared/ui';
@@ -15,6 +15,7 @@ import { Edge } from './Edge';
 import { output } from './output';
 import { scrollBack } from './scrolled';
 import { Shell } from './Shell';
+import { address, Site, type Still } from './Site';
 import { Task } from './Task';
 
 type Args<K extends PanelOp[0]> = Extract<PanelOp, [op: K, ...unknown[]]> extends [op: K, ...infer A] ? A : never;
@@ -23,6 +24,7 @@ const store = createStore({
   config: { css: {}, icons: {}, hint: '', hintAfter: 0, clockAfter: 0 } as Setup, shell: null as FileShell | null,
   scene: 0, task: null as TaskView | null, evidence: { rows: [] as TaskEvidence[], more: '' }, files: { rows: [] as TaskFile[], total: 0, more: '' }, running: false,
   bg: null as BgPage | null, detail: null as BgDetail | null, dbg: null as DbgPage | null, call: null as DbgDetail | null, whole: { key: '', text: '' }, bodies: {} as Record<string, Body>,
+  site: null as SiteView | null, still: { page: '', tools: '', width: 0 } as Still,
 });
 
 const body = (key: string, patch: Body) => { const { bodies } = store.get(); store.set({ bodies: { ...bodies, [key]: { ...bodies[key], ...patch } } }); };
@@ -49,6 +51,9 @@ const does: { [K in PanelOp[0]]: (...args: Args<K>) => void } = {
   docGo: (key, page, place) => { later.push(() => open.pages.get(key)?.go(page, place)); },
   docTile: (...tile) => { later.push(() => putTile(...tile)); },
   dropBody: key => { const { [key]: _gone, ...bodies } = store.get().bodies; store.set({ bodies }); },
+  site: site => store.set({ site }),
+  siteAddress: key => { later.push(() => address.focus(key)); },
+  siteStill: (page, tools, width) => store.set({ still: { page, tools, width } }),
 };
 
 export const isMine = (op: Op): op is PanelOp => op[0] in does;
@@ -64,11 +69,12 @@ export function apply(batch: PanelOp[]) {
 }
 
 function Files() {
-  const { config, shell, bg, detail, dbg, call, whole, bodies } = store.use();
+  const { config, shell, bg, detail, dbg, call, whole, bodies, site, still } = store.use();
   return <Config value={config}>
     {shell && <Contain what="文件面板" watch={shell}><Shell view={shell} /></Contain>}
     {bg && detail && <Contain what="后台任务" watch={detail}><Background page={bg} detail={detail} shown={shell?.body === 'background'} /></Contain>}
     {dbg && <Contain what="调试" watch={call}><Debug page={dbg} detail={call} whole={whole} shown={shell?.body === 'debug'} /></Contain>}
+    {site && shell?.body === 'site' && <Contain what="浏览器" watch={site}><Site view={site} still={still} /></Contain>}
     <Bodies bodies={bodies} at={shell?.at ?? ''} />
   </Config>;
 }

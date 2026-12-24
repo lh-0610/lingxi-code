@@ -3,7 +3,7 @@
 收进托盘、最小化时页面被浏览器内核放慢，也没有人看得见，所以：
 - **藏着时等用户点的都原样等着**，既不算拒绝也绝不算同意；「多久没画好就当没人能点」的钟也停着，露出来才走。
 - **藏着时网页发来的动作一律不算**，只收报个数、报打了什么字、问列表里有什么这类（`REPORTS`）：不然两边对不上。
-- **重新露出来的半秒里**，会放行什么的点击不算：按钮刚出现在鼠标底下。网页自己先挡一道（web/src/composer/Cards.tsx、
+- **重新露出来的半秒里**，会放行什么的点击不算（网站弹的框答应也算在里面）：按钮刚出现在鼠标底下。网页自己先挡一道（web/src/composer/Cards.tsx、
   popup/keyboard.ts），这里比它短一点，正常的点击不会被多挡一次。拒绝、取消照收。
 """
 import time
@@ -14,8 +14,8 @@ REPORTS = frozenset((
     "ready painted clickable scroll find composerHeight cardDrawn panelScrolled bodyScrolled docAt docWant "
     "typed typing cardText askOther searchSessions askCommands askFiles grabEdge dragEdge dropEdge bgSplit dbgSplit "
     "popupDrawn popupText fieldCopied").split())
-DECIDES = frozenset("cardPress askPick askGo askNext planMode".split())
-NO = frozenset("deny cancel skip".split())
+DECIDES = frozenset("cardPress askPick askGo askNext planMode siteAnswer siteLogin".split())
+NO = frozenset("deny cancel skip no".split())
 
 
 class Presence:

@@ -844,12 +844,12 @@ class WebMessageView(QtPage, Widget):
             name = "_got_" + event
             parts = (self, self.composer, getattr(self.composer, "cards", None), self.sidebar, self.header, self.panels, self.popups,
                      getattr(self.popups, "settings", None), getattr(self.panels, "task", None), getattr(self.panels, "background", None), getattr(self.panels, "debug", None),
-                     getattr(self.panels, "bodies", None))
+                     getattr(self.panels, "bodies", None), getattr(self.panels, "site", None))
             getattr(next((x for x in parts if hasattr(x, name)), None), name)(**msg)
         except Exception as e:
-            if "formSave" in raw:                # 里面可能有刚填的密钥，报错的话里也可能带着：只说哪种错、错在哪
+            if "formSave" in raw or "siteLogin" in raw:      # 里面可能有刚填的密钥、网站的密码，报错的话里也可能带着：只说哪种错、错在哪
                 at = traceback.extract_tb(e.__traceback__)[-1]
-                logger.error(f"设置交上来的没处理成：{type(e).__name__}，{at.filename}:{at.lineno}")
+                logger.error(f"填的东西没处理成：{type(e).__name__}，{at.filename}:{at.lineno}")
             else:
                 logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")
 

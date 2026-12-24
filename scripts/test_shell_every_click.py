@@ -305,12 +305,80 @@ def test_popups(page):
         say(w, t, id="没有这个", **more)
 
 
+def test_the_side_browser(page, monkeypatch, tmp_path):
+    """工具条、空白页、打不开的页、网站弹的框、下载、登录、状态卡、开发者工具；两个菜单里的每一项都真点。"""
+    from src.browser import page as pages
+    from src.ui import desktop, helpers, shell_site
+    from src.ui.web_popups import WebMenu
+    from test_shell_site_spot import report
+    w, picked = page, []
+    monkeypatch.setattr(shell_site, "_SETTLE_S", 0)
+    monkeypatch.setattr(pages, "model_acting", lambda: False)
+    monkeypatch.setattr(desktop.FileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(tmp_path / "b.zip"), "")))
+    monkeypatch.setattr(helpers, "reveal_in_folder", picked.append)          # 不真开资源管理器
+    site = w.wire.site
+
+    def ask(n, kind, **more):
+        site.hear({"ask": n, "tab": 1, "kind": kind, "url": "http://127.0.0.1/a", "text": "字", **more})
+        thread.spin_once()
+    say(w, "headerClick", scene=w.chat_area.header._scene, key="browser", x=600, y=50)
+    report(w, 1, current=1)
+    spin(lambda: w.file_panel._site() is not None, what="网页标签")
+    report(w, 1, current=1, url="about:blank", title="")
+    row = last(w, "site")[0]["recents"][0]["key"]
+    say(w, "siteOpen", key="w1", row=row)
+    report(w, 1, current=1, back=True, forward=True)
+    say(w, "siteGo", key="w1", text="127.0.0.1:1/x")
+    say(w, "siteGo", key="w1", text="file:///x")
+    bad = {"url": "https://127.0.0.1:8443/", "desc": "ERR_CERT_AUTHORITY_INVALID"}
+    for what in ("back", "forward", "reload", "stop", "tools", "popTools", "tools", "tools"):
+        say(w, "siteDo", key="w1", what=what)
+    say(w, "siteTools", key="w1", height=200)
+    report(w, 1, current=1, failed="ERR_CONNECTION_REFUSED", going="http://127.0.0.1:1/")
+    say(w, "siteDo", key="w1", what="background")
+    w.file_panel.show_browser_tab(1)
+    w.file_panel.open_last_browser()
+    for nav, what, back in ((2, "proceed", False), (3, "leave", True), (4, "leave", False)):
+        report(w, 1, current=1, failed=bad["desc"], cert=bad, nav=nav, back=back)
+        say(w, "siteDo", key="w1", what=what)
+    report(w, 1, current=1, nav=5)
+    for n, kind, how in ((1, "alert", "yes"), (2, "confirm", "no"), (3, "prompt", "yes"), (4, "download", "save"), (5, "download", "saveAs"), (6, "download", "no")):
+        ask(n, kind, size=5, folder=str(tmp_path))
+        say(w, "siteAnswer", key="w1", id=f"q{n}", how=how, text="填的", mute=False)
+    ask(7, "auth")
+    say(w, "siteLogin", key="w1", id="q7", user="u", password="p")
+    site.hear({"saved": [str(tmp_path / "b.zip"), True]})
+    thread.spin_once()
+    for what in ("open", "reveal"):
+        say(w, "siteSaved", key="w1", what=what)
+    site.activity.emit("点击")
+    site.cursor_event.emit(1, 5.0, 5.0, "click", "点「好」")
+    say(w, "siteHalt", key="w1")
+    site.activity.emit("")
+
+    def every(menu, _at=None, right=False):
+        picked.extend(i.text for i in menu.items if i is not None)
+        for item in menu.items:
+            if item is not None and item.enabled and item.text != "关闭浏览器":
+                item.run()
+    monkeypatch.setattr(WebMenu, "exec", every)
+    say(w, "siteMore", key="w1", x=900, y=90)
+    report(w, 1, current=1, nav=6)
+    w.file_panel.open_last_browser()
+    spin(lambda: w.file_panel.site_spot() is not None, what="又开了、网页露着")
+    for at in ({}, {"link": "http://a.b/", "text": "选中"}, {"text": "选中"}, {"edit": True, "can": {n: True for n in ("canUndo", "canRedo", "canCut", "canCopy", "canPaste", "canSelectAll")}}):
+        site.hear({"menu": {"tab": 1, "x": 5, "y": 5, "link": "", "text": "", "edit": False, "can": {}, **at}})
+        thread.spin_once()
+    assert {"清掉浏览器数据…", "检查元素", "粘贴", "打开链接"} <= set(picked)
+    pages.close_browser()
+
+
 def test_nothing_is_left_out(page, request):
     """协议里的每一种事件都发过。只跑一部分用例时不算。"""
     P = web_protocol
     events = {n for cls in (P.HostEvents, P.ShellEvents, P.SideEvents, P.HeaderEvents, P.PanelEvents, P.ComposerEvents, P.CardEvents, P.OuterEvents)
               for n, _fn in gen_web_protocol.members(cls)}
     here = [i for i in request.session.items if i.path == request.node.path]
-    if len(here) < 13:
+    if len(here) < 14:
         pytest.skip("只跑了一部分")
     assert events - DONE == set() and DONE <= events, json.dumps(sorted(events - DONE))

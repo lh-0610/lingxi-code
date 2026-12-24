@@ -21,26 +21,20 @@ from __future__ import annotations
 
 from typing import Callable
 
-import shiboken6
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QTextBlockFormat, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPlainTextEdit,
-    QPushButton,
-    QSizePolicy,
-    QStackedWidget,
-    QTabBar,
-    QVBoxLayout,
-    QWidget,
-)
-
+from ..box import Widget
 from ..control import diff_view, panels
+from ..loop import PLAIN, Signal, Timer, alive
 from . import syntax_highlight
 from ._base import plain_tip
 from .fonts import CAPTION, MONO_CSS, mono_font
+
+if not PLAIN:                # 画控件的那些要的；外壳里用的是 web_panels.WebFilePanel，画在网页里
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QTextBlockFormat, QTextCharFormat, QTextCursor
+    from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStackedWidget, QTabBar, QVBoxLayout, QWidget
+
+    from .file_panel_parts import PaneView, _BrowserTabLabel, _mix, _TabBar
+
 
 def _norm(path: str) -> str:
     """同一个文件的两种写法（反斜杠 / 正斜杠）算同一个标签页。"""
@@ -55,14 +49,6 @@ _DONE_GLYPH = '<path d="M3.5 8.5l3 3 6-7"/>'
 _DONE_BANNER_MS = 8000          # 「回复完了」那条自己收起
 _BROWSER_TIP = "模型可操作的侧边栏浏览器（F12 开发者工具）"
 
-
-class _TabBar(QTabBar):
-    """标签条不占满整行（后面紧跟 + 按钮）时，宽度要跟着标签变。标签文字放在标签上的小控件里
-    （见 _BrowserTabLabel），它们一变 QTabBar 只重排自己、不通知外层布局，外层还按旧宽度给——
-    点 + 加了标签就被挤出滚动箭头、第一个标签被挤到左边看不见（用户实测）。"""
-    def tabLayoutChange(self):
-        super().tabLayoutChange()
-        self.updateGeometry()
 
 # 浏览器标签的哨兵 tabData（不是文件路径）：paths() 只用来判面板空不空，无持久化顾虑。
 # 每个网页一个标签：lingxi:browser#<标签 id>；单独的 BROWSER_KEY 指「当前那个网页标签」
@@ -86,86 +72,7 @@ BACKGROUND_KEY = "lingxi:background"
 DEBUG_KEY = "lingxi:debug"
 
 
-def _mix(color: str, base: str, ratio: float) -> QColor:
-    """把 color 按 ratio 混进 base：给新增 / 删除行铺一层很淡的同色底。"""
-    c, b = QColor(color), QColor(base)
-    if not c.isValid() or not b.isValid():
-        return QColor(color)
-    return QColor(
-        round(c.red() * ratio + b.red() * (1 - ratio)),
-        round(c.green() * ratio + b.green() * (1 - ratio)),
-        round(c.blue() * ratio + b.blue() * (1 - ratio)),
-    )
-
-
-class PaneView(QPlainTextEdit):
-    """一个文件的差异正文：只读、不换行（代码行不折），配色由面板按当前主题刷进来。"""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setObjectName("filePaneView")
-        self.setReadOnly(True)
-        self.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.setFrameShape(QFrame.NoFrame)
-        self.setFont(mono_font(CAPTION))
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        # 只读浏览区不该抢走输入框的焦点：点了也能继续在对话里打字
-        self.setFocusPolicy(Qt.NoFocus)
-        # 从回复正文的带行号链接打开时要滚到的行（0 = 不滚）；重画内容后仍然滚到这里
-        self.goto_line = 0
-
-    def apply_theme(self, bg: str, fg: str):
-        self.setStyleSheet(
-            f"QPlainTextEdit#filePaneView {{ background: {bg}; color: {fg};"
-            f" border: none; padding: 4px 0; }}"
-            f"QScrollBar:horizontal, QScrollBar:vertical {{ background: transparent; }}"
-        )
-
-
-class _BrowserTabLabel(QWidget):
-    """浏览器标签的左侧内容：页面图标 + 标题（过长省略）+ 模型操作中的小圆点。"""
-
-    MAX_TITLE_PX = 150
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("browserTabLabel")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(4, 0, 0, 0)
-        lay.setSpacing(6)
-        self.icon = QLabel(self)
-        self.icon.setFixedSize(14, 14)
-        self.icon.setScaledContents(True)
-        self.title = QLabel("新标签页", self)
-        self.title.setTextFormat(Qt.PlainText)       # 标题是网页写的，当富文本会去加载里面的 <img>
-        self.dot = QLabel(self)
-        self.dot.setFixedSize(7, 7)
-        self.dot.setVisible(False)
-        lay.addWidget(self.icon)
-        lay.addWidget(self.title)
-        lay.addWidget(self.dot)
-        self._full = "新标签页"
-
-    def text(self) -> str:
-        return self._full
-
-    def set_state(self, title: str, icon, *, busy: bool, failed: bool):
-        self._full = title or "新标签页"
-        fm = self.title.fontMetrics()
-        self.title.setText(fm.elidedText(self._full, Qt.ElideRight, self.MAX_TITLE_PX))
-        if icon is not None and not icon.isNull():
-            self.icon.setPixmap(icon.pixmap(28, 28))
-        self.dot.setVisible(busy and not failed)
-        self.adjustSize()
-
-    def apply(self, qss: str, theme):
-        self.title.setStyleSheet(qss)
-        self.dot.setStyleSheet(f"background: {theme('dlg_input_focus')}; border-radius: 3px;")
-        self.adjustSize()
-
-
-class FilePanel(QFrame):
+class FilePanel(Widget if PLAIN else QFrame):
     """停靠在对话区右侧的文件面板（见模块说明）。"""
 
     MIN_WIDTH, DEFAULT_WIDTH, MAX_WIDTH = panels.FILE_MIN, panels.FILE_DEFAULT, panels.FILE_MAX
@@ -185,8 +92,9 @@ class FilePanel(QFrame):
         self.theme_lookup = theme_lookup
         self.setVisible(False)
         self.setFixedWidth(self.DEFAULT_WIDTH)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-        self.setMouseTracking(True)          # 鼠标移到左边缘时换成左右拖动的光标
+        if not PLAIN:
+            self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+            self.setMouseTracking(True)      # 鼠标移到左边缘时换成左右拖动的光标
         self._drag_from = None               # 拖宽时：(按下时的全局 x, 按下时的宽度)
         # ChatUI 给：窗口放不下时最多能拖多宽
         self.max_width_fn: Callable[[], int] | None = None
@@ -200,7 +108,7 @@ class FilePanel(QFrame):
         self._user_collapsed = False            # 用户点「收起 ×」藏的：响应式布局别自动弹回来
         self._expanded = False                  # 浏览器放大着（对话区让出来了），见 set_expanded
         self._banner_kind = self._banner_said = ""   # 放大时顶上的提示：""（没有）/ confirm / done，和写着什么
-        self._banner_timer = QTimer(self)
+        self._banner_timer = Timer(self)
         self._banner_timer.setSingleShot(True)
         self._banner_timer.timeout.connect(lambda: self.hide_banner("done"))
         self._widget_tabs: dict[str, dict] = {}  # 后台 / 调试这类常驻控件标签：key → 控件与文案
@@ -214,9 +122,10 @@ class FilePanel(QFrame):
         _bpage._notifier.current_changed.connect(self._on_browser_current_changed)
         _bpage._notifier.popup_blocked.connect(self._on_popup_blocked)
         _bpage._notifier.download_done.connect(self._on_download_done)
-        # 网页弹框 / 下载 / 登录要问用户时弹的主题卡片（复审 #16 #17）：挂在主窗口上
-        from .browser_dialogs import make_hooks
-        _bpage.set_ui_hooks(**make_hooks(lambda: self.window()))
+        if not PLAIN:
+            # 网页弹框 / 下载 / 登录要问用户时弹的主题卡片（复审 #16 #17）：挂在主窗口上。外壳里画在网页标签自己那一块（shell_site.py）
+            from .browser_dialogs import make_hooks
+            _bpage.set_ui_hooks(**make_hooks(lambda: self.window()))
 
     # ── 浏览器标签的兼容入口：只有一个浏览器标签时代的调用方 / 测试 ──
     @property
@@ -254,7 +163,7 @@ class FilePanel(QFrame):
             view.apply_theme(self._t("mv_view_bg"), self._t("mv_text"))
             self._fill(view, self._rows.get(self._path_of(view)) or [])
         for view, _label in self._bviews.values():
-            if shiboken6.isValid(view):
+            if alive(view):
                 view.apply_theme()
         for view in self._docs.values():
             view.apply_theme()
@@ -577,7 +486,7 @@ class FilePanel(QFrame):
         index = self._tab_index(browser_key(tab_id))
         if index >= 0:
             self.tabs.removeTab(index)
-        if shiboken6.isValid(view):
+        if alive(view):
             self.stack.removeWidget(view)
             view.detach()
             view.deleteLater()
@@ -616,12 +525,12 @@ class FilePanel(QFrame):
 
     def _on_popup_blocked(self, url):
         view = self._browser_view
-        if view is not None and shiboken6.isValid(view):
+        if view is not None and alive(view):
             view.flash(f"页面自己弹出的新窗口已拦截：{url}")
 
     def _on_download_done(self, path, ok):
         view = self._browser_view
-        if view is not None and shiboken6.isValid(view):
+        if view is not None and alive(view):
             view.show_download_done(path, ok)
 
     def open_last_browser(self):
@@ -661,7 +570,7 @@ class FilePanel(QFrame):
 
     def _draw_badge(self, key, entry):
         label = entry["label"]
-        if shiboken6.isValid(label):
+        if alive(label):
             label.setText(f"{entry['text']} {entry['badge']}" if entry["badge"] else entry["text"])
             label.adjustSize()
             index = self._tab_index(key)
@@ -678,7 +587,7 @@ class FilePanel(QFrame):
         if entry is None:
             return
         widget = entry["widget"]
-        if shiboken6.isValid(widget):
+        if alive(widget):
             self.stack.removeWidget(widget)
             widget.hide()                 # 后台面板隐藏只停刷新，不停命令
 
@@ -700,7 +609,7 @@ class FilePanel(QFrame):
             if not self._bviews:
                 return
             for view, _label in list(self._bviews.values()):
-                if shiboken6.isValid(view):
+                if alive(view):
                     view.detach()
             from ..browser import page as _bpage
             _bpage.close_browser()        # 释放 view/page，profile 常驻（§11.6）
@@ -748,7 +657,7 @@ class FilePanel(QFrame):
             views = [v for v, _l in self._bviews.values()]
             self._bviews.clear()
             for view in views:
-                if shiboken6.isValid(view):
+                if alive(view):
                     self.stack.removeWidget(view)
                     view.detach()
                     view.deleteLater()
@@ -824,7 +733,7 @@ class FilePanel(QFrame):
         b = _bpage.get_browser()
         if len(b.tabs) >= _bpage.MAX_TABS:
             view = self._browser_view
-            if view is not None and shiboken6.isValid(view):
+            if view is not None and alive(view):
                 view.flash(f"网页标签最多 {_bpage.MAX_TABS} 个，先关掉几个")
             return
         tab = b.new_tab(make_current=True)
@@ -834,7 +743,7 @@ class FilePanel(QFrame):
         if index >= 0:
             self.tabs.setCurrentIndex(index)
         entry = self._bviews.get(tab.id)
-        if entry is not None and shiboken6.isValid(entry[0]):
+        if entry is not None and alive(entry[0]):
             entry[0].address.setFocus()
         self._show_self()
 
@@ -936,7 +845,7 @@ class FilePanel(QFrame):
         if entry is None:
             return
         view, label = entry
-        if not shiboken6.isValid(label) or not shiboken6.isValid(view):
+        if not alive(label) or not alive(view):
             return
         label.set_state(view.tab_title(), view.tab_icon(), busy=view.model_active,
                         failed=view.failed)
@@ -965,11 +874,11 @@ class FilePanel(QFrame):
         self.file_header.setVisible(bool(key) and not is_browser_key(key)
                                     and key not in self._widget_tabs)
         for tid, (_view, label) in self._bviews.items():
-            if shiboken6.isValid(label):
+            if alive(label):
                 # 标签上的 QLabel 不继承 QTabBar::tab 的 color，选中/未选中自己刷
                 label.apply(self._tab_label_qss(key == browser_key(tid)), self._t)
         for wkey, entry in self._widget_tabs.items():
-            if shiboken6.isValid(entry["label"]):
+            if alive(entry["label"]):
                 entry["label"].setStyleSheet(self._tab_label_qss(key == wkey))
         if key in self._widget_tabs:
             entry = self._widget_tabs[key]

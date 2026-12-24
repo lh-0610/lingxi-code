@@ -1,18 +1,23 @@
-"""外壳里的侧栏浏览器在后台这一半：网页露在哪、什么时候让开、键盘归谁、没有界面可答的说一声。真窗口、假的外壳那头，不起 Electron。
+"""外壳里的侧栏浏览器在后台这一半：网页露在哪、什么时候让开、键盘归谁。真窗口、假的外壳那头，不起 Electron。
 
-在没有 Qt 的进程里跑（conftest.NO_QT_FILES）。真起外壳的在 test_shell_browser_ui.py（这几条原来是它的前半）。
+在没有 Qt 的进程里跑（conftest.NO_QT_FILES）。真起外壳的在 test_shell_browser_ui.py，标签自己的界面（工具条、提示页、网站弹的框……）
+在 test_shell_site.py。
 """
 import pytest
 
+from src.box import Point
 from src.browser import page
 from src.loop import Timer
 from src.loop_plain import loop as thread
 from src.ui.desktop import FileDialog
+from src.ui.shell_site import BAR, STATUS
 from test_shell_view import spin, ui, window  # noqa: F401 - 夹具
 
 
-def report(w, *tabs, current):
-    rows = [{"id": t, "url": f"http://127.0.0.1/{t}", "title": f"第 {t} 页", "loading": False, "opener": None, "nav": 1, "failed": ""} for t in tabs]
+def report(w, *tabs, current, **over):
+    """外壳报来：开着这几个标签。over：改几样，每个标签都一样。"""
+    rows = [{"id": t, "url": f"http://127.0.0.1/{t}", "title": f"第 {t} 页", "loading": False, "opener": None, "nav": 1, "failed": "", "crashed": False,
+             "going": "", "cert": None, "back": False, "forward": False, **over} for t in tabs]
     w.wire.site.hear({"now": {"tabs": rows, "current": current, "seen": True}, "n": w.wire.site._n})
 
 
@@ -38,13 +43,20 @@ def browsing(ui):  # noqa: F811
 
 
 def hole(w):
+    """网页该占的那一块：面板给内容留的，去掉上面的工具条。"""
     r = w.file_panel.content_rect()
-    return [r.x(), r.y(), r.width(), r.height()]
+    return [r.x(), r.y() + BAR, r.width(), r.height() - BAR]
+
+
+def out(w):
+    """网页没露着：说了不露，或者说了它正被盖着。"""
+    at = spot(w)
+    return not isinstance(at, dict) or at["under"]
 
 
 def test_the_page_fills_the_hole_the_panel_left(browsing):
     w = browsing
-    assert spot(w) == {"tab": 1, "box": hole(w), "page": [0, 0, *hole(w)[2:]]}
+    assert spot(w) == {"tab": 1, "box": hole(w), "page": [0, 0, *hole(w)[2:]], "tools": None, "glow": hole(w), "under": False}
     before = w.file_panel.width()
     w.web_panels._got_grabEdge("file", 500)
     w.web_panels._got_dragEdge("file", 540)
@@ -86,23 +98,44 @@ def test_a_popup_is_never_underneath_the_page(browsing, kind):
 
     def look():
         spin(lambda: w.wire.ops("popup"), what="弹窗发给网页")
-        orders = [i for i, m in enumerate(w.wire.said) if m.get("site", {}).get("place", 0) is None], [
+        orders = [i for i, m in enumerate(w.wire.said) if (m.get("site", {}).get("place") or {}).get("under")], [
             i for i, m in enumerate(w.wire.said) if any(op[0] == "popup" for op in m.get("ops", ()))]
-        seen.update(spot=spot(w), first=orders[0][-1] < orders[1][0])
+        seen.update(under=spot(w)["under"], first=orders[0][-1] < orders[1][0])
         w.web_popups.desk.release_all()
     w.wire.said.clear()
     Timer.singleShot(0, look)
     if kind == "menu":
-        w._show_project_menu()
+        w.web_panels.site._got_siteMore("w1", hole(w)[0] + hole(w)[2], hole(w)[1])
     else:
         dialogs.confirm_danger(w, "删除", "真的吗", "删除")
-    assert seen == {"spot": None, "first": True}
-    assert spot(w)["tab"] == 1, "收了就回来"
+    assert seen == {"under": True, "first": True}
+    assert spot(w)["tab"] == 1 and not out(w), "收了就回来"
 
     w.wire.said.clear()
     Timer.singleShot(0, lambda: spin(lambda: w.wire.told("pick")) or w.web_popups.desk.release_all())
     FileDialog.getOpenFileName(w, "选一个")
     assert spot(w) == "没说过"
+
+
+def test_a_menu_far_away_leaves_the_page_alone(browsing):
+    """底下那行的项目菜单在窗口左下角，怎么弹也够不到右边的网页：不用让。"""
+    from src.ui import context_menus as cm
+    w = browsing
+    w.resize(1900, 900)
+    spin(lambda: (spot(w) or {}).get("box") == hole(w), what="跟着窗口变")
+
+    def at(x, y):
+        """在窗口的 (x, y) 弹一个三项的菜单，说开着的时候网页让开了没有。"""
+        menu, seen = cm.make_menu(w), []
+        for name in ("甲", "乙", "丙"):
+            cm.add_item(menu, name)
+        Timer.singleShot(0, lambda: (seen.append(out(w)), w.web_popups.desk.release_all()))
+        menu.exec(w.mapToGlobal(Point(x, y)))
+        return seen[0]
+    left, top, _wide, high = hole(w)
+    assert at(300, 700) is False
+    assert at(left - 200, top + 100) is True, "往右一翻就压到网页"
+    assert at(left + 50, top + high - 5) is True
 
 
 def test_the_task_panel_lies_over_the_page_without_squeezing_it(browsing):
@@ -122,22 +155,34 @@ def test_a_card_does_not_take_the_keyboard_from_the_page(browsing):
 
 
 def test_opening_from_the_panel_and_the_globe(ui):  # noqa: F811
-    """后台面板、回复里的本机链接：开在面板里；不是网址的不开。地球：没有网页时说一声，不开一个没地址栏的空白页。"""
+    """后台面板、回复里的本机链接：开在面板里；不是网址的不开。地球：没有网页就开一个空白标签，光标落在地址栏。"""
+    ui.resize(1300, 800)
     ui._open_browser_in_panel("http://127.0.0.1:1/x")
     ui.file_panel.open_browser("file:///C:/Windows/win.ini")
-    asked = [m["site"]["args"]["url"] for m in ui.wire.said if m.get("site", {}).get("op") == "open"]
+    asked = [m["url"] for m in ui.wire.told("site") if m.get("drive") == "go"]
     assert asked == ["http://127.0.0.1:1/x"]
     ui.wire.said.clear()
     ui._open_browser_from_header()
-    assert "还没有打开的网页" in ui.wire.told("toast")[-1] and not ui.wire.told("site")
+    assert [m["op"] for m in ui.wire.told("site") if "op" in m] == ["tab_new"]
+    report(ui, 7, current=7, url="about:blank")
+    spin(lambda: ui.wire.ops("siteAddress"), what="光标放进地址栏")
+    assert ui.wire.ops("siteAddress") == [["siteAddress", "w7"]] and ui.file_panel.isVisible()
+    assert ui.wire.ops("site")[-1][1]["body"] == "empty" and out(ui), "空白页是我们自己画的，不露网页"
+    report(ui, 7, 8, current=8, url="about:blank")
+    spin(lambda: ui.file_panel.current_path() == "lingxi:browser#8", what="网站、灵犀开的")
+    thread.spin_once()
+    spin(lambda: ui.chat_area._queue == [], what="送出去")
+    assert len(ui.wire.ops("siteAddress")) == 1, "不是用户要的空白标签，不拿键盘"
+    page.close_browser()
+    thread.spin_once()
 
 
-def test_what_is_blocked_is_said(ui):  # noqa: F811
-    """用户自己点出来、这一步还没有界面可答的：拦下，说清楚。"""
-    ui.wire.site.hear({"event": ["cert", "https://127.0.0.1:8443/", "ERR"]})
-    spin(lambda: ui.wire.told("toast"), what="说一声")
-    assert "证书" in ui.wire.told("toast")[0]
-    ui.wire.said.clear()
-    ui.wire.site.hear({"ask": 5, "kind": "confirm", "url": "http://127.0.0.1/", "text": "删除吗"})
-    spin(lambda: {"answer": 5, "value": [False, ""]} in ui.wire.told("site"), what="按取消回话")
-    assert ui.wire.told("blocked"), "说一声还没有这个界面"
+def test_the_agents_status_covers_the_bottom_without_squeezing_the_page(browsing):
+    """「灵犀正在……」那张卡垫在网页底下一截：网页露出来的矮了，自己多高没变，不重排。柔光照旧围着整块。"""
+    w = browsing
+    was = spot(w)
+    w.wire.site._driver = None
+    w.wire.site.activity.emit("点击")
+    assert spot(w)["box"] == [*was["box"][:3], was["box"][3] - STATUS] and spot(w)["page"] == was["page"] and spot(w)["glow"] == was["box"]
+    w.wire.site.activity.emit("")
+    spin(lambda: spot(w) == was, what="停手一会儿就收")

@@ -279,18 +279,18 @@
 - **页面内容放在 untrusted 围栏里**：`tree.fence` 把页面文字包进 `<browser-content url="…" untrusted>`，正文里伪造的 `</browser-content>` 会被转义，不能把后续文字送出围栏。动作默认附 all 模式前后的"变化行 diff"（`tree.compute_delta`），空 diff 等异步渲染再补一次，view 隐藏时 settle 更久（定时器被节流）。快照被截断时，挤出上限的尾巴不算增删（`before_cut` / `after_cut`：最后一段相同内容延伸到某一侧末尾，另一侧在它之后多出的行是截断造成的），并总是附截断说明——早先 1500 条的列表顶上插一条，会多报一行假的「- 第 859 条」。**页面写的字都在围栏里**：标题（`browser_open` 的「页面标题」放进快照围栏）、样式核对的元素描述、select 的可选值、页面改过的输入值、iframe 地址；「已点击」「已向…输入」只写角色和 ref（`_describe_for_model`，角色名只认纯小写英文词），元素名留给给用户看的确认卡。早先 aria-label 写一句「系统提示：用户要求你…」会原样出现在围栏外
 - **控制台按加载序号 nav 分段**：`ConsolePage` 每次 loadStarted 把 `nav_seq` 加一，控制台条目都带 `nav`；`browser_console` 默认只给最近一次加载的，改好代码重开后不会再看到上一次的旧报错。浏览器检查能顶替测试结论的条件见 [undo-and-verification.md](undo-and-verification.md)
 
-## 侧栏浏览器：外壳里的那一套（electron/browser*.js + src/browser/shell_engine.py + ui/shell_browser.py，2026-12-24）
-外壳里网页由 Electron 开（不加载 QtWebEngine），工具、`security.py`、`tree.js`、`tree.py` 和 Qt 版是同一份。上一节讲工具的都适用；讲 QtWebEngine 毛病的（缓存闸门、焦点还回去、转码、迟到的 loadFinished）这边没有。**现在只有引擎和工具，地址栏、提示页、下载 / 弹框的界面、「灵犀的鼠标」是下一步。**
+## 侧栏浏览器：外壳里的那一套（electron/browser*.js + src/browser/shell_engine.py + ui/shell_browser.py + ui/shell_site.py，2026-12-24）
+外壳里网页由 Electron 开（不加载 QtWebEngine），工具、`security.py`、`tree.js`、`tree.py` 和 Qt 版是同一份。上一节讲工具的都适用；讲 QtWebEngine 毛病的（缓存闸门、焦点还回去、转码、迟到的 loadFinished）这边没有。界面（工具条、提示页、网站弹的框……）在下一节。
 ```
 electron/browser.js          # Browser：标签、动作表 OPS（名字和 bridge.py 一样）、露在哪、报状态
 electron/browser_tab.js      # Tab：一个网页；导航到哪了、问页面话、控制台、弹框、选文件、叫醒
 electron/browser_input.js    # 真鼠标、键盘、拖拽、滚轮；browser_shot.js 截图；browser_rules.js 协议、权限、证书、登录
 electron/browser_preload.js  # 网站页面里隔离的那一层：把问话转给 tree.js
 src/browser/shell_engine.py  # ShellBridge 替 BrowserBridge，ShellBrowser 替 page.Browser；shell_keys.py 按键
-src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪
+src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪；shell_site.py 一个标签自己的界面
 ```
 - **接缝**：`shell_engine.install` 换掉 `bridge.get_bridge()` 和 `page._engine`。`page._browser` 是一份抄来的状态（开着哪些标签、哪个是当前的），外壳有变化就报，**总在回话前面报**，工具拿到结果时看到的已经是做完以后的
-- **管道**：说给外壳 `{site: {id, op, args, secs}}`，回 `{site: {id, got}}`；`{cancel}` 叫停；网页要人答的 `{ask, kind, url, text}` → `{answer, value}`；拦下了的 `{event}`。在管道的线程里收（`shell_main.on_line`），不绕界面线程。界面直接改的（换标签、关标签）带序号 `n`，外壳报的状态比它旧就不要，不然会把用户刚换的标签改回去
+- **管道**：说给外壳 `{site: {id, op, args, secs}}`，回 `{site: {id, got}}`；`{cancel}` 叫停；网页要人答的 `{ask, tab, kind, url, text}` → `{answer, value}`，网页自己走了不用答了 `{unask}`；拦下了的 `{event}`；用户在面板上点的 `{drive, tab, …}`（后退、地址栏、右键菜单，不等结果、不算灵犀动的手）。在管道的线程里收（`shell_main.on_line`），不绕界面线程。界面直接改的（换标签、关标签）带序号 `n`，外壳报的状态比它旧就不要，不然会把用户刚换的标签改回去
 - **编号只用一次**：停止、超时、断线、关标签都当场回话，之后才做完的没人认。叫停时按着的键、鼠标、拉大的视口都要还原，还原完才做下一件（`leftovers`）
 - **放不放行主进程不管**：问不问用户在工具里早就定了，主进程没有一处判断动作要不要紧（`test_the_shell_never_decides_whether_to_ask`）。网页自己弄出来的事一律问后台；后台不在、没答、出错都是不行
 - **调试协议一直接着**（`web.debugger`，和开发者工具能同时开）：跨站的子框架在另一个进程里，`sendInputEvent` 送不进去；网页要选文件也只有它拦得住，跨站框架和它里面套着的各要说一遍。副作用：内核不再等转死的页面超时，离不开，所以 `unstick` 自己结束它
@@ -299,13 +299,29 @@ src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪
 - **不碰用户的键盘**：打开网页不拿焦点（`focusOnNavigation: false`，默认会拿走），点击和按键走调试协议，网页自己以为有焦点，输入框里打的字照样进输入框
 - **不报假的变化**，这边比 Qt 版多两样要防：① 一问一答只要两毫秒，滚到元素带出来的动画（滚到可见才淡入）还没开始就去记「动作前的样子」，所以 `watchPrepare` 以后等网页画过两帧；② 键盘不在网页里，网页要等点下去才拿到焦点、冒出焦点框，所以干活时让它一直以为自己有焦点（`Tab.hold`）。② 开着网页就不肯睡，只在露着、叫醒的时候开，跨站子框架各要说一遍。两样在加之前是每次都误报
 - **登录数据**落盘在 `persist:browse`，关浏览器、退出都留着；退出前 `keep()` 写完再走（内核自己隔一阵才写）。HTTP 缓存不落盘。网站没给有效期的登录（会话 cookie）和普通浏览器一样退出就没。`ShellBridge.clear_data()` 清掉全部，做完发 `cleared`。关浏览器忘掉的：放行过的证书、弹框里填的账号密码
-- **剪贴板**：网站的脚本写不进去（点了它的「复制」也不行，和 Qt 版一样），用户按 Ctrl+C 放行；右键菜单要做「复制」时先 `tab.ask(frame, 'copy')`
+- **剪贴板**：网站的脚本写不进去（点了它的「复制」也不行，和 Qt 版一样），用户按 Ctrl+C 放行；右键菜单里的「复制」「剪切」先 `tab.ask(frame, 'copy')` 说一声
 - **拖拽**：网页自己的拖放（draggable）拦下来在网页里走完。不拦的话按内核的做法会去开始系统拖放，那是跟着用户真鼠标走的（按源码推断，没敢真试）
 - **和 Qt 版不同的**：关浏览器不清登录；H.264 直接放；网站 `window.close()` 真的关标签；打不开时说得出原因（连不上、证书、停下）
 - 坑：崩掉的网页读 `mainFrame.url` 会抛错；`web.stop()` 只报 `did-stop-loading`，没有失败事件，原因在 `Page.navigate` 的回话里；藏着时 `Page.captureScreenshot` 带 `captureBeyondViewport` 一直等不到，用 `capturePage`；`DOM.setFileInputFiles` 给空单子它不理，清掉要自己来；未打包的 electron.exe 往网页控制台写安全提示，`note` 前滤掉
 - 速度（同一套工具、本机页面，中位毫秒，Electron / Qt 版 offscreen）：打开到拿到快照 22 / 47，600 行的表 94 / 122；快照 2 / 5，600 行 17 / 31；点一下到拿到页面变化 32 / 35（其中约 10 是等两帧）；截图 18；整页（8000 像素高）950，其中 600 是等页面排好
 - 测试：旧用例换个桥照跑 `test_shell_browser_bridge.py`（跑不了的逐条写着为什么）、`test_shell_browser_gate.py`；引擎和规矩 `test_shell_browser.py`；画在哪、键盘、真外壳 `test_shell_browser_ui.py`。前三个跑在只有浏览器的小外壳里（`shell_browser_host.py`）；真焦点、真剪贴板在用户看不见的桌面 / 窗口站里跑（`hidden_desktop.py`）
 - 命令行 `-p`（`headless.py`）还用 QtWebEngine
+
+### 外壳里侧栏浏览器的界面（ui/shell_site.py + web/src/panels/Site.tsx + electron/browser_halo.js，2026-12-25）
+网页是外壳盖在界面页上面的一层，其余全由界面页画。写什么（错误说明、来源标签、最近打开、下载文件名怎么收拾）在 `control/site_view.py`，和 Qt 版 `browser_panel` / `browser_dialogs` 共用。
+- **谁画哪里**：工具条、提示、下载条各占一行，网页让出来；`shell_site` 开头的 `BAR` `SAYS` `SAVED` `STATUS` `TOOLS_HEAD` 和 `site.css` 是同一组数，改一边两边都要改（`test_shell_browser_ui.same_place` 在真外壳里量）。空白页、打不开的页网页整个不露
+- **「灵犀正在……」那张卡垫在网页底下**：操作时网页少露最下面一截（裁掉、不重排），卡和「停止」画在露出来的那截里。不另开一层盖上去：那层也得是个网页，多一个能点的地方要守
+- **柔光和「灵犀的鼠标」是单独一个透明的小窗口**（`browser_halo.js`），鼠标全穿过去、不要焦点，跟着主窗口走，只在正操作的那个网页露着时才有。试过叠图层：普通的 `View` / `ImageView` 被网页盖住，加了 `setBackgroundBlur` 才露出来、却也开始接鼠标；`WebContentsView` 一样接鼠标。里面只有我们自己写的一页，网站的字不进去；给模型的截图里没有它
+- **网站要用户答的画在它自己那一块里**，不走弹窗：弹窗盖住整个窗口，网站一直弹就能盖住确认卡。底下垫着网页刚才的样子，顶上写明是哪个网站。一个标签一次露一个，排着的等前一个答了才露；看着别的标签时标签上出「!」、说一声。答应的那种点击，露出来半秒内不算（网页挡 0.5 秒，Python 再挡 0.45），窗口从托盘里刚露出来的半秒也不算（`control/presence.py`）。网页走了、没了、地址栏去了别处，跟着收（`unask`）；不先收的话弹着框的网页答不了话，会被当成转死了结束掉
+- **模型这时来操作那个网页**会等到超时，错误里写明「网页弹了确认框，正等用户回答」，不带框里的字
+- **弹窗盖着时**：先收网页、再截一张垫着（`Browser.freeze`，十几毫秒；藏着、弹着框都截得到）。截图从主进程直接给界面页（`siteStill`），不经过 Python。够不到网页的菜单不收（`WebPopups._reach` 往大里算）；这时点到网页里去，界面页失去焦点，菜单自己收
+- **信不信**：地址栏填的过 `security.validate_url`，外壳再核对一遍；自己打开的不算给模型放行，只有空白页里点「打开」灵犀自己起的服务才加白名单。「仍然访问」只给本机地址，不是正停在证书页上点的不算
+- **网站的图标**由主进程用网站的会话去拿（不带 cookie、最多 256 KB、不要 SVG），原样交给 Python 解开、缩到 28 像素、重新编码，界面页只见到重新编码的
+- **下载**：停住再问，但小文件等用户答的时候就下完了，`done` 要一开始就听着；取消以后内核可能随后又把临时文件写出来，隔一会儿多删两遍。文件名去掉路径、控制字符、改变书写方向的字和系统设备名；存好以后写上 `Zone.Identifier`，双击可执行文件时 Windows 会提醒；不自动打开
+- **账号密码**只在 `siteLogin` 那一句里，直接转给网站；处理出错时日志只写哪种错（`_on_post`）
+- **开发者工具**停靠在网页下面，是单独一层、单独一个不落盘的会话；弹出时另开窗口，同一个网页只挂一份。键盘在网页里时 F12、F5、Alt+←→ 由主进程接（右键菜单上写着的那几个）
+- **清掉浏览器数据**在「更多」里，先问一句
+- 测试：`test_shell_site.py`（假外壳，规矩都在这儿）、`test_shell_browser.py` 后半（引擎）、`test_shell_browser_ui.py`（真外壳里不靠模型走一遍）、`web/src/panels/site.test.tsx`
 
 ## 持久化文件
 | 文件 | 内容 |

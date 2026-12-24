@@ -326,7 +326,12 @@ function open() {
     win.setBounds(at);                  // 建的时候按主屏幕的缩放算，落在另一块缩放不同的屏上大小会不对：在那儿再摆一次
     untouched = { put: at, seen: win.getNormalBounds() };      // 没人动过就照原来的存，不然每开一次就大一圈
   }
-  site = new Browser({ win, root, muted: !!opts.quiet, tell: words => backend.tell({ site: words }), focused: siteFocus });
+  site = new Browser({
+    win, root, muted: !!opts.quiet, quiet: !!opts.quiet, tell: words => backend.tell({ site: words }), focused: siteFocus,
+    downloads: opts.quiet ? app.getPath('userData') : app.getPath('downloads'),
+    // 垫着的截图直接给界面页：来回都是网站的画面，不经过后台
+    still: (...images) => { if (!win.isDestroyed()) win.webContents.send('ops', JSON.stringify([['siteStill', ...images]])); },
+  });
   win.once('ready-to-show', () => { mark('shown'); if (leaving) return; if (last?.maximized && !opts.quiet) win.maximize(); reveal(); });
   const size = () => { const { width, height } = win.getContentBounds(); if (!win.isMinimized()) backend.tell({ size: [width, height] }); };
   win.on('resize', size);

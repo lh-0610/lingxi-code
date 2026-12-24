@@ -126,7 +126,7 @@ src/                     # 主代码
   win_subprocess.py      # 没有控制台时（pythonw / 打包版）启动即给 subprocess.Popen 默认补 CREATE_NO_WINDOW：起 git、命令、测试等控制台程序不再闪黑框；有控制台（终端运行、-p）不装；调用方要新控制台 / DETACHED 的不动
 
   prefs.py               # 界面偏好持久化（面板宽度、上次的权限模式等），不碰 Qt
-  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话；换会话 / 项目 / 工作区的先后顺序（sessions）、撤销和隔离（undo）；侧栏、顶栏、知识库卡片、任务面板、后台任务页、文件差异、文档预览画什么（*_view），右侧面板怎么摆（panels），画在网页里的弹窗和菜单点的算不算数（popups），编辑固定限制怎么存（pinned_limits）。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
+  control/               # 对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话；换会话 / 项目 / 工作区的先后顺序（sessions）、撤销和隔离（undo）；侧栏、顶栏、知识库卡片、任务面板、后台任务页、文件差异、文档预览、侧栏浏览器画什么（*_view），右侧面板怎么摆（panels），画在网页里的弹窗和菜单点的算不算数（popups），编辑固定限制怎么存（pinned_limits）。不 import Qt（有测试守着）；怎么和界面分工见 core.md「控制逻辑」
     __init__.py          # ChatControl：把下面几块合成一个对象，一个窗口一个；状态都在这里初始化
     ui_port.py           # 控制逻辑要界面提供的能力（ControlUI / MessagesUI）和 worker 推给界面线程的事件表 EVENTS
     send.py              # 发送入口（按钮/回车/遥控）、知识库拦截、起 worker 跑 agent_loop、视觉桥接、一轮结束后的收尾、强制停止
@@ -184,7 +184,8 @@ src/                     # 主代码
     web_cards.py         # 网页版等用户点的卡：发给网页、把点击按编号转给确认台、网页画不了时退回 Qt 卡
     web_popups.py        # 外壳里画在网页上的弹窗和菜单：弹出来、用嵌套事件循环等结果；规则在 control/popups.py，说明见 web-ui.md
     web_settings.py      # 外壳里画在网页上的设置窗口和三个编辑框（自定义模型、命令、钩子），见 web-ui.md「设置窗口」
-    shell_browser.py     # 外壳里文件面板的网页标签（SitePane）、网页露在哪（ShellFilePanel.place_site）
+    shell_browser.py     # 外壳里文件面板的网页标签开关、网页露在哪（ShellFilePanel.place_site）、界面页报来的 site… 分给哪个标签
+    shell_site.py        # 外壳里一个网页标签的界面（SitePane）：工具条、空白页、打不开的页、网站弹的框、下载、登录、右键菜单、「灵犀正在操作」
     shell_files.py       # 外壳里的选文件 / 选文件夹 / 另存为：FileDialog 四个静态函数，由 Electron 主进程开系统的对话框；用系统的程序打开也走它
     web_sidebar.py       # 网页版侧栏：会话列表和编号、菜单、搜索框、知识库卡片
     web_header.py        # 网页版顶栏；窗口最上面那一条哪儿能拖（blank_at）
@@ -217,6 +218,7 @@ src/                     # 主代码
     task_panel.py        # 停靠在窗口右侧的任务面板与限制编辑对话框（B05）：要求/计划/执行状态/验证证据，可撤销横幅，硬预算校验
     browser_panel.py     # 文件面板里的浏览器标签（设计稿「浏览器面板 · 三种状态」）：工具栏（后退/前进/刷新、地址胶囊带来源标签、F12、更多）+ 加载条 + 空白页（后台任务里的本机服务、最近打开）/ 嵌入 page.get_browser().view（和模型操作同一个页面；模型操作时描边 + 底部状态卡带「停止」）/ 自己的连不上页；开发者工具停靠在页面下方
     file_panel.py        # 停靠在对话区右侧的文件面板（也是浏览器 / 后台 / 调试标签的停靠栏，后两者走 open_widget_tab：控件常驻复用，关标签只摘下隐藏）：点改动的文件 / 点正文里的文件路径开标签页（同一个文件不重复开），顶部路径、正文带行号、新增绿/删除红，带行号打开时滚到那一行，只画不判（差异由 ChatUI 用 tools_git.file_diff_lines 取好交进来）
+    file_panel_parts.py  # 文件面板里只有 Qt 版才画的小控件（标签条、差异正文、浏览器标签上的字），外壳不导入
     doc_preview.py       # 文档预览（文件面板里的标签）：成品页面翻页缩放、「改动」文字对比、文件变了自动刷新；页面来自 doc_convert，和模型看的是同一份
     syntax_highlight.py  # 文件面板的语法高亮：tree-sitter 划出每行的「哪一段是哪一类」，只回字符范围不碰 Qt / 主题；Python / JS / TS / TSX 用单语言包的 highlights.scm，其余语言按节点类型名分类，认不出语言 / 没语法库 / 太大就返回空（照原样显示）
     confirm_bars.py      # ConfirmBarsMixin：命令确认卡、改文件确认卡的 Qt 画法

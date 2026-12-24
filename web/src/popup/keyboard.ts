@@ -56,7 +56,14 @@ addEventListener('pointerdown', rest, true);
 addEventListener('compositionstart', () => { choosing = true; }, true);
 addEventListener('compositionend', () => { choosing = false; }, true);
 /** 外壳里：键盘在侧栏浏览器的网页里，那边的按键这一页看不见，由外壳说。 */
-addEventListener('lx-elsewhere', () => { keyAt = performance.now(); });
+let away = false;                       // 键盘还在那边：这一页没再按过、点过
+addEventListener('lx-elsewhere', () => { keyAt = performance.now(); away = true; });
+for (const kind of ['pointerdown', 'keydown']) addEventListener(kind, () => { away = false; }, true);
+/** 侧栏浏览器的网页弹了框，键盘能不能给它：本来就在那边（或者哪儿都不在）、又停手了才给；用户在输入框里就不动。 */
+export function canGiveToSite(): boolean {
+  const at = document.activeElement;
+  return !typing() && !isOpen() && (away || !at || at === document.body || !!at.closest('#file'));
+}
 
 // ── 开、收 ──
 

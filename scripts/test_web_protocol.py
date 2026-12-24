@@ -406,20 +406,22 @@ def test_every_panel_op_python_sends_fits_the_protocol(monkeypatch, isolated_mem
     for op in sent:
         if op[0] != "setup":
             _fits(op, ops)
-    assert set(ops) <= {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
+    in_the_shell = {"site", "siteAddress", "siteStill"}        # 外壳里的侧栏浏览器：test_shell_site.py 每条用例都核对
+    assert set(ops) - in_the_shell <= {op[0] for op in sent}, "协议里有这里没覆盖到的操作"
     assert any(op[0] == "layout" and op[-1] and op[-2] for op in sent)
     assert any(op[0] == "taskPanel" and op[2] is None for op in sent), "空状态"
     assert [op for op in sent if op[0] == "docSheets"][-1][2] is None, "文件没了"
 
 
 def test_every_panel_event_has_a_handler_with_the_same_arguments():
+    from src.ui.shell_browser import ShellFilePanel
     from src.ui.web_background import WebBackground
     from src.ui.web_bodies import WebBodies
     from src.ui.web_debug import WebDebug
     from src.ui.web_panels import WebPanels
     from src.ui.web_task import WebTaskPanel
     events = dict(gen_web_protocol.members(web_protocol.PanelEvents))
-    where = {n: cls for cls in (WebPanels, WebTaskPanel, WebBackground, WebDebug, WebBodies) for n in vars(cls) if n.startswith("_got_")}
+    where = {n: cls for cls in (WebPanels, WebTaskPanel, WebBackground, WebDebug, WebBodies, ShellFilePanel) for n in vars(cls) if n.startswith("_got_")}
     assert {n.removeprefix("_got_") for n in where} == set(events)
     for name, fn in events.items():
         got = [p for p in inspect.signature(getattr(where["_got_" + name], "_got_" + name)).parameters if p != "self"]

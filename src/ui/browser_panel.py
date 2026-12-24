@@ -19,8 +19,6 @@ open_browser（或第一次 browser_* 工具调用）由 page.get_browser() 创�
 定时回调一律带 receiver 上下文（CLAUDE.md 的 QTimer.singleShot 实测崩溃那条）。
 """
 import os
-import re
-import time
 import urllib.parse
 
 import shiboken6
@@ -33,6 +31,10 @@ from PySide6.QtWidgets import (
 
 from ..browser import page, security
 from ..browser.bridge import get_bridge
+from ..control import site_view
+from ..control.site_view import ago as _ago
+from ..control.site_view import host_port as _host_port
+from ..control.site_view import recent_pages, remember_page, running_services
 from .dialogs import _svg_pixmap, qcolor
 from .fonts import MONO_CSS, UI_CSS, mono_font
 
@@ -52,8 +54,6 @@ _ICONS = {
     "plug": '<path d="M6 4.7L2.7 8 6 11.3"/><path d="M10 4.7L13.3 8 10 11.3"/><path d="M8.9 3.3l-1.8 9.4"/>',
     "shield": '<path d="M8 1.8 2.8 3.8v4c0 3.3 2.3 5.3 5.2 6 2.9-.7 5.2-2.7 5.2-6v-4z"/><path d="M8 5.8v2.8M8 10.8h.01"/>',
 }
-_RECENT_MAX = 6
-_recent_pages: list = []        # 本次运行里打开过的页面 [{title, url}]，面板重开也还在（不落盘）
 _ACTIVE_LINGER_MS = 900         # 模型两次动作之间的空档不收状态卡，免得一闪一闪
 
 
@@ -67,57 +67,6 @@ def _icon(name, color, size=15, *, stroke=1.7, disabled_color=None) -> QIcon:
         icon.addPixmap(_svg_pixmap(body, disabled_color, size, view=16, stroke=stroke, dpr=dpr),
                        QIcon.Disabled)
     return icon
-
-
-def remember_page(title: str, url: str):
-    """加载成功的 http(s) 页面记进「最近打开」（去重，新的在前）。"""
-    if not url or security.validate_url(url):
-        return
-    global _recent_pages
-    _recent_pages = [p for p in _recent_pages if p["url"] != url]
-    _recent_pages.insert(0, {"title": title or url, "url": url})
-    del _recent_pages[_RECENT_MAX:]
-
-
-def recent_pages() -> list:
-    return list(_recent_pages)
-
-
-def _host_port(url: str) -> str:
-    try:
-        parsed = urllib.parse.urlparse(url)
-    except ValueError:
-        return url
-    return parsed.netloc or url
-
-
-def _ago(started_at: float) -> str:
-    sec = max(0, int(time.time() - (started_at or time.time())))
-    if sec < 60:
-        return f"{sec} 秒前启动"
-    if sec < 3600:
-        return f"{sec // 60} 分钟前启动"
-    return f"{sec // 3600} 小时前启动"
-
-
-def running_services() -> list:
-    """后台任务里正在跑、能认出本机地址的服务 [{url, command, started_at, owner_id}]。"""
-    from .. import background
-    out, seen = [], set()
-    try:
-        snaps = background.list_snapshots()
-    except Exception:
-        return []
-    for snap in sorted(snaps, key=lambda s: s.get("started_at") or 0, reverse=True):
-        if snap.get("running") is not True:
-            continue
-        url = background.dev_server_url(snap)
-        if not url or url in seen:
-            continue
-        seen.add(url)
-        out.append({"url": url, "command": " ".join((snap.get("command") or "").split())[:80],
-                    "started_at": snap.get("started_at"), "owner_id": snap.get("owner_id")})
-    return out
 
 
 # ── 小部件 ─────────────────────────────────────────────────────────
@@ -208,8 +157,7 @@ class _AgentOverlay(QWidget):
         self._moved_at = now
         self.cursor_on = True
         self.kind = kind
-        self.label = {"type": "灵犀 · 输入中", "submit": "灵犀 · 回车",
-                      "blocked": "被挡住了"}.get(kind, "灵犀")
+        self.label = site_view.CURSOR_LABELS.get(kind, "灵犀")
         if kind in ("click", "submit"):
             self.ripple_at = QPointF(x, y)
             self._ripple_at = now + self.MOVE_MS     # 滑到了再散开
@@ -395,7 +343,7 @@ class _StatusCard(QFrame):
         self.stop_btn.setObjectName("browserStatusStop")
         self.stop_btn.setCursor(Qt.PointingHandCursor)
         self.stop_btn.setFixedHeight(30)
-        self.stop_btn.setToolTip("停下模型这一轮（页面留着，你可以接手）")
+        self.stop_btn.setToolTip(site_view.STATUS_TIP)
         self.stop_btn.clicked.connect(self.stop_clicked)
         lay.addWidget(self.stop_btn, 0, Qt.AlignVCenter)
 
@@ -428,7 +376,7 @@ class _EmptyState(QWidget):
             for i, svc in enumerate(services):
                 self._lay.addWidget(self._service_row(svc, primary=(i == 0)))
         else:
-            note = QLabel("还没有。让灵犀在后台起一个 dev server（比如 npm run dev），会出现在这里。", self)
+            note = QLabel(site_view.EMPTY_NOTE, self)
             note.setObjectName("browserEmptyNote")
             note.setWordWrap(True)
             self._lay.addWidget(note)
@@ -582,45 +530,25 @@ class _ErrorPage(QWidget):
     def set_cert_error(self, url: str, desc: str, local: bool, overridable: bool):
         """证书不受信任：本机开发服务常用自签证书，可以「仍然访问」；公网网站这样可能有人冒充。"""
         self.kind = "cert"
-        host = _host_port(url)
-        self.title.setText("这个网站的证书不受信任")
-        if local:
-            self.body.setText(f"{host} 用的是自己签发的证书。本机开发服务常这样，"
-                              "确认是你自己起的服务就可以继续。")
-        else:
-            self.body.setText("可能有人在冒充这个网站，灵犀不打开它。")
+        said = site_view.cert_failure(url, desc, local, overridable)
+        self.title.setText(said["title"])
+        self.body.setText(said["body"])
         self.reload_btn.setVisible(False)
         self.background_btn.setVisible(False)
-        self.proceed_btn.setVisible(bool(local and overridable))
+        self.proceed_btn.setVisible(said["through"])
         self.back_btn.setVisible(True)
-        self.code.setText(desc or "")
+        self.code.setText(said["code"])
 
     def set_error(self, url: str, error: str, code: int):
         self.kind = "connect"
         self.reload_btn.setVisible(True)
         self.proceed_btn.setVisible(False)
         self.back_btn.setVisible(False)
-        host = _host_port(url)
-        self.title.setText(f"连不上 {host}" if host else "页面没能打开")
-        local = security.is_localhost(url) if url else False
-        text = (error or "").upper()
-        if "REFUSED" in text:
-            body = "这个地址上没有服务在运行。" + ("如果它是灵犀在后台启动的，可能已经停了。" if local else "")
-        elif "NAME_NOT_RESOLVED" in text or "ADDRESS_UNREACHABLE" in text:
-            body = "找不到这个网址的服务器，检查一下拼写或网络。"
-        elif "TIMED_OUT" in text:
-            body = "等了太久没有响应。服务可能卡住了，或者网络不通。"
-        elif "CERT" in text or "SSL" in text:
-            body = "这个网站的安全证书有问题，没有继续打开。"
-        else:
-            body = "页面没能打开。"
-        self.body.setText(body)
-        self.background_btn.setVisible(local)
-        # Qt 的 errorString 可能带未替换的翻译模板（<strong>$1</strong>）：去标签、填错误码
-        clean = re.sub(r"<[^>]+>", "", error or "")
-        if code:
-            clean = clean.replace("$1", str(code))
-        self.code.setText(clean or (f"错误 {code}" if code else ""))
+        said = site_view.failure(url, error, code)
+        self.title.setText(said["title"])
+        self.body.setText(said["body"])
+        self.background_btn.setVisible(said["local"])
+        self.code.setText(said["code"])
 
 
 class _DownloadBar(QFrame):
@@ -663,8 +591,7 @@ class _DownloadBar(QFrame):
 
     def show_result(self, path: str, ok: bool):
         self._path, self._ok = path, ok
-        name = os.path.basename(path)
-        self.text.setText(f"已下载 {name}" if ok else f"下载没完成：{name}")
+        self.text.setText(site_view.saved_text(path, ok))
         self.open_btn.setVisible(ok)
         self.folder_btn.setVisible(ok)
         self._paint_icon()
@@ -975,16 +902,8 @@ class BrowserView(QWidget):
 
     def tab_title(self) -> str:
         """标签上显示的文字：出错「无法访问」，空白「新标签页」，否则页面标题（没有就用主机名）。"""
-        if self.failed:
-            return "无法访问"
-        url = self.page_url()
-        if not url or url == "about:blank":
-            return "新标签页"
         p = self._wired_page
-        title = p.title() if p is not None and shiboken6.isValid(p) else ""
-        if title and title != url and not title.startswith(("http://", "https://")):
-            return title
-        return _host_port(url)
+        return site_view.tab_title(self.page_url(), p.title() if p is not None and shiboken6.isValid(p) else "", self.failed)
 
     def tab_icon(self) -> QIcon:
         if self.failed:
@@ -995,8 +914,7 @@ class BrowserView(QWidget):
         return _icon("globe", self._theme("dlg_nav_active_text"), 14)
 
     def _is_blank(self) -> bool:
-        url = self.page_url()
-        return not url or url == "about:blank"
+        return site_view.is_blank(self.page_url())
 
     def _update_mode(self):
         if self.failed:
@@ -1027,34 +945,16 @@ class BrowserView(QWidget):
         self._paint_reload_icon()
 
     def _update_chip(self):
-        url = self.page_url()
-        if self._is_blank() or security.validate_url(url):
-            self.chip.setVisible(False)
+        said = site_view.chip(self.page_url(), site_view.trusting_session())
+        self.chip.setVisible(said is not None)
+        if said is None:
             return
-        from .. import session as _session
-        # 正在驱动浏览器的会话优先（它的白名单决定模型这一步问不问）；没在跑就看前台会话
-        driver = get_bridge().driver_session()
-        if driver is not None and getattr(driver, "is_generating", False):
-            sess = driver
-        else:
-            sess = _session.get_active()
-        allow = getattr(sess, "browser_origin_allowlist", set()) if sess is not None else set()
-        kind = security.origin_kind(url, allow)
-        local = security.is_localhost(url)
-        if kind == security.ORIGIN_TRUSTED:
-            text, style = ("本机 · 已信任" if local else "已信任"), "ok"
-        elif kind == security.ORIGIN_LOCALHOST:
-            text, style = "本机", "plain"
-        else:
-            text, style = "外部网站", "warn"
+        text, tone, tip = said
         self.chip.setText(text)
-        self.chip.setProperty("tone", style)
+        self.chip.setProperty("tone", tone)
         self.chip.style().unpolish(self.chip)
         self.chip.style().polish(self.chip)
-        self.chip.setToolTip({"ok": "来源已被这个会话信任：模型在这里的普通操作不再逐个问你",
-                              "plain": "本机地址：模型在这里输入、点击仍按权限模式询问",
-                              "warn": "外部网站：模型的操作都会先问你"}[style])
-        self.chip.setVisible(True)
+        self.chip.setToolTip(tip)
 
     # ── 页面信号 ──
     def _on_url_changed(self, qurl):
@@ -1166,10 +1066,7 @@ class BrowserView(QWidget):
 
     def _navigate(self):
         self._user_typing = False
-        text = self.address.text().strip()
-        if text and "://" not in text:
-            text = "http://" + text                   # 「localhost:5173」这种直接补上协议
-        self.navigate(text)
+        self.navigate(site_view.complete(self.address.text()))
 
     def _on_text_edited(self, _text):
         self._user_typing = True
@@ -1208,15 +1105,8 @@ class BrowserView(QWidget):
             self._page_action("reload")
 
     def _open_from_empty(self, url, owner_id):
-        """空白页点「打开」：人主动打开灵犀自己起的服务，来源加进那个会话的白名单（同后台面板）。"""
-        from .. import session as _session
         if owner_id is not None:
-            sess = next((s for s in _session.live_sessions()
-                         if getattr(s, "background_owner_id", None) == owner_id), None)
-            sess = sess or _session.get_active()
-            origin = security.parse_origin(url)
-            if origin and sess is not None:
-                sess.browser_origin_allowlist.add(origin)
+            site_view.trust_service(url, owner_id)
         self.navigate(url)
 
     def flash(self, text):

@@ -4,14 +4,15 @@
       同一个网址刚失败又重开，上一次迟到的「失败」会落到这一次头上，所以换上新文档时把之前记的都作废。
     - **问页面话**（ask）：编号只用一次，只收问的那个框架答的；问完页面换了文档，马上算没问到，不傻等。
     - 接着调试协议（debugger）：跨站子框架里的真点击、网页要选文件、整页截图，Electron 自己的接口都做不到。它和开发者工具能同时开。 */
-const { View, WebContentsView, webFrameMain } = require('electron');
+const { BrowserWindow, View, WebContentsView, webFrameMain } = require('electron');
 const { randomBytes } = require('node:crypto');
-const { guardTab } = require('./browser_rules');
+const { guardTab, guardTools, toolPrefs } = require('./browser_rules');
 
 const CONSOLE_CAP = 200, TEXT_CAP = 2000;
 const LEAVE_MS = 5000;                  // 我们自己要离开这一页以后，多久内的「确定离开吗」放行
 const ACTIVE_MS = 5000;                 // 用户点过、按过键以后，多久内弹新窗口算他要的（Chromium 自己也是这个数）
 const LEVELS = { error: 'error', warning: 'warn' };
+const ICON_MAX = 256 * 1024;            // 网站的图标最多要这么大
 const BOXES = 8, BOXES_MS = 10000;       // 这么久里最多问这么多个弹框：网站一直循环弹的话，后面的直接取消，不拿去烦人
 const LEAVE_TEXT = '确定离开这个页面吗？页面上有没保存的修改。';
 // 只读的问话：问的时候页面正好换了文档，再问新的那份就是；动手的不重来，免得做两遍
@@ -48,6 +49,8 @@ class Tab {
     this.subs = new Set();                      // 跨站子框架在调试协议里的通道
     this.leaveUntil = this.activeAt = 0;
     this.upload = null;                         // browser_upload 放好的文件：{ files, taken }
+    this.tools = null;                          // 停靠在网页下面的开发者工具
+    this.going = '';
     this.idle = [];
     this.boxes = [];                            // 最近几个弹框是什么时候的
     this.web.setZoomMode('isolated');           // 缩放只管这一个标签：默认是同一个网站的都跟着变
@@ -100,12 +103,20 @@ class Tab {
     });
     web.on('did-navigate', (_e, url, status) => {
       Object.assign(this, { committed: this.nav, status, at: url, drawn: false, failed: null, loading: web.isLoadingMainFrame() });
+      if (this.icon) { this.icon = ''; this.browser.tell({ icon: [this.id, ''] }); }
       changed();
     });
     // 框架换上了新文档：问旧文档的话没人答了
     web.on('did-frame-navigate', (_e, _url, _code, _text, _main, process, routing) => {
       const node = webFrameMain.fromId(process, routing)?.frameTreeNodeId;
       for (const [id, ask] of [...this.asks]) if (ask.node === node) this.settle(id, GONE);
+    });
+    web.on('page-favicon-updated', (_e, urls) => this.fetchIcon(urls));       // 拿不到就用默认的
+    web.on('zoom-changed', (_e, way) => web.setZoomFactor(Math.max(0.25, Math.min(5, web.getZoomFactor() * (way === 'in' ? 1.1 : 1 / 1.1)))));     // 按住 Ctrl 滚
+    web.on('context-menu', (_e, at) => {
+      if (Date.now() - (this.modelMenuAt ?? 0) < 1000) { this.modelMenuAt = 0; return; }       // 灵犀右键点的：要的是网页自己的菜单
+      const { x, y, linkURL: link, selectionText: text, isEditable: edit, editFlags: can } = at;
+      this.browser.tell({ menu: { tab: this.id, x, y, link, text, edit, can } });
     });
     web.on('did-navigate-in-page', changed);
     web.on('page-title-updated', changed);
@@ -129,7 +140,7 @@ class Tab {
       if (type === 'mouseDown' || type === 'rawKeyDown' || type === 'touchStart') this.activeAt = Date.now();
     });
     web.on('render-process-gone', (_e, { reason }) => {
-      this.failed = { code: 0, text: `网页崩溃了（${reason}）` };
+      this.failed = { code: 0, text: `网页崩溃了（${reason}）`, crashed: true };
       this.note('error', this.failed.text);
       for (const id of [...this.asks.keys()]) this.settle(id, GONE);
       this.stopped();
@@ -138,6 +149,7 @@ class Tab {
     web.on('destroyed', () => this.browser.gone(this));
     web.setWindowOpenHandler(details => this.browser.popup(this, details));
     // 弹框都从这里过，不用 Electron 自带的处理：它会真弹一个系统框
+    web.on('-cancel-dialogs', () => this.browser.unask(this));
     web.removeAllListeners('-run-dialog');
     web.on('-run-dialog', ({ dialogType, messageText, defaultPromptText }, answer) => {
       this.dialog(dialogType, messageText, defaultPromptText).then(([ok, text]) => answer(ok, text));
@@ -177,6 +189,7 @@ class Tab {
     });
     await this.ready;
     this.opening?.end({ ok: false, error: '被新的导航取代' });
+    this.browser.unask(this);           // 弹着框的网页是停着的，要去别处就不等人答了
     this.opening = job;
     job.onStop(() => { if (!this.web.isDestroyed()) this.web.stop(); });
     const late = setTimeout(() => job.end(say(false, { loaded: false, error: '加载超时（DOM 可能不完整）' })), job.secs * 1000);
@@ -324,7 +337,7 @@ class Tab {
     if (kind === 'alert') this.note('warn', `alert: ${message}`);
     this.boxes = this.boxes.filter(at => Date.now() - at < BOXES_MS);
     this.boxes.push(Date.now());
-    const [ok, text] = (this.boxes.length <= BOXES && await this.browser.ask({ kind, url: this.url(), text: message, value })) || [false, ''];
+    const [ok, text] = (this.boxes.length <= BOXES && await this.browser.ask({ kind, url: this.url(), text: message, value }, this)) || [false, ''];
     if (kind !== 'alert') this.note(ok ? 'info' : 'warn', `${kind}（${ok ? (kind === 'confirm' ? '用户同意了' : '用户填了') : '已取消'}）: ${message}`);
     return [ok, text];
   }
@@ -334,7 +347,7 @@ class Tab {
     const many = mode === 'selectMultiple';
     let files = this.upload?.files;
     if (files) this.upload.taken = true;
-    else files = await this.browser.ask({ kind: 'files', url: this.url(), many }) ?? [];
+    else files = await this.browser.ask({ kind: 'files', url: this.url(), many }, this) ?? [];
     if (this.web.isDestroyed()) return;
     try {
       if (files.length) { await this.cdp('DOM.setFileInputFiles', { files: many ? files : files.slice(0, 1), backendNodeId }, session); return; }
@@ -343,6 +356,82 @@ class Tab {
       await this.cdp('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: UNCHOOSE }, session);
     } catch (e) { this.note('warn', `文件没交给网页: ${e.message}`); }
   }
+
+  /** 网站的图标：用网站自己的会话去拿，只要一小份，原样交给后台解开、缩小、重新编码。界面页不联网，也见不到网站给的文件。 */
+  async fetchIcon(urls) {
+    const nav = this.nav;
+    for (const url of urls.filter(u => u.length < ICON_MAX * 2 && /^(https?:|data:image\/)/i.test(u) && !/^data:image\/svg|\.svg([?#]|$)/i.test(u)).slice(0, 4)) {
+      const icon = await this.fetchSmall(url).catch(() => null);
+      if (nav !== this.nav || this.web.isDestroyed()) return;
+      if (!icon) continue;
+      this.icon = icon.toString('base64');
+      this.browser.tell({ icon: [this.id, this.icon] });
+      return;
+    }
+  }
+
+  async fetchSmall(url) {
+    if (/^data:/i.test(url)) {                  // 写在网址里的：fetch 不认，自己解
+      const at = url.indexOf(','), icon = /;base64$/i.test(url.slice(0, at)) ? Buffer.from(url.slice(at + 1), 'base64') : null;
+      return icon?.length && icon.length <= ICON_MAX ? icon : null;
+    }
+    const got = await this.browser.session.fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(10000) }), parts = [];
+    let size = 0;
+    for await (const part of got.ok ? got.body : []) {
+      size += part.length;
+      if (size > ICON_MAX) return null;
+      parts.push(part);
+    }
+    return size ? Buffer.concat(parts) : null;
+  }
+
+  // ── 开发者工具 ──
+
+  /** 停靠在网页下面 / 收掉。内容是内核自带的那一套，画在单独一层里，和网页、界面都不是一个会话。 */
+  dock(on) {
+    if (on === !!this.tools || (on && this.web.isDestroyed())) return;
+    if (!on) {
+      const { tools } = this;
+      this.tools = null;
+      if (!this.web.isDestroyed()) this.web.closeDevTools();
+      if (!this.browser.win.isDestroyed()) this.browser.win.contentView.removeChildView(tools);
+      if (!tools.webContents.isDestroyed()) tools.webContents.close();
+      return;
+    }
+    this.unpop();
+    const tools = this.tools = new WebContentsView({ webPreferences: { ...toolPrefs(), focusOnNavigation: false } }), web = tools.webContents;
+    web.on('focus', () => this.browser.focused?.(this, true));
+    web.on('before-input-event', (event, key) => { this.browser.focused?.(this, true); this.browser.shortcut(this, web, event, key); });
+    guardTools(web);
+    tools.setVisible(false);
+    this.browser.win.contentView.addChildView(tools);
+    this.web.setDevToolsWebContents(web);
+    this.web.openDevTools({ mode: 'detach', activate: false });
+    this.browser.lay(this);
+  }
+
+  /** 弹成单独的窗口。同一个网页只能挂一份，停靠的那份先收掉。 */
+  popTools() {
+    this.dock(false);
+    if (this.browser.quiet) { this.browser.did.push('poptools'); return; }
+    if (this.popped) { this.popped.focus(); return; }
+    const win = this.popped = new BrowserWindow({ width: 900, height: 700, title: '开发者工具', autoHideMenuBar: true, webPreferences: toolPrefs() });
+    win.on('closed', () => { if (this.popped === win) this.unpop(); });
+    guardTools(win.webContents);
+    this.web.setDevToolsWebContents(win.webContents);
+    this.web.openDevTools({ mode: 'detach' });
+  }
+
+  unpop() {
+    const win = this.popped;
+    if (!win) return;
+    this.popped = null;
+    if (!this.web.isDestroyed()) this.web.closeDevTools();
+    if (!win.isDestroyed()) win.destroy();
+  }
+
+  /** 键盘在这个网页，或者它的开发者工具里。 */
+  focused() { return [this.web, this.tools?.webContents].some(web => web && !web.isDestroyed() && web.isFocused()); }
 
   // ── 露不露着 ──
 
@@ -372,6 +461,7 @@ class Tab {
   }
 
   close() {
+    this.unpop();
     clearInterval(this.poll);
     for (const id of [...this.asks.keys()]) this.settle(id, GONE);
     if (!this.web.isDestroyed()) this.web.close();

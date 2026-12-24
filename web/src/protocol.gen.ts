@@ -180,6 +180,7 @@ export interface PanelTab {
   close: string;
   icon: string;
   busy: boolean;
+  wants: boolean;
   current: boolean;
 }
 
@@ -191,8 +192,75 @@ export interface FileShell {
   said: string;
   path: string;
   hint: string;
-  body: "" | "background" | "debug" | "diff" | "doc";
+  body: "" | "background" | "debug" | "diff" | "doc" | "site";
   at: string;
+}
+
+export interface SiteChip {
+  text: string;
+  tone: "ok" | "plain" | "warn";
+  tip: string;
+}
+
+export interface SiteRow {
+  key: string;
+  title: string;
+  note: string;
+  tip: string;
+}
+
+export interface SiteAct {
+  what: "reload" | "background" | "proceed" | "leave";
+  text: string;
+}
+
+export interface SiteFail {
+  cert: boolean;
+  title: string;
+  body: string;
+  code: string;
+  acts: SiteAct[];
+}
+
+export interface SiteAsk {
+  id: string;
+  kind: "alert" | "confirm" | "prompt" | "download" | "auth";
+  title: string;
+  local: boolean;
+  host: string;
+  text: string;
+  value: string;
+  note: string;
+}
+
+export interface SiteStatus {
+  title: string;
+  sub: string;
+}
+
+export interface SiteSaved {
+  text: string;
+  ok: boolean;
+}
+
+export interface SiteView {
+  key: string;
+  url: string;
+  loading: boolean;
+  back: boolean;
+  forward: boolean;
+  reload: boolean;
+  chip: SiteChip | null;
+  says: string;
+  body: "page" | "empty" | "fail" | "ask";
+  services: SiteRow[];
+  recents: SiteRow[];
+  fail: SiteFail | null;
+  ask: SiteAsk | null;
+  status: SiteStatus | null;
+  saved: SiteSaved | null;
+  tools: boolean;
+  toolsHeight: number;
 }
 
 export interface DiffRun {
@@ -732,7 +800,10 @@ export type PanelOp =
   | [op: "docZoom", key: string, zoom: number | null]
   | [op: "docGo", key: string, page: number, place: number]
   | [op: "docTile", key: string, n: number, tile: DocTile, src: string]
-  | [op: "dropBody", key: string];
+  | [op: "dropBody", key: string]
+  | [op: "site", view: SiteView | null]
+  | [op: "siteAddress", key: string]
+  | [op: "siteStill", page: string, tools: string, width: number];
 
 /** Python → 输入区 */
 export type ComposerOp =
@@ -849,7 +920,16 @@ export type PanelEvent =
   | { t: "docScale"; key: string; n: number; by: -1 | 0 | 1; scale: number }
   | { t: "docAt"; key: string; n: number; page: number; place: number }
   | { t: "docWant"; key: string; n: number; tiles: DocTile[] }
-  | { t: "docFile"; key: string; what: "open" | "reveal" };
+  | { t: "docFile"; key: string; what: "open" | "reveal" }
+  | { t: "siteGo"; key: string; text: string }
+  | { t: "siteDo"; key: string; what: "back" | "forward" | "reload" | "stop" | "tools" | "popTools" | "background" | "proceed" | "leave" }
+  | { t: "siteMore"; key: string; x: number; y: number }
+  | { t: "siteOpen"; key: string; row: string }
+  | { t: "siteHalt"; key: string }
+  | { t: "siteAnswer"; key: string; id: string; how: "yes" | "no" | "save" | "saveAs"; text: string; mute: boolean }
+  | { t: "siteLogin"; key: string; id: string; user: string; password: string }
+  | { t: "siteSaved"; key: string; what: "open" | "reveal" }
+  | { t: "siteTools"; key: string; height: number };
 
 /** 输入区 → Python */
 export type ComposerEvent =

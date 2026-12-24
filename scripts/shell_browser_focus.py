@@ -62,7 +62,7 @@ def main(data):
         typed = time.monotonic()
         s.ask("x")                               # 不是在界面上点出来的弹窗：点 × 时问的那句
         s.until("!!document.querySelector('#popups .pcard')")
-        assert s.site("return site.place") is None, "网页让开了"
+        assert s.site("return site.place.under"), "网页让开了"
         while time.monotonic() - typed < 1.5:
             assert focus()[0] is False, "还算在打字：键盘不能落到弹窗上"
             time.sleep(0.1)
@@ -74,7 +74,48 @@ def main(data):
         time.sleep(0.3)
         assert s.js("!!document.querySelector('#popups .pcard')"), "回车这时不算"
         s.ask("key", code="Escape")
-        s.wait(lambda: s.site("return !!site.place"), "弹窗收了，网页回来")
+        s.wait(lambda: s.site("return !site.place.under"), "弹窗收了，网页回来")
+
+        step("弹窗收了，网页回来")
+        # 正在地址栏里打字时来的卡：不接快捷键，按的 1 落在地址栏里
+        s.js("(i => { i.focus(); document.execCommand('insertText', false, '写文件'); return 1; })(document.querySelector('#input'))")
+        time.sleep(2.2)
+        s.js("(document.querySelector('#send').click(), document.querySelector('#file .saddr').focus(), 1)")
+        s.until(CARD)
+        time.sleep(0.7)
+        s.ask("key", code="1")
+        time.sleep(0.3)
+        assert s.js(CARD) and not s.js(CLAIMED) and s.js("document.querySelector('#file .saddr').value") == "1", "按的 1 是网址里的字"
+        s.click("拒绝")
+        s.until("!" + CARD)
+        # 离得远的菜单开着，点到网页里去：菜单收起来
+        s.ask("key", code="Escape")
+        step("地址栏里打字，卡不接")
+        s.js("(document.querySelector('#foot button').click(), 1)")
+        s.until("!!document.querySelector('#popups .pmenu')")
+        s.site("site.tab.web.focus()")
+        s.until("!document.querySelector('#popups .pmenu')")
+        # 开发者工具：键盘在网页里按 F12 也开，再按收
+        f12 = "const at = site.tab.tools?.webContents.isFocused() ? site.tab.tools.webContents : site.tab.web; for (const type of ['keyDown', 'keyUp']) at.sendInputEvent({ type, keyCode: 'F12' })"
+        s.site(f12)
+        s.wait(lambda: s.site("return !!site.tab.tools?.getVisible()"), "F12 开了开发者工具")
+        s.site("site.tab.web.focus()")
+        s.site(f12)
+        s.wait(lambda: s.site("return !site.tab.tools"), "再按收起来")
+        step("F12 开、收")
+        # 弹成单独的窗口（隐藏桌面里才真开）；在那里关掉窗口，或者又停靠回来，都只剩一份
+        tools = lambda: s.site("return process.getBuiltinModule('module').createRequire(process.execPath)('electron').webContents.getAllWebContents().filter(w => w.getURL().startsWith('devtools://')).length")       # noqa: E731
+        s.site("site.quiet = false; await site.drive({ drive: 'poptools', tab: site.tab.id })")
+        s.wait(lambda: tools() == 1 and s.site("return !!site.tab.popped?.isVisible()"), "单独的窗口开了")
+        s.site("site.tab.popped.close()")
+        s.wait(lambda: tools() == 0 and s.site("return !site.tab.popped"), "关了")
+        s.site("await site.drive({ drive: 'poptools', tab: site.tab.id })")
+        s.wait(lambda: tools() == 1, "又开")
+        s.site("await site.drive({ drive: 'tools', tab: site.tab.id })")
+        s.wait(lambda: tools() == 1 and s.site("return !!site.tab.tools && !site.tab.popped"), "停靠回来，单独的那份收了")
+        s.site("site.quiet = true; await site.drive({ drive: 'untools', tab: site.tab.id })")
+        s.wait(lambda: tools() == 0, "都收了")
+        step("单独窗口")
         print("OK")
     finally:
         s.last("close")

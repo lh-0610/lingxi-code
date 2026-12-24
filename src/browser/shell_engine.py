@@ -7,18 +7,21 @@
 - **page._browser 换成一份抄来的状态**（ShellBrowser）：开着哪些标签、哪个是当前的。外壳每有变化就报一次，而且总在回话前面报，
   所以工具拿到结果时看到的已经是做完以后的样子。
 - **界面线程改了什么马上算数**（换标签、关标签）：记一个序号发过去，外壳报回来的状态带着它；比它旧的是改之前的，不要。
-- **网页弹的框、要的登录、下载、选文件**：灵犀正动手的时候算它弄出来的，一律不要，记进工具结果；其余问用户（page.set_ui_hooks
-  那几个，和 Qt 版同一份），没人答就是不行。
+- **网页弹的框、要的登录、下载、选文件**：灵犀正动手的时候算它弄出来的，一律不要，记进工具结果；其余问用户，没人答就是不行。
+  弹框、下载、登录画在那个网页的标签里（`asker`，见 ui/shell_site.py），答了再说、不停在那里等；没有它的时候和选文件一样，走
+  page.set_ui_hooks 那几个。
+- **用户在面板上点的**（drive）：后退、刷新、地址栏、网页的右键菜单。不等结果，也不算灵犀动的手。
 
 收到的话在管道的线程里处理：工作线程等的就是它，不必绕界面线程，界面忙着也不耽误。不加载 QtWebEngine。
 """
+import base64
 import itertools
+import os
 import threading
 import time
 
-from PySide6.QtCore import Qt, Signal
-
 from src import state
+from src.loop import QUEUED, Signal
 
 from . import bridge, page, security, shell_keys
 from .bridge import BrowserBridge
@@ -33,8 +36,10 @@ class ShellTab:
 
     def __init__(self, id):
         self.id = id
-        self.url = self.title = self.failed = ""
-        self.loading = False
+        self.url = self.title = self.failed = self.going = ""        # going：正要去、没去成的那个网址
+        self.loading = self.crashed = self.back = self.forward = False
+        self.cert = None                         # 证书不受信任，没打开：{url, desc}
+        self.icon = b""                          # 网站给的图标，原样，不可信
         self.opener = None
         self.nav = 0
 
@@ -75,6 +80,10 @@ class ShellBridge(BrowserBridge):
     tab_changed = Signal(int)                # 这个标签的网址、标题、加载中变了
     stopped = Signal(str, str, str)          # 用户自己点出来、拦下了的：(种类, 网址, 网页写的字)。没有界面可答，说一声
     cleared = Signal(bool)                   # 清掉浏览器数据：成没成
+    icon_changed = Signal(int)
+    unasked = Signal(int)                    # 这一问不用答了：网页走了、没了
+    menu_wanted = Signal(object)             # 用户在网页上点了右键：{tab, x, y, link, text, edit, can}
+    pressed = Signal(int, str)               # 键盘在网页里时按了面板的快捷键：(哪个标签, tools)
     _asked = Signal(object)
 
     def __init__(self, tell):
@@ -87,7 +96,9 @@ class ShellBridge(BrowserBridge):
         self._muted = set()                  # 用户勾了「这个网页别再弹框了」的来源
         self._clearing = None
         self.focused = False                 # 键盘在网页里
-        self._asked.connect(self._ask_user, Qt.ConnectionType.QueuedConnection)
+        self.asker = None                    # asker(那句话, 答)：在界面线程里叫，什么时候答都行。答的样子同 page.set_ui_hooks
+        self._open_asks = {}                 # 正等用户答的：编号 → 那句话
+        self._asked.connect(self._ask_user, QUEUED)
 
     # ── 工作线程：叫外壳做一件事，等它做完 ──
 
@@ -130,7 +141,7 @@ class ShellBridge(BrowserBridge):
                 if state.stop_flag:
                     why = "已停止：用户停止了生成。"
                 elif time.monotonic() > deadline:
-                    why = f"等待超时 {timeout}s"
+                    why = f"等待超时 {timeout}s" + self._held_up()
                 if why:
                     self._tell({"cancel": n})
                     return {"ok": False, "error": why}
@@ -139,6 +150,12 @@ class ShellBridge(BrowserBridge):
         finally:
             with self._lock:
                 self._waiting.pop(n, None)
+
+    def _held_up(self) -> str:
+        """网页弹着框等用户答，它自己是停着的：说清楚，不然模型会当成网页坏了。框里写的是网站的话，不带。"""
+        b = page._browser
+        words = next((w for w in list(self._open_asks.values()) if b is not None and w.get("tab") == b.current_id and w["kind"] in _KINDS), None)
+        return f"：网页弹了{_KINDS[words['kind']]}，正等用户回答，答了它才接着动" if words else ""
 
     def _show_cursor(self, op, args):
         """「灵犀的鼠标」停到哪、在干什么：只给界面看。"""
@@ -178,6 +195,21 @@ class ShellBridge(BrowserBridge):
             page._notifier.download_done.emit(*words["saved"])
         elif "focus" in words:
             self.focused = bool(words["focus"])
+        elif "unask" in words:
+            self._open_asks.pop(words["unask"], None)
+            self.unasked.emit(words["unask"])
+        elif "icon" in words:
+            self._icon(*words["icon"])
+        elif "menu" in words:
+            self.menu_wanted.emit(words["menu"])
+        elif "press" in words:
+            self.pressed.emit(*words["press"])
+
+    def _icon(self, tab_id, data):
+        t = page._browser.tab(tab_id) if page._browser is not None else None
+        if t is not None:
+            t.icon = base64.b64decode(data)
+            self.icon_changed.emit(tab_id)
 
     def _now(self, now, n):
         """外壳那边现在怎样，照着改自己这份，变了的告诉面板。"""
@@ -227,6 +259,7 @@ class ShellBridge(BrowserBridge):
         page._browser = None
         page._cert_allowed.clear()
         self._muted.clear()
+        self._open_asks.clear()
         self.focused = False
         for tid in b.tabs:
             page._notifier.tab_closed.emit(tid)
@@ -247,38 +280,62 @@ class ShellBridge(BrowserBridge):
             page.model_events.append(("file_chooser", url, "") if kind == "files" else (kind, url, str(words.get("text") or "")))
             self._tell({"answer": words["ask"], "value": None})
         else:
+            self._open_asks[words["ask"]] = words
             self._asked.emit(words)
 
     # ── 界面线程 ──
 
     def _ask_user(self, words):
-        value = None
-        try:
-            value = self._hook(words)
-        finally:
-            self._tell({"answer": words["ask"], "value": value})       # 出了错也要回，不然网页一直卡着
+        id, kind = words["ask"], words["kind"]
+        if id not in self._open_asks:            # 排着队的时候网页已经走了
+            return
+        if kind in _KINDS and self._origin(words) in self._muted:
+            self._answer(words, None)
+        elif self.asker is not None and kind != "files":
+            try:
+                self.asker(words, lambda got: self._answer(words, got))
+            except Exception:
+                self._answer(words, None)
+                raise
+        else:
+            got = None
+            try:
+                got = self._hook(words)
+            finally:
+                self._answer(words, got)         # 出了错也要回，不然网页一直卡着
 
-    def _hook(self, words):
-        kind, url, text = words["kind"], words["url"], str(words.get("text") or "")
-        hooks = page._ui_hooks
+    @staticmethod
+    def _origin(words):
+        return security.parse_origin(words["url"]) or words["url"]
+
+    @staticmethod
+    def _hook(words):
+        kind, url, text, hooks = words["kind"], words["url"], str(words.get("text") or ""), page._ui_hooks
         if kind == "files":
             return hooks["files"](bool(words.get("many"))) if "files" in hooks else None
         if kind == "download":
-            to = hooks["download"](text, int(words.get("size") or 0), url) if "download" in hooks else None
-            import os
-            return os.path.join(*to) if to else None
+            return hooks["download"](text, int(words.get("size") or 0), url) if "download" in hooks else None
         if kind == "auth":
-            creds = hooks["auth"](url, text) if "auth" in hooks else None
-            if page.model_acting():
-                page.model_events.append(("auth_ok" if creds else "auth_cancel", url, ""))
-            return list(creds) if creds else None
-        origin = security.parse_origin(url) or url
-        if origin in self._muted or "js_dialog" not in hooks:
-            return None
-        ok, typed, mute = hooks["js_dialog"](kind, url, text, str(words.get("value") or ""))
-        if mute:
-            self._muted.add(origin)
-        return [bool(ok), str(typed or "")]
+            return hooks["auth"](url, text) if "auth" in hooks else None
+        return hooks["js_dialog"](kind, url, text, str(words.get("value") or "")) if "js_dialog" in hooks else None
+
+    def _answer(self, words, got):
+        """用户答了（None 是没答应）。每一问只答一次。"""
+        if self._open_asks.pop(words["ask"], None) is None:
+            return
+        kind, value = words["kind"], got or None
+        if kind == "download":
+            value = os.path.join(*got) if got else None
+        elif kind == "auth":
+            if page.model_acting():              # 给模型的只有「登录了 / 取消了」，账号密码不经过它
+                page.model_events.append(("auth_ok" if got else "auth_cancel", words["url"], ""))
+            value = list(got) if got else None
+        elif kind in _KINDS and got:
+            ok, typed, mute = got
+            if mute:
+                self._muted.add(self._origin(words))
+            value = [bool(ok), str(typed or "")]
+        self._tell({"answer": words["ask"], "value": value})
 
     def _change(self, **words):
         """界面线程直接改的：外壳当场照做。之后比它旧的状态不要。"""
@@ -319,13 +376,25 @@ class ShellBridge(BrowserBridge):
             self._change(shut=True)
             self._forget(b)
 
-    def visit(self, url):
-        """用户在面板里要打开的（后台面板、回复里的本机链接）：开在当前标签上，没开着就开一个。不等。"""
-        self._tell({"id": next(self._ids), "op": "open", "args": {"url": url}, "secs": 30})
+    def visit(self, url, tab_id=None):
+        """用户要打开的（地址栏、后台面板、回复里的本机链接）。没说开在哪就是当前标签，没开着就开一个。不等，不算灵犀开的。"""
+        self.drive("go", tab_id, url=url)
+
+    def drive(self, what, tab_id, **more):
+        """用户在面板上点的。what：go back forward reload stop / tools untools poptools inspect / undo redo cut copy paste selectAll。"""
+        self._tell({"drive": what, "tab": tab_id, **more})
+
+    def new_tab(self):
+        """开一个空白标签。开好了照旧从 now 报来。"""
+        self._tell({"id": next(self._ids), "op": "tab_new", "args": {}, "secs": 10})
 
     def place(self, spot):
-        """网页露在哪：{tab, x, y, width, height, cut}；None 都不露。"""
+        """网页露在哪：{tab, box, page, tools, glow, under}，见 electron/browser.js 的 put；None 都不露。"""
         self._tell({"place": spot})
+
+    def halo(self, on, css=None, tab_id=None, cursor=None):
+        """灵犀正在操作哪个网页：四周的柔光、「灵犀的鼠标」。cursor：{x, y, kind, label}，网页的坐标。"""
+        self._tell({"halo": {"on": on, "css": css or {}, "tab": tab_id, "cursor": cursor}})
 
     def trust(self, host):
         self._tell({"trust": host})

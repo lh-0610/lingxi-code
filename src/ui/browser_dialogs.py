@@ -17,18 +17,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..browser import security
+from ..control.site_view import ASK_TITLES as _TITLES
+from ..control.site_view import auth_note
+from ..control.site_view import size_text as _size_text
+from ..control.site_view import unique_name as _unique_name
+from ..control.site_view import who as _host
 from . import dialogs
 from .fonts import MONO_CSS, UI_CSS
-
-_TITLES = {"alert": "网页提示", "confirm": "网页要你确认", "prompt": "网页要你输入"}
-
-
-def _host(url: str) -> str:
-    from PySide6.QtCore import QUrl
-    u = QUrl(url)
-    host = u.host() or url
-    port = u.port(-1)
-    return f"{host}:{port}" if port > 0 else host
 
 
 def _qss() -> str:
@@ -105,16 +100,6 @@ class PageDialog(dialogs.CardDialog):
             self.add_button("确定", dialogs.PRIMARY, self.accept, default=True)
 
 
-def _size_text(n: int) -> str:
-    if n is None or n < 0:
-        return "大小未知"
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}".replace(".0 ", " ")
-        n /= 1024
-    return ""
-
-
 def downloads_dir() -> str:
     d = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
     return d or os.path.expanduser("~")
@@ -165,8 +150,7 @@ class AuthDialog(dialogs.CardDialog):
         col = QVBoxLayout(self.body)
         col.setContentsMargins(24, 18, 24, 16)
         col.setSpacing(8)
-        realm_part = f"（「{realm}」）" if realm else ""
-        note = QLabel(f"这个网站要求登录{realm_part}。账号密码只交给这个网站，不会发给模型。")
+        note = QLabel(auth_note(realm))
         note.setObjectName("bdNote")
         note.setWordWrap(True)
         note.setTextFormat(Qt.PlainText)
@@ -220,13 +204,3 @@ def make_hooks(parent_getter):
         return creds
 
     return {"js_dialog": js_dialog, "download": download, "auth": auth}
-
-
-def _unique_name(folder: str, name: str) -> str:
-    """「下载」里已有同名文件就加 (1) (2)：不覆盖用户原来的文件。"""
-    base, ext = os.path.splitext(name)
-    cand, i = name, 1
-    while os.path.exists(os.path.join(folder, cand)):
-        cand = f"{base} ({i}){ext}"
-        i += 1
-    return cand

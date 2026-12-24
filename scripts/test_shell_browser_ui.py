@@ -4,6 +4,7 @@
 """
 import http.server
 import json
+import os
 import sys
 import threading
 import time
@@ -74,11 +75,15 @@ def test_browsing_in_the_real_shell(shell):
     assert s.tell("试网页 " + base + FORM) == 2, "填和点各问一次，打开、截图、读本机页面不问"
     assert s.on_page("[document.querySelector('input').value, document.querySelectorAll('#list li').length]") == ["灵犀", 2]
     assert "新行 1" in s.js(STILL)
+    s.until("!document.querySelector('#file .sstatus')")         # 停手一会儿，状态卡就收了
+    s.wait(lambda: same_place(s), "网页占满整块")
     # 画在哪：正好是界面给内容留出来的那块
     place = s.site("return site.place")
     hole = s.js("(r => [r.right, r.bottom])(document.querySelector('#file').getBoundingClientRect())")
     x, y, w, h = place["box"]
     assert abs(x + w + 12 - hole[0]) <= 1 and abs(y + h + 8 - hole[1]) <= 1 and w > 250 and h > 500, (place, hole)
+    drawn = s.js("(r => [r.left, r.top, r.width, r.height])(document.querySelector('#file .shole').getBoundingClientRect())")
+    assert all(abs(a - b) <= 1 for a, b in zip(drawn, place["box"])), ("界面页给网页留的，和外壳摆网页的是同一块", drawn, place["box"])
     assert s.on_page("[innerWidth, innerHeight, document.visibilityState]") == [w, h, "visible"]
     assert s.site("return [site.tab.web.getOSProcessId() !== win.webContents.getOSProcessId(), site.session !== win.webContents.session]") == [True, True]
     # 用户自己用：点、打字
@@ -89,12 +94,19 @@ def test_browsing_in_the_real_shell(shell):
     # 菜单盖着的时候
     tap(s, "document.querySelector('#side .srow')", "right")
     s.until("!!document.querySelector('#popups .pmenu')")
-    assert s.site("return [site.place, site.tab.box.getVisible()]") == [None, False]
+    assert s.site("return [site.place.under, site.tab.box.getVisible()]") == [False, True], "离得远的菜单不用让"
+    s.ask("key", code="Escape")
+    s.until("!document.querySelector('#popups .pmenu')")
+    tap(s, "document.querySelector('#file .sbar > span button')")
+    s.until("!!document.querySelector('#popups .pmenu')")
+    assert s.site("return [site.place.under, site.tab.box.getVisible()]") == [True, False]
+    s.until("document.querySelector('#file .sstill')?.naturalWidth > 100")       # 垫着它刚才的样子
     s.ask("key", code="Escape")
     s.wait(lambda: s.site("return site.place") == place, "回到原处")
     # 收起面板，再把窗口收进托盘：照样点得到、截得到
     tap(s, "[...document.querySelectorAll('#file .ftool')].at(-1)")
     s.wait(lambda: s.site("return site.place") is None, "面板收起了")
+    assert s.site("return !site.halo.own?.isVisible()"), "柔光也跟着收"
     s.tell("点 添加一行")
     assert s.on_page("document.querySelectorAll('#list li').length") == 3
     n = s.js(s.DONE)
@@ -108,6 +120,109 @@ def test_browsing_in_the_real_shell(shell):
 
 
 STILL = "document.querySelector('#col').innerText"
+
+
+def same_place(s):
+    """界面页留的空，和外壳摆网页、开发者工具的地方，对得上。"""
+    holes = s.js("[...document.querySelectorAll('#file .shole')].map(h => (r => [r.left, r.top, r.width, r.height])(h.getBoundingClientRect()))")
+    status = s.js("document.querySelector('#file .sstatus')?.getBoundingClientRect().height ?? 0")
+    place = s.site("return site.place")
+    holes[0][3] -= status                        # 状态卡垫在网页底下那一截
+    want = [place["box"], *([place["tools"]] if place["tools"] else [])]
+    return len(holes) == len(want) and all(abs(a - b) <= 1 for h, w in zip(holes, want) for a, b in zip(h, w))
+
+
+@real
+def test_using_the_browser_by_hand(shell):
+    """不靠模型：地球 → 地址栏打开 → 逛 → 网站弹框（确认卡来了照样能点）→ 登录 → 下载 → 开发者工具 → 清掉数据。每一步网页都摆在留出来的那一块。"""
+    s, base = shell, serve()
+
+    def go(url):
+        s.js(f"(i => {{ i.focus(); i.select(); document.execCommand('insertText', false, {json.dumps(url)}); return 1; }})(document.querySelector('#file .saddr'))")
+        s.ask("key", code="Return")
+
+    def by_hand(code):
+        """网页上用户点出来的。"""
+        s.site(f"site.tab.web.executeJavaScript({json.dumps(code)}, true).catch(() => {{}}); return 1")
+    at = lambda what: s.js(f"!!document.querySelector('#file {what}')")       # noqa: E731
+    tap(s, "document.querySelector('#top [title*=\"浏览器\"]')")
+    s.until("document.activeElement?.matches('#file .saddr')")
+    s.until("!!document.querySelector('#file .sempty')")
+    assert s.site("return site.place") is None
+    go(base.split("//")[1] + "/setcookie")
+    s.wait(lambda: s.site("return site.tab.url()").endswith("/setcookie") and s.site("return !!site.place"), "只写了主机名也打得开")
+    go(base + FORM)
+    s.wait(lambda: s.on_page("document.title") == "表单页", "打开表单页")
+    assert same_place(s)
+    tap(s, "document.querySelector('#file .stool')")
+    s.wait(lambda: s.site("return site.tab.url()").endswith("/setcookie"), "后退")
+    tap(s, "document.querySelectorAll('#file .stool')[1]")
+    s.wait(lambda: s.site("return site.tab.url()").endswith(FORM), "前进")
+
+    # 网站弹框的时候来了确认卡：两边各点各的
+    by_hand("document.title = String(confirm('网站说的话'))")
+    s.until("document.querySelector('#file .ssaid')?.textContent === '网站说的话'")
+    s.until("document.querySelector('#file .sstill')?.naturalWidth > 100")
+    assert s.site("return site.tab.box.getVisible()") is False
+    s.say("写文件")
+    time.sleep(0.7)
+    assert at(".sask")
+    s.click("接受并写入")
+    s.wait(lambda: s.file(), "确认卡照样点得到")
+    assert at(".sask"), "点确认卡没有顺带答了网站"
+    tap(s, "document.querySelector('#file .sask .main')")
+    s.wait(lambda: s.on_page("document.title") == "true", "网站拿到了答复")
+    s.wait(lambda: s.site("return site.tab.box.getVisible()"), "网页回来了")
+
+    # 要登录的
+    go(base + "/basic")
+    s.until("!!document.querySelector('#file [name=password]')")
+    time.sleep(0.6)
+    for name, text in (("user", "admin"), ("password", "s3cret")):
+        s.js(f"(i => {{ i.focus(); document.execCommand('insertText', false, '{text}'); return 1; }})(document.querySelector('#file [name={name}]'))")
+    tap(s, "document.querySelector('#file .sask .main')")
+    s.wait(lambda: not at(".sask") and s.site("return [site.tab.url(), site.tab.loading]") == [base + "/basic", False], "登录了")
+    assert "s3cret" not in s.log() and "s3cret" not in s.js("document.documentElement.outerHTML")
+
+    # 下载
+    go(base + FORM)
+    s.wait(lambda: s.on_page("document.title") == "表单页", "回到表单页")
+    by_hand("location.href = '/attachment.txt'")
+    s.until("!!document.querySelector('#file .sdown')")
+    time.sleep(0.6)
+    tap(s, "document.querySelector('#file .sask .main')")
+    s.until("!!document.querySelector('#file .ssaved')")
+    saved = s.js("document.querySelector('#file .ssaved span').textContent").removeprefix("已下载 ")
+    assert os.path.exists(os.path.join(s.data, "shell", saved)) and same_place(s), saved
+    tap(s, "document.querySelector('#file .ssaved button')")
+    s.wait(lambda: s.state["marks"].get("open", "").replace("\\", "/").endswith(f"shell/{saved}"), "点了才打开")
+
+    # 开发者工具，拖分隔条
+    tap(s, "document.querySelector('#file .stool[title^=开发者]')")
+    s.wait(lambda: s.site("return !!site.tab.tools?.getVisible()"), "停靠的开发者工具")
+    s.wait(lambda: same_place(s), "上下都对得上")
+    was = s.site("return site.place.tools[3]")
+    x, y = s.js("(r => [Math.round(r.left + 60), Math.round(r.top + 3)])(document.querySelector('#file .sgrip').getBoundingClientRect())")
+    s.ask("mouse", events=[{"type": "mouseDown", "x": x, "y": y, "button": "left", "clickCount": 1}, *({"type": "mouseMove", "x": x, "y": y - d, "button": "left", "modifiers": ["leftButtonDown"]} for d in (20, 60)),
+                           {"type": "mouseUp", "x": x, "y": y - 60, "button": "left", "clickCount": 1}])
+    s.wait(lambda: abs(s.site("return site.place.tools[3]") - was - 60) <= 4 and same_place(s), "跟着分隔条")
+    tap(s, "document.querySelector('#file .stool[title^=开发者]')")
+
+    # 清掉浏览器数据：先问，确认了才清
+    cookies = lambda: s.site("return (await site.session.cookies.get({})).length")       # noqa: E731
+    assert cookies() == 1
+    for sure in (False, True):
+        tap(s, "document.querySelector('#file .sbar > span button')")
+        s.until("!!document.querySelector('#popups .pmenu')")
+        s.js("([...document.querySelectorAll('#popups .pmenu > div')].find(d => d.textContent.startsWith('清掉')).click(), 1)")
+        s.until("!!document.querySelector('#popups .pcard')")
+        assert "退出所有网站的登录" in s.js("document.querySelector('#popups .pcard').innerText")
+        time.sleep(0.7)
+        tap(s, f"[...document.querySelectorAll('#popups .pcard footer button')].find(b => b.textContent === '{'清掉' if sure else '取消'}')")
+        s.until("!document.querySelector('#popups .pcard')")
+        s.wait(lambda: cookies() == (0 if sure else 1), "清了" if sure else "没清")
+    assert s.site("return site.tabs.size") == 0
+    assert not [line for line in s.log().splitlines() if "ERROR" in line or "Traceback" in line]
 
 
 @real

@@ -219,9 +219,17 @@ class WebPopups(PagePart):
         self._late.stop()
         self.desk.shut()
 
-    def covers(self) -> bool:
-        """有画在网页里的弹窗、菜单开着（系统的选文件对话框不算，它不在这个窗口里）。"""
-        return any(p.kind != "files" for p in self.desk.open)
+    def covers(self, area=None) -> bool:
+        """有画在网页里的弹窗、菜单开着（系统的选文件对话框不算，它不在这个窗口里）。area：只问盖不盖得到这一块。"""
+        return any(p.kind != "files" and (p.kind != "menu" or area is None or self._reaches(p.view, area)) for p in self.desk.open)
+
+    def _reaches(self, menu, area) -> bool:
+        """菜单会不会画到 area 上，往大里算：多宽多高、往哪边翻是网页量了字才知道的（popup.css 的 .pmenu、Menu.tsx 的 place）。"""
+        x, y, wide, high = menu["x"], menu["y"], 460, 24 + 40 * len(menu["items"])
+        top, bottom = y - high, y + high
+        if top < 0 or bottom > self._w.height():
+            top, bottom = 0, self._w.height()        # 上下放不下：贴着窗口的边摆，说不准在哪
+        return area.x() < x + wide and x - wide < area.x() + area.width() and area.y() < bottom and top < area.y() + area.height()
 
     def lets_in(self, event) -> bool:
         return self.desk.top is None or event in STILL

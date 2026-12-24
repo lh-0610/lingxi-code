@@ -228,21 +228,22 @@ def test_a_worker_waiting_for_the_answer_gets_no(ui, isolated_memory, monkeypatc
 # ── 没有界面可问的 ──
 #
 # 以前后台里是真的 Qt（offscreen），没换成网页的 Qt 弹窗开了也没人看得见，由 shell_guard 逐个取消；这一节测的是「当场回来、
-# 算没同意、说一声」。现在这个进程里没有 Qt，那样的弹窗开不出来，同一件事测在下面两处：还没有界面的那几种问话（网页弹的框、
-# 登录、下载）照旧当场算没同意；谁想用 Qt 开一个，在 import 那里就报错，走不到「被当成同意」。退出前的那一问早已画在网页里
+# 算没同意」。现在这个进程里没有 Qt，那样的弹窗开不出来，谁想开在 import 那里就报错，走不到「被当成同意」。网页弹的框、登录、下载
+# 有了自己的界面（test_shell_site.py），剩下要守的是：那个网页的标签不在了，照样当场算没同意。退出前的那一问画在网页里
 # （test_shell_tray.py），设置、角色、钩子、命令这些表单也是（test_shell_settings.py）。
 
 def test_a_question_nobody_can_see_is_a_no(ui):
-    """网页弹的框、要的登录、要下载：还没有界面可答，当场算没同意，说一声。"""
-    from src.browser import page
+    """网页弹的框、要的登录、要下载，可是没有那个网页的标签可以画：当场算没同意，不等。"""
     turned = []
     loop.Timer.singleShot(0, lambda: turned.append(1))
-    hooks = page._ui_hooks
-    for kind in ("alert", "confirm", "prompt"):
-        assert hooks["js_dialog"](kind, "https://a.b", "x", "")[0] is False
-    assert hooks["auth"]("a.b", "") is None and hooks["download"]("a.zip", 1, "https://a.b/a.zip") is None
+    engine = ui.wire.site
+    kinds = ("alert", "confirm", "prompt", "auth", "download")
+    for n, kind in enumerate(kinds):
+        engine._open_asks[n] = words = {"ask": n, "tab": 5, "kind": kind, "url": "https://a.b/", "text": "x"}
+        engine._ask_user(words)
+    assert [m for m in ui.wire.told("site") if "answer" in m] == [{"answer": n, "value": None} for n in range(len(kinds))]
     assert not turned, "当场就回来了，没有进嵌套事件循环"
-    assert len(ui.wire.told("blocked")) == 5, "要说一声，不然用户不知道为什么没反应"
+    assert engine._open_asks == {}
 
 
 @pytest.mark.parametrize("name", ["PySide6", "PySide6.QtWidgets", "PySide6.QtGui", "PySide6.QtCore", "PySide6.QtWebEngineCore", "shiboken6"])

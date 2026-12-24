@@ -127,7 +127,7 @@ class ShellMessageView(WebMessageView):
         """窗口藏着时、刚露出来的半秒里，会让灵犀去做什么的不算（control/presence.py）。"""
         try:
             said = json.loads(raw)
-            event, action = said["t"], said.get("action")
+            event, action = said["t"], said.get("action", said.get("how"))
         except Exception:
             return True                          # 不成样子的交给 _on_post 去报
         ok = self.presence.lets_in(event, action)

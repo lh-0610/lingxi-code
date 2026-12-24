@@ -346,8 +346,9 @@ class PanelTab(TypedDict):
     text: str
     tip: str
     close: str                               # × 上的悬停说明
-    icon: str                                # 网页的图标（data:）
+    icon: str                                # 网页的图标：data:，没有的画 web（地球）/ err（打不开）；别的标签是空的
     busy: bool                               # 灵犀正在操作这个网页
+    wants: bool                              # 这个网页有话等着用户答
     current: bool
 
 
@@ -359,8 +360,80 @@ class FileShell(TypedDict):
     said: str
     path: str                                # 空：看的不是文件，没有路径和说明这两行
     hint: str
-    body: Literal["", "background", "debug", "diff", "doc"]     # 内容也归网页画的是哪种；空：Qt 控件浮在上面
+    body: Literal["", "background", "debug", "diff", "doc", "site"]     # 内容也归网页画的是哪种；空：Qt 控件浮在上面
     at: str                                  # 看的是哪一份差异 / 文档
+
+
+# ── 侧栏浏览器的界面（外壳才有，shell_site.py）。网址、标题、文件名、框里写的都来自网站：一律当纯文本画 ──
+
+class SiteChip(TypedDict):
+    text: str
+    tone: Literal["ok", "plain", "warn"]
+    tip: str
+
+
+class SiteRow(TypedDict):
+    """空白页上的一行：本机服务（地址、命令），或者最近打开的（标题、网址）。"""
+    key: str
+    title: str
+    note: str
+    tip: str
+
+
+class SiteAct(TypedDict):
+    what: Literal["reload", "background", "proceed", "leave"]
+    text: str
+
+
+class SiteFail(TypedDict):
+    cert: bool                               # 证书不受信任
+    title: str
+    body: str
+    code: str
+    acts: list[SiteAct]                      # 第一个是主按钮
+
+
+class SiteAsk(TypedDict):
+    """网站要用户答的。画在网页那一块里，盖不到确认卡；写明是哪个网站说的。"""
+    id: str
+    kind: Literal["alert", "confirm", "prompt", "download", "auth"]
+    title: str
+    local: bool
+    host: str
+    text: str                                # 网站写的话；下载是文件名
+    value: str                               # prompt 框里原来的字
+    note: str                                # 我们写的说明；下载是大小
+
+
+class SiteStatus(TypedDict):
+    title: str
+    sub: str
+
+
+class SiteSaved(TypedDict):
+    text: str
+    ok: bool
+
+
+class SiteView(TypedDict):
+    """正看着的那个网页标签：网页本身由外壳画在留出来的那一块上，其余都在这里。每一行多高和 shell_site.py 开头那几个数一致。"""
+    key: str
+    url: str
+    loading: bool
+    back: bool
+    forward: bool
+    reload: bool
+    chip: SiteChip | None
+    says: str                                # 一行临时提示
+    body: Literal["page", "empty", "fail", "ask"]
+    services: list[SiteRow]
+    recents: list[SiteRow]
+    fail: SiteFail | None
+    ask: SiteAsk | None
+    status: SiteStatus | None                # 灵犀正在操作
+    saved: SiteSaved | None
+    tools: bool                              # 开发者工具停靠着
+    toolsHeight: int                         # 0：没拖过，占四成
 
 
 class DiffRun(TypedDict):
@@ -567,6 +640,10 @@ class PanelOps:
     def docGo(key: str, page: int, place: float): "翻到这儿：正看着第 page 页，顶上露着的是 place（2.25 是第三页的四分之一处）"
     def docTile(key: str, n: int, tile: DocTile, src: str): "要的那一块画好了"
     def dropBody(key: str): "这一份关掉了"
+    # 侧栏浏览器
+    def site(view: SiteView | None): "正看着的网页标签；看的不是网页是 null"
+    def siteAddress(key: str): "光标放进地址栏"
+    def siteStill(page: str, tools: str, width: int): "网页被弹窗盖着、收起来了，垫一张它刚才的样子（data:）；空的是回来了。外壳自己发的，不经过 Python"
 
 
 class PanelEvents:
@@ -610,6 +687,16 @@ class PanelEvents:
     def docAt(key: str, n: int, page: int, place: float): "滚到哪了，同 docGo"
     def docWant(key: str, n: int, tiles: list[DocTile]): "现在要这几块，急的在前；之前要的、还没画的不要了"
     def docFile(key: str, what: Literal["open", "reveal"]): "用默认程序打开 / 在文件夹中显示"
+    # 侧栏浏览器。key：哪个网页标签，不是正看着的那个就不算
+    def siteGo(key: str, text: str): "地址栏里按了回车"
+    def siteDo(key: str, what: Literal["back", "forward", "reload", "stop", "tools", "popTools", "background", "proceed", "leave"]): ...
+    def siteMore(key: str, x: int, y: int): "「更多」菜单，右上角贴着 (x, y)"
+    def siteOpen(key: str, row: str): "空白页上点了一行"
+    def siteHalt(key: str): "状态卡上的「停止」"
+    def siteAnswer(key: str, id: str, how: Literal["yes", "no", "save", "saveAs"], text: str, mute: bool): "答网站的框；mute：这个网页别再弹框了"
+    def siteLogin(key: str, id: str, user: str, password: str): "填好的账号密码，只交给网站"
+    def siteSaved(key: str, what: Literal["open", "reveal"]): "下载条上的「打开」「在文件夹中显示」"
+    def siteTools(key: str, height: int): "拖开发者工具的分隔条"
 
 
 # ── 输入区 ──

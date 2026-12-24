@@ -10,15 +10,19 @@ web_task.py。
   收起浮层再整个露出来。看上去和真盖在上面一样。
 - 网页只报点了哪个编号，路径和网址由这里查。
 """
-import shiboken6
-from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QRegion
-from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget
-
+from ..box import Point, Rect, Size, Stack, Widget, see_through
 from ..control import panels
+from ..loop import PLAIN, Object, Signal, Timer, alive
+from .desktop import clipboard
 from .file_panel import BACKGROUND_KEY, DEBUG_KEY, FilePanel, _norm
 from .web_bodies import COLOUR_MAX, WebBodies, WebPane
-from .web_message_view import PagePart, _data_url
+from .web_message_view import PagePart
+
+if not PLAIN:                # 标签里浮着 Qt 控件的时候才要的
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QRegion
+
+    from .web_message_view import _data_url
 
 # 外壳的尺寸，和 Qt 版一样；web/src/panels/panels.css 按同样的数摆（test_web_panels 量着核对）
 _LEFT, _RIGHT, _BOTTOM = 13, 12, 8       # 内容离外壳左、右、下边
@@ -34,11 +38,12 @@ class WebPanels(PagePart):
         super().__init__(view, window)
         self.view = view
         self.files = self.task = self.background = self.debug = None      # WebFilePanel / WebTaskPanel / WebBackground / WebDebug，各自登记
+        self.site = None                 # 网页标签（外壳才有，shell_browser.ShellFilePanel）
         self.bodies = WebBodies(lambda key: self.files.body_of(key))      # 差异和预览的点击分给那一份
         self.scrolled = {}              # 哪块滚到哪了：页面重来时照着滚回去
         self._landed = None              # Qt 内容现在按什么摆的：(窗口多大, 文件面板的内容区, 浮层从哪儿开始盖)
         self._aims = []                  # 要挪到的地方，等网页画到：(第几次摆法, 同上三样)
-        self._late = QTimer(self, singleShot=True, interval=self.LATE_MS)
+        self._late = Timer(self, singleShot=True, interval=self.LATE_MS)
         self._late.timeout.connect(self._settle)
         view.panels = self
         view.page_lost.connect(lambda _why: self._page_changed())
@@ -90,7 +95,7 @@ class WebPanels(PagePart):
 
     def land(self, seq, width, height):
         """网页画出来了：窗口这么大、第 seq 次说的摆法。挪到那时候该在的地方，不是挪到最新的——最新的它还没画。"""
-        done = [i for i, (n, size, *_where) in enumerate(self._aims) if n <= seq and size == QSize(width, height)]
+        done = [i for i, (n, size, *_where) in enumerate(self._aims) if n <= seq and size == Size(width, height)]
         if done:
             self._put(done[-1])
 
@@ -105,6 +110,8 @@ class WebPanels(PagePart):
             self._late.stop()
         if rect is not None and not self.files.isHidden():       # 窗口在托盘里也照摆：回来时不会再说一次
             self.files.land(rect, cover)
+        if PLAIN:
+            return
         footer = self._w.footer_layout.parentWidget()
         left = footer.width() if cover is None else cover - footer.x()
         footer.clearMask() if left >= footer.width() else footer.setMask(QRegion(0, 0, max(1, left), footer.height()))
@@ -148,11 +155,11 @@ class WebPanels(PagePart):
         """文件正文、命令输出、路径这些能选的字上点了右键。"""
         from . import context_menus as cm
         menu = cm.make_menu(self._view)
-        cm.add_item(menu, "复制", lambda: QApplication.clipboard().setText(text), shortcut="Ctrl+C", enabled=bool(text))
+        cm.add_item(menu, "复制", lambda: clipboard.setText(text), shortcut="Ctrl+C", enabled=bool(text))
         cm._quote_item(menu, text)
         menu.addSeparator()
         cm.add_item(menu, "全选", lambda: self._view._send("textSelectAll"), shortcut="Ctrl+A")
-        menu.exec(self._view.view.mapToGlobal(QPoint(x, y)))
+        menu.exec(self._view.view.mapToGlobal(Point(x, y)))
         menu.deleteLater()
 
     def _panel(self, name):
@@ -173,12 +180,12 @@ class WebPanels(PagePart):
 
 
 class Place:
-    """右侧面板在布局里占着的那块地方：自己不画、鼠标穿过去，动了就告诉网页。混进 QWidget 用。"""
+    """右侧面板在布局里占着的那块地方：自己不画、鼠标穿过去，动了就告诉网页。混进 box.Widget 用。"""
 
     _view = _drag_from = None                # 拖宽时：(按下时鼠标在哪, 按下时多宽)
 
     def _moved(self):
-        if shiboken6.isValid(self._view):    # 窗口销毁时网页先没了，这边才藏起来
+        if alive(self._view):    # 窗口销毁时网页先没了，这边才藏起来
             self._view.place_soon()
 
     def moveEvent(self, event):
@@ -214,7 +221,7 @@ class Place:
             self.width_changed.emit(self.width())
 
 
-class _Tabs(QObject):
+class _Tabs(Object):
     """开着哪些标签、停在哪一个。接口取 FilePanel 用到的那几个 QTabBar 方法，次序和它一样；画由网页画。"""
 
     currentChanged = Signal(int)
@@ -267,21 +274,24 @@ class WebFilePanel(Place, FilePanel):
         part.files = self
         self._keys = {}                      # 标签 → 发给网页的编号
         super().__init__(None, theme_lookup)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        see_through(self)
 
     def _build_ui(self):
         self.tabs = _Tabs(self)
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        self.content = QWidget(self._view._host)         # 网页上面；里面的内容可以比它宽，露出来的只是这一块
+        self.content = Widget(self._view._host)         # 网页上面；里面的内容可以比它宽，露出来的只是这一块
         self.content.setObjectName("panelContent")
-        self.content.setAttribute(Qt.WA_StyledBackground, True)
+        if not PLAIN:
+            self.content.setAttribute(Qt.WA_StyledBackground, True)
         self.content.hide()
-        self.stack = QStackedWidget(self.content)
+        self.stack = Stack(self.content)
 
     # ── 画外壳：都变成「重新算一份发过去」 ──
 
     def _paint_shell(self):
         """内容归网页画的标签：内容区这时只占个位子，看得穿、点得穿。"""
+        if PLAIN:
+            return
         through = bool(self._body()[0])
         qss = f"#panelContent {{ background: {'transparent' if through else self._t('sidebar_bg')}; }}"
         if self.content.styleSheet() != qss:             # 拖宽时一路都会来，重设一次里面的控件就全重新匹配一遍样式
@@ -370,7 +380,7 @@ class WebFilePanel(Place, FilePanel):
         data = self.tabs.tabData(i)
         key = _norm(data)
         view = {"key": self._keys.setdefault(key, f"p{len(self._keys)}"), "text": key.rsplit("/", 1)[-1] or key, "tip": key,
-                "close": "", "icon": "", "busy": False, "current": i == self.tabs.currentIndex()}
+                "close": "", "icon": "", "busy": False, "wants": False, "current": i == self.tabs.currentIndex()}
         view["close"] = f"关闭 {view['text']}"
         page = next((v for tid, (v, _label) in self._bviews.items() if key == f"lingxi:browser#{tid}"), None)
         entry = self._widget_tabs.get(key)
@@ -384,7 +394,7 @@ class WebFilePanel(Place, FilePanel):
 
     def _icon(self, icon) -> str:
         """网站的图标：只拿画出来的像素，重新编码成 PNG，网站给的文件不进我们的页面。"""
-        return "" if icon is None or icon.isNull() else _data_url(icon.pixmap(QSize(28, 28)).toImage())
+        return "" if icon is None or icon.isNull() else _data_url(icon.pixmap(Size(28, 28)).toImage())
 
     # ── 内容区 ──
 
@@ -392,10 +402,10 @@ class WebFilePanel(Place, FilePanel):
         path, hint = self._head()
         return _TABS + (_BANNER if self.banner_kind() else 0) + (_PATH if path else 0) + (_HINT if hint else 0)
 
-    def content_rect(self) -> QRect:
+    def content_rect(self) -> Rect:
         """外壳留出来的那块，窗口坐标。"""
         top = self.shell_height()
-        return QRect(self.x() + _LEFT, self.y() + top, max(0, self.width() - _LEFT - _RIGHT), max(0, self.height() - top - _BOTTOM))
+        return Rect(self.x() + _LEFT, self.y() + top, max(0, self.width() - _LEFT - _RIGHT), max(0, self.height() - top - _BOTTOM))
 
     def hold(self, rect):
         """要挪到 rect、网页还没画到：先让出不该再占的地方，绝不伸到外壳外面去；多出来的等画好了再占。"""
@@ -407,8 +417,8 @@ class WebFilePanel(Place, FilePanel):
             self.stack.move(now.topLeft() - self.content.pos())
 
     def land(self, rect, cover=None):
-        shown = rect if cover is None else rect & QRect(0, 0, cover, rect.bottom() + 1)
-        self.content.setGeometry(shown if shown.isValid() else QRect(rect.topLeft(), QSize(0, rect.height())))
+        shown = rect if cover is None else rect & Rect(0, 0, cover, rect.bottom() + 1)
+        self.content.setGeometry(shown if shown.isValid() else Rect(rect.topLeft(), Size(0, rect.height())))
         self.stack.setGeometry(0, 0, rect.width(), rect.height())
 
     def show_content(self):
@@ -423,7 +433,7 @@ class WebFilePanel(Place, FilePanel):
         super().hideEvent(event)
         self.content.hide()
         if self.isHidden():                  # 面板自己关了：再打开时先不露，等外壳画好。窗口收进托盘不算，外壳还在
-            self.content.setGeometry(QRect())
+            self.content.setGeometry(Rect())
             self._part._landed = None
             self._part._aims.clear()
 

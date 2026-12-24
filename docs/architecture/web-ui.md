@@ -86,7 +86,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **浮层盖不住 Qt 控件**（网页在最底层）：任务面板当浮层时，被压住的 Qt 内容（浏览器、调试、对话区底下那行）只露浮层左边那一截。剪的办法是外面套一层更窄的 `content`、里面不重排，看上去和真盖着一样；`setMask` 对网页控件不管用（实测，它的画面按父控件的矩形剪、不看蒙版）
 - **浮层压着对话区时确认卡不收键盘**（`Cards.cover`，Python 这边是 `WebCards._take_keyboard`）：卡可能只露一条边，盲按 1、回车不能放行；Esc 往外传，先收起浮层，露出来以后重新等半秒。看得见的那截照样能点
 - `#chat` 上有 `isolation: isolate`：里面的 z-index 只在里面比。少了它，输入框会压到浮层上面
-- **外壳归网页，标签里的浏览器还是 Qt 控件**，浮在外壳留出来的那块上。其余标签的内容也归网页画：它在 `stack` 里是一个空的 Qt 控件，跟着露出来、藏起来，`fileShell` 的 `body` / `at` 告诉网页现在画哪种、哪一份。浏览器永远是单独的 Qt 网页控件，不放进我们这一页；它只有标题（纯文本）和图标的像素（Qt 重新编码成 PNG）到外壳上
+- **外壳归网页，标签里的浏览器还是 Qt 控件**，浮在外壳留出来的那块上（界面画在 Electron 外壳里时不是：网页由 Electron 画，工具条这些也归网页，`fileShell.body` 是 `site`）。其余标签的内容也归网页画：它在 `stack` 里是一个空的 Qt 控件，跟着露出来、藏起来，`fileShell` 的 `body` / `at` 告诉网页现在画哪种、哪一份。浏览器永远是单独的 Qt 网页控件，不放进我们这一页；它只有标题（纯文本）和图标的像素（Qt 重新编码成 PNG）到外壳上
 - **`WebFilePanel` 是 `FilePanel` 的子类**：标签怎么开关、浏览器标签怎么跟着走都用它的，只换掉画外壳的那几个方法；`tabs` 换成 `_Tabs`（接口取用到的那几个 QTabBar 方法，换位、关掉以后停在哪都和它一样，有测试逐步对着比）。它在布局里是占位的，内容放在 `content` 里、直接挂在中心控件上
 - **内容区等网页说画好了再挪**：Qt 控件一挪就上屏，网页要晚一两帧。每次说摆法带一个序号（`layout` 的 `seq`），网页画出来报 `painted(seq, 窗口大小)`，内容就挪到**那一次**该在的地方（`WebPanels.aim` / `land`）。不再该占的地方马上让开，绝不伸到外壳外面。网页一直不报（窗口被挡住）就 120 毫秒后照挪窗口收进托盘时面板并没有关：内容区照摆不清空（灵犀在托盘里也会打开网页），只有面板自己关了才清，等下次外壳画好再露。
 - **外壳顶上几行的高矮两边都写了**（`web_panels._TABS` 那几个数、`panels.css`），改一边要改两边，`test_the_qt_content_fits_the_hole_in_every_state` 量着核对
@@ -209,7 +209,7 @@ electron/print.js       # 把后台给的 HTML 排成 PDF
 electron/backend.js     # 后台子进程；drive.js 自动检查用的遥控（平时不加载）
 electron/browser*.js    # 侧栏浏览器：网页由 Electron 开，见 subsystems.md「侧栏浏览器：外壳里的那一套」
 src/shell_main.py       # 后台入口：整个应用照跑，没有窗口，进程里没有 Qt
-src/shell/app.py        # ShellApp：外壳里的窗口，不继承 Qt 类；no_qt.py 拦住 PySide6、给四个还没改的文件换替身
+src/shell/app.py        # ShellApp：外壳里的窗口，不继承 Qt 类；no_qt.py 拦住 PySide6
 src/shell_pipe.py       # 管道：标准输入输出，一行一条 JSON；win_job.py 后台没了把它起的一起带走
 src/control/presence.py # 窗口露没露着、在不在最前，藏着时点的算不算；leaving.py 退出、重启前问不问；notices.py 通知说什么、什么时候说
 src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shell_clipboard.py 剪贴板；shell_files.py 选文件、用系统的程序打开
@@ -224,7 +224,7 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
 - **打包**（`installer/build_shell.py`）：Electron ＋ 页面 ＋ PyInstaller 打的后台拼成一个文件夹，双击就能用。和现在的安装程序不相干，还没换成默认的。`electron/where.js` 分清是源码跑还是打好的包：**包不听 `LX_SHELL`、不给人接调试口**，`RunAsNode`、`NODE_OPTIONS`、`--inspect` 在 exe 里关掉，遥控（`drive.js`）只进 `--check` 的包。改了 `electron/` 里按文件名加载的东西，`test_shell_package.py` 会核对包里有没有带上
 - **排 PDF 由外壳做**（`electron/print.js`、`shell_print.py`）：后台里没有 Qt，所以 `write_document` 出 PDF 走 `pdf_web.outside`。不露面的窗口、单独不落盘的会话，不跑脚本、只放本地文件和 `data:`、嵌的网页不加载；HTML 和 PDF 都走临时文件夹，不经过界面页。做不成就报错，不退回简易排版（那个要 Qt）
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
-- **还没有界面可问的一律按取消**（`ShellApp._no_dialogs`），并说一声：侧栏浏览器里用户自己点出来的弹框 / 下载 / 登录。Qt 的弹窗、菜单、选文件在这个进程里根本开不出来（导入就报错），不会有「开了没人看得见」这回事
+- **没有界面可问的一律按没答应**：网站弹的框、下载、登录画在浏览器标签自己那一块里（见 subsystems.md），那个标签没了、页面没了就是没答应。Qt 的弹窗、菜单、选文件在这个进程里根本开不出来（导入就报错），不会有「开了没人看得见」这回事
 - **点 ×、Alt+F4 先问**（`Leaving.close`，用户 2026-12-24 要的，Qt 版是直接收、冒一条提示）：收进托盘还是退出，写明在跑什么，能勾「记住我的选择」（`ui_prefs` 的 `shell_on_close`，托盘菜单的「点 × 时重新问我」改回来）。回车是收进托盘，Esc 是不关了；页面崩了问不出来、后台 4 秒没回话就收进托盘，绝不当成选了退出
 - **收进托盘、最小化不等于没人能点**（`control/presence.py`）。收起来以后对话、命令、等你点的都原样留着：
   - 主进程报 `stand: [露没露着, 在不在最前]`，页面发来的每一条前面也核对一遍，漏听了哪个窗口事件不会一直错着。`ShellApp` 自己永远「露着」（`isVisible`），别问它
@@ -250,7 +250,7 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
 - **后台没了**：窗口换成说明页，不在最前就再弹一条（不看通知设置）。没有后台时关窗口就是退出，没东西可留
 - **窗口位置**存在 `userData/window.json`，标题栏那一条落不到现有屏幕上的只留大小
 - **窗口被盖住也不停画**（关掉 `CalculateNativeWinOcclusion`）：不然灵犀在后台点侧栏浏览器，页面收不到
-- **侧栏浏览器的网页是盖在界面页上面的单独一层**（`src/ui/shell_browser.py` 的 `place_site`）：画在文件面板给内容留出来的那一块，挪动照旧等界面画到了再挪；弹窗、菜单开着时整个收起来（先说收、再画弹窗，走同一根管道不会乱），任务面板的浮层压着时只露没被压住的那截、里面不重排
+- **侧栏浏览器的网页是盖在界面页上面的单独一层**（`src/ui/shell_browser.py` 的 `place_site`）：画在文件面板给内容留出来的那一块，工具条这些界面页自己画，挪动照旧等界面画到了再挪；弹窗、盖得到它的菜单开着时整个收起来、垫一张截图（先说收、再画弹窗，走同一根管道不会乱），任务面板的浮层压着时只露没被压住的那截、里面不重排。它的界面见 subsystems.md「外壳里侧栏浏览器的界面」
 - **键盘在网页里时界面看不见**，由主进程说一声（`main.js` 的 `siteFocus` → `lx-elsewhere`）：确认卡不再接快捷键、新来的弹窗等停手两秒；正拿着键盘的网页被收起来，也等停手两秒才把键盘给界面
 - **自动检查时**（`quiet`）窗口在屏幕外、不碰系统剪贴板、不开系统的选文件对话框：主进程直接回备好的 `picks`。托盘、气泡、闪任务栏、系统的框一样也不真做，本来要做什么记在 `state.did`；`stay` 拦住「自己露出来」，好试一直藏着会怎样
 - 测试：管道 `test_shell_pipe.py`，窗口和规则 `test_shell_view.py`、`test_shell_window.py`、`test_shell_popups.py`（这些在没有 Qt 的进程里跑，见下面），真后台进程 `test_shell_run.py`，真 Electron `test_shell_electron.py`（没有 electron.exe 就跳过）。托盘、退出、通知：规则 `test_shell_rules.py`，窗口 `test_shell_tray.py`，真 Electron `test_shell_daily.py`；真藏着等五分多钟的那条要设 `LINGXI_SLOW_SHELL=1`
@@ -263,7 +263,7 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
 - **摆在哪是算出来的**（`ShellApp.arrange` → `control/layout.py`），和 Qt 布局一个像素不差（`test_layout.py` 拿真的 Qt 窗口比）。摆完各块说「我动了」，网页那边再听一次、再摆一次：没变就得停下来，`test_it_comes_to_rest` 守着——转个不停的话界面线程就占满了，别的线程连导入一个模块都要十来秒
 - **菜单是一列普通的数据**（`web_popups.WebMenu`）：调用处用 `context_menus.make_menu` / `page_menu() or QMenu(self)` 加 `add_item`，Qt 版出来的还是 QMenu
 - **弹窗的入口不碰 Qt**：`dialogs.py` 只有便捷函数，控件在 `dialog_cards.py`，用到才加载
-- **四个文件还直接写着 Qt 的名字**（`no_qt.BORROWED`：`file_panel` `web_panels` `shell_browser` `browser/shell_engine`，侧栏浏览器的界面正在另一条分支上改）。载入时只给它们换一个 `__import__`，看见的是 box / loop 里的替身，别处照样报错。它们改成从 box / loop / desktop 拿以后，替身整个删掉
+- **两版都要的面板**（`file_panel.py`、`web_panels.py`）也从这三处拿；画 Qt 控件的方法要的名字在 `if not PLAIN:` 下面导入，只有 Qt 版才画的几个小控件搬到了 `file_panel_parts.py`
 - **垃圾回收不用管线程**：这里没有 C++ 对象，`main_thread_gc` 只有 Qt 版装
 - **手改 config.json** 没有 `QFileSystemWatcher`，隔一秒看一眼修改时间
 - **测试在没有 Qt 的进程里跑**（`conftest.NO_QT_FILES`）：和别的文件一起跑时每个文件另起一个 pytest，这边只占一条，跑了几条写在最后的小结里；只点名这几个文件时就在本进程里跑，`-k`、`::用例名` 照常用

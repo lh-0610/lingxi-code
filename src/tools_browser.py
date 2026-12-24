@@ -2882,7 +2882,7 @@ def _tab_lines(r):
 @tool(parse_docstring=True)
 @_exclusive
 def browser_close() -> str:
-    """关闭浏览器，清 cookie 和缓存。调试完、不再需要页面时调用。"""
+    """关闭浏览器。调试完、不再需要页面时调用。"""
     r = _bridge_call("close", timeout=10)
     if not r.get("ok"):
         return _err(r, "关闭浏览器")

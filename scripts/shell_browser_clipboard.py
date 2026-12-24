@@ -18,6 +18,7 @@ def main(data):
     assert "WinSta0" not in str(win32service.GetUserObjectInformation(win32service.GetProcessWindowStation(), 2)), "这是用户的剪贴板，不许跑"
     app = QApplication(["x", "-platform", "offscreen"])
     from shell_browser_host import Host
+    from src.browser import page
     from test_shell_browser import Handler, serve
 
     def put(text):
@@ -62,6 +63,33 @@ def main(data):
         call("key", key="Control+c")
         time.sleep(0.3)
         assert get() == "用户要的"
+        # 右键菜单里的「复制」「剪切」「粘贴」：没有按键，也是用户要的。子框架里选中的也算
+        tab = page.current_tab_id()
+
+        def menu(what, want):
+            host.engine.drive(what, tab)
+            end = time.monotonic() + 3
+            while get() != want and time.monotonic() < end:
+                time.sleep(0.05)
+            assert get() == want, (what, get())
+        host.page_js("i.value = '菜单复制'; i.focus(); i.select(); 1")
+        menu("copy", "菜单复制")
+        host.page_js("i.value = '菜单剪切'; i.focus(); i.select(); 1")
+        menu("cut", "菜单剪切")
+        assert host.page_js("i.value") == ""
+        put("从别处来的")
+        host.engine.drive("paste", tab)
+        time.sleep(0.4)
+        assert host.page_js("i.value") == "从别处来的"
+        host.page_js("document.body.innerHTML = '<iframe id=f srcdoc=\"<input id=j value=框架里的>\"></iframe>'; 1")
+        time.sleep(0.4)
+        host.run("const f = browser.tab.web.mainFrame.frames[0]; await f.executeJavaScript('j.focus(); j.select(); 1', true); return 1")
+        menu("copy", "框架里的")
+        time.sleep(0.4)                          # 过了那一下，网站自己又写不进去了
+        put("用户原来的")
+        host.page_js("document.execCommand('copy'); 1")
+        time.sleep(0.2)
+        assert get() == "用户原来的"
         box["ok"] = True
     t = threading.Thread(target=check, daemon=True)
     t.start()

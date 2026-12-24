@@ -15,6 +15,7 @@ import './composer/composer.css';
 import './side/side.css';
 import './header/header.css';
 import './panels/panels.css';
+import './panels/site.css';
 import './popup/popup.css';
 
 side.mount(document.getElementById('side')!);

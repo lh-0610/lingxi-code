@@ -16,6 +16,7 @@ QtWebEngine*；profile / page / view 都在首次 get_browser() 时才构造。b
 import os
 import threading
 import time
+import urllib.parse
 from collections import deque
 from contextlib import contextmanager
 
@@ -153,19 +154,19 @@ def drain_model_events() -> list:
     return out
 
 
-def _host_key(qurl) -> str:
-    return f"{qurl.host().lower()}:{qurl.port(443 if qurl.scheme() == 'https' else 80)}"
+def _host_key(url: str) -> str:
+    at = urllib.parse.urlsplit(url)
+    return f"{(at.hostname or '').lower()}:{at.port or (443 if at.scheme == 'https' else 80)}"
 
 
 def allow_certificate(url: str):
     """用户在证书错误页点了「仍然访问（只这次）」：这个本机 host:port 到关浏览器前都放行。
     只给本机地址——公网网站证书不受信任可能就是有人冒充，不给这个口子。"""
-    from PySide6.QtCore import QUrl
     from . import security
     if security.is_localhost(url):
-        _cert_allowed.add(_host_key(QUrl(url)))
+        _cert_allowed.add(_host_key(url))
         if _engine is not None:
-            _engine.trust(_host_key(QUrl(url)))
+            _engine.trust(_host_key(url))
 
 
 def script_world() -> int:
@@ -307,7 +308,7 @@ def _console_page_class():
             u = err.url()
             url = u.toString()
             overridable = bool(err.isOverridable())
-            if overridable and _host_key(u) in _cert_allowed:
+            if overridable and _host_key(url) in _cert_allowed:
                 err.acceptCertificate()
                 return
             self.lx_cert_error = {"url": url, "desc": err.description(),

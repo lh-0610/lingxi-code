@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -797,6 +798,299 @@ def test_the_panel_opens_local_pages_with_new_code(web, base, tmp_path):
 
 
 @real
+def test_the_bar_works_the_page(web, base):
+    """面板上的后退、前进、刷新、停止、地址栏：不等结果、不算灵犀动的手；能不能退能不能进一直报着。"""
+    now = lambda: page._browser.current       # noqa: E731
+    go(web, base + FORM)
+    assert (now().back, now().forward, now().crashed, now().cert) == (False, False, False, None)
+    web.engine.drive("go", now().id, url=base + "/whoami")
+    until(lambda: now().url.endswith("/whoami") and not now().loading and now().back, what="地址栏")
+    web.engine.drive("back", now().id)
+    until(lambda: now().url.endswith(FORM) and now().forward and not now().back, what="后退")
+    web.engine.drive("forward", now().id)
+    until(lambda: now().url.endswith("/whoami"), what="前进")
+    nav = now().nav
+    web.engine.drive("reload", now().id)
+    until(lambda: now().nav > nav and not now().loading, what="刷新")
+    web.engine.drive("go", now().id, url=base + "/slow3")
+    until(lambda: now().loading, what="开始加载")
+    web.engine.drive("stop", now().id)
+    until(lambda: not now().loading, what="停下")
+    assert now().failed == "" and web.run("return browser.modelAt") == 0
+    was = web.run("return [browser.tab.url(), browser.tab.nav]")
+    web.run("browser.sent_ = []; const t = browser.tab, real = t.cdp.bind(t); t.cdp = (m, p, s) => { browser.sent_.push(m); return real(m, p, s); }")
+    for bad in ("file:///C:/Windows/win.ini", "javascript:1"):
+        web.engine.drive("go", now().id, url=bad)
+    time.sleep(0.3)
+    assert web.run("return [browser.tab.url(), browser.tab.nav]") == was and web.run("return browser.sent_") == [], "外壳自己也不放，根本没去"
+    web.run("delete browser.tab.cdp")
+    # 没打开的那一页点「重新加载」：再去一次
+    web.engine.drive("go", now().id, url="http://127.0.0.1:1/")
+    until(lambda: now().failed and not now().loading, what="连不上")
+    nav, failed = now().nav, now().going
+    web.engine.drive("reload", now().id)
+    until(lambda: now().nav > nav and now().failed and not now().loading, what="再试一次")
+    assert now().going == failed == "http://127.0.0.1:1/"
+    web.engine.new_tab()
+    until(lambda: len(page._browser.tabs) == 2 and page._browser.current.url in ("", "about:blank"), what="空白标签")
+
+
+@real
+def test_leaving_a_page_that_is_waiting_for_an_answer(web, base):
+    """网页弹着框、用户没答，就在地址栏打开了别的（或者灵犀来打开）：按没答应收掉，正常离开，不用结束它。"""
+    asked, gone = [], []
+    web.engine.asker = lambda words, answer: asked.append(words)
+    web.engine.unasked.connect(gone.append)
+    try:
+        write(web, base, "<h1>x</h1>")
+        reload = lambda: web.engine.drive("reload", page.current_tab_id())       # noqa: E731
+        for leave in (lambda: web.engine.visit(base + FORM), reload, lambda: go(web, base + "/whoami")):
+            crashed = web.run("return browser.tab.failed?.crashed ?? null")
+            web.run("browser.tab.web.executeJavaScript(\"confirm('等着')\").catch(() => {}); return 1")
+            until(lambda: len(asked) > len(gone), what="弹框")
+            t0 = time.monotonic()
+            leave()
+            until(lambda: len(gone) == len(asked) and not page._browser.current.loading, what="离开了，框也收了")
+            assert time.monotonic() - t0 < 2.5 and crashed is None, "没有等到「转死了」再结束它"
+        assert web.engine._open_asks == {} and web.run("return browser.asking.size") == 0
+        assert page._browser.current.url.endswith("/whoami")
+    finally:
+        web.engine.asker = None
+        web.engine.unasked.disconnect(gone.append)
+
+
+@real
+def test_the_sites_icon(web, base, tmp_path):
+    """拿来的原样交给后台解开；太大的、SVG 不要；不带登录去拿；换了页面就不是它的了。"""
+    import http.server
+
+    class Icons(http.server.BaseHTTPRequestHandler):
+        got = []
+
+        def do_GET(self):
+            self.got.append((self.path, self.headers.get("Cookie")))
+            body = {"/ok.ico": b"icon!", "/big.png": b"x" * 400_000}.get(self.path, b"<!doctype html><h1>x")
+            self.send_response(404 if self.path == "/favicon.ico" else 200)
+            self.send_header("Set-Cookie", "who=me")
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Icons)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    at = f"http://127.0.0.1:{srv.server_port}"
+    icon = lambda: page._browser.current.icon       # noqa: E731
+    link = lambda href: web.page_js(f"(l => {{ l.rel = 'icon'; l.href = {json.dumps(href)}; document.head.append(l); return 1; }})(document.createElement('link'))")       # noqa: E731
+    try:
+        go(web, at + "/")
+        link("/ok.ico")
+        until(lambda: icon() == b"icon!", what="拿到图标")
+        assert [c for p, c in Icons.got if p == "/ok.ico"] == [None], "不带 cookie"
+        go(web, at + "/other")
+        until(lambda: icon() == b"", what="换了页面")
+        link("/big.png")
+        link("/a.svg")
+        link("data:image/svg+xml,<svg/>")
+        time.sleep(0.5)
+        assert icon() == b"" and not [p for p, _c in Icons.got if "svg" in p]
+        link("data:image/png;base64,aWNvbg==")
+        until(lambda: icon() == b"icon", what="写在网址里的")
+    finally:
+        web.run(f"await browser.session.cookies.remove({json.dumps(at)}, 'who')")       # cookie 不分端口，别留给别的用例
+        srv.shutdown()
+
+
+@real
+def test_right_clicks(web, base):
+    """用户点的右键报给面板；灵犀点的不报，网页自己照样收得到。"""
+    got = []
+    web.engine.menu_wanted.connect(got.append)
+    try:
+        write(web, base, "<body style='margin:0'><a href='/whoami' style='position:absolute;left:0;top:0;width:200px;height:40px'>链接</a>"
+                         "<input style='position:absolute;left:0;top:100px' value=字><script>window.L=[];addEventListener('contextmenu',e=>L.push(e.isTrusted))</script>")
+        show(web)
+        assert web.engine.call("mouse", x=50, y=20, button="right")["ok"]
+        until(lambda: events(web) == [True], what="网页收到了")
+        time.sleep(0.2)
+        assert got == [], "灵犀的右键不弹我们的菜单"
+        press = lambda x, y: web.run(f"for (const type of ['mouseDown', 'mouseUp']) browser.tab.web.sendInputEvent({{ type, x: {x}, y: {y}, button: 'right', clickCount: 1 }})")       # noqa: E731
+        press(50, 20)
+        until(lambda: got, what="用户紧接着自己点")
+        assert got[0]["link"] == base + "/whoami" and got[0]["edit"] is False and (got[0]["x"], got[0]["y"]) == (50, 20)
+        press(20, 110)
+        until(lambda: len(got) == 2, what="输入框")
+        assert got[1]["edit"] is True and "canPaste" in got[1]["can"]
+    finally:
+        web.engine.menu_wanted.disconnect(got.append)
+
+
+@real
+def test_covered_pages_leave_a_picture_behind(web, base):
+    """弹窗盖着：先把网页收起来，再补一张它刚才的样子；网页弹着框、自己停着的时候也截得到；回来就撤。"""
+    write(web, base, "<body style='margin:0;background:#1ea87c'><h1>x</h1>")
+    show(web, 600, 400)
+    spot = {"tab": page.current_tab_id(), "box": [0, 0, 600, 400], "page": [0, 0, 600, 400]}
+    web.run("browser.seen_ = []; browser.still = (...a) => browser.seen_.push([a[0].slice(0, 23), a[0].length, a[1], a[2], browser.tab.box.getVisible()])")
+    stills = lambda: web.run("return browser.seen_")       # noqa: E731
+    web.engine.asker = lambda words, answer: None
+    web.run("browser.tab.web.executeJavaScript(\"confirm('等着')\").catch(() => {}); return 1")
+    try:
+        web.engine.place({**spot, "under": True})
+        assert web.run("return browser.tab.box.getVisible()") is False, "说完马上就收，不等截图"
+        until(stills, what="补一张")
+        kind, size, tools, wide, visible = stills()[0]
+        assert kind == "data:image/jpeg;base64," and size > 1000 and tools == "" and wide == 600 and visible is False
+        web.engine.place(spot)
+        until(lambda: len(stills()) == 2, what="撤掉")
+        assert stills()[1][:2] == ["", 0] and stills()[1][4] is True
+        web.engine.place({**spot, "under": True})
+        web.engine.place(None)
+        time.sleep(0.4)
+        assert stills()[-1][1] == 0, "已经走了的不再补上来"
+    finally:
+        web.engine.asker = None
+        web.run("browser.still = () => {}")
+
+
+HALO = "const own = browser.halo.own; "
+
+
+@real
+def test_the_halo_never_gets_in_the_way(web, base):
+    """柔光和「灵犀的鼠标」：鼠标穿过去、不要焦点、不进任务栏；只跟着正操作的那个网页；被盖着、收起来就没有；截图里没有它。"""
+    import ctypes
+    write(web, base, "<body style='margin:0;background:#fff'><h1>x</h1>")
+    show(web, 600, 400)
+    tab = page.current_tab_id()
+    spot = {"tab": tab, "box": [10, 20, 600, 300], "page": [0, 0, 600, 400], "glow": [10, 20, 600, 400]}
+    web.engine.place(spot)
+    shown = lambda: web.run(HALO + "browser.push(); return !!own && own.isVisible()")       # noqa: E731
+    assert not shown()
+    hues = {"accent": "#ff0000", "bad": "#00ff00", "bg": "#ffffff"}
+    web.engine.halo(True, hues, tab_id=tab, cursor={"x": 100, "y": 50, "kind": "click", "label": "</script><b>灵犀"})
+    until(shown, what="露出来")
+    x, y, w, h, wx, wy, handle = web.run(HALO + "await browser.halo.drawn; const a = own.getBounds(), b = win.getContentBounds(); return [a.x, a.y, a.width, a.height, b.x, b.y, own.getNativeWindowHandle().readUInt32LE()]")
+    assert [x - wx, y - wy, w, h] == spot["glow"]
+    style = ctypes.windll.user32.GetWindowLongW(handle, -20)
+    assert style & 0x20 and style & 0x8000000, "鼠标穿过去（WS_EX_TRANSPARENT）、点了也不拿焦点（WS_EX_NOACTIVATE）"
+    assert web.run(HALO + "return [own.isFocusable(), own.webContents.getLastWebPreferences().preload ?? null]") == [False, None]
+    look = lambda code: web.run(HALO + f"return own.webContents.executeJavaScript({json.dumps(code)})")       # noqa: E731
+    until(lambda: look("document.getElementById('at').className") == "on", what="鼠标画出来")
+    assert look("[document.querySelector('#at span').textContent, document.querySelectorAll('b').length]") == ["</script><b>灵犀", 0], "字只是字"
+    until(lambda: "translate(100px, 50px)" in look("document.getElementById('at').style.transform"), what="滑到了")
+    png = web.engine.call("grab")
+    from PIL import Image
+    import base64
+    import io
+    corner = Image.open(io.BytesIO(base64.b64decode(png["png"]))).convert("RGB").getpixel((3, 3))
+    assert corner == (255, 255, 255), "给模型的截图里没有"
+    assert web.page_js("document.documentElement.outerHTML").count("灵犀") == 0, "网站看不见"
+    web.engine.place({**spot, "under": True})
+    until(lambda: not shown(), what="弹窗盖上来就收")
+    web.engine.place(spot)
+    until(shown, what="又回来")
+    web.run("win.minimize(); browser.push(); return 1")
+    until(lambda: not shown(), what="窗口最小化")
+    web.run("win.restore(); browser.push(); return 1")
+    until(shown, what="窗口回来")
+    web.engine.new_tab()
+    until(lambda: len(page._browser.tabs) == 2, what="另一个标签")
+    web.engine.place({**spot, "tab": page.current_tab_id()})
+    until(lambda: not shown(), what="看着别的网页：不画在它上面")
+    web.engine.place(spot)
+    until(shown, what="换回来")
+    web.engine.halo(False)
+    until(lambda: not shown(), what="停手一会儿淡出")
+
+
+@real
+def test_the_dev_tools_go_under_the_page(web, base):
+    """停靠：单独一层、单独一个会话；跟着网页藏起来；网页关了它也没了。弹出单独窗口在自动检查时只记一笔。"""
+    go(web, base + FORM)
+    tab = page.current_tab_id()
+    spot = {"tab": tab, "box": [0, 0, 600, 300], "page": [0, 0, 600, 300], "tools": [0, 334, 600, 200]}
+    web.engine.place(spot)
+    views = web.run("return win.contentView.children.length")
+    web.engine.drive("tools", tab)
+    until(lambda: web.run("return browser.tab.tools?.webContents.getURL().startsWith('devtools://') && browser.tab.tools.getVisible()"), what="开了")
+    assert web.run("const t = browser.tab.tools; return [t.getBounds(), t.webContents.session !== browser.session]") == [{"x": 0, "y": 334, "width": 600, "height": 200}, True]
+    assert web.run("return browser.tab.tools.webContents.executeJavaScript(\"window.open('about:blank') === null\", true)"), "它自己开不了新窗口"
+    assert web.engine.call("lx", method="snapshot", args={})["ok"], "灵犀照样操作得了"
+    web.engine.place({**spot, "under": True})
+    assert web.run("return browser.tab.tools.getVisible()") is False
+    web.engine.place(spot)
+    web.engine.drive("inspect", tab, x=20, y=20)
+    tools = "require('electron').webContents.getAllWebContents().filter(w => w.getURL().startsWith('devtools://')).length"
+    assert web.run(f"return {tools}") == 1
+    web.engine.drive("untools", tab)
+    until(lambda: web.run(f"return browser.tab.tools === null && {tools} === 0"), what="收了")
+    assert web.run("return win.contentView.children.length") == views
+    web.engine.drive("tools", tab)
+    until(lambda: web.run(f"return !!browser.tab.tools && {tools} === 1"), what="再开")
+    web.engine.close_tab(tab)
+    until(lambda: web.run("return win.contentView.children.length") == views - 1, what="跟着网页一起没了")
+
+
+@real
+def test_downloads_wait_for_the_answer(web, base, tmp_path):
+    """等用户答的时候小文件早就下完了：照样存得好。写上「网上下来的」，Windows 打开可执行文件时会提醒。没答应的什么也不留。"""
+    asked = []
+    web.engine.asker = lambda words, answer: asked.append((words, answer))
+    done = []
+    page._notifier.download_done.connect(lambda *a: done.append(a))
+    try:
+        go(web, base + FORM)
+        start = lambda: web.run("browser.tab.web.executeJavaScript(\"location.href = '/attachment.txt'\").catch(() => {}); return 1")       # noqa: E731
+        start()
+        until(lambda: asked, what="问存哪")
+        words, answer = asked[0]
+        assert words["kind"] == "download" and words["tab"] == page.current_tab_id() and os.path.isdir(words["folder"])
+        time.sleep(1)                            # 用户想了一会儿
+        answer((str(tmp_path), "存好.txt"))
+        until(lambda: done, what="存好了")
+        to = tmp_path / "存好.txt"
+        assert done == [(str(to), True)] and to.stat().st_size > 0
+        with open(f"{to}:Zone.Identifier", encoding="utf-8") as f:
+            assert "ZoneId=3" in f.read()
+        start()
+        until(lambda: len(asked) == 2, what="又问")
+        time.sleep(1)                            # 这时已经整个下完了，取消它内核不会替我们删
+        asked[1][1](None)
+        half = lambda: web.run("return require('node:fs').readdirSync(app.getPath('temp')).filter(n => /^lingxi-[0-9a-f]{12}[.]part$/.test(n))")       # noqa: E731
+        time.sleep(2.2)
+        assert half() == [], "取消以后内核可能又写出来一份，也删掉"
+        assert len(done) == 1 and len(list(tmp_path.iterdir())) == 1
+        # 还没答，网页自己把标签关了：没处答了，算没答应
+        web.engine.new_tab()
+        until(lambda: len(page._browser.tabs) == 2 and page._browser.current.url in ("", "about:blank"), what="另一个标签")
+        web.engine.drive("go", None, url=base + "/attachment.txt")
+        until(lambda: len(asked) == 3, what="再问")
+        web.run("browser.tab.web.close()")
+        until(lambda: web.engine._open_asks == {}, what="不等了")
+        time.sleep(2.2)
+        assert half() == [], "不留半截的"
+    finally:
+        web.engine.asker = None
+        page._notifier.download_done.disconnect()
+
+
+@real
+def test_automatic_checks_leave_the_users_clipboard_alone(web, base):
+    go(web, base + FORM)
+    web.run("browser.quiet = true; browser.did.length = 0")
+    try:
+        for what in ("copy", "cut", "paste", "poptools"):
+            web.engine.drive(what, page.current_tab_id())
+        until(lambda: len(web.run("return browser.did")) == 4, what="只记一笔")
+        assert web.run("return require('electron').BrowserWindow.getAllWindows().length") <= 1, "没有弹出单独的窗口"
+    finally:
+        web.run("browser.quiet = false")
+
+
+@real
 def test_certificates(web, tmp_path):
     """自己签的证书：灵犀打不开、如实说；用户放行过这个本机地址才开得了，关掉浏览器就忘。公网的不给放行。"""
     cert, key = _self_signed(tmp_path)
@@ -819,6 +1113,17 @@ def test_certificates(web, tmp_path):
     page.close_browser()
     assert not web.engine.call("open", url=url, timeout=10)["ok"], "关掉就忘"
     s.shutdown()
+
+    class V6(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+    six = V6(("::1", 0), Handler)
+    six.socket = ctx.wrap_socket(six.socket, server_side=True)
+    threading.Thread(target=six.serve_forever, daemon=True).start()
+    url = f"https://[::1]:{six.server_port}{FORM}"
+    assert not web.engine.call("open", url=url, timeout=10)["ok"]
+    page.allow_certificate(url)
+    assert go(web, url)["title"] == "表单页", "两边一个带方括号、一个不带，也对得上"
+    six.shutdown()
 
 
 def _self_signed(folder):
@@ -843,7 +1148,7 @@ def test_a_page_that_crashed_or_hangs_can_be_left(web, base):
     write(web, base, "<h1>x</h1>")
     web.run("browser.tab.web.forcefullyCrashRenderer()")
     until(lambda: page._browser.current.failed, what="说崩溃了")
-    assert "崩溃" in page._browser.current.failed
+    assert "崩溃" in page._browser.current.failed and page._browser.current.crashed
     assert go(web, base + FORM)["title"] == "表单页"
     write(web, base, "<h1>转不停</h1>")
     web.run("browser.tab.web.executeJavaScript('for (;;);').catch(() => {}); return 1")

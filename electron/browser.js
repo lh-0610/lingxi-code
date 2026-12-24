@@ -7,9 +7,10 @@
     网站一个标签一个进程、单独一个会话（登录数据单独落盘），和界面页不共用任何东西。规矩在 browser_rules.js，标签在 browser_tab.js。 */
 const { app, BaseWindow, screen, session } = require('electron');
 const { randomBytes } = require('node:crypto');
-const { copyFile, rename, rm } = require('node:fs/promises');
+const { copyFile, rename, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { Tab, wait } = require('./browser_tab');
+const { Halo } = require('./browser_halo');
 const input = require('./browser_input');
 const shot = require('./browser_shot');
 const { topOk, prefs, guardSession } = require('./browser_rules');
@@ -17,6 +18,7 @@ const { topOk, prefs, guardSession } = require('./browser_rules');
 const PARTITION = 'persist:browse';     // 带 persist 才落盘：下次打开还登录着
 const MAX_TABS = 10;                    // 同 page.MAX_TABS
 const MODEL_MS = 1500;                  // 灵犀动过手以后，多久内弹的新窗口算它点出来的
+const GO_S = 3600;                      // 用户自己打开的，慢就慢着：不替他停
 const UNSHOW_MS = 150;                  // 动作做完再等这么久才让页面睡：刚发的事件它还没处理完
 const HANDS = new Set(['mouse', 'key', 'drag']), LX_HANDS = new Set(['click', 'type', 'act']);
 const UNDO = new Set([...HANDS, 'grab_full']);          // 叫停了要还原的。别的叫停就完了：等一个转死的网页回话，后面的动作跟着白等
@@ -42,9 +44,11 @@ class Job {
 }
 
 class Browser {
-  /** win：画在哪个窗口上；tell(话)：说给后台听；focused(标签, 是)：键盘在网页里（点进去了、按了键）；不是：它拿着键盘的时候被收起来了。 */
-  constructor({ win, root, tell, focused, muted = false, partition = PARTITION }) {
-    Object.assign(this, { win, tell, focused, muted });
+  /** win：画在哪个窗口上；tell(话)：说给后台听；focused(标签, 是)：键盘在网页里（点进去了、按了键）；不是：它拿着键盘的时候被收起来了。
+      still(网页的截图, 开发者工具的截图, 多宽)：被弹窗盖着时垫在那儿的，空的是不用垫了；downloads：下载默认放哪；quiet：自动检查，不碰剪贴板、不开别的窗口。 */
+  constructor({ win, root, tell, focused, still = () => {}, downloads = app.getPath('downloads'), muted = false, quiet = false, partition = PARTITION }) {
+    Object.assign(this, { win, tell, focused, still, downloads, muted, quiet });
+    this.halo = new Halo(win);
     this.session = session.fromPartition(partition, { cache: false });          // 不留 HTTP 缓存：改完代码重开要跑新的
     this.prefs = prefs(this.session);
     if (!this.session.getPreloadScripts().length) {
@@ -58,12 +62,14 @@ class Browser {
     this.asked = 0;
     this.asking = new Map();
     this.leftovers = new Set();         // 叫停了、还在收尾的（松开鼠标、把页面收回原样）：收完才做下一件
+    this.stills = 0;                    // 第几次截来垫着的图：晚到的不要
+    this.did = [];                      // quiet 时没真做的
   }
 
   fresh() {
     this.tabs = new Map();
     this.current = null;
-    this.place = null;                  // 哪个标签露在哪儿：{ tab, box, page }
+    this.place = null;                  // 哪个标签露在哪儿：{ tab, box, page, tools, glow, under }，见 put
     this.awake = null;                  // 没露着、为了干活叫醒的那个；dozy 是刚做完、马上要睡的
     this.dozy = null;
     this.jobs = new Map();
@@ -80,8 +86,10 @@ class Browser {
   hear(words) {
     if ('op' in words) this.run(words);
     else if ('cancel' in words) this.jobs.get(words.cancel)?.end(null);
-    else if ('answer' in words) { this.asking.get(words.answer)?.(words.value); this.asking.delete(words.answer); }
+    else if ('answer' in words) this.answered(words.answer, words.value);
     else if ('place' in words) this.put(words.place);
+    else if ('drive' in words) this.drive(words).catch(e => console.error('面板上点的没做成：', e));
+    else if ('halo' in words) this.beam(words.halo);
     else if ('trust' in words) this.trusted.add(words.trust);
     // 用户在面板上点的，当场做完：后面跟着的状态要是做完以后的（n 是后台给的序号）
     else if ('select' in words) { if (this.tabs.has(words.select)) this.current = words.select; }
@@ -111,10 +119,60 @@ class Browser {
     this.tell({ id, got });
   }
 
-  /** 问后台要个主意：网页弹了框、要登录、要选文件。浏览器关了、后台不在，算没答应。 */
-  ask(what) {
+  /** 问后台要个主意：网页弹了框、要登录、要选文件、要下载。浏览器关了、后台不在，算没答应。 */
+  ask(what, tab) {
     const id = ++this.asked;
-    return new Promise(done => { this.asking.set(id, done); this.tell({ ask: id, ...what }); });
+    return new Promise(done => { this.asking.set(id, { done, tab, kind: what.kind }); this.tell({ ask: id, tab: tab?.id ?? null, ...what }); });
+  }
+
+  answered(id, value) {
+    this.asking.get(id)?.done(value);
+    this.asking.delete(id);
+  }
+
+  /** 这个网页弹着的框不等人答了：它要去别处了、没了。按没答应算，界面上的跟着收。它去别处的时候下载照样等着，标签没了（gone）就没处答了。 */
+  unask(tab, gone = false) {
+    for (const [id, ask] of [...this.asking]) {
+      if (ask.tab !== tab || (ask.kind === 'download' && !gone)) continue;
+      this.answered(id, null);
+      this.tell({ unask: id });
+    }
+  }
+
+  /** 灵犀正在操作哪个网页：柔光只画在它露着的时候。鼠标的位置是网页的坐标，按它的缩放换成窗口的。 */
+  beam({ tab: id, cursor, ...rest }) {
+    const tab = this.tabs.get(id), zoom = tab && !tab.web.isDestroyed() ? tab.web.getZoomFactor() : 1;
+    if (rest.on) this.beamed = id;
+    this.halo.set({ ...rest, cursor: cursor && { ...cursor, x: cursor.x * zoom, y: cursor.y * zoom } });
+    this.changed();
+  }
+
+  /** 用户在面板上点的：工具条、网页的右键菜单。不等结果，也不算灵犀动的手。 */
+  async drive({ drive: what, tab: id, url, x, y }) {
+    const tab = this.tabs.get(id) ?? (what === 'go' ? this.tab ?? this.add() : null);
+    if (!tab) return;
+    await tab.ready;
+    const { web } = tab, history = web.navigationHistory;
+    if (['go', 'back', 'forward', 'reload'].includes(what)) { this.unask(tab); tab.leaving(); }
+    if (what === 'go') { this.modelAt = tab.activeAt = 0; if (topOk(url)) await tab.open(url, new Job(GO_S)); }
+    else if (what === 'back') { if (history.canGoBack()) history.goBack(); }
+    else if (what === 'forward') { if (history.canGoForward()) history.goForward(); }
+    else if (what === 'reload') {
+      if (tab.failed && topOk(tab.going)) return tab.open(tab.going, new Job(GO_S));       // 没打开的那一页：再开一次
+      await tab.forget();
+      tab.leaving();
+      web.reloadIgnoringCache();        // 点「刷新」就是要看改过的代码
+    }
+    else if (what === 'stop') web.stop();
+    else if (what === 'tools') tab.dock(true);
+    else if (what === 'untools') tab.dock(false);
+    else if (what === 'poptools') tab.popTools();
+    else if (what === 'inspect') { tab.dock(true); web.inspectElement(x, y); }
+    else if (['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'].includes(what)) {
+      if (this.quiet && ['cut', 'copy', 'paste'].includes(what)) { this.did.push(what); return; }
+      if (what === 'cut' || what === 'copy') await tab.ask(web.focusedFrame ?? tab.frame(), 'copy');          // 是用户要复制，不是网站自己写剪贴板
+      web[what]();
+    }
   }
 
   // ── 标签 ──
@@ -132,7 +190,7 @@ class Browser {
     tab.box.setVisible(false);
     tab.web.setAudioMuted(this.muted);          // 自动检查时不出声
     tab.web.on('focus', () => this.focused?.(tab, true));
-    tab.web.on('before-input-event', () => this.focused?.(tab, true));
+    tab.web.on('before-input-event', (event, key) => { this.focused?.(tab, true); this.shortcut(tab, tab.web, event, key); });
     this.changed();
     return tab;
   }
@@ -152,6 +210,15 @@ class Browser {
     };
   }
 
+  /** 键盘在网页（或者它的开发者工具）里时按的快捷键：右键菜单上写着的那几个。灵犀按的不算。 */
+  shortcut(tab, web, event, { type, key, alt, control, shift, meta }) {
+    if (type !== 'keyDown' || control || shift || meta || !web.isFocused()) return;
+    const what = alt ? { ArrowLeft: 'back', ArrowRight: 'forward' }[key] : { F5: 'reload', F12: 'tools' }[key];
+    if (!what) return;
+    event.preventDefault();
+    if (what === 'tools') this.tell({ press: [tab.id, what] }); else this.drive({ drive: what, tab: tab.id }).catch(() => {});
+  }
+
   /** 标签没了：我们关的、网站自己 window.close() 的都从这里走。回到打开它的那一个，没有就最后一个。 */
   gone(tab) {
     if (this.tabs.get(tab.id) !== tab) return;
@@ -161,6 +228,8 @@ class Browser {
     if (this.current === tab.id) this.current = this.tabs.has(tab.opener) ? tab.opener : [...this.tabs.keys()].at(-1) ?? null;
     if (this.place?.tab === tab.id) this.put(null);
     if (this.awake === tab) this.awake = null;
+    this.unask(tab, true);
+    tab.dock(false);
     for (const job of this.jobs.values()) if (job.tab === tab) job.end({ ok: false, error: this.tabs.size ? '这个标签已关闭' : '浏览器已关闭' });
     if (!this.tabs.size) this.trusted.clear();
     tab.close();
@@ -171,8 +240,9 @@ class Browser {
   async shut(mine) {
     for (const tab of [...this.tabs.values()]) this.gone(tab);
     for (const job of this.jobs.values()) if (job !== mine) job.end({ ok: false, error: '浏览器已关闭' });
-    for (const answer of this.asking.values()) answer(null);
+    for (const { done } of this.asking.values()) done(null);
     this.asking.clear();
+    this.halo.set({ on: false });
     await this.keep();
   }
 
@@ -186,37 +256,62 @@ class Browser {
   /** 网站要下载：先存在临时名字下、停住，问后台存到哪。灵犀点出来的、没人答的一律不要。 */
   download(tab, item) {
     const name = item.getFilename(), url = item.getURL(), part = join(app.getPath('temp'), `lingxi-${randomBytes(6).toString('hex')}.part`);
+    const finished = new Promise(done => item.once('done', (_e, how) => done(how)));        // 停住也拦不住小文件：等用户答的时候它就下完了
     item.setSavePath(part);
     item.pause();
-    this.ask({ kind: 'download', url, text: name, size: item.getTotalBytes() }).then(to => {
+    this.ask({ kind: 'download', url, text: name, size: item.getTotalBytes(), folder: this.downloads }, tab).then(async to => {
       const drop = () => rm(part, { force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
       if (!to) {
-        item.once('done', drop);        // 小文件这时已经下完了，取消它不会替我们删
-        item.cancel();
+        item.cancel();                  // 已经下完了的，取消它不会替我们删
         tab?.note('warn', `下载已拦下: ${name}`);
+        await finished;
+        // 「取消了」说得比内核收尾早，这时删掉的文件它可能随后又写出来（机器忙的时候撞上过）：过一会儿再各删一遍
+        for (const ms of [0, 300, 1500]) { await wait(ms); await drop(); }
         return;
       }
-      item.once('done', async (_e, how) => {
-        // 临时目录和要存的地方不在一个盘上：改名不行，得抄过去
-        const ok = how === 'completed' && await rename(part, to).catch(() => copyFile(part, to)).then(() => true, () => false);
-        await drop();
-        this.tell({ saved: [to, ok] });
-      });
       item.resume();
+      // 临时目录和要存的地方不在一个盘上：改名不行，得抄过去
+      const ok = await finished === 'completed' && await rename(part, to).catch(() => copyFile(part, to)).then(() => true, () => false);
+      // 写上「网上下来的」：双击可执行文件时 Windows 自己会提醒。不是 NTFS 的盘写不了，就算了
+      if (ok) await writeFile(`${to}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {});
+      await drop();
+      this.tell({ saved: [to, ok] });
     });
   }
 
   // ── 露在哪 ──
 
-  /** 只有一个标签露着，或者都不露。box：露出来的那块在窗口里的位置；page：整个网页在那块里的位置，比它大的裁掉、不重排。 */
+  /** 只有一个标签露着，或者都不露。box：露出来的那块在窗口里的位置；page：整个网页在那块里的位置，比它大的裁掉、不重排；
+      tools：停靠的开发者工具在窗口里的位置；glow：柔光画在哪一圈；under：弹窗、菜单正盖着这一块，网页要收起来。 */
   put(place) {
-    const was = this.tabs.get(this.place?.tab), tab = this.tabs.get(place?.tab), had = was && was !== tab && was.web.isFocused();
+    const was = this.tabs.get(this.place?.tab), tab = this.tabs.get(place?.tab), under = !!this.place?.under;
+    const had = was && (was !== tab || place.under) && was.focused();
     this.place = tab ? place : null;
     if (tab) this.size = { width: place.page[2], height: place.page[3] };
     if (was && was !== tab) this.lay(was);
     if (tab) this.lay(tab);
     if (had) this.focused?.(was, false);
+    if (tab && place.under) this.freeze(tab);
+    else this.thaw(was !== tab || !under);
     this.changed();
+  }
+
+  /** 被盖住、收起来了：把它刚才的样子截下来垫着，那块不至于空着。**先收再截**，弹窗一刻也不等它；藏着、弹着框都截得到（实测十几毫秒）。 */
+  async freeze(tab) {
+    const n = ++this.stills, shoot = async web => {
+      const image = web && !web.isDestroyed() ? await Promise.race([web.capturePage().catch(() => null), wait(1000)]) : null;
+      return image && !image.isEmpty() ? `data:image/jpeg;base64,${image.toJPEG(85).toString('base64')}` : '';
+    };
+    const got = await Promise.all([shoot(tab.web), shoot(tab.tools?.webContents)]);
+    if (n !== this.stills || !this.place?.under) return;
+    this.frozen = true;
+    this.still(...got, tab.view.getBounds().width);
+  }
+
+  /** 网页回来了：等它真画出来再撤，不然闪一下。换了标签的马上撤。 */
+  thaw(now) {
+    const n = ++this.stills;
+    if (this.frozen) setTimeout(() => { if (n === this.stills) { this.frozen = false; this.still('', '', 0); } }, now ? 0 : 200);
   }
 
   /** 把一个网页摆到它这会儿该在的地方。露着的在灵犀的窗口里；没露着、叫醒了干活的挪到屏幕外面的一个小窗口里，做完再挪回来；
@@ -224,7 +319,7 @@ class Browser {
       只是藏着、窗口收在托盘里都这样（实测）。 */
   lay(tab) {
     if (this.win.isDestroyed()) return;
-    const away = tab.up && !this.seen(tab), to = away ? this.outside() : this.win, spot = this.place?.tab === tab.id ? this.place : null;
+    const away = tab.up && !this.seen(tab), to = away ? this.outside() : this.win, spot = this.place?.tab === tab.id ? this.place : null, open = !!spot && !spot.under;
     if (tab.in !== to) {
       tab.in?.contentView.removeChildView(tab.box);
       to.contentView.addChildView(tab.box);
@@ -234,7 +329,11 @@ class Browser {
     const rect = ([x, y, width, height]) => ({ x, y, width, height }), { width, height } = spot ? { width: spot.page[2], height: spot.page[3] } : tab.view.getBounds();
     if (away) { tab.view.setBounds({ x: 0, y: 0, width, height }); tab.box.setBounds({ x: 0, y: 0, width, height }); this.spare.setContentSize(width, height); }
     else if (spot) { tab.view.setBounds(rect(spot.page)); tab.box.setBounds(rect(spot.box)); }
-    tab.box.setVisible(away || !!spot);
+    tab.box.setVisible(away || open);
+    if (tab.tools) {
+      if (spot?.tools) tab.tools.setBounds(rect(spot.tools));
+      tab.tools.setVisible(open && !!spot.tools);
+    }
     this.empty();
   }
 
@@ -250,11 +349,11 @@ class Browser {
     return this.spare;
   }
 
-  /** 用户看得见：露在面板里，窗口也开着。 */
-  seen(tab) { return !!tab && this.place?.tab === tab.id && this.win.isVisible() && !this.win.isMinimized(); }
+  /** 用户看得见：露在面板里，没被盖着，窗口也开着。 */
+  seen(tab) { return !!tab && this.place?.tab === tab.id && !this.place.under && this.win.isVisible() && !this.win.isMinimized(); }
 
   /** 键盘在哪个网页里没有。 */
-  hasFocus() { return [...this.tabs.values()].some(t => t.web.isFocused()); }
+  hasFocus() { return [...this.tabs.values()].some(t => t.focused()); }
 
   // ── 告诉后台现在怎样 ──
 
@@ -270,7 +369,9 @@ class Browser {
     const tabs = [...this.tabs.values()].filter(t => !t.web.isDestroyed()).map(t => ({
       id: t.id, url: t.url(), title: t.web.getTitle(), loading: t.loading, opener: t.opener, nav: t.nav,
       failed: t.failed && ![-3, -379].includes(t.failed.code) ? t.failed.text : '',            // 停下的、服务器回了 4xx 的不算打不开
+      crashed: !!t.failed?.crashed, going: t.going, cert: t.cert, back: t.web.navigationHistory.canGoBack(), forward: t.web.navigationHistory.canGoForward(),
     }));
+    this.halo.follow(this.place?.tab === this.beamed && this.seen(this.tabs.get(this.beamed)) ? this.place.glow : null);
     const now = { tabs, current: this.current, seen: this.seen(this.tab) || (!!this.awake && this.awake === this.tab) }, said = JSON.stringify(now) + this.heard;
     if (said === this.said) return;
     this.said = said;
