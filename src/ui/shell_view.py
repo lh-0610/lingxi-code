@@ -21,6 +21,7 @@ from .. import config
 from ..control.leaving import Leaving
 from ..control.presence import Presence
 from ..paths import logger
+from ..prefs import _load_ui_prefs, _save_ui_prefs
 from . import dialogs, shell_clipboard, shell_files, shell_guard
 from .chat_window import ChatUI
 from .theme import color as theme_color
@@ -176,7 +177,9 @@ class ShellUI(ChatUI):
         super().__init__()
         self.setUpdatesEnabled(False)            # 看不见，不用画；摆法照算
         self.leaving = Leaving(self._running_work_summary, lambda: wire.tell(front=True), self.web_popups.ask_leaving,
-                               lambda what, how, words: wire.tell(out=what, how=how, **words))
+                               lambda what, how, words: wire.tell(out=what, how=how, **words),
+                               ask_close=self.web_popups.ask_close, on_close=self._on_close, remember=self._remember_close)
+        wire.tell(closes=self._on_close())
         shell_guard.install(self, lambda name: wire.tell(blocked=name))
         shell_clipboard.push_to(lambda text: wire.tell(clip=text))
         QDesktopServices.openUrl = staticmethod(self._open_outside)
@@ -208,8 +211,10 @@ class ShellUI(ChatUI):
                 self._accept_local_files([p for p in msg["drop"] if isinstance(p, str)])
         elif "stand" in msg:
             self._window_stands(*msg["stand"])
-        elif "tucked" in msg:
-            self._hint_still_running(self)
+        elif "closing" in msg:
+            self.leaving.close()
+        elif "ask_again" in msg:
+            self._remember_close("ask")
         elif "noticed" in msg:
             self._on_notify_clicked()
         elif "out" in msg:
@@ -227,7 +232,18 @@ class ShellUI(ChatUI):
         if came_back:
             self._notices.came_back()
 
-    # ── 退出、重启 ──
+    # ── 关窗口、退出、重启 ──
+    def _on_close(self) -> str:
+        """点 × 怎么办：ask 每次问 / tray 收进托盘 / quit 退出。"""
+        how = _load_ui_prefs().get("shell_on_close")
+        return how if how in ("tray", "quit") else "ask"
+
+    def _remember_close(self, how):
+        prefs = _load_ui_prefs()
+        prefs["shell_on_close"] = how
+        _save_ui_prefs(prefs)
+        self._wire.tell(closes=how)              # 托盘菜单上多一项「点 × 时重新问我」
+
     def request_quit(self):
         self.leaving.want("quit")
 
@@ -276,12 +292,6 @@ class ShellUI(ChatUI):
 
     def _say_outside(self, title, body):
         self._wire.tell(notify=[title, body])
-
-    _tray_hint = "shell_tray_hint_shown"     # 和 Qt 版分开记：从那边换过来的，这边第一次收起也要说
-
-    def showMessage(self, title, body):
-        """托盘冒个气泡，不闪任务栏（_hint_still_running 当托盘用）。"""
-        self._wire.tell(balloon=[title, body])
 
     def _show_toast(self, text, duration=1500):
         from .helpers import strip_emoji

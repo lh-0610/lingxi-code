@@ -9,11 +9,12 @@ const { Menu, Tray, dialog } = require('electron');
 const TIP = '灵犀（点击打开窗口，右键 → 退出）', WAITS = '灵犀在等你确认（点击打开窗口）';
 
 class Outside {
-  /** click：点了图标、点了「打开对话」；quit：点了「退出」。 */
-  constructor({ icon, quiet, noTray, answers }, { click, quit }) {
+  /** click：点了图标、点了「打开对话」；quit：点了「退出」；ask：点 × 时重新问我。 */
+  constructor({ icon, quiet, noTray, answers }, { click, quit, ask }) {
     Object.assign(this, { icon, quiet, noTray, answers });
     this.click = click;
-    this.menu = [{ label: '打开对话', click }, { type: 'separator' }, { label: '退出', click: quit }];
+    this.items = { open: { label: '打开对话', click }, ask: { label: '点 × 时重新问我', click: ask }, line: { type: 'separator' }, quit: { label: '退出', click: quit } };
+    this.closes('ask');
     this.did = [];
     this.tray = null;
     this.then = null;                   // 点了气泡做什么：只认最近那一条
@@ -51,6 +52,13 @@ class Outside {
   tip(text = TIP) {
     if (this.quiet) this.did.push(['tip', text]);
     else this.tray?.setToolTip(text);
+  }
+
+  /** 点 × 怎么办：记住了选择的（tray / quit），菜单上多一项好改回来。 */
+  closes(how) {
+    const { open, ask, line, quit } = this.items;
+    this.menu = how === 'ask' ? [open, line, quit] : [open, ask, line, quit];
+    if (this.tray && !this.quiet) this.tray.setContextMenu(Menu.buildFromTemplate(this.menu));
   }
 
   /** 收着的时候有没有等用户点的：写在图标上，通知没弹出来（「勿扰」）、错过了也看得到。 */

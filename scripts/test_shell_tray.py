@@ -298,13 +298,67 @@ def test_clicking_it_goes_to_that_conversation(ui, monkeypatch):  # noqa: F811
         session.drop(other.key)
 
 
-def test_the_first_time_it_is_tucked_away(ui, isolated_memory):  # noqa: F811
-    """只说一次。Qt 版说过的不算：从那边换过来，第一次点 × 不说的话像是真关掉了（用户遇到过）。"""
-    prefs._save_ui_prefs({"tray_hint_shown": True})
-    ui.heard('{"tucked": true}')
-    ui.heard('{"tucked": true}')
-    assert ui.wire.told("balloon") == [list(notices.STILL_RUNNING)]
-    assert "^" in notices.STILL_RUNNING[1], "新的托盘图标 Windows 默认收在里面"
+# ── 点 × ──
+
+@pytest.fixture
+def on_close(ui, isolated_memory, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(popups, "SETTLE_S", 0)
+    prefs._save_ui_prefs({"别的": 1})
+    return lambda how: prefs._save_ui_prefs({"别的": 1, "shell_on_close": how})
+
+
+@pytest.mark.parametrize("pick,said", [("收进托盘", ("tuck", "close")), ("退出灵犀", ("go", "quit")), (None, None)])
+@pytest.mark.parametrize("keep", [False, True])
+def test_closing_asks(ui, on_close, answer, pick, said, keep):  # noqa: F811
+    def choose(p):
+        assert p.view["check"] and "还在运行" not in p.view["text"]
+        if keep:
+            post(ui, t="popupCheck", id=p.id, on=True)
+        (click(ui, pick) if pick else close(ui))(p)
+    answer(seen_then(ui, choose))
+    ui.heard('{"closing": true}')
+    assert outs(ui) == [("asking", "close")] + ([said] if said else [])
+    kept = {"tuck": "tray", "go": "quit"}[said[0]] if keep and said else None
+    assert prefs._load_ui_prefs() == {"别的": 1, **({"shell_on_close": kept} if kept else {})}, "不关了就什么也不记"
+    assert ui.wire.told("closes") == ([kept] if kept else [])
+    assert not ui.wire.told("balloon") and not ui.wire.told("notify"), "收起来不再冒提示"
+
+
+def test_the_box_says_what_quitting_would_stop(ui, on_close, busy, answer):  # noqa: F811
+    """框上写明了在跑什么，点退出就是答应中断，不再问第二遍；回车还是收进托盘。"""
+    def look(p):
+        assert "1 个后台命令还在运行" in p.view["text"] and p.view["buttons"][0]["look"] == "danger"
+        click(ui, "退出灵犀")(p)
+    answer(seen_then(ui, look))
+    ui.heard('{"closing": true}')
+    assert outs(ui) == [("asking", "close"), ("go", "quit")]
+    ui.wire.said.clear()
+    answer(seen_then(ui, enter(ui)))
+    ui.heard('{"closing": true}')
+    assert outs(ui)[-1] == ("tuck", "close")
+
+
+def test_a_remembered_answer_is_used(ui, on_close, answer, monkeypatch):  # noqa: F811
+    on_close("tray")
+    ui.heard('{"closing": true}')
+    on_close("quit")
+    ui.heard('{"closing": true}')
+    assert outs(ui) == [("tuck", "close"), ("go", "quit")] and ui.wire.ops("popup") == []
+    monkeypatch.setattr(background, "list_snapshots", lambda **kw: [{"running": True}])
+    answer(seen_then(ui, close(ui)))
+    ui.heard('{"closing": true}')
+    assert outs(ui)[-1] == ("asking", "quit"), "记住了退出，有在跑的照样先问"
+    on_close("乱写的")
+    assert ui._on_close() == "ask"
+    ui.heard('{"ask_again": true}')
+    assert prefs._load_ui_prefs()["shell_on_close"] == "ask" and ui.wire.told("closes")[-1] == "ask"
+
+
+def test_when_the_page_cannot_ask_it_goes_to_the_tray(ui, on_close, answer):  # noqa: F811
+    """页面崩了问不出来：收起来什么都不丢，绝不能当成选了退出。"""
+    answer(lambda p: crash(ui))
+    ui.heard('{"closing": true}')
+    assert outs(ui) == [("asking", "close"), ("tuck", "close")] and "shell_on_close" not in prefs._load_ui_prefs()
 
 
 # ── 退出、重启 ──

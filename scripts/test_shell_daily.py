@@ -27,8 +27,10 @@ STILL = "document.querySelector('#col').innerText"
 class Daily(Shell):
     """options 见 electron/main.js 的 opts。"""
 
-    def __init__(self, data, env=None, **options):
+    def __init__(self, data, env=None, closes="tray", **options):
         self.data, self.env = data, {**run_shell.prepare(data), **(env or {})}
+        with open(os.path.join(data, "chat_memory", "ui_prefs.json"), "w", encoding="utf-8") as f:
+            json.dump({"shell_on_close": closes}, f)             # 点 × 怎么办：多数用例当作早就选过「收进托盘」
         launch = run_shell.launch
         run_shell.launch = lambda exe, at, env, **given: launch(exe, at, self.env, **{**given, **options})
         try:
@@ -50,6 +52,11 @@ class Daily(Shell):
                 return got
             time.sleep(0.03)
         raise AssertionError(f"等不到：{what}")
+
+    def away(self):
+        """点 ×，收进托盘（早就选过了，不问）。要后台回一句才收。"""
+        self.ask("x")
+        self.wait(lambda: not self.state["visible"], "收进托盘")
 
     def send(self, text):
         self.js(f"(i => {{ i.focus(); document.execCommand('insertText', false, {json.dumps(text)}); return 1; }})(document.querySelector('#input'))")
@@ -112,7 +119,7 @@ def test_tucked_away_with_a_card_waiting(make):
     """点 × 只收进托盘：命令接着跑、卡等着；藏着等过八秒也不算拒绝；藏着和刚露出来时点的不算；退出要先问。"""
     s = make()
     pids = s.leave_a_question()                      # 一条在跑的后台命令，一张没回答的确认卡
-    s.ask("x")
+    s.away()
     st = s.state
     assert not st["visible"] and st["alive"] and st["tray"] and s.js("document.visibilityState") == "hidden"
     s.click("允许")
@@ -120,8 +127,8 @@ def test_tucked_away_with_a_card_waiting(make):
     s.ask("key", code="1")
     time.sleep(9)                                    # 超过「八秒没画好」
     assert s.js(CARD) and not s.file("never.txt") and all(alive(p) for p in pids), "原样等着"
-    s.ask("x")
-    assert [t for t, _b in s.did("balloon") if "后台运行" in t] == ["灵犀还在后台运行"], "只提示第一次"
+    s.away()
+    assert not s.did("balloon"), "收起来不再冒提示（用户不要）"
 
     s.ask("tray")
     assert s.state["visible"]
@@ -131,7 +138,7 @@ def test_tucked_away_with_a_card_waiting(make):
     time.sleep(0.3)
     assert s.js(CARD) and not s.file("never.txt"), "刚露出来的点击不算；快捷键要点一下卡才归它"
 
-    s.ask("x")
+    s.away()
     for _ in range(3):
         s.ask("tray", pick="退出")
     s.until("!!document.querySelector('#popups .pcard')")
@@ -163,7 +170,7 @@ def test_a_card_that_comes_while_tucked_away(make):
     s.send("长回复")
     s.until("document.querySelector('#send').classList.contains('stop')")
     s.send("写文件")                                  # 排着队，等长回复完了才轮到
-    s.ask("x")
+    s.away()
     s.until(CARD, 30)
     assert not s.state["visible"] and "emerge" not in s.state["marks"], "不自己跳出来"
     assert "在等你确认" in s.did("tip")[-1][0]
@@ -171,8 +178,8 @@ def test_a_card_that_comes_while_tucked_away(make):
     time.sleep(9)
     assert s.js(CARD) and not s.file() and "没人能点" not in s.log()
     says = s.did("balloon")
-    assert [t.split(" · ")[0] for t, _b in says] == ["灵犀还在后台运行", "回复完了", "灵犀在等你确认"] and s.did("flash") == [[True]]
-    assert "写文件" not in str(says[1:]) and "hello" not in str(says) and says[2][1] == "点这里回到灵犀处理", "默认不带内容"
+    assert [t.split(" · ")[0] for t, _b in says] == ["回复完了", "灵犀在等你确认"] and s.did("flash") == [[True]]
+    assert "写文件" not in str(says) and "hello" not in str(says) and says[1][1] == "点这里回到灵犀处理", "默认不带内容"
     s.ask("balloon")
     assert s.state["visible"], "点了通知，窗口出来"
     assert "在等你确认" not in s.did("tip")[-1][0]
@@ -232,7 +239,7 @@ def test_the_page_or_the_backend_is_beyond_asking(make):
 def test_the_backend_dies_while_tucked_away(make):
     """收着的时候后台崩了：说一声，点开看得到说明，能重新启动；旧的还没退完就点也不会被当成「已经有一个」。"""
     s = make()
-    s.ask("x")
+    s.away()
     old = s.state["pid"]
     subprocess.run(["taskkill", "/PID", str(old), "/F"], capture_output=True, stdin=subprocess.DEVNULL)
     s.wait(lambda: [t for t, _b in s.did("balloon") if t == "灵犀的后台停了"], "说一声")
@@ -247,7 +254,7 @@ def test_the_backend_dies_while_tucked_away(make):
 
     # 旧的收拾得慢：等它退干净（数据让出来）才起新的
     freeze(second)
-    s.ask("x")
+    s.away()
     s.ask("press", name="restart")
     s.until("document.body.innerText.includes('正在重新启动')")
     time.sleep(1.5)
@@ -272,7 +279,7 @@ def test_the_backend_dies_while_tucked_away(make):
     s.ready()
     assert not alive(third) and s.state["tray"] and not s.file("never.txt"), "没回答的卡算没同意"
     s.until("!!document.querySelector('#side .srow')")                 # 会话还在
-    s.ask("x")
+    s.away()
     s.ask("kill", what="backend")
     s.until("document.body.innerText.includes('后台进程没了')")
     s.ask("press", name="restart")
@@ -299,7 +306,7 @@ def second_click(s):
 def test_only_one_and_it_comes_back_where_it_was(make):
     s = make()
     s.ask("size", width=1000, height=700)
-    s.ask("x")
+    s.away()
     was = s.state["bounds"]
     assert second_click(s).wait(15) == 0
     s.wait(lambda: s.state["visible"], "开着的那个出来")
@@ -382,6 +389,41 @@ def test_the_qt_version_already_has_this_data(make, tmp_path, deaf):
         holder.wait(10)
 
 
+def test_closing_asks_what_to_do_and_can_remember(make):
+    """第一次点 ×：问收进托盘还是退出。回车是收进托盘；勾了记住下次不问，托盘菜单上能改回来。"""
+    s = make(closes="ask")
+    card = "document.querySelector('#popups .pcard')"
+    s.ask("x")
+    s.ask("x")
+    s.until(f"!!{card}")
+    assert s.state["visible"] and s.js("document.querySelectorAll('#popups .pcard').length") == 1, "先问，不收"
+    assert "收进托盘" in s.js(f"{card}.innerText") and s.js("document.activeElement.innerText") == "收进托盘"
+    time.sleep(0.7)
+    s.ask("key", code="Escape")
+    s.until(f"!{card}")
+    time.sleep(4.3)
+    assert s.state["visible"], "Esc：不关了。过了等回话的时候也不会自己收起来"
+    s.ask("x")
+    s.until(f"!!{card}")
+    time.sleep(0.7)
+    s.ask("mouse", events=_on(s, "document.querySelector('#popups .ptick input')"))
+    s.until("document.querySelector('#popups .ptick input').checked")
+    s.ask("key", code="Enter")
+    s.wait(lambda: not s.state["visible"], "收进托盘")
+    s.ask("tray")
+    s.ask("x")
+    s.wait(lambda: not s.state["visible"], "记住了，直接收")
+    s.ask("tray", pick="点 × 时重新问我")
+    s.ask("tray")
+    time.sleep(0.3)
+    s.ask("x")
+    s.until(f"!!{card}")
+    time.sleep(0.7)
+    pid = s.state["pid"]
+    s.last("mouse", events=_on(s, named("#popups .pbtn", "退出灵犀")))
+    s.leaves([pid])
+
+
 def test_without_a_tray_closing_the_window_means_leaving(make):
     s = make(noTray=True)
     s.say("跑命令 echo x> never.txt")
@@ -410,7 +452,7 @@ def test_the_system_is_shutting_down(make):
     hwnd, user = s.state["handle"], ctypes.WinDLL("user32")
     user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
     answer, logoff = ctypes.c_size_t(), -0x80000000
-    s.ask("x")
+    s.away()
     assert user.SendMessageTimeoutW(hwnd, 0x0011, 0, logoff, 2, 3000, ctypes.byref(answer)) and answer.value == 1, "不拦着系统"
     assert s.p.poll() is None and s.js(CARD), "只是问了一声，还没真关"
     back = ctypes.c_void_p(KERNEL.OpenProcess(0x100000, False, pids[0]))
@@ -437,7 +479,7 @@ def test_tucked_away_for_more_than_five_minutes(make, monkeypatch):
     s.send("长回复")
     time.sleep(1)
     s.send("写文件")
-    s.ask("x")
+    s.away()
     hid = time.monotonic()
     s.until(CARD, 420)
     monkeypatch.setattr(shell_fake_model._Handler, "pause", 0.01)

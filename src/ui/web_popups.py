@@ -21,7 +21,7 @@ from .web_message_view import PagePart
 DRAW_WAIT_MS = 8000          # 等网页画出来最多多久（同确认卡）
 
 # 弹窗、菜单开着时照收的：只是报个数、报打了什么字、问列表里有什么，不会让灵犀去做什么；右键菜单也是弹窗的一种
-STILL = REPORTS | frozenset("popupPress popupEnter popupClose popupCopy inputMenu textMenu".split())
+STILL = REPORTS | frozenset("popupPress popupEnter popupClose popupCheck popupCopy inputMenu textMenu".split())
 
 
 class WebMenu(QMenu):
@@ -146,6 +146,11 @@ class WebPopups(PagePart):
     def page_ready(self):
         self.desk.back()
 
+    def ask_close(self, spec) -> tuple:
+        """点 × 的那一问：(选了哪个, 要不要记住)；没人能点是 (None, False)。"""
+        popup = self.wait(dialog_view(**spec))
+        return (None, False) if popup.dropped else (popup.result, popup.checked)
+
     def window(self, shown):
         """外壳的窗口藏起来、又露出来了。藏着时一直等；露出来才开始算「多久没画好」，也重新等半秒。"""
         self._hidden = not shown
@@ -183,6 +188,9 @@ class WebPopups(PagePart):
 
     def _got_popupText(self, id, text):
         self.desk.write(id, text)
+
+    def _got_popupCheck(self, id, on):
+        self.desk.tick(id, on)
 
     def _got_popupCopy(self, id):
         popup = self.desk.find(id)

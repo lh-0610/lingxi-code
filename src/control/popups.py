@@ -39,7 +39,7 @@ def split_bullet(item: str) -> tuple[str, str]:
 
 def dialog_view(*, title, actions, text="", informative="", bullets=(), detail="", detail_label="", footnote="", banner="", tone="info",
                 glyph=None, default=None, escape=None, danger=False, stacked=False, rich_text=False, input_label=None, input_text="",
-                input_placeholder="", multiline=False, show_icon=True, copyable=True, input_rows=4) -> "Popup":
+                input_placeholder="", multiline=False, show_icon=True, copyable=True, input_rows=4, check="") -> "Popup":
     """一个弹窗。参数同 ui/dialogs.ThemedDialog；actions 里每个有 key / label / role。所有的字都当纯文字画，rich_text 不认。"""
     named = {f"b{i}": a for i, a in enumerate(actions)}
     of = {a.key: name for name, a in named.items()}
@@ -50,6 +50,8 @@ def dialog_view(*, title, actions, text="", informative="", bullets=(), detail="
         "tone": tone, "glyph": (glyph or DEFAULT_GLYPH[tone]) if show_icon else "", "danger": danger, "stacked": stacked, "focus": focus,
         "buttons": [{"key": name, "text": a.label, "look": a.role} for name, a in named.items()],
     }
+    if check:
+        view["check"] = check
     if input_label is not None:
         view["field"] = {"label": input_label, "text": input_text, "placeholder": input_placeholder, "multiline": multiline, "rows": max(2, int(input_rows))}
     return Popup("dialog", view, {name: a.key for name, a in named.items()}, no=escape, enter=focus, danger=danger, text=input_text)
@@ -68,6 +70,7 @@ class Popup:
         self.text = text                                     # 填的字，随打随报
         self.typed = typed                                   # typed(字) → 框底下改成什么：{"note", "bad", "ok"}
         self.submit = submit                                 # submit(字) → 不让交的原因，空就是交了。没给就是点了就交
+        self.checked = False                                 # 底下那个勾选框勾了没有
         self.done = False
         self.dropped = False                                 # 不是用户选的取消，是没人能点了（页面没了、画不出来、要退出）
         self.since = 0.0                                     # 什么时候露到最上面的
@@ -140,6 +143,11 @@ class PopupDesk:
             p.text = text
             if p.typed is not None:
                 self._note(p, *p.typed(text))
+
+    def tick(self, id, on):
+        p = self._mine(id)
+        if p is not None and p.view.get("check"):
+            p.checked = on is True
 
     def files(self, id, paths):
         """系统的选文件对话框关了。"""

@@ -832,6 +832,7 @@ class PopupView(TypedDict):
     stacked: NotRequired[bool]               # 按钮竖着排
     field: NotRequired[PopupField]
     note: NotRequired[str]                   # 框底下的一行：字数、没存成的原因
+    check: NotRequired[str]                  # 按钮上方一个勾选框，写着什么
     # 菜单
     items: NotRequired[list[PopupItem]]
     x: NotRequired[int]
@@ -853,6 +854,7 @@ class OuterEvents:
     def popupEnter(id: str, on: str, text: str): "按了回车，on 是焦点所在的按钮（空：不在按钮上）。算哪个由 Python 定"
     def popupClose(id: str): "按了 Esc、点了 ×、点在菜单外面"
     def popupText(id: str, text: str): "框里的字变了（选字期间不报）"
+    def popupCheck(id: str, on: bool): "底下的勾选框勾上、取消"
     def popupCopy(id: str): "复制路径 / 报错 / 全文：复制的是 Python 自己那份"
     def fieldCopied(text: str): "fieldDo 的剪切、复制拿到的字"
     def projectMenu(): ...

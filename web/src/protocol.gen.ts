@@ -513,6 +513,7 @@ export interface PopupView {
   stacked?: boolean;
   field?: PopupField;
   note?: string;
+  check?: string;
   items?: PopupItem[];
   x?: number;
   y?: number;
@@ -746,6 +747,7 @@ export type OuterEvent =
   | { t: "popupEnter"; id: string; on: string; text: string }
   | { t: "popupClose"; id: string }
   | { t: "popupText"; id: string; text: string }
+  | { t: "popupCheck"; id: string; on: boolean }
   | { t: "popupCopy"; id: string }
   | { t: "fieldCopied"; text: string }
   | { t: "projectMenu" };

@@ -607,14 +607,12 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             commands = 0
         return running_work(chats, commands)
 
-    _tray_hint = "tray_hint_shown"       # 提示过了记在界面设置的哪一项
-
     def _hint_still_running(self, tray):
         """第一次收进托盘时冒个气泡说清楚：任务没停、怎么找回窗口、怎么真正退出。只提示这一次。"""
         prefs = _load_ui_prefs()
-        if prefs.get(self._tray_hint):
+        if prefs.get("tray_hint_shown"):
             return
-        prefs[self._tray_hint] = True
+        prefs["tray_hint_shown"] = True
         _save_ui_prefs(prefs)
         tray.showMessage(*STILL_RUNNING)
 

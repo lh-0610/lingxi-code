@@ -3,7 +3,7 @@
     界面页当不可信的看：它里面有模型写的字。沙箱、隔离、不许跳走、不许开窗、不许联网（page.js），传回来的只当「点了哪个」，
     原样包一层交给后台，绝不拆开当外壳自己的话。
 
-    点 × 只收进托盘；真的退出、重启走 wantOut：后台说能走才走，后台没了就直接走，没反应、页面画不出来就用系统的框问（outside.js）。 */
+    点 × 先问收进托盘还是退出（可以记住）；真的退出、重启走 wantOut：后台说能走才走，后台没了就直接走，没反应、页面画不出来就用系统的框问（outside.js）。 */
 const { app, BaseWindow, BrowserWindow, clipboard, dialog, ipcMain, protocol, screen, session, shell } = require('electron');
 const { existsSync } = require('node:fs');
 const { randomBytes } = require('node:crypto');
@@ -40,6 +40,7 @@ let then = null;                        // 等它收拾完做什么
 let over = false;                       // 都收拾完了，窗口可以真关
 let refused = false;                    // 后台说没能打开：它随后就退，那一页别换成「后台没了」
 let waiting = null, wish = '';          // 点了退出（或者重启），在等后台回话
+let closing = null;                     // 点了 ×，在等后台回话
 let box = null;                         // 系统的确认框开着
 let out;                                // 托盘、气泡这些窗口外面的
 let offered = [];                       // 说明页上露着哪几个按钮；对话页面上一个都不认
@@ -74,9 +75,12 @@ const HEARD = {
   emerge: () => { marks.emerge = (marks.emerge ?? 0) + 1; if (win.isMinimized()) out.flash(win, true); else if (!opts.stay) reveal(); },
   // 后台按它知道的判过一遍「在不在最前」；这会儿正好切回来了就不弹
   notify: ([title, text]) => { if (!inFront()) { out.balloon(title, text, () => { reveal(); backend.tell({ noticed: true }); }); out.flash(win, true); } },
-  balloon: ([title, text]) => out.balloon(title, text, reveal),
+  closes: how => out.closes(how),
   waiting: on => out.waits(on && !shows()),
   out: (verdict, { how, title, text, yes }) => {
+    clearTimeout(closing);              // 点 × 有了回话。选了退出、记住了退出，回的是 quit 那种
+    closing = null;
+    if (how === 'close') { if (verdict === 'tuck') tuck(); return; }
     clearTimeout(waiting);
     waiting = null;
     dropBox();                          // 刚才以为它卡住了，其实只是慢
@@ -130,6 +134,12 @@ function trouble(title, text) {
 const bye = () => { over = true; app.quit(); };
 const begin = () => { leaving = false; out.open(); start(); };
 
+/** 收进托盘：对话、命令、等你确认的都原样留着。 */
+function tuck() {
+  keepPlace();
+  win.hide();
+}
+
 /** 真的走：窗口、托盘马上收起；后台按没同意处理、收掉子进程，都完了再退。 */
 function leave() {
   keepPlace();
@@ -149,7 +159,8 @@ function wrapUp(next) {
   if (leaving) return;
   leaving = true;
   clearTimeout(waiting);
-  waiting = null;
+  clearTimeout(closing);
+  waiting = closing = null;
   dropBox();
   backend.tell({ quit: true });
   backend.end().then(() => then());
@@ -327,14 +338,15 @@ function open() {
   };
   web.on('render-process-gone', (_event, { reason, exitCode }) => lost(`${reason}，代码 ${exitCode}`));
 
-  // 点 ×、Alt+F4 只收进托盘：对话、命令、等你确认的都原样留着。没有托盘可收、后台已经没了，才照退出办
+  // 点 ×、Alt+F4：后台来定是问一句、收进托盘还是退出（control/leaving.py）。它没反应、还在加载就收进托盘，什么都不丢。
+  // 没有托盘可收、后台已经没了，照退出办
   win.on('close', event => {
     if (over) return;
     event.preventDefault();
     if (leaving ? !out.tray : !out.open() || backend.gone) return wantOut();      // 收起来之前核对图标真在，没有就找不回来了
-    keepPlace();
-    win.hide();
-    backend.tell({ tucked: true });
+    if (leaving || refused || !backend.up) return tuck();
+    backend.tell({ closing: true });
+    closing ??= setTimeout(() => { closing = null; tuck(); }, ANSWER_MS);
   });
 
   // 关机、注销，或者安装程序要换文件：不拦、不问。这个事件一完 Electron 就当场结束自己（native_window_views_win.cc），异步的来不及，
@@ -358,7 +370,7 @@ app.on('second-instance', () => {
 app.on('window-all-closed', () => app.quit());
 app.whenReady().then(() => {
   mark('app');
-  out = new Outside({ icon: join(root, 'icon.ico'), quiet: !!opts.quiet, noTray: !!opts.noTray, answers: opts.answers ?? [] }, { click: () => reveal(), quit: () => wantOut() });
+  out = new Outside({ icon: join(root, 'icon.ico'), quiet: !!opts.quiet, noTray: !!opts.noTray, answers: opts.answers ?? [] }, { click: () => reveal(), quit: () => wantOut(), ask: () => backend.tell({ ask_again: true }) });
   out.open();
   open();
   start();

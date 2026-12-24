@@ -231,6 +231,18 @@ def test_the_window_comes_back_where_it_was():
     assert dict(zip(cases, got)) == {name: want for name, (_s, _a, want) in cases.items()}
 
 
+def test_the_tray_menu_offers_to_ask_again_only_when_remembered():
+    got = node("""
+        const load = require('node:module')._load, set = [];
+        class Tray { getBounds() { return { width: 32 }; } setToolTip() {} setContextMenu(m) { set.push(m.map(i => i.label ?? '-')); } on() {} destroy() {} }
+        require('node:module')._load = (what, ...more) => (what === 'electron' ? { Tray, Menu: { buildFromTemplate: x => x }, dialog: {} } : load(what, ...more));
+        const { Outside } = require('./outside.js'); const o = new Outside({ icon: 'x', quiet: false, noTray: false, answers: [] }, { click() {}, quit() {}, ask() {} });
+        o.closes('tray'); o.open(); o.closes('ask'); o.closes('quit'); console.log(JSON.stringify(set));
+    """)
+    full, short = ["打开对话", "点 × 时重新问我", "-", "退出"], ["打开对话", "-", "退出"]
+    assert got == [full, short, full]
+
+
 # ── 不该碰的 ──
 
 def test_the_shell_never_touches_electrons_own_notifications():

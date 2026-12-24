@@ -94,6 +94,7 @@ export function Dialog({ view: v, note }: { view: PopupView; note: Note }) {
       </div>}
       {v.footnote && <div className="pinfo pfoot">{v.footnote}</div>}
       {box}
+      {v.check && <label className="ptick"><input type="checkbox" onChange={e => send({ t: 'popupCheck', id, on: e.currentTarget.checked })} />{v.check}</label>}
     </div>
     <footer>{rows}</footer>
   </div>;

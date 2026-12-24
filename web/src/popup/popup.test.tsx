@@ -113,6 +113,18 @@ describe('危险操作', () => {
     expect(said()).toEqual([{ t: 'popupEnter', id: 'a', on: '', text: '' }]);
   });
 
+  it('底下的勾选框：勾上、取消各报一次；焦点在它上面时空格是勾它，回车照旧按默认按钮', () => {
+    show(dialog({ danger: false, check: '记住' }));
+    const tick = $<HTMLInputElement>('.ptick input');
+    expect(document.activeElement, '一打开不停在它上面').not.toBe(tick);
+    fireEvent.click(tick);
+    fireEvent.click(tick);
+    tick.focus();
+    expect(key(' ', tick), '放给浏览器去勾').toBe(true);
+    expect(key('Enter', tick)).toBe(false);
+    expect(told.filter(e => /popup(Check|Enter)/.test(e.t))).toEqual([{ t: 'popupCheck', id: 'a', on: true }, { t: 'popupCheck', id: 'a', on: false }, { t: 'popupEnter', id: 'a', on: '', text: '' }]);
+  });
+
   it('刚弹出来的半秒里点了不算；按下时还没到、松开时到了也不算', () => {
     apply(['popup', dialog()]);
     press(button('删除'));

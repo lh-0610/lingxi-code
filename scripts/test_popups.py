@@ -246,3 +246,19 @@ def test_limits_go_to_the_task_that_was_open(monkeypatch, isolated_memory):
     assert "保存失败" in form.save("新的") and other["pinned_constraints"] == []
     monkeypatch.setattr("src.memory.save_session_report", lambda session: Act(error=OSError("索引"), body_written=True))
     assert form.save("新的") == "" and other["pinned_constraints"] == ["新的"] and "索引" in form.warning
+
+
+def test_the_tick_box_belongs_to_the_top_one_and_only_when_it_has_one():
+    from src.control.popups import Popup, PopupDesk
+    desk = PopupDesk(lambda p: None, lambda p: None, lambda *a: None)
+    plain, asks = Popup("dialog", {}, {}), Popup("dialog", {"check": "记住"}, {})
+    desk.add(asks)
+    desk.tick(asks.id, True)
+    assert asks.checked
+    for junk in ("yes", 1, None, False):
+        desk.tick(asks.id, junk)
+        assert not asks.checked, "只认真的勾上了"
+    desk.add(plain)
+    desk.tick(asks.id, True)
+    desk.tick(plain.id, True)
+    assert not asks.checked and not plain.checked

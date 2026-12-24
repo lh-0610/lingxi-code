@@ -87,3 +87,4 @@
 #foot button { min-width: 0; padding: 2px 10px; border: 1px solid transparent; border-radius: 8px; overflow: hidden; text-overflow: ellipsis; color: var(--text-dim); }
 #foot button:hover { color: var(--text); background: var(--history-hover-bg); border-color: var(--sidebar-border); }
 #foot span { flex: none; color: var(--footer); }
+#popups .ptick { display: flex; align-items: center; gap: 8px; width: fit-content; margin-top: 14px; font-size: 12.5px; line-height: 18px; color: var(--text-dim); cursor: pointer; } #popups .lead .ptick { margin-left: 48px; } #popups .ptick input { margin: 0; width: 15px; height: 15px; accent-color: var(--mv-indigo); cursor: pointer; }
