@@ -149,7 +149,7 @@ class WebComposer(QObject):
         self._files = _Files(window._list_project_dir)
         self.entry = WebEntry(self)
         self.queue_panel = WebQueuePanel(self)
-        self.cards = WebCards(self, window)
+        self.cards = getattr(view, "cards_class", WebCards)(self, window)
         view.composer = self
         view.bottom_inset = 120          # 页面报上来之前先按两行高算，早到的提示才不会压在输入框上
         self._show("composer", PLACEHOLDER)

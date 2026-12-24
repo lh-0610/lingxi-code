@@ -23,17 +23,11 @@ import json
 import re
 import secrets
 import time
-import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QObject, QPoint, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QFile, QIODevice, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QPixmap
-from PySide6.QtWebChannel import QWebChannel
-from PySide6.QtWebEngineCore import (
-    QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
-)
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QScrollBar, QVBoxLayout, QWidget
 
 from ..paths import logger
@@ -86,62 +80,6 @@ def _data_url(img: QImage, fmt: str = "PNG") -> str:
 
 
 # ── 页面与通道 ────────────────────────────────────────────────
-
-class _OnlyData(QWebEngineUrlRequestInterceptor):
-    """消息区不联网：除了页面自己（data:）一律拦下。CSP 之外的第二道。"""
-
-    def interceptRequest(self, info):
-        if info.requestUrl().scheme() not in ("data", "about"):
-            info.block(True)
-
-
-_profile = None
-_interceptor = None
-
-
-def _get_profile() -> QWebEngineProfile:
-    """消息区自己的 profile（不落盘），和侧栏浏览器的分开。模块持有：页面要先于它销毁。"""
-    global _profile, _interceptor
-    if _profile is None:
-        _profile = QWebEngineProfile()
-        _profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
-        _interceptor = _OnlyData()
-        _profile.setUrlRequestInterceptor(_interceptor)
-    return _profile
-
-
-def _drop_profile():
-    """退出时用：没有别的消息区还在用它了才删（测试里可能同时有几个）。"""
-    global _profile, _interceptor
-    import shiboken6
-    if _profile is not None and shiboken6.isValid(_profile) and not _live_pages:
-        _profile.setUrlRequestInterceptor(None)
-        shiboken6.delete(_profile)
-        _profile = _interceptor = None
-
-
-_live_pages = weakref.WeakSet()
-
-
-class _Page(QWebEnginePage):
-    """只允许我们自己 setHtml 的那一次加载；之后任何导航、新窗口都不许。"""
-
-    def __init__(self, profile, parent=None):
-        super().__init__(profile, parent)
-        self.loading = False
-        _live_pages.add(self)
-
-    def acceptNavigationRequest(self, url, nav_type, is_main_frame):
-        return self.loading and is_main_frame
-
-    def javaScriptConsoleMessage(self, level, message, line, source):
-        log = logger.warning if level != QWebEnginePage.JavaScriptConsoleMessageLevel.InfoMessageLevel else logger.debug
-        log(f"消息区网页: {message}（第 {line} 行）")
-
-
-class _PageView(QWebEngineView):
-    blank_at = None              # 顶栏（web_header）给的：窗口最上面那一条里，这个位置能不能拖着窗口走。titlebar.hit_test 问它
-
 
 class _FreshEdge(QWidget):
     """窗口拖大时盖在新露出来的边上，画成页面的底色。
@@ -217,28 +155,21 @@ class PagePart(QObject):
             self._view._send(*op)
 
 
-class _Channel(QObject):
-    ops = Signal(str)            # Python → 网页：一批操作（JSON）
-    posted = Signal(str)
-
-    @Slot(str)
-    def post(self, raw):         # 网页 → Python
-        self.posted.emit(raw)
-
-
 def _page_html() -> str:
-    """整页内容拼成一段：样式内联，脚本带一次性 nonce（CSP 只认它，正文里混进来的脚本跑不了）。"""
+    """整页内容拼成一段：样式内联，脚本带一次性 nonce（CSP 只认它，正文里混进来的脚本跑不了）。
+
+    页面的样子在 web/page.html，外壳（electron/main.js 的 pageHtml）照同一份拼，两边的 CSP 要一样。"""
     qwc = QFile(":/qtwebchannel/qwebchannel.js")
     qwc.open(QIODevice.ReadOnly)
     script = bytes(qwc.readAll()).decode("utf-8") + "\n" + (_ASSETS / "messages.js").read_text(encoding="utf-8")
-    script = script.replace("</script", "<\\/script")       # 内联进 <script>：脚本里的字符串不能提前把标签关掉
-    css = (_ASSETS / "messages.css").read_text(encoding="utf-8")
     nonce = secrets.token_urlsafe(16)
-    csp = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:"
-    return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
-            f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
-            f'<style>{css}</style></head><body><nav id="side"></nav><header id="top"></header><section id="file" hidden></section><aside id="task" hidden></aside><div id="chat"><div id="scroll"><main id="col"></main></div><div id="composer"></div></div>'
-            f'<script nonce="{nonce}">{script}</script></body></html>')
+    parts = {
+        "csp": f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:",
+        "css": (_ASSETS / "messages.css").read_text(encoding="utf-8"), "nonce": nonce,
+        "script": script.replace("</script", "<\\/script"),       # 内联进 <script>：脚本里的字符串不能提前把标签关掉
+    }
+    page = (_ASSETS / "page.html").read_text(encoding="utf-8").strip()
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: parts[m.group(1)], page)
 
 
 # ── 一次工具调用、一张结果卡在 Python 这边的状态 ──────────────────
@@ -335,26 +266,7 @@ class WebMessageView(QWidget):
         self.seq = 0                      # 说过几次摆法
         self.strip = 0                    # 窗口最上面那一条动过几次（侧栏、窗口按钮、顶栏按钮）
         self.lost = False                 # 页面没了、不会自己再重来
-        self.view = _PageView(host or self)
-        self.view.setAcceptDrops(False)                          # 拖文件进来归主窗口管
-        self.view.setContextMenuPolicy(Qt.NoContextMenu)         # 右键菜单自己画（_show_menu）
-        self._page = _Page(_get_profile(), self.view)
-        s, attr = self._page.settings(), QWebEngineSettings.WebAttribute
-        for a in (attr.JavascriptCanOpenWindows, attr.LocalContentCanAccessFileUrls,
-                  attr.LocalContentCanAccessRemoteUrls, attr.PluginsEnabled, attr.ErrorPageEnabled,
-                  attr.LocalStorageEnabled, attr.WebGLEnabled, attr.FocusOnNavigationEnabled):
-            s.setAttribute(a, False)
-        s.setAttribute(attr.ScrollAnimatorEnabled, True)
-        self.view.setPage(self._page)
-        self._channel = _Channel(self)
-        # 排队处理，不在通道的调用里直接做：有的操作会弹对话框（嵌套事件循环），堵在里面的话
-        # 对话框开着时网页发来的消息一条也到不了（实测）
-        self._channel.posted.connect(self._on_post, Qt.QueuedConnection)
-        wc = QWebChannel(self._page)
-        wc.registerObject("lx", self._channel)
-        self._page.setWebChannel(wc)
-        self._page.loadFinished.connect(self._on_loaded)
-        self._page.renderProcessTerminated.connect(self._on_crash)
+        self.view = self._open_page(host or self)
         if host is None:
             lay = QVBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -382,12 +294,38 @@ class WebMessageView(QWidget):
         self.apply_theme()
         self._load()
 
-    # ── 加载、排队、恢复 ──
+    # ── 页面画在哪、怎么连：这几个是 QtWebEngine 的（web_page_qt），外壳那版（shell_view）整个换掉 ──
+    def _open_page(self, parent) -> QWidget:
+        """建好页面，返回铺在窗口上的那个控件。"""
+        from . import web_page_qt
+        view, self._page, self._channel = web_page_qt.open_page(parent, self)
+        # 排队处理，不在通道的调用里直接做：有的操作会弹对话框（嵌套事件循环），堵在里面的话
+        # 对话框开着时网页发来的消息一条也到不了（实测）
+        self._channel.posted.connect(self._on_post, Qt.QueuedConnection)
+        self._page.loadFinished.connect(self._on_loaded)
+        self._page.renderProcessTerminated.connect(self._on_crash)
+        return view
+
     def _load(self):
         self._ready = False
         self._page.loading = True
         self._page.setHtml(_page_html())
 
+    def _put(self, raw):
+        """一批操作（JSON）送给网页。"""
+        self._channel.ops.emit(raw)
+
+    def _drop_page(self):
+        from . import web_page_qt
+        self._page.loadFinished.disconnect(self._on_loaded)
+        self._page.renderProcessTerminated.disconnect(self._on_crash)
+        web_page_qt.drop_page(self._page, self.view)
+
+    def _paint_behind(self, color):
+        """页面还没画出来时露的底色。"""
+        self._page.setBackgroundColor(color)
+
+    # ── 加载、排队、恢复 ──
     def _on_loaded(self, ok):
         loading, self._page.loading = self._page.loading, False
         if loading:
@@ -498,22 +436,14 @@ class WebMessageView(QWidget):
         self._send("layout", self.strip, *self._placed[:4], self.seq, *self._placed[4:])
 
     def shutdown(self):
-        """退出前按「页面 → 视图 → profile」的顺序当场拆掉：Qt 要求 profile 活得比页面久，留给解释器
-        收尾就不保证顺序了（没走到这里就结束的脚本，实测有两次退出时崩在 Qt6WebEngineCore 里）。"""
+        """退出前当场拆掉，别留给解释器收尾。"""
         if self._closed:
             return
         self._closed, self._ready = True, False
         self._queue.clear()
         self._flush_timer.stop()
         self._stream_timer.stop()
-        import shiboken6
-        self._page.loadFinished.disconnect(self._on_loaded)
-        self._page.renderProcessTerminated.disconnect(self._on_crash)
-        for obj in (self._page, self.view):
-            if shiboken6.isValid(obj):
-                shiboken6.delete(obj)
-        _live_pages.discard(self._page)
-        _drop_profile()
+        self._drop_page()
 
     def _send(self, *op):
         if self._closed or self.lost:
@@ -529,7 +459,7 @@ class WebMessageView(QWidget):
     def _flush(self):
         if self._ready and self._queue:
             batch, self._queue = self._queue, []
-            self._channel.ops.emit(json.dumps(batch, ensure_ascii=False, default=str))
+            self._put(json.dumps(batch, ensure_ascii=False, default=str))
 
     def _next_id(self, prefix):
         self._seq += 1
@@ -576,7 +506,7 @@ class WebMessageView(QWidget):
     def apply_theme(self, _extra_qss=""):
         if self._closed:
             return
-        self._page.setBackgroundColor(QColor(theme_color("mv_view_bg")))
+        self._paint_behind(QColor(theme_color("mv_view_bg")))
         self._send_theme()
 
     def _send_theme(self):

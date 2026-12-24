@@ -99,6 +99,7 @@ a = Analysis(
         ('src/browser/tree.js', 'src/browser'),
         ('src/ui/web/messages.css', 'src/ui/web'),   # 网页版消息区（scripts/web_build.py 的产物）
         ('src/ui/web/messages.js', 'src/ui/web'),
+        ('src/ui/web/page.html', 'src/ui/web'),
     ] + _ruff_datas + _mcp_datas + _jedi_datas + _ts_datas + _chroma_datas,
     hiddenimports=[
         # LangChain 各 provider 包，PyInstaller 静态分析有时识别不到

@@ -6,6 +6,7 @@
 - **网页说画出来了才算数**（cardDrawn）。迟迟等不到，或者页面反复崩、不再重来，就改用 Qt 卡
   （`give_up`）：不能让用户既点不了确认、又点不了停止。页面重新就绪后换回来。
 """
+import sys
 from itertools import groupby
 
 from PySide6.QtCore import QObject, Qt, QTimer
@@ -73,12 +74,12 @@ class WebCards(QObject):
     def _take_keyboard(self) -> bool:
         """新来的卡能不能要键盘：用户正在别处打字（搜索框、侧栏浏览器里的网页）就不抢。能要的话先把
         键盘交给网页，在网页里打着字的话由网页自己再判一次（Cards.tsx）。"""
-        from PySide6.QtWebEngineWidgets import QWebEngineView
+        web_engine = sys.modules.get("PySide6.QtWebEngineWidgets")      # 没加载过就一个这样的控件也没有（外壳里不加载它）
         if not self._w.chat_area.isVisible() or self._w.web_panels.covers_chat():
             return False                     # 放大浏览器时对话区盖在底下，任务面板的浮层压着它：看不见的卡不能收键盘
         view, at = self._composer._view.view, self._w.focusWidget()
         inside = at
-        while inside is not None and not isinstance(inside, QWebEngineView):
+        while inside is not None and not (web_engine and isinstance(inside, web_engine.QWebEngineView)):
             inside = inside.parentWidget()
         if at is not None and inside is not view and (inside is not None or at.testAttribute(Qt.WA_InputMethodEnabled)):
             return False

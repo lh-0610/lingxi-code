@@ -296,17 +296,19 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         if os.environ.get("LINGXI_WEB_CHAT") == "1":
             try:
                 from .web_message_view import WebMessageView
-                view = WebMessageView(host=host)
-                view.content_lost.connect(self._redraw_chat_live)      # 渲染进程崩了：重画当前会话
-                view.toast_requested.connect(self._show_toast)
-                view.suggestion_picked.connect(self._use_suggestion)
-                view.settings_requested.connect(self._open_settings_menu)
-                return view
+                return self._listen_to_page(WebMessageView(host=host))
             except Exception:
                 from ..paths import logger
                 logger.exception("网页版消息区起不来，改用 Qt 版")
         from .message_view import MessageView
         return MessageView()
+
+    def _listen_to_page(self, view):
+        view.content_lost.connect(self._redraw_chat_live)      # 渲染进程崩了：重画当前会话
+        view.toast_requested.connect(self._show_toast)
+        view.suggestion_picked.connect(self._use_suggestion)
+        view.settings_requested.connect(self._open_settings_menu)
+        return view
 
     def _stream_meta(self):
         from .. import permission_modes as _pm
