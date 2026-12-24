@@ -106,6 +106,14 @@ class TestDiff:
         want = [[rows[i][2][a:b], f"tok-{c}"] for i in sorted(spans) for a, b, c in spans[i]]
         assert js(wide, f"[...document.querySelectorAll({NOW + '.dblock span'!r})].map(e => [e.textContent, e.className])") == want
 
+    def test_a_minified_script_is_not_coloured_when_it_is_huge(self, wide):
+        """几十万字一行、十几万段颜色：页面要排三秒、涨到七百 MB。照样能看，只是不上色。"""
+        for size, coloured in ((19_000, True), (21_000, False)):
+            show(wide, [(1, "ctx", ("var a=function(b){return b*2};" * 1000)[:size])], f"{size}.js")
+            spans = js(wide, f"document.querySelectorAll({NOW + '.dblock span'!r}).length")
+            assert (spans > 0) == coloured or not wide.file_panel._spans.get("19000.js", (0, {}))[1]
+            assert len(code(wide)) == size + 1
+
     def test_hostile_text_is_plain(self, wide):
         bad = "<img src=x onerror=\"window.hit=1\"><script>window.hit=1</script>&amp;"
         show(wide, [(1, "add", bad), (None, "note", bad)], "x<b>&.txt")
@@ -629,6 +637,12 @@ class TestUpdating:
         assert used == [] and fresh._desk.page == 1 and not fresh._desk.changes_open
         got._got_docFile(fresh.key, "open")
         assert used == [fresh.path]
+
+    def test_made_up_places_are_not_believed(self, wide, papers):
+        doc = papers.open("a.docx")
+        for page, place in ((0, 0.0), (6, 1.0), (2, -1.0), (2, 99.0)):
+            wide.web_panels.bodies._got_docAt(doc.key, doc.n, page, place)
+            assert (doc._desk.page, doc._place) == (1, 0.0), (page, place)
 
     def test_nothing_is_watched_out_of_sight(self, wide, papers):
         doc = papers.open("a.docx")
