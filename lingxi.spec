@@ -86,7 +86,7 @@ except Exception:
     _ts_datas = []
 
 
-# installer/build_shell.py 打外壳用的后台时设：入口换成 src/shell_main，不带 QtWebEngine（外壳有自己的浏览器内核）
+# installer/build_shell.py 打外壳用的后台时设：入口换成 src/shell_main，不带 Qt（外壳的后台里没有它，见 src/shell/no_qt.py）
 _SHELL = os.environ.get('LINGXI_PACK') == 'shell'
 
 a = Analysis(
@@ -138,9 +138,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets', 'PySide6.QtWebEngineQuick', 'PySide6.QtWebChannel',
-              'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtPdf', 'PySide6.QtPdfWidgets',
-              'imageio_ffmpeg'] if _SHELL else [],
+    excludes=['PySide6', 'shiboken6', 'imageio_ffmpeg'] if _SHELL else [],
     noarchive=False,
     optimize=0,
 )
