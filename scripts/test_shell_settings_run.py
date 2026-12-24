@@ -199,6 +199,30 @@ def test_wheel_drag_and_arrows(shell):
     assert s.config() == s.before
 
 
+def test_long_names_and_a_small_window(shell):
+    """名字很长时命令不会被挤成一列一个字；窗口最小时也没有哪块横着撑出去。"""
+    s = shell
+    hook = {"name": "守门" * 12, "run": "python D:/很长的目录名/" + "一层又一层的文件夹/" * 9 + "x.py"}
+    with open(os.path.join(s.data, "chat_memory", "hooks.json"), "w", encoding="utf-8") as f:
+        json.dump({"PreToolUse": [hook]}, f, ensure_ascii=False)
+    for size in ("平常", "最小"):
+        if size == "最小":
+            s.ask("size", width=600, height=400)
+            s.until("innerWidth < 700")
+        s.open()
+        s.button("钩子")
+        assert s.js("document.querySelector('#popups .hooks .stext').getBoundingClientRect().width") >= 110, size
+        wide = "[...document.querySelectorAll('#popups :is(.spage, .srow, .fbody, nav, footer)')].filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.className)"
+        assert s.js(wide) == [], size
+        s.button("编辑", "#popups .hooks")
+        s.until("!!document.querySelector('#popups .small')")
+        assert s.js(wide) == [], size
+        for box in (".small", ".settings"):
+            s.ask("key", code="Escape")
+            s.gone(box)
+            time.sleep(0.1)
+
+
 @pytest.mark.parametrize("what", ["renderer", "backend"])
 def test_it_dies_with_unsaved_changes(shell, what):
     """填到一半页面崩了、后台没了：什么都不写；页面回来以后还能再打开。"""

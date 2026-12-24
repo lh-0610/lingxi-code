@@ -135,16 +135,17 @@
 #popups .sbody nav button[aria-selected=true] { font-weight: 600; color: var(--dlg-nav-active-text); background: var(--dlg-nav-active-bg); }
 #popups nav .ic, #popups nav svg { width: 16px; height: 16px; } #popups .sgap { flex: 1; }
 #popups .sbody nav .slink { height: 28px; padding: 0 8px; border-radius: 6px; font-size: 12px; } #popups .sbody nav .slink:hover { color: var(--dlg-nav-active-text); } #popups .slink .ic, #popups .slink svg { width: 14px; height: 14px; }
-#popups .spage { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; padding: 20px 28px; } #popups .spage[hidden] { display: none; }
+#popups .spage { container-type: inline-size; flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; padding: 20px 28px; } #popups .spage[hidden] { display: none; }
 #popups .spage > * { flex: none; }
 #popups h3 { margin: 0; padding-top: 6px; font-size: 12px; line-height: 17px; font-weight: 600; letter-spacing: 1px; color: var(--mv-text-sec); }
 #popups .scard, #popups .srow { border: 1px solid var(--mv-chip-border); border-radius: 8px; background: var(--mv-header-bg); }
 #popups .scard { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; } #popups .scard > b, #popups .srow b { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--mv-text); }
 #popups .stable, #popups .sgroup { display: flex; flex-direction: column; gap: 8px; } #popups .sbar { display: flex; flex-wrap: wrap; gap: 8px; }
 #popups .srow { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 7px 12px; }
-#popups .srow b { min-width: 72px; } #popups .rules .srow b { flex: 1; } #popups .commands .srow b { min-width: 110px; font-family: var(--mono); }
-#popups .stext { flex: 1; min-width: 0; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .hooks .stext { font-family: var(--mono); }
-#popups .models .srow { flex-wrap: wrap; } #popups .models .srow b { flex: 1; } #popups .models .stext { order: 1; flex: 0 0 100%; }
+#popups .srow b { min-width: 72px; max-width: 38%; } #popups .rules .srow b { flex: 1; max-width: none; } #popups .commands .srow b { min-width: 110px; font-family: var(--mono); }
+#popups .stext { flex: 1; min-width: 110px; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .hooks .stext { font-family: var(--mono); }
+#popups .models .srow { flex-wrap: wrap; } #popups .models .srow b { flex: 1; max-width: none; } #popups .models .stext { order: 1; flex: 0 0 100%; }
 #popups .models + .sbar .sbtn { flex: 1; min-height: 34px; border: 1.5px dashed var(--mv-chip-border); border-radius: 8px; font-size: 13px; }
-#popups .sdim { flex: none; max-width: 160px; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .sdim.bad { color: var(--mv-bad); }
+#popups .sdim { flex: none; max-width: 120px; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .sdim.bad { color: var(--mv-bad); }
 #popups .sbtn { flex: none; min-height: 28px; padding: 0 12px; border: 1px solid var(--mv-chip-border); border-radius: 6px; font-size: 12px; color: var(--mv-text-sec); } #popups .sbtn:disabled { opacity: .5; cursor: default; }
+@container (max-width: 460px) { #popups .stable .srow { flex-wrap: wrap; } #popups .stable .srow b { flex: 1; max-width: none; } #popups .stable .stext { order: 1; flex: 0 0 100%; } }      /* 窄窗口：说明换到下一行 */
