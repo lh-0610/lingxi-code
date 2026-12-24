@@ -129,6 +129,15 @@ it('拖滚动条：选中的还在，键盘不动', async () => {
   size.mockRestore(); high.mockRestore();
 });
 
+it('刚松开右键就全选：前面那一下还没定完，不能把选中的清掉', async () => {
+  press(box, 1, 1);
+  fire(box, 'mouseup');
+  pickAll(box);
+  getSelection()!.removeAllRanges();
+  await new Promise(r => setTimeout(r));
+  expect(pickedText()).toBe('甲乙丙丁\n');
+});
+
 it('右键菜单里的全选也一样：键盘不留在正文上', () => {
   pickAll(box);
   expect([pickedText(), document.activeElement]).toEqual(['甲乙丙丁\n', input]);

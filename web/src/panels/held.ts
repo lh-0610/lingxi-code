@@ -11,6 +11,7 @@ let before: Element | null = null;      // 按下之前谁拿着键盘
 let ends: [Node, number, Node, number] | null = null;       // 从哪儿选到哪儿；只点了一下的也记着，按住 Shift 再点从这儿接着选
 let range: Range | null = null;
 let caret = '';                         // 键盘还回去时那个文字框里选着什么
+let settle: (() => void) | null = null;         // 松手以后还没定完的那一下
 
 const spot = (f: Element | null) => (isField(f) ? `${f.selectionStart} ${f.selectionEnd}` : '');
 const diffOf = (n: Node | null | undefined) => (n instanceof Element ? n : n?.parentElement)?.closest('.diff') ?? null;
@@ -59,6 +60,7 @@ export function press(box: Element, x: number, y: number) {
 
 /** 整份都选上。 */
 export function pickAll(box: Element) {
+  settle = null;                        // 刚松开右键就点了「全选」：那一下还没定完，别让它把这次选的清掉
   before = document.activeElement;
   getSelection()?.selectAllChildren(box);
   keep(box);
@@ -66,7 +68,6 @@ export function pickAll(box: Element) {
 }
 
 // 松手那一下浏览器还要按鼠标底下的东西定一次选择，等它定完。什么都没选（只点了一下）就不用等，键盘当场还回去
-let settle: (() => void) | null = null;
 addEventListener('mouseup', () => {
   const box = from;
   from = null;
