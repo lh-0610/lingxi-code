@@ -6,7 +6,9 @@
   旧页面、上一个后台的迟到点击一律不收。
 - `ShellCards`：**没有备用的 Qt 卡**（画了也没人看得见）。页面崩了、画不出来，等着的卡一律按没同意处理。
 - 弹窗和菜单画在网页里（web_popups），选文件用外壳开的系统对话框（shell_files），底下那行项目和用量也画在网页里。
+- 窗口露没露着、在不在最前由外壳报来（control/presence.py）：藏着时卡和弹窗一直等，网页发来的动作不算。
 - `ShellUI`：还没换成网页的那些 Qt 浮层（搜索框、看大图、浏览器、调试）不建，说一声；没换掉的弹窗由 shell_guard 取消。
+  托盘、通知、闪任务栏由外壳做，说不说、说什么由这边定；真正退出、重启前先问（control/leaving.py）。
 """
 import json
 import secrets
@@ -15,6 +17,8 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QWidget
 
+from ..control.leaving import Leaving
+from ..control.presence import Presence
 from ..paths import logger
 from . import dialogs, shell_clipboard, shell_files, shell_guard
 from .chat_window import ChatUI
@@ -27,9 +31,12 @@ WINDOW_BUTTONS = 138             # 外壳右上角系统画的那三个按钮多
 
 
 class ShellCards(WebCards):
-    """页面画不了的时候没有别的地方能点：都放掉（命令 / 改文件算拒绝），之后来的也当场放掉，直到页面回来。"""
+    """页面画不了的时候没有别的地方能点：都放掉（命令 / 改文件算拒绝），之后来的也当场放掉，直到页面回来。
+
+    窗口只是藏着不算「画不了」：页面被放慢，多久才画好没准，卡原样等着，露出来以后才开始算那 8 秒。"""
 
     gone = ""                    # 为什么画不了
+    hidden = False               # 窗口收在托盘里、最小化了
 
     def show(self, card):
         if self.gone:
@@ -44,6 +51,21 @@ class ShellCards(WebCards):
 
     def page_ready(self):
         self.gone = ""
+
+    def _expect(self, ids):
+        super()._expect(ids)
+        if self.hidden:
+            self._wait.stop()
+
+    def _take_keyboard(self):
+        return not self.hidden and super()._take_keyboard()
+
+    def window(self, shown):
+        self.hidden = not shown
+        if shown and self._undrawn:
+            self._wait.start()
+        else:
+            self._wait.stop()
 
 
 class _Stand(QWidget):
@@ -61,6 +83,7 @@ class ShellMessageView(WebMessageView):
 
     def __init__(self, parent=None, host=None, wire=None):
         self._wire = wire                # tell(**话) 说给外壳听；first_page：外壳已经在加载的那一页的编号
+        self.presence = Presence()
         self._page_id = ""
         super().__init__(parent, host)
         self.page_lost.connect(lambda why: wire.tell(lost=why))
@@ -92,7 +115,20 @@ class ShellMessageView(WebMessageView):
         if page_id != self._page_id or self._closed:
             logger.warning("外壳：旧页面发来的，没算数")
             return
-        self._on_post(raw)
+        if self._counts(raw):
+            self._on_post(raw)
+
+    def _counts(self, raw) -> bool:
+        """窗口藏着时、刚露出来的半秒里，会让灵犀去做什么的不算（control/presence.py）。"""
+        try:
+            said = json.loads(raw)
+            event, action = said["t"], said.get("action")
+        except Exception:
+            return True                          # 不成样子的交给 _on_post 去报
+        ok = self.presence.lets_in(event, action)
+        if not ok:
+            logger.info(f"窗口{'刚露出来' if self.presence.shown else '藏着'}，没算数：{event}")
+        return ok
 
     def edit_field(self, what):
         """文字框的右键菜单：由页面自己做，剪切、复制到的字报回来再写进剪贴板。粘贴的字由这里读。"""
@@ -138,6 +174,8 @@ class ShellUI(ChatUI):
         self._wire = wire
         super().__init__()
         self.setUpdatesEnabled(False)            # 看不见，不用画；摆法照算
+        self.leaving = Leaving(self._running_work_summary, lambda: wire.tell(front=True), self.web_popups.ask_leaving,
+                               lambda what, how, words: wire.tell(out=what, how=how, **words))
         shell_guard.install(self, lambda name: wire.tell(blocked=name))
         shell_clipboard.push_to(lambda text: wire.tell(clip=text))
         QDesktopServices.openUrl = staticmethod(self._open_outside)
@@ -145,6 +183,7 @@ class ShellUI(ChatUI):
     def _make_message_view(self, host=None):
         view = ShellMessageView(host=host, wire=self._wire)
         view.buttons_width = WINDOW_BUTTONS
+        self.presence = view.presence
         self.web_popups = dialogs.page = WebPopups(view, self)
         shell_files.install(self.web_popups.files)
         return self._listen_to_page(view)
@@ -166,15 +205,40 @@ class ShellUI(ChatUI):
         elif "drop" in msg:
             if view.popups.desk.top is None:         # 弹窗开着，底下的输入框不收
                 self._accept_local_files([p for p in msg["drop"] if isinstance(p, str)])
+        elif "stand" in msg:
+            self._window_stands(*msg["stand"])
+        elif "tucked" in msg:
+            self._hint_still_running(self)
+        elif "noticed" in msg:
+            self._on_notify_clicked()
+        elif "out" in msg:
+            self.leaving.want(msg["out"])
         elif "quit" in msg:
-            self.close_down("关了窗口")
+            self.close_down("要退出了")
+
+    def _window_stands(self, shown, front):
+        """外壳的窗口露没露着、在不在最前。"""
+        changed, came_back = self.presence.tell(bool(shown), bool(front))
+        if changed:
+            self.web_composer.cards.window(shown)
+            self.web_popups.window(shown)
+        if came_back:
+            self._notices.came_back()
+
+    # ── 退出、重启 ──
+    def request_quit(self):
+        self.leaving.want("quit")
+
+    def restart(self):
+        """重启（设置里的「立即重启」用）：还有任务在跑先问；答应了由外壳等这边收拾完再起一个新的。"""
+        self.leaving.want("restart")
 
     def close_down(self, why):
         """窗口关了、外壳没了：没点过的卡都放掉（算没同意），正在跑的都停，退出。"""
         if getattr(self, "_quitting", False):
             return
         logger.info(f"外壳：{why}，退出")
-        self._quitting = True
+        self._quitting = self.leaving.over = True
         self._cards.shut()
         self.web_popups.shut()
         self._cancel_queue_edit()
@@ -185,7 +249,18 @@ class ShellUI(ChatUI):
 
     # ── 窗口自己的事交给外壳 ──
     def activateWindow(self):
-        self._wire.tell(front=True)
+        """来了要点的卡、弹窗：收在托盘里就露出来，最小化的不动（和 Qt 版一样）。用户自己要窗口的那种走 front。"""
+        self._wire.tell(emerge=True)
+
+    def _app_in_front(self):
+        return self.presence.front
+
+    def _say_outside(self, title, body):
+        self._wire.tell(notify=[title, body])
+
+    def showMessage(self, title, body):
+        """托盘冒个气泡，不闪任务栏（_hint_still_running 当托盘用）。"""
+        self._wire.tell(balloon=[title, body])
 
     def _show_toast(self, text, duration=1500):
         from .helpers import strip_emoji

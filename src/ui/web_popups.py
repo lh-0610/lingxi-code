@@ -14,16 +14,14 @@ from PySide6.QtWidgets import QApplication, QMenu
 
 from ..control import pinned_limits
 from ..control.popups import Popup, PopupDesk, dialog_view
+from ..control.presence import REPORTS
 from ..paths import logger
 from .web_message_view import PagePart
 
 DRAW_WAIT_MS = 8000          # 等网页画出来最多多久（同确认卡）
 
 # 弹窗、菜单开着时照收的：只是报个数、报打了什么字、问列表里有什么，不会让灵犀去做什么；右键菜单也是弹窗的一种
-STILL = frozenset((
-    "ready painted clickable scroll find composerHeight cardDrawn panelScrolled bodyScrolled docAt docWant "
-    "typed typing cardText askOther searchSessions askCommands askFiles grabEdge dragEdge dropEdge bgSplit "
-    "popupDrawn popupPress popupEnter popupClose popupText popupCopy fieldCopied inputMenu textMenu").split())
+STILL = REPORTS | frozenset("popupPress popupEnter popupClose popupCopy inputMenu textMenu".split())
 
 
 class WebMenu(QMenu):
@@ -45,6 +43,7 @@ class WebPopups(PagePart):
         super().__init__(view, window)
         self.desk = PopupDesk(self._draw, self._drop, lambda p, note, bad, ok: view._send("popupNote", p.id, note, bad, ok))
         self._undrawn = set()
+        self._hidden = False                     # 窗口收在托盘里、最小化了：页面被放慢，不能拿「多久没画好」来判
         self._late = QTimer(self, singleShot=True, interval=DRAW_WAIT_MS)
         self._late.timeout.connect(lambda: self.lost("等了一阵没画出来"))
         view.popups = self
@@ -66,7 +65,10 @@ class WebPopups(PagePart):
             self._view.open_files(popup.view)
             return
         self._undrawn.add(popup.id)
-        self._late.start()
+        if self._hidden:
+            self._w.activateWindow()             # 弹在藏着的窗口里没人看得见：把窗口拿出来
+        else:
+            self._late.start()
         self._view._send("popup", popup.view)
 
     def _drop(self, popup):
@@ -83,6 +85,11 @@ class WebPopups(PagePart):
         """dialogs 里的便捷函数都走这里：(按了哪个的 key, 框里的字)。"""
         popup = self.wait(dialog_view(**spec))
         return popup.result, popup.text
+
+    def ask_leaving(self, spec) -> bool | None:
+        """退出、重启前的那一问（control/leaving.py）：True 走 / False 不走 / None 没人能点，不算回答过。"""
+        popup = self.wait(dialog_view(**spec))
+        return None if popup.dropped else popup.result == spec["actions"][1].key
 
     def show_text(self, title, text):
         self.wait(Popup("sheet", {"title": title, "text": text, "copyable": True, "focus": "ok", "buttons": [
@@ -139,6 +146,16 @@ class WebPopups(PagePart):
     def page_ready(self):
         self.desk.back()
 
+    def window(self, shown):
+        """外壳的窗口藏起来、又露出来了。藏着时一直等；露出来才开始算「多久没画好」，也重新等半秒。"""
+        self._hidden = not shown
+        if not shown:
+            self._late.stop()
+            return
+        self.desk.again()
+        if self._undrawn:
+            self._late.start()
+
     def shut(self):
         self._late.stop()
         self.desk.shut()
@@ -159,6 +176,9 @@ class WebPopups(PagePart):
         self.desk.press_enter(id, on, text)
 
     def _got_popupClose(self, id):
+        popup = self.desk.find(id)
+        if popup is not None and id in self._undrawn:
+            popup.dropped = True                 # 网页画不出来自己收的，用户没看见过
         self.desk.dismiss(id)
 
     def _got_popupText(self, id, text):

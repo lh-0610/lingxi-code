@@ -17,6 +17,8 @@ from PySide6.QtGui import (
 
 from .. import state
 from ..control import ChatControl
+from ..control.leaving import running_work
+from ..control.notices import STILL_RUNNING
 from ._base import BASE_DIR
 from .theme import build_stylesheet, load_saved_theme, set_active_theme
 from .widgets import (
@@ -603,9 +605,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             commands = sum(1 for t in _bg.list_snapshots() if t.get("running"))
         except Exception:
             commands = 0
-        parts = [f"{chats} 个对话" if chats else "", f"{commands} 个后台命令" if commands else ""]
-        parts = [p for p in parts if p]
-        return f"{'、'.join(parts)}还在运行" if parts else ""
+        return running_work(chats, commands)
 
     def _hint_still_running(self, tray):
         """第一次收进托盘时冒个气泡说清楚：任务没停、怎么找回窗口、怎么真正退出。只提示这一次。"""
@@ -614,8 +614,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             return
         prefs["tray_hint_shown"] = True
         _save_ui_prefs(prefs)
-        tray.showMessage("灵犀还在后台运行",
-                         "关掉窗口不会停止对话和命令。点托盘图标打开窗口，右键 → 退出才会真正关闭。")
+        tray.showMessage(*STILL_RUNNING)
 
     def keyPressEvent(self, event):
         """Esc / Ctrl+F / F3 / F12 key handler"""

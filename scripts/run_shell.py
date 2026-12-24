@@ -86,7 +86,7 @@ def main():
         if not exe:
             sys.exit("没找到 electron.exe：放到仓库的 .claude/tools/electron/<版本>/ 里，或者用 LINGXI_ELECTRON 指出来")
         run = launch(exe, data, env)
-    print(f"数据在 {data}；关掉窗口就结束。", flush=True)
+    print(f"数据在 {data}；关掉窗口只是收进托盘，右键托盘图标 → 退出才结束。", flush=True)
     sys.exit(run.wait())
 
 

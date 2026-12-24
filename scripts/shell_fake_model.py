@@ -19,7 +19,7 @@ LONG = "\n\n".join(
 def config(url) -> dict:
     """配给灵犀用的 config.json。"""
     return {"custom_models": [{"name": "假模型（不联网）", "model_id": MODEL, "protocol": "openai", "api_key": "test-only", "base_url": url}],
-            "default_model_id": MODEL, "desktop_notify_confirm": False, "desktop_notify_done": False}
+            "default_model_id": MODEL}
 
 
 def _call(name, **args):

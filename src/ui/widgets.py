@@ -799,10 +799,5 @@ class QuitConfirmDialog(ThemedDialog):
     """
 
     def __init__(self, busy: str, parent=None):
-        from .dialogs import DANGER, SECONDARY, Action
-        super().__init__(
-            parent, title="还有任务在运行，确定退出？",
-            text=f"{busy}，退出会中断它们。",
-            informative="只想关掉窗口的话点右上角 ×，任务会在后台继续。",
-            actions=[Action("cancel", "取消", SECONDARY), Action("quit", "仍然退出", DANGER)],
-            tone="warning", glyph="warning", danger=True, escape="cancel")
+        from ..control.leaving import question
+        super().__init__(parent, **question(busy))

@@ -59,6 +59,12 @@ def bind() -> bool:
     return False
 
 
+def go_last():
+    """关机、注销时排在外壳后面结束（默认都是 0x280，大的先）：外壳先听到，来告诉一声，才来得及收拾。"""
+    if sys.platform == "win32":
+        ctypes.windll.kernel32.SetProcessShutdownParameters(0x200, 0)
+
+
 def let_go():
     """正常退出、该停的都停了：还开着的不跟着结束。"""
     if _job is not None:

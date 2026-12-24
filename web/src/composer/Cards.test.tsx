@@ -452,3 +452,66 @@ describe('快捷键', () => {
     expect($<HTMLInputElement>('.cother').value).toBe('');
   });
 });
+
+describe('窗口收在托盘里、最小化', () => {
+  let hidden = false;
+  /** 收起来、露出来。外壳里才有 lxShell。 */
+  const tuck = (on: boolean) => { hidden = on; act(() => { document.dispatchEvent(new Event('visibilitychange')); }); };
+  beforeEach(() => { vi.stubGlobal('lxShell', {}); Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); });
+  afterEach(() => { tuck(false); wait(600); vi.stubGlobal('lxShell', undefined); delete (window as { lxShell?: unknown }).lxShell; });
+  const pressed = () => said().filter(e => e.t === 'cardPress');
+
+  it('露出来以后点击重新等半秒，快捷键要点一下卡才归它', () => {
+    show([command()]);
+    expect(keyboard()).toBe(card('a'));
+    tuck(true);
+    wait(3000);
+    tuck(false);
+    fireEvent.mouseDown(button('允许'));
+    fireEvent.click(button('允许'));
+    expect(pressed()).toEqual([]);
+    wait(600);
+    key('1', input());
+    key('Escape', input());
+    expect([pressed(), document.activeElement]).toEqual([[], input()]);
+    fireEvent.click($('.chead'));
+    wait(2100);
+    key('1', input());
+    expect(pressed()).toEqual([{ t: 'cardPress', id: 'a', action: 'allow' }]);
+  });
+
+  it('收着的时候来的不接快捷键', () => {
+    tuck(true);
+    show([command()]);
+    tuck(false);
+    wait(600);
+    expect(document.activeElement).toBe(input());
+    key('1', input());
+    expect(pressed()).toEqual([]);
+    fireEvent.mouseDown(button('允许'));
+    fireEvent.click(button('允许'));
+    expect(pressed()).toEqual([{ t: 'cardPress', id: 'a', action: 'allow' }]);
+  });
+
+  it('焦点真在卡上的（卡上选了字）：露出来以后也不在了', () => {
+    show([command()], { keyboard: false });
+    card('a').focus();
+    tuck(true);
+    tuck(false);
+    wait(600);
+    key('1');
+    expect([document.activeElement, pressed()]).toEqual([document.body, []]);
+  });
+
+  it('画在 Qt 窗口里时照旧：快捷键还归它', () => {
+    delete (window as { lxShell?: unknown }).lxShell;
+    show([command()]);
+    tuck(true);
+    tuck(false);
+    expect(keyboard()).toBe(card('a'));
+    show([]);
+    tuck(true);
+    show([command('b')]);
+    expect(keyboard()).toBe(card('b'));
+  });
+});

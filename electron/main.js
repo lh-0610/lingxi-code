@@ -1,7 +1,9 @@
 /** 灵犀的外壳：开窗口、起后台、在两边传话。规则都不在这里——能不能放行、点了算不算由后台定（src/control）。
 
     界面页当不可信的看：它里面有模型写的字。沙箱、隔离、不许跳走、不许开窗、不许联网（page.js），传回来的只当「点了哪个」，
-    原样包一层交给后台，绝不拆开当外壳自己的话。 */
+    原样包一层交给后台，绝不拆开当外壳自己的话。
+
+    点 × 只收进托盘；真的退出、重启走 wantOut：后台说能走才走，后台没了就直接走，没反应、页面画不出来就用系统的框问（outside.js）。 */
 const { app, BaseWindow, BrowserWindow, clipboard, dialog, ipcMain, protocol, screen, session, shell } = require('electron');
 const { existsSync } = require('node:fs');
 const { randomBytes } = require('node:crypto');
@@ -9,13 +11,16 @@ const { join, normalize } = require('node:path');
 const { SCHEME, pageHtml, plainPage, closeOff } = require('./page');
 const { Backend } = require('./backend');
 const { SideBrowser } = require('./browser');
+const { Outside } = require('./outside');
+const place = require('./place');
 
 const opts = JSON.parse(process.env.LX_SHELL || '{}');       // scripts/run_shell.py 给的
 delete process.env.LX_SHELL;
 const root = opts.root ?? join(__dirname, '..');
 const t0 = process.getCreationTime();
 
-// quiet：自动检查用。窗口放在所有屏幕外面、不进任务栏、不要焦点、不碰剪贴板、不开选文件的对话框（用 picks 里备好的）、出错也不弹框——用户多半正用着这台电脑
+// quiet：自动检查用。窗口放在所有屏幕外面、不进任务栏、不要焦点、不碰剪贴板、不开选文件的对话框（用 picks 里备好的）、出错也不弹框，
+// 托盘、气泡、闪任务栏、系统的确认框一样也不真做（outside.js）——用户多半正用着这台电脑
 if (opts.quiet) process.on('uncaughtException', e => { console.error(e); app.exit(70); });
 if (opts.userData) app.setPath('userData', opts.userData);
 app.enableSandbox();
@@ -25,7 +30,18 @@ app.setAppUserModelId('lingxi.ai.desktop.shell');
 protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }]);
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
-let win, backend, page = '', html = '', leaving = false;
+const ANSWER_MS = opts.answerMs ?? 4000;                      // 点了退出，后台多久没回话就当它卡住了
+const PLACE = join(app.getPath('userData'), 'window.json');
+const MIN = { width: 600, height: 400 };
+
+let win, backend, page = '', html = '';
+let leaving = false;                    // 正等后台收拾：退出或者重启
+let then = null;                        // 等它收拾完做什么
+let over = false;                       // 都收拾完了，窗口可以真关
+let refused = false;                    // 后台说没能打开：它随后就退，那一页别换成「后台没了」
+let waiting = null, wish = '';          // 点了退出（或者重启），在等后台回话
+let box = null;                         // 系统的确认框开着
+let out;                                // 托盘、气泡这些窗口外面的
 let offered = [];                       // 说明页上露着哪几个按钮；对话页面上一个都不认
 const marks = {};                       // 启动到哪一步了（毫秒，从进程创建算起）
 const mark = name => { marks[name] ??= Math.round(Date.now() - t0); };
@@ -40,7 +56,7 @@ function show(newPage, content, buttons = []) {
 const freshId = () => randomBytes(8).toString('hex');
 const say = (text, ms = 2500) => { if (!win.isDestroyed()) win.webContents.send('toast', text, ms); };
 
-/** 界面归外壳自己画的时候（后台没了、页面反复崩）：换成一页说明，和后台、旧页面都不再有关系。 */
+/** 界面归外壳自己画的时候（后台没了、页面反复崩、正在重启）：换成一页说明，和后台、旧页面都不再有关系。 */
 const explain = (title, text, buttons) => show(freshId(), plainPage(title, text, buttons), buttons.map(([name]) => name));
 
 // ── 后台说的 ──
@@ -53,7 +69,19 @@ const HEARD = {
   toast: (text, { ms }) => say(text, ms),
   blocked: name => say(`原型里还没有「${name}」，按取消处理`, 3500),
   clip: text => { if (opts.quiet) marks.clip = text; else clipboard.writeText(text); },
-  front: () => { if (!opts.quiet) { if (win.isMinimized()) win.restore(); win.show(); } },
+  front: () => reveal(),
+  // 来了要点的卡、弹窗：收在托盘里就露出来，最小化的只闪一下（和 Qt 版一样）
+  emerge: () => { marks.emerge = (marks.emerge ?? 0) + 1; if (win.isMinimized()) out.flash(win, true); else if (!opts.stay) reveal(); },
+  // 后台按它知道的判过一遍「在不在最前」；这会儿正好切回来了就不弹
+  notify: ([title, text]) => { if (!inFront()) { out.balloon(title, text, () => { reveal(); backend.tell({ noticed: true }); }); out.flash(win, true); } },
+  balloon: ([title, text]) => out.balloon(title, text, reveal),
+  out: (verdict, { how, title, text, yes }) => {
+    clearTimeout(waiting);
+    waiting = null;
+    dropBox();                          // 刚才以为它卡住了，其实只是慢
+    if (verdict === 'outside') askOutside(how, title, text, yes);
+    else if (verdict === 'go') go(how);
+  },
   open: target => {
     if (opts.quiet) marks.open = target;
     else if (/^https?:\/\//i.test(target)) shell.openExternal(target);
@@ -61,9 +89,96 @@ const HEARD = {
   },
   pick: request => pick(request),
   browse: () => browse('https://www.bilibili.com/'),
-  lost: why => explain('对话页面画不出来了', `${why}。等着你确认的操作都已经按「没同意」处理。`, [['reload', '重新加载'], ['quit', '退出']]),
-  refused: why => explain('没能打开', why, [['quit', '退出']]),
+  lost: why => {
+    explain('对话页面画不出来了', `${why}。等着你确认的操作都已经按「没同意」处理。`, [['reload', '重新加载'], ['quit', '退出']]);
+    trouble('灵犀的对话页面画不出来了', '等着你确认的操作都已经按「没同意」处理。点这里看看。');
+  },
+  // came：那一个已经把窗口拿出来了，这边不用再说
+  refused: (why, { came }) => { refused = true; if (came) leave(); else explain('没能打开', why, [['restart', '再试一次'], ['quit', '退出']]); },
 };
+
+// ── 窗口露着没有 ──
+let pretend = false, stood = '';        // pretend：自动检查时窗口拿不到焦点，要当它在最前就由检查说
+const shows = () => win.isVisible() && !win.isMinimized();
+const inFront = () => shows() && (opts.quiet ? pretend : win.isFocused());
+
+/** 变了就告诉后台：藏着时等你点的卡一直等、点击不算，不在最前才弹通知。页面发来的每一条前面也核对一遍，漏听了哪个事件也不会一直错着。 */
+function stand(anyway = false) {
+  const now = [shows(), inFront()], said = JSON.stringify(now);
+  if (now[1]) out.flash(win, false);
+  if (said === stood && !anyway) return;
+  stood = said;
+  backend?.tell({ stand: now });
+}
+
+/** 把窗口拿到眼前。收起来之前是最大化的还是最大化。 */
+function reveal() {
+  if (win.isMinimized()) win.restore();
+  if (opts.quiet) win.showInactive(); else win.show();
+}
+
+/** 收着的时候出了事：右下角说一声，不看通知设置——这不是哪个对话的事，不说就没人知道。 */
+function trouble(title, text) {
+  if (inFront()) return;
+  out.balloon(title, text, reveal);
+  out.flash(win, true);
+}
+
+// ── 退出、重启 ──
+const bye = () => { over = true; app.quit(); };
+const begin = () => { leaving = false; out.open(); start(); };
+
+/** 真的走：窗口、托盘马上收起；后台按没同意处理、收掉子进程，都完了再退。 */
+function leave() {
+  keepPlace();
+  win.hide();
+  out.close();
+  wrapUp(bye);
+}
+
+/** 重启：等旧的后台收拾完、让出这份数据，再起新的。没等就起会被它当成「已经有一个」。 */
+function restart() {
+  explain('正在重新启动', '等刚才的收拾完，马上就好。', []);
+  wrapUp(begin);
+}
+
+function wrapUp(next) {
+  then = next;
+  if (leaving) return;
+  leaving = true;
+  clearTimeout(waiting);
+  waiting = null;
+  dropBox();
+  backend.tell({ quit: true });
+  backend.end().then(() => then());
+}
+
+const go = how => (how === 'restart' ? restart() : leave());
+
+/** 用户要退出（托盘、说明页上的按钮，或者没有托盘时关窗口）、要重启。连点只是再问一遍，不算确定。 */
+function wantOut(how = 'quit') {
+  if (leaving || refused || backend.gone || !backend.up) return go(how);      // 没有在跑的：后台没了、没能打开、还没起来，或者已经在收拾
+  if (box) return;
+  wish = how;
+  backend.tell({ out: how });
+  waiting ??= setTimeout(() => { waiting = null; askOutside(how); }, ANSWER_MS);
+}
+
+/** 收掉开着的系统的框，当没答过。 */
+function dropBox() {
+  box?.abort();
+  box = null;
+}
+
+/** 页面和后台都指望不上时，用系统的框问。点了才走；没点就什么都不变。 */
+async function askOutside(how, title = '灵犀没有反应，仍然退出？', text = '不知道还有没有任务在跑。退出会中断它们，等着你确认的操作一律不会执行。', yes = '仍然退出') {
+  if (box || leaving) return;
+  const mine = box = new AbortController();
+  const sure = await out.ask({ title, text, yes, signal: mine.signal });
+  if (box !== mine) return;             // 已经收掉了
+  box = null;
+  if (sure && !leaving) go(how);
+}
 
 /** 选文件、选文件夹、另存为：系统的对话框（只认反斜杠的路径）。选了哪些只从这里交给后台，不经过页面。没选、出错都是空的。 */
 const picks = opts.picks ?? [], asked = marks.asked = [];
@@ -94,6 +209,7 @@ function browse(url) {
 }
 
 function heard(line) {
+  backend.up = true;
   // 一批操作可能有几 MB：不拆开，掐头去尾原样递给页面
   const tail = `,"n":"${page}"}`;
   if (line.subarray(0, 7).toString() === '{"ops":') {
@@ -106,6 +222,8 @@ function heard(line) {
 
 function start() {
   mark('spawn');
+  refused = false;
+  out.tip();
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const { width, height } = win.getContentBounds();
@@ -115,28 +233,52 @@ function start() {
     args: ['--page', id, '--scale', String(screen.getDisplayMatching(win.getBounds()).scaleFactor), '--size', String(width), String(height), ...(opts.quiet ? ['--quiet'] : [])],
   }, {
     line: heard,
-    gone: why => { if (!leaving) explain('后台进程没了', `${why}。没做完的事都停了，等着你确认的操作一律没有执行。`, [['restart', '重新启动'], ['quit', '退出']]); },
+    gone: why => {
+      if (leaving || refused) return;
+      if (waiting) return go(wish);      // 正等它回话：没有什么可问的了
+      explain('后台进程没了', `${why}。没做完的事都停了，等着你确认的操作一律没有执行。`, [['restart', '重新启动'], ['quit', '退出']]);
+      out.tip('灵犀的后台停了（点击查看）');
+      trouble('灵犀的后台停了', '没做完的事都停了，等着你确认的操作一律没有执行。点这里看看。');
+    },
   });
+  stand(true);
   show(id, pageHtml(root));             // 不等后台：页面先加载，它说的话在管道里排着
 }
 
-const DO = { restart: () => start(), reload: () => backend.tell({ reload: true }), quit: () => win.close() };
+const DO = { restart, reload: () => backend.tell({ reload: true }), quit: () => wantOut() };
 
 // ── 页面说的 ──
 const ours = event => event.sender === win?.webContents && event.senderFrame === win.webContents.mainFrame;
 ipcMain.on('lx', (event, id, raw) => {
   if (!ours(event) || id !== page || typeof raw !== 'string') return;
   if (raw.startsWith('{"t":"ready"')) mark('ready');
+  stand();
   backend.tell({ n: id, post: raw });   // 整条当一个字符串包起来：里面写什么都变不成外壳自己的话
 });
 ipcMain.on('drop', (event, id, paths) => { if (ours(event) && id === page) backend.tell({ drop: paths.map(String) }); });
 
+// 上次摆在哪。自动检查时照样算，只是整个挪到所有屏幕外面去（aside），存的时候再挪回来
+const aside = () => (opts.quiet ? Math.min(...screen.getAllDisplays().map(d => d.bounds.x)) - 8000 : 0);
+let shift = 0, settling, wide = false;  // wide：是不是最大化。最小化的时候系统说「不是」，要记着之前的
+let untouched;                          // untouched：刚摆好时系统报的样子，和要的差一两个像素（缩放取整）
+function keepPlace() {
+  clearTimeout(settling);
+  const now = win.getNormalBounds(), { x, y, width, height } = place.same(now, untouched?.seen) ? untouched.put : now;
+  if (!win.isMinimized()) wide = win.isMaximized();
+  place.save(PLACE, { x: x - shift, y, width, height, maximized: wide });
+}
+const placed = () => { clearTimeout(settling); settling = setTimeout(keepPlace, 1000); };
+
 function open() {
   const ui = session.fromPartition('lx-ui');      // 不带 persist：不落盘，和侧栏浏览器的分开
   closeOff(ui, () => html);
-  const place = opts.quiet ? { x: Math.min(...screen.getAllDisplays().map(d => d.bounds.x)) - 5000, y: 0, skipTaskbar: true } : {};
+  const last = place.load(PLACE), main = screen.getPrimaryDisplay().workArea;
+  const areas = [main, ...screen.getAllDisplays().map(d => d.workArea).filter(a => a.x !== main.x || a.y !== main.y)];
+  const at = { width: 1200, height: 820, ...opts.window, ...place.fit(last, areas, MIN) };
+  shift = aside();
+  if (opts.quiet) { marks.place = { ...at, maximized: !!last?.maximized }; at.x = (at.x ?? 0) + shift; at.y ??= 0; }
   win = new BrowserWindow({
-    width: 1200, height: 820, minWidth: 600, minHeight: 400, ...opts.window, ...place, show: false, title: '灵犀', icon: join(root, 'icon.ico'),
+    ...at, minWidth: MIN.width, minHeight: MIN.height, skipTaskbar: !!opts.quiet, show: false, title: '灵犀', icon: join(root, 'icon.ico'),
     titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', height: 55 }, backgroundColor: '#f7f8fb',
     webPreferences: {
       preload: join(__dirname, 'preload.js'), session: ui, sandbox: true, contextIsolation: true, nodeIntegration: false,
@@ -145,9 +287,17 @@ function open() {
   });
   mark('window');
   win.removeMenu();
-  win.once('ready-to-show', () => { mark('shown'); if (opts.quiet) win.showInactive(); else win.show(); });
+  if (at.x !== undefined) {
+    win.setBounds(at);                  // 建的时候按主屏幕的缩放算，落在另一块缩放不同的屏上大小会不对：在那儿再摆一次
+    untouched = { put: at, seen: win.getNormalBounds() };      // 没人动过就照原来的存，不然每开一次就大一圈
+  }
+  win.once('ready-to-show', () => { mark('shown'); if (leaving) return; if (last?.maximized && !opts.quiet) win.maximize(); reveal(); });
   const size = () => { const { width, height } = win.getContentBounds(); if (!win.isMinimized()) backend.tell({ size: [width, height] }); };
   win.on('resize', size);
+  for (const name of ['resize', 'move', 'maximize', 'unmaximize']) win.on(name, placed);
+  win.on('maximize', () => { wide = true; });
+  win.on('unmaximize', () => { if (!win.isMinimized()) wide = false; });
+  for (const name of ['show', 'hide', 'minimize', 'restore', 'maximize', 'unmaximize', 'focus', 'blur']) win.on(name, () => stand());
 
   const web = win.webContents;
   const stay = event => {
@@ -169,28 +319,46 @@ function open() {
     #top, #side { -webkit-app-region: drag } #top :is(button, a, input, [role]), #side > :not(.brand), #file, #task, #popups .pscrim > *, #popups .pback { -webkit-app-region: no-drag }`));
   const lost = why => {
     if (leaving) return;
-    if (backend.gone) explain('页面没了', why, [['restart', '重新启动'], ['quit', '退出']]);
+    if (backend.gone) explain('后台进程没了', '没做完的事都停了，等着你确认的操作一律没有执行。', [['restart', '重新启动'], ['quit', '退出']]);
     else backend.tell({ gone: why, n: page });
   };
   web.on('render-process-gone', (_event, { reason, exitCode }) => lost(`${reason}，代码 ${exitCode}`));
 
-  // 关窗口就是退出：先收起来，等后台按没同意处理、收掉子进程
+  // 点 ×、Alt+F4 只收进托盘：对话、命令、等你确认的都原样留着。没有托盘可收、后台已经没了，才照退出办
   win.on('close', event => {
-    if (leaving) return;
+    if (over) return;
     event.preventDefault();
-    leaving = true;
+    if (!out.tray || (backend.gone && !leaving)) return wantOut();
+    keepPlace();
     win.hide();
+    backend.tell({ tucked: true });
+  });
+
+  // 关机、注销，或者安装程序要换文件：不拦、不问。这个事件一完 Electron 就当场结束自己（native_window_views_win.cc），异步的来不及，
+  // 所以在这儿等：后台按没同意处理、存好、收掉子进程，一般一两秒；系统最多给五秒
+  win.on('session-end', () => {
+    leaving = true;
+    keepPlace();
     backend.tell({ quit: true });
-    backend.end().then(() => app.quit());
+    const nap = new Int32Array(new SharedArrayBuffer(4)), until = Date.now() + 4000;
+    const alive = () => { try { return process.kill(backend.child.pid, 0); } catch { return false; } };
+    while (alive() && Date.now() < until) Atomics.wait(nap, 0, 0, 40);
   });
 }
 
-app.on('second-instance', () => HEARD.front());
+// 又点了一次图标。正在退的话，等旧的收拾完接着开新的
+app.on('second-instance', () => {
+  marks.again = (marks.again ?? 0) + 1;
+  if (leaving && then === bye) restart();
+  reveal();
+});
 app.on('window-all-closed', () => app.quit());
 app.whenReady().then(() => {
   mark('app');
+  out = new Outside({ icon: join(root, 'icon.ico'), quiet: !!opts.quiet, noTray: !!opts.noTray, answers: opts.answers ?? [] }, { click: () => reveal(), quit: () => wantOut() });
+  out.open();
   open();
   start();
   // 只给自动检查用（scripts/run_shell.py --drive）：从标准输入听命令
-  if (opts.drive) require('./drive')({ win, marks, DO, picks, mark, backend: () => backend, page: () => page });
+  if (opts.drive) require('./drive')({ win, marks, DO, picks, mark, out, leave, wantOut, shows, stand, opts, front: on => { pretend = on; stand(); }, backend: () => backend, page: () => page });
 });

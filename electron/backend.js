@@ -8,6 +8,7 @@ class Backend {
   constructor({ python, root, logs, env, args }, on) {
     this.on = on;
     this.gone = false;
+    this.up = false;                    // 说过话了：之前它还在加载，手里没有任何任务
     this.parts = [];
     mkdirSync(logs, { recursive: true });
     const log = openSync(join(logs, 'shell-backend.log'), 'a');

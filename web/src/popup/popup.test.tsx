@@ -453,3 +453,50 @@ describe('菜单', () => {
     ['比窗口还高：从顶上开始，里面滚', [100, 400, false, 200, 784], [100, 8]],
   ])('%s', (_name, [x, y, right, w, h], at) => expect(place(x, y, right, w, h, 1000, 800)).toEqual(at));
 });
+
+describe('窗口收在托盘里、最小化', () => {
+  let hidden = false;
+  const tuck = (on: boolean) => { hidden = on; act(() => { document.dispatchEvent(new Event('visibilitychange')); }); };
+  beforeEach(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); });
+  const presses = () => said().filter(e => e.t === 'popupPress' || e.t === 'popupEnter');
+
+  it('露出来以后重新等半秒，也不停在按钮上：接着敲的回车不算', () => {
+    show(plain());
+    expect(document.activeElement).toBe(button('确定'));
+    tuck(true);
+    tuck(false);
+    press(button('确定'));
+    expect(presses()).toEqual([]);
+    apply(['popupGone', 'a']);
+    show(plain());
+    tuck(true);
+    tuck(false);
+    wait(600);
+    key('Enter');
+    key(' ');
+    expect(presses()).toEqual([]);
+    press(button('确定'));
+    expect(presses()).toEqual([{ t: 'popupPress', id: 'a', key: 'b1', text: '' }]);
+  });
+
+  it('收着的时候弹的：不停在按钮上，点了、按 Tab 走过去才算', () => {
+    tuck(true);
+    apply(['popup', plain()]);
+    tuck(false);
+    wait(600);
+    key('Enter');
+    expect(presses()).toEqual([]);
+    key('Tab');
+    key('Enter');
+    expect(presses().length).toBe(1);
+  });
+
+  it('正填着的框：字还在，光标还在里面', () => {
+    show(rename());
+    const field = $<HTMLInputElement>('.pinput');
+    field.value = '写了一半';
+    tuck(true);
+    tuck(false);
+    expect([document.activeElement, field.value]).toEqual([field, '写了一半']);
+  });
+});

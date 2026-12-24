@@ -69,6 +69,7 @@ class Popup:
         self.typed = typed                                   # typed(字) → 框底下改成什么：{"note", "bad", "ok"}
         self.submit = submit                                 # submit(字) → 不让交的原因，空就是交了。没给就是点了就交
         self.done = False
+        self.dropped = False                                 # 不是用户选的取消，是没人能点了（页面没了、画不出来、要退出）
         self.since = 0.0                                     # 什么时候露到最上面的
         self.wake = lambda: None                             # 有结果了叫一声
 
@@ -92,7 +93,7 @@ class PopupDesk:
     def add(self, popup) -> bool:
         """弹出来。底下开着的菜单收起（算没选）。没人能点就不弹，返回 False：结果已经是取消。"""
         if self.away or self.closed:
-            popup.done = True
+            popup.done = popup.dropped = True
             return False
         while self.top is not None and self.top.kind == "menu":
             self._end(self.top)
@@ -159,8 +160,14 @@ class PopupDesk:
     def back(self):
         self.away = False
 
+    def again(self):
+        """窗口藏过又露出来：按钮刚出现在鼠标底下，重新等半秒。"""
+        if self.top is not None:
+            self.top.since = time.monotonic()
+
     def release_all(self):
         while self.open:
+            self.top.dropped = True
             self._end(self.top)
 
     def shut(self):

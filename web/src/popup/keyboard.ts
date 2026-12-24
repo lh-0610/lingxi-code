@@ -4,7 +4,8 @@
       回车不算（发不出去，也按不到弹窗的按钮）。停手两秒以后才把键盘拿过来，而且不停在哪个按钮上：回车、空格这时都
       不算，要点一下弹窗、或者按 Tab 走过去才算。用户自己点出来的（之后没再打过字）马上就拿。
     - **刚露出来的半秒里，点击、回车、空格都不算**，还在按就重新等。Esc 和 × 只会取消，随时都算。
-    - 收起以后焦点回到原来的地方。 */
+    - 收起以后焦点回到原来的地方。
+    - 窗口收在托盘里、最小化过又露出来：重新等半秒，而且像打字时来的那样，不停在哪个按钮上。 */
 import { send } from '../shared/bridge';
 import { createStore } from '../shared/store';
 
@@ -81,7 +82,7 @@ export function opened(given: Omit<Open, 'state' | 'came'>, idle: () => void): (
   stack.push(p);
   settle();
   if (!p.menu && typing()) wait(p);
-  else take(p, false);
+  else take(p, document.hidden);
   return () => {
     const mine = top() === p;
     stack.splice(stack.indexOf(p), 1);
@@ -179,6 +180,13 @@ addEventListener('keydown', e => {
   else if (p.state === 'waiting') return;                       // 接着打字：该怎样还怎样
   e.stopImmediatePropagation();
 }, true);
+
+document.addEventListener('visibilitychange', () => {
+  const p = top();
+  if (!p) return;
+  if (!document.hidden) settle();
+  else if (p.state === 'on' && !isField(document.activeElement)) take(p, true);
+});
 
 /** 别处的程序把焦点拿走了（确认卡收起、窗口说「键盘给输入框」）：拿回来。 */
 addEventListener('focusin', e => {

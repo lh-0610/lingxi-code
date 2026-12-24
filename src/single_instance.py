@@ -18,7 +18,9 @@ from PySide6.QtCore import QDir, QLockFile
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 _MESSAGE = b"show"
+_DONE = b"ok"           # 窗口拿出来了
 _TIMEOUT_MS = 500
+_DONE_MS = 3000
 
 _lock = None            # 当前进程拿着的锁和挂着的服务（没拿到就是 None）
 _server = None
@@ -52,10 +54,11 @@ def acquire(name: str, on_show) -> bool:
     return True
 
 
-def notify_running(name: str, wait_s: float = 0.0) -> bool:
+def notify_running(name: str, wait_s: float = 0.0, sure: bool = False) -> bool:
     """叫开着的那个把窗口拿出来，返回 True（调用方该退出了）；连不上返回 False。
 
-    wait_s：那个进程可能刚拿到锁、服务还没挂上，在这段时间里反复连。"""
+    wait_s：那个进程可能刚拿到锁、服务还没挂上，在这段时间里反复连。
+    sure：要它回一句「拿出来了」才算。它卡死了照样连得上，只是没人理。"""
     deadline = time.monotonic() + wait_s
     while True:
         sock = QLocalSocket()
@@ -75,8 +78,9 @@ def notify_running(name: str, wait_s: float = 0.0) -> bool:
             pass
     sock.write(_MESSAGE)
     sock.waitForBytesWritten(_TIMEOUT_MS)
+    heard = not sure or (sock.waitForReadyRead(_DONE_MS) and bytes(sock.readAll()).startswith(_DONE))
     sock.disconnectFromServer()
-    return True
+    return heard
 
 
 def _accept(server):
@@ -86,6 +90,7 @@ def _accept(server):
         def _read(c=conn):
             if bytes(c.readAll()).startswith(_MESSAGE) and _on_show is not None:
                 _on_show()
+                c.write(_DONE)
             c.disconnectFromServer()
 
         conn.readyRead.connect(_read)

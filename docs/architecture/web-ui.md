@@ -167,9 +167,11 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 `python scripts/run_shell.py`：同一套界面画在 Electron 窗口里，默认用假模型、数据在 `.shell-data/`，不碰平时的。**原型，没有合进默认启动**；`main.py` 和 `--web-chat` 不变。
 ```
 electron/main.js        # 开窗口、起后台、两边传话；page.js 界面页怎么给、怎么关死；preload.js 页面唯一的口子
+electron/outside.js     # 窗口外面的：托盘、气泡、闪任务栏、系统的确认框；place.js 窗口上次摆在哪
 electron/backend.js     # 后台子进程；browser.js 侧栏浏览器那一层；drive.js 自动检查用的遥控（平时不加载）
 src/shell_main.py       # 后台入口：整个应用照跑，窗口不出来（offscreen）
 src/shell_pipe.py       # 管道：标准输入输出，一行一条 JSON；win_job.py 后台没了把它起的一起带走
+src/control/presence.py # 窗口露没露着、在不在最前，藏着时点的算不算；leaving.py 退出、重启前问不问；notices.py 通知说什么、什么时候说
 src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.py 没换掉的 Qt 弹窗按取消；shell_clipboard.py；shell_files.py 选文件
 ```
 - **和 `--web-chat` 只差「网页在哪、怎么连」**：`WebMessageView` 的 `_open_page` / `_load` / `_put` / `_drop_page` / `_paint_behind` 五个方法换掉，消息定义（`web_protocol.py`）、规则、摆法都是同一份。网页那边只有 `shared/bridge.ts` 认得两种接法；页面模板 `ui/web/page.html` 两边共用，CSP 一样
@@ -178,14 +180,36 @@ src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.
 - **页面发来的整条当一个字符串包起来再转**（`{n, post}`），外壳自己的话是另外的键：页面里夹带换行也冒充不了外壳
 - **每加载一次页面换一个编号**，点击带着它；旧页面、上一个后台的迟到点击不收
 - **没有人能点就是没同意**，没有备用的 Qt 卡（`ShellCards.give_up`）：页面崩了、被换成 about:blank（内核不问就跳，实测）、八秒没画出来、反复崩，等着的卡都放掉，之后来的也当场放掉，直到页面回来。和 `--web-chat` 不同：那边页面回来会把卡再画一遍
-- **断线就退**（`ShellUI.close_down` → `CardDesk.shut`）：显示着的、停靠在各会话上的、之后才到的一律没同意；都停下、收掉子进程；十秒退不完直接结束自己
+- **断线、真的退出**（`ShellUI.close_down` → `CardDesk.shut`）：显示着的、停靠在各会话上的、之后才到的一律没同意；都停下、收掉子进程；十秒退不完直接结束自己
 - **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
-- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：设置、自定义模型、钩子、自定义命令、退出前确认、侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（对话内搜索、看大图、调试、浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
+- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：设置、自定义模型、钩子、自定义命令、侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（对话内搜索、看大图、调试、浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
+- **收进托盘、最小化不等于没人能点**（`control/presence.py`）。点 ×、Alt+F4 只收起来，对话、命令、等你点的都原样留着：
+  - 主进程报 `stand: [露没露着, 在不在最前]`，页面发来的每一条前面也核对一遍，漏听了哪个窗口事件不会一直错着。offscreen 的 Qt 窗口永远「露着」，别问它
+  - 藏着时页面被内核放慢（五分钟以后定时器一分钟才走一次），所以那 8 秒**停着不走**，卡和弹窗一直等；露出来还画不出来才放掉
+  - 藏着时网页发来的动作一律不算，只收 `REPORTS`（打了什么字、画好了没有）。加了新事件要想清楚归哪边
+  - 重新露出来：点击重新等半秒（网页一道，Python 短一点再一道，拒绝照收），快捷键要点一下卡才归它；弹窗不停在按钮上
+  - 藏着时来了当前会话的卡、弹了弹窗：窗口自己露出来（`emerge`），最小化的只闪一下，都和 Qt 版一样
+- **真正退出、重启前先问**（`control/leaving.py`、`main.js` 的 `wantOut`）。入口是托盘「退出」、说明页上的按钮、没有托盘时关窗口、`ShellUI.restart()`（给设置用）。都是主进程问 Python「能走吗」，Python 回 `go` 才走；`close_down` 是最后一步，不在里面问。平常没人能点算取消，用在这里会变成退不掉，所以：
+
+  | 情形 | 走哪条路 |
+  |---|---|
+  | 没有在跑的 | 直接走 |
+  | 有在跑的 | 画在网页上问，默认取消；连点只是把框再拿到眼前 |
+  | 页面崩了、反复崩、八秒没画出来 | `popup.dropped` 和「点了取消」分得开，Python 回 `outside`，主进程用系统的框问 |
+  | 后台 4 秒没回话 | 主进程用系统的框问；后台又回话了就收掉那个框 |
+  | 后台没了、没能打开、还在加载 | 没有任务，直接走 |
+  | 正在重启 | 直接改成退出 |
+  | 关机、注销、安装程序要换文件（`session-end`） | 不拦、不问，当场等后台收拾完，最多 4 秒。这个事件一完 Electron 就结束自己，写成异步的来不及 |
+- **重启只换后台**：同一个外壳等旧的后台退干净（数据让出来）再起新的，托盘、窗口都不动。没等就起会被当成「已经有一个」
+- **通知用托盘的气泡**，不用 Electron 的 `Notification`：碰它一下（连 `isSupported()` 都算），Electron 45 就往开始菜单写快捷方式、往注册表写 CLSID（`windows_toast_activator.cc`）。`test_the_shell_never_touches_electrons_own_notifications` 守着；打包时有了正式的快捷方式再换
+- **只开一个**有两层：Electron 的（按 `userData`）管再点图标，把窗口拿出来，正在退的话收拾完接着开；Python 的（`single_instance`，按数据目录）管和 Qt 版抢同一份数据，把那个窗口叫出来、自己退，叫不应就说清楚，绝不两个一起用
+- **后台没了**：窗口换成说明页，不在最前就再弹一条（不看通知设置）。没有后台时关窗口就是退出，没东西可留
+- **窗口位置**存在 `userData/window.json`，标题栏那一条落不到现有屏幕上的只留大小
 - **窗口被盖住也不停画**（关掉 `CalculateNativeWinOcclusion`）：不然灵犀在后台点侧栏浏览器，页面收不到
 - 侧栏浏览器（`electron/browser.js`）只验证了做得到，没有接到工具上：现成的 `tree.js` 装在隔离的那一层，点击走 `sendInputEvent`，弹框、上传、整页截图走调试协议，会话单独落盘。页面画出第一帧之前的点击内核不收；收着时不能截图，要借到不上屏的备用窗口里；`prompt()` Electron 不支持，要自己补
-- **自动检查时**（`quiet`）窗口在屏幕外、不碰系统剪贴板、不开系统的选文件对话框：主进程直接回备好的 `picks`
-- 测试：管道 `test_shell_pipe.py`，窗口和规则 `test_shell_view.py`、`test_shell_popups.py`，真后台进程 `test_shell_run.py`，真 Electron `test_shell_electron.py`（没有 electron.exe 就跳过）
+- **自动检查时**（`quiet`）窗口在屏幕外、不碰系统剪贴板、不开系统的选文件对话框：主进程直接回备好的 `picks`。托盘、气泡、闪任务栏、系统的框一样也不真做，本来要做什么记在 `state.did`；`stay` 拦住「自己露出来」，好试一直藏着会怎样
+- 测试：管道 `test_shell_pipe.py`，窗口和规则 `test_shell_view.py`、`test_shell_popups.py`，真后台进程 `test_shell_run.py`，真 Electron `test_shell_electron.py`（没有 electron.exe 就跳过）。托盘、退出、通知：规则 `test_shell_rules.py`，窗口 `test_shell_tray.py`，真 Electron `test_shell_daily.py`；真藏着等五分多钟的那条要设 `LINGXI_SLOW_SHELL=1`
 
 ## 页面里
 - **内容在 `state.ts` 的纯函数 `reduce` 里推导**（不碰 DOM、不读时钟，Vitest 直接测）；没变的部分共用同一个对象，组件靠 `memo` 跳过。展开 / 收起这类只关乎画面的状态放组件自己身上

@@ -35,6 +35,9 @@ function settle() {
   if (!store.get().settling) store.set({ settling: true });
 }
 
+/** 外壳的窗口收在托盘里、最小化了，没人看得见。画在 Qt 窗口里时照旧由 Qt 那边管。 */
+const tucked = () => document.hidden && 'lxShell' in window;
+
 /** 用户正忙着打字或挑菜单：键盘不能给刚弹出来的卡。只有闲着的空输入框才让。 */
 function busy(): boolean {
   const at = document.activeElement;
@@ -48,7 +51,7 @@ export function waitCards(cards: WaitCard[], keyboard: boolean) {
   const was = store.get().cards.map(c => c.id);
   const fresh = cards.filter(c => !was.includes(c.id));
   if (fresh.length || cards.length !== was.length) settle();       // 多了、少了，别的卡的按钮也会挪地方
-  claim = keyboard && fresh.length && !covered && !busy() ? fresh.at(-1)!.id : '';
+  claim = keyboard && fresh.length && !covered && !tucked() && !busy() ? fresh.at(-1)!.id : '';
   store.set({ cards });
 }
 
@@ -91,9 +94,16 @@ export function cover(on: boolean) {
   if (!on) again();
 }
 
-/** 对话区藏过（放大浏览器）又露出来，或者窗口收起过：回来那一刻也重新等半秒，按钮刚出现在鼠标底下。 */
+/** 对话区藏过（放大浏览器）又露出来，或者窗口收起过：回来那一刻也重新等半秒，按钮刚出现在鼠标底下。
+    外壳的窗口收着、最小化的时候谁也不代接：回来以后要点一下卡，快捷键才归它。 */
 export const again = () => { if (store.get().cards.length) settle(); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) again(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) again();
+  else if (tucked()) {
+    letGo();
+    if (document.activeElement?.matches('.gate')) (document.activeElement as HTMLElement).blur();
+  }
+});
 
 /** 一行字：意见、「其他」。选字期间不报，选定了才报；动作和字走同一条通道，先报的先到。 */
 function Field({ cls, text, tip, say }: { cls: string; text: string; tip: string; say: (text: string) => void }) {

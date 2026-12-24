@@ -38,6 +38,7 @@ def main(argv=None) -> int:
     fds = shell_pipe.take_stdio()                # 最先做：后面谁打印都不能混进去
     args = _parse(argv)
     win_job.bind()
+    win_job.go_last()
     sys.meta_path.insert(0, _NoWebEngine())
 
     from . import crash_log, win_subprocess
@@ -82,8 +83,10 @@ def main(argv=None) -> int:
 
     from . import single_instance
     if not single_instance.acquire(single_instance.server_name(APP_DIR), lambda: wire.tell(front=True)):
+        # 多半是 Qt 版开着：把它的窗口叫出来，这边自己退（同 main.py）。叫不应就说清楚，绝不两个同时用一份数据
         pipe.start()
-        wire.tell(refused="已经有一个灵犀在用这份数据了，先把它退出再开。")
+        came = single_instance.notify_running(single_instance.server_name(APP_DIR), wait_s=5, sure=True)
+        wire.tell(refused="已经有一个灵犀在用这份数据了（刚打开的还没准备好，或者卡住了）。先把它退出再开。", came=came)
         QTimer.singleShot(300, app.quit)
         app.exec()
         return 3

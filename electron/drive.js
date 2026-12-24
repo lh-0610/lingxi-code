@@ -25,7 +25,7 @@ async function presented(web, { secs }) {
   return { span: +span.toFixed(2), count, shown: shown.size, perSec: +(shown.size / span).toFixed(1) };
 }
 
-module.exports = ({ win, marks, DO, picks, backend, page }) => {
+module.exports = ({ win, marks, DO, picks, out, leave, wantOut, shows, front, opts, backend, page }) => {
   const web = win.webContents;
   const key = (code, extra = {}) => { for (const type of ['keyDown', 'char', 'keyUp']) if (type !== 'char' || code.length === 1) web.sendInputEvent({ type, keyCode: code, ...extra }); };
   const acts = {
@@ -34,7 +34,8 @@ module.exports = ({ win, marks, DO, picks, backend, page }) => {
     mouse: ({ events }) => { for (const e of events) web.sendInputEvent(e); },
     state: () => ({
       marks, page: page(), url: web.getURL(), pid: backend().child.pid, alive: !backend().exited, title: web.getTitle(),
-      renderer: web.getOSProcessId(), bounds: win.getBounds(), content: win.getContentBounds(), visible: win.isVisible(),
+      renderer: web.getOSProcessId(), bounds: win.getBounds(), content: win.getContentBounds(), visible: win.isVisible(), shows: shows(),
+      did: out.did, tray: !!out.tray, handle: win.getNativeWindowHandle().readUInt32LE(),
       metrics: app.getAppMetrics().map(m => ({ pid: m.pid, type: m.type, name: m.name, mb: Math.round(m.memory.privateBytes / 1024) })),
     }),
     // 像输入法那样：picking 是正选着的拼音，word 是选定的字。窗口没有焦点也当有（不去抢用户的）
@@ -51,7 +52,14 @@ module.exports = ({ win, marks, DO, picks, backend, page }) => {
     trace: args => presented(web, args),
     press: ({ name }) => DO[name](),
     picks: ({ next }) => { picks.push(...next); },
-    close: () => win.close(),
+    close: () => leave(),                   // 真的退（已经问过了、或者不用问）
+    x: () => win.close(),                   // 点 ×、Alt+F4
+    tray: ({ pick }) => (pick ? out.menu.find(item => item.label === pick) : out).click(),
+    balloon: () => out.clicked(),           // 点了刚弹的那条
+    answer: ({ yes }) => out.answer(yes),   // 系统的确认框
+    out: ({ how }) => wantOut(how),
+    front: ({ on }) => front(on),           // 当窗口在最前（自动检查时它拿不到焦点）
+    stay: ({ on }) => { opts.stay = on; },  // 后台要露出窗口时别露：好试一直藏着会怎样
     shot: async ({ path }) => { require('node:fs').writeFileSync(path, (await web.capturePage()).toPNG()); },
     module: ({ path, args }) => require(path)({ win, app, session, args: args ?? {} }),
   };
