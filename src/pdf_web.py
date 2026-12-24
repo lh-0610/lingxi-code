@@ -120,8 +120,8 @@ def page_setup(css: str) -> dict:
 
 def _file_url(path: str) -> str:
     """本地路径 → 百分号编码好的 file:// 地址（中文、空格都编码，放进 HTML 属性里不出岔子）。"""
-    from PySide6.QtCore import QUrl
-    return bytes(QUrl.fromLocalFile(os.path.abspath(path)).toEncoded()).decode("ascii")
+    from pathlib import Path
+    return Path(os.path.abspath(path)).as_uri()
 
 
 def build_html(md: str, resolve_image, css: str, base_dir: str, warnings_out: list) -> str:

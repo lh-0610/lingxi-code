@@ -19,8 +19,8 @@ import time
 from collections import deque
 from contextlib import contextmanager
 
-import shiboken6
-from PySide6.QtCore import QObject, QTimer, Signal
+from ..loop import Object, Signal, alive
+from ..loop import Timer as QTimer
 
 _TREE_JS_PATH = os.path.join(os.path.dirname(__file__), "tree.js")
 _browser = None
@@ -31,7 +31,7 @@ _page_cls = None
 _CONSOLE_CAP = 200
 
 
-class _BrowserNotifier(QObject):
+class _BrowserNotifier(Object):
     """模型首次拉起浏览器时通知 UI 开面板标签（复审 7：让用户看得见、view 不 hidden）。
     多标签：每开 / 关一个标签、当前标签换了都通知面板（面板每个网页一个标签，双向同步）。"""
     browser_created = Signal()
@@ -407,7 +407,7 @@ class Tab:
         self.opener = opener          # 从哪个标签点开的（None = 自己开的）
 
 
-class Browser(QObject):
+class Browser(Object):
     """浏览器：常驻 off-the-record profile + 若干标签（各有注入文字树的 page + view）。主线程构造。
 
     `view` / `page` / `console_sink` 指**当前标签**——模型的动作、桥的请求都作用于当前标签，
@@ -566,7 +566,7 @@ class Browser(QObject):
         tab = tab or self.current
         if tab is None:
             return
-        nav = getattr(tab.page, "nav_seq", 0) if shiboken6.isValid(tab.page) else 0
+        nav = getattr(tab.page, "nav_seq", 0) if alive(tab.page) else 0
         tab.console_sink.append({"level": "warn", "text": f"下载已拦下: {name}",
                                  "t": time.time(), "nav": nav})
 
@@ -591,7 +591,7 @@ class Browser(QObject):
         """释放所有标签的 page / view（WebEngine 进程内存不小，关浏览器时调用）。主线程。
         profile 常驻不销毁（§11.6），只丢引用。"""
         w = getattr(self, "_devtools_view", None)
-        if w is not None and shiboken6.isValid(w):
+        if w is not None and alive(w):
             w.deleteLater()
         self._devtools_view = None
         closed = list(self.tabs)
@@ -607,12 +607,12 @@ class Browser(QObject):
 def _release_tab(tab):
     # 先停掉在途加载：冷启动时旧 page 带着未完成的导航被析构，会在共享渲染进程下
     # 撞死下一次导航（loadStarted 后 loadFinished 永不来，复审 8）
-    if tab.page is not None and shiboken6.isValid(tab.page):
+    if tab.page is not None and alive(tab.page):
         try:
             tab.page.triggerAction(tab.page.WebAction.Stop)
         except Exception:
             pass
-    if tab.view is not None and shiboken6.isValid(tab.view):
+    if tab.view is not None and alive(tab.view):
         tab.view.deleteLater()        # page 是 view 的子对象，一起走
     tab.view = None
     tab.page = None
@@ -862,7 +862,7 @@ def is_leave_prompt(msg) -> bool:
 def allow_leave(page):
     """要离开 page 了：放行它接下来的那一次离开确认（页面类型不是我们的就什么都不做）。"""
     fn = getattr(page, "allow_leave", None)
-    if fn is not None and shiboken6.isValid(page):
+    if fn is not None and alive(page):
         fn()
 
 
@@ -897,7 +897,7 @@ def load_url(page, url, *, clear_first=False, page_loading=False, still_wanted=N
     def go():
         if still_wanted is not None and not still_wanted():
             return
-        if shiboken6.isValid(page):
+        if alive(page):
             allow_leave(page)
             was_loading = bool(getattr(page, "lx_loading", False))
             if _same_document(page.url(), qurl):

@@ -31,8 +31,8 @@ def place(panels: RightPanels, w: Window) -> dict:
     space.task_shown = panels.task_shown(space)
     docked = w.task if space.task_shown and panels.docked else 0
     wide = panels.file_width(space) if w.file_kept else None
-    big = panels.expanded and wide is not None
-    file = {"right": docked, "width": 0 if big else wide} if wide is not None else None
+    big = panels.expanded and w.file_kept
+    file = {"right": docked, "width": 0 if big else wide} if big or wide is not None else None
     task = None
     if space.task_shown:
         over = not panels.docked

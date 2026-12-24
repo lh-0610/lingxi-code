@@ -8,10 +8,8 @@ import threading
 from collections import OrderedDict, deque
 from itertools import count
 
-from PySide6.QtCore import QCoreApplication
-
 from .. import pictures
-from ..loop import Object, Signal
+from ..loop import Object, Signal, on_quit
 from ..paths import logger
 
 _KEEP = 400                      # 最多留多少张，一张几 KB
@@ -33,7 +31,7 @@ def relay() -> _Relay:
     global _relay
     if _relay is None:
         _relay = _Relay()
-        QCoreApplication.instance().aboutToQuit.connect(stop)
+        on_quit(stop)
     return _relay
 
 

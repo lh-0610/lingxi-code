@@ -1,12 +1,11 @@
 """文档预览的两件后台活（转页面、对比「改动」）：开线程，结果回到界面线程。Qt 版（doc_preview.py）和网页版（web_docs.py）共用。"""
 import threading
 
-from PySide6.QtCore import QObject, Signal
-
 from ..control import doc_view
+from ..loop import Object, Signal
 
 
-class _Relay(QObject):
+class _Relay(Object):
     """后台线程 → 主线程。整个进程一个、不销毁：线程手里不攥着预览控件，关了标签也不会在后台线程里拆界面对象。"""
     done = Signal(int, str, object)         # 第几次请求、哪种活（pages / changes）、结果（或异常）
 

@@ -19,10 +19,8 @@ import threading
 import weakref
 from collections import deque
 
-from PySide6.QtCore import QCoreApplication
-
 from .. import pdf_pages
-from ..loop import alive, Object, Signal
+from ..loop import alive, Object, on_quit, Signal
 from ..paths import logger
 
 TILE = 1024                      # web/src/panels/pages.ts 按同样的数切
@@ -44,7 +42,7 @@ def _get_relay() -> _Relay:
     global _relay, _thread
     if _relay is None:
         _relay = _Relay()
-        QCoreApplication.instance().aboutToQuit.connect(_stop)
+        on_quit(_stop)
     if _thread is None:
         _thread = threading.Thread(target=_work, args=(_relay,), name="pdf-tiles", daemon=True)
         _thread.start()

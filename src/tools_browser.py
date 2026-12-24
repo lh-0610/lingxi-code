@@ -652,8 +652,8 @@ def _view_hidden():
     view = getattr(b, "view", None)
     if view is None:
         return False
-    import shiboken6
-    return shiboken6.isValid(view) and not view.isVisible()
+    from .loop import alive
+    return alive(view) and not view.isVisible()
 
 
 def _page_url(frame=None):

@@ -8,9 +8,12 @@ from . import loop_plain
 PLAIN = getattr(loop_plain, "chosen", False)
 
 if PLAIN:
-    from .loop_plain import QUEUED, EventLoop, Object, Signal, Timer, alive
+    from .loop_plain import QUEUED, EventLoop, Object, Signal, Timer, alive, loop
+
+    on_quit, quit_app = loop.about_to_quit.append, loop.quit
 else:
     import shiboken6
+    from PySide6.QtCore import QCoreApplication as _App
     from PySide6.QtCore import QEventLoop as EventLoop
     from PySide6.QtCore import QObject as Object
     from PySide6.QtCore import Qt as _Qt
@@ -20,4 +23,12 @@ else:
     QUEUED = _Qt.ConnectionType.QueuedConnection
     alive = shiboken6.isValid
 
-__all__ = ["PLAIN", "QUEUED", "EventLoop", "Object", "Signal", "Timer", "alive"]
+    def on_quit(job):
+        """退出时叫一声，先登记的先叫。"""
+        if _App.instance() is not None:
+            _App.instance().aboutToQuit.connect(job)
+
+    def quit_app():
+        _App.quit()
+
+__all__ = ["PLAIN", "QUEUED", "EventLoop", "Object", "Signal", "Timer", "alive", "on_quit", "quit_app"]

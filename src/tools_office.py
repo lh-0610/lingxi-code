@@ -32,7 +32,10 @@ def _image_resolver(warnings_out):
 
 
 def _qt_problem() -> str:
-    """生成 PDF 要有 QGuiApplication：界面里一直有；命令行无界面运行时请主线程建一个。"""
+    """生成 PDF 要有 QGuiApplication：界面里一直有；命令行无界面运行时请主线程建一个。界面在外壳里时由外壳排，用不着。"""
+    from . import pdf_web
+    if pdf_web.outside is not None:
+        return ""
     try:
         from PySide6.QtGui import QGuiApplication
         if QGuiApplication.instance() is not None:

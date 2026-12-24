@@ -16,16 +16,18 @@ import json
 import threading
 import time
 
-import shiboken6
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
-
 from src import state
+from src.loop import PLAIN, Object, Signal, alive
+from src.loop import Timer as QTimer
+
+if not PLAIN:                # 下面动 QtWebEngine 的那些要的；外壳里换成 shell_engine.ShellBridge，走不到
+    from PySide6.QtCore import Qt, QUrl
 
 _bridge = None
 _bridge_lock = threading.Lock()
 
 
-class BrowserBridge(QObject):
+class BrowserBridge(Object):
     request = Signal(object)          # {op, args, holder, ev}
     activity = Signal(str)            # 主线程 dispatch 时发动作名（面板徽标），回包时发 ""
     # 「灵犀的鼠标」（设计稿「浏览器：灵犀的鼠标」）：标签 id、页面 CSS 坐标、动作
@@ -104,7 +106,7 @@ class BrowserBridge(QObject):
         out = []
         for t in self._browser.tabs.values():
             pg = t.page
-            valid = pg is not None and shiboken6.isValid(pg)
+            valid = pg is not None and alive(pg)
             out.append({"id": t.id, "url": pg.url().toString() if valid else "",
                         "title": pg.title() if valid else "",
                         "loading": bool(getattr(pg, "lx_loading", False)) if valid else False,
@@ -175,7 +177,7 @@ class BrowserBridge(QObject):
         except Exception as e:
             self._reply(req, {"ok": False, "error": f"浏览器初始化失败: {e}"})
             return
-        if self._browser is None or not shiboken6.isValid(self._browser.page):
+        if self._browser is None or not alive(self._browser.page):
             self._reply(req, {"ok": False, "error": "browser closed"})
             return
         args = req["args"]
@@ -289,7 +291,7 @@ class BrowserBridge(QObject):
     def _cancel(self, target):
         target["cancelled"] = True
         if self._open_req is target:
-            if self._browser is not None and shiboken6.isValid(self._browser.page):
+            if self._browser is not None and alive(self._browser.page):
                 try:
                     self._browser.page.triggerAction(self._browser.page.WebAction.Stop)
                 except Exception:
@@ -304,7 +306,7 @@ class BrowserBridge(QObject):
         if self._wired_page is page:
             return
         old = self._wired_page
-        if old is not None and shiboken6.isValid(old):
+        if old is not None and alive(old):
             try:
                 old.loadStarted.disconnect(self._on_load_started)
             except (RuntimeError, TypeError):
@@ -435,7 +437,7 @@ class BrowserBridge(QObject):
     def _finish_open(self, req, *, ok, loaded, error, http_status=None):
         # 发起时的那一页：加载期间当前标签可能换了（页面自己开了新标签）
         page = req.get("page") or (self._browser.page if self._browser is not None else None)
-        valid = page is not None and shiboken6.isValid(page)
+        valid = page is not None and alive(page)
         t0 = req.get("t0", time.perf_counter())
         self._clear_open()
         result = {
@@ -569,7 +571,7 @@ class BrowserBridge(QObject):
         from PySide6.QtWidgets import QApplication
         from src.browser import page as page_mod
         view = self._browser.view
-        if not shiboken6.isValid(view) or not view.isVisible() or view.width() < 50:
+        if not alive(view) or not view.isVisible() or view.width() < 50:
             self._reply(req, {"ok": False, "error": "面板没显示，收不到鼠标事件"})
             return
         target = view.focusProxy() or view
@@ -613,7 +615,7 @@ class BrowserBridge(QObject):
         # 画在网页上的「灵犀的鼠标」：滑过去 + 点一下的涟漪（只是给人看，不碍事件）
         self.cursor_event.emit(self._browser.current_id, pt.x() / zoom, pt.y() / zoom,
                                "click", str(args.get("label") or ""))
-        if typing_in is not None and shiboken6.isValid(typing_in) and typing_in is not target \
+        if typing_in is not None and alive(typing_in) and typing_in is not target \
                 and not view.isAncestorOf(typing_in):
             typing_in.setFocus(Qt.FocusReason.OtherFocusReason)
         self._reply(req, {"ok": True})
@@ -640,8 +642,8 @@ class BrowserBridge(QObject):
             if self._borrow_restore is not restore:
                 return
             parent = getattr(restore, "parent", None)
-            win = parent.window() if parent is not None and shiboken6.isValid(parent) else None
-            if parent is not None and shiboken6.isValid(parent) and parent.isVisible() \
+            win = parent.window() if parent is not None and alive(parent) else None
+            if parent is not None and alive(parent) and parent.isVisible() \
                     and not (win is not None and win.isMinimized()):
                 self._borrow_restore = None
                 restore()
@@ -651,7 +653,7 @@ class BrowserBridge(QObject):
         QTimer.singleShot(300, self, watch)
 
         def poll():
-            if req.get("cancelled") or not shiboken6.isValid(view):
+            if req.get("cancelled") or not alive(view):
                 self._reply(req, {"ok": True, "borrowed": True})
                 return
             pix = view.grab()
@@ -672,7 +674,7 @@ class BrowserBridge(QObject):
     _INPUT_SETTLE_MS = 150
 
     def _view_needs_borrow(self, view):
-        if view is None or not shiboken6.isValid(view) or view.width() < 50 or view.height() < 50:
+        if view is None or not alive(view) or view.width() < 50 or view.height() < 50:
             return False
         win = view.window()
         return not view.isVisible() or (win is not None and win.isMinimized())
@@ -680,7 +682,7 @@ class BrowserBridge(QObject):
     def _input_target(self, req):
         """真实输入事件发给谁：view 的 focusProxy。面板没显示 / 太小时 Chromium 不收，回 None。"""
         view = self._browser.view
-        if not shiboken6.isValid(view) or not view.isVisible() or view.width() < 50:
+        if not alive(view) or not view.isVisible() or view.width() < 50:
             self._reply(req, {"ok": False, "error": "面板没显示，收不到键盘 / 鼠标事件"})
             return None
         return view.focusProxy() or view
@@ -698,7 +700,7 @@ class BrowserBridge(QObject):
     def _give_back_focus(self, typing_in, target):
         from PySide6.QtCore import Qt
         view = self._browser.view
-        if typing_in is not None and shiboken6.isValid(typing_in) and typing_in is not target \
+        if typing_in is not None and alive(typing_in) and typing_in is not target \
                 and not view.isAncestorOf(typing_in):
             typing_in.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -730,7 +732,7 @@ class BrowserBridge(QObject):
         t0 = time.monotonic()
 
         def repeat():
-            if req.get("cancelled") or not shiboken6.isValid(target):
+            if req.get("cancelled") or not alive(target):
                 return
             if (time.monotonic() - t0) * 1000 >= hold_ms:
                 QApplication.sendEvent(target, QKeyEvent(QEvent.Type.KeyRelease, qt_key, mods, text))
@@ -776,7 +778,7 @@ class BrowserBridge(QObject):
         done = [0]
 
         def step():
-            if req.get("cancelled") or not shiboken6.isValid(target):
+            if req.get("cancelled") or not alive(target):
                 self._reply(req, {"ok": False, "error": "拖到一半页面没了"})
                 return
             done[0] += 1
@@ -826,7 +828,7 @@ class BrowserBridge(QObject):
         """截页面当前可见区域（view.grab），PNG base64。宽度超过 max_width 等比缩小。
         面板收起 / 窗口最小化时由 browser_screenshot 先借出显示（_show）；尺寸为零截不了，说清楚。"""
         view = self._browser.view
-        if view is None or not shiboken6.isValid(view) or view.width() < 50 or view.height() < 50:
+        if view is None or not alive(view) or view.width() < 50 or view.height() < 50:
             self._reply(req, {"ok": False, "error": "浏览器面板没显示，截不到页面（打开右侧的浏览器面板再截）"})
             return
         if self._view_needs_borrow(view):
@@ -904,19 +906,19 @@ class BrowserBridge(QObject):
         from src.browser import page as page_mod
         view = self._browser.view
         page = self._browser.page
-        if view is None or not shiboken6.isValid(view) or view.width() < 50 or view.height() < 50:
+        if view is None or not alive(view) or view.width() < 50 or view.height() < 50:
             self._reply(req, {"ok": False, "error": "浏览器面板没显示，截不到页面"})
             return
         world = page_mod.script_world()
 
         def refold(then=None):
-            if shiboken6.isValid(page):
+            if alive(page):
                 page.runJavaScript(self._REFOLD_JS, world, lambda _r: then and then())
             elif then:
                 then()
 
         def measured(raw):
-            if req.get("cancelled") or not shiboken6.isValid(view):
+            if req.get("cancelled") or not alive(view):
                 refold()
                 return
             try:
@@ -927,7 +929,7 @@ class BrowserBridge(QObject):
                 return
             zoom = page.zoomFactor() or 1.0
             holder = getattr(self, "_offscreen_holder", None)
-            borrowed = holder is not None and shiboken6.isValid(holder) and view.parentWidget() is holder
+            borrowed = holder is not None and alive(holder) and view.parentWidget() is holder
             restore = None if borrowed else self._borrow_offscreen(view)
             holder = self._offscreen_holder
             old = holder.size()
@@ -942,7 +944,7 @@ class BrowserBridge(QObject):
 
             def remeasure():
                 # 拉宽之后流式排版会变高或变矮：按新宽度再量一次高度
-                if req.get("cancelled") or not shiboken6.isValid(view):
+                if req.get("cancelled") or not alive(view):
                     finish(None)
                     return
                 page.runJavaScript(self._PAGE_HEIGHT_JS, world, resized)
@@ -961,7 +963,7 @@ class BrowserBridge(QObject):
                     shoot()
 
             def shoot():
-                if req.get("cancelled") or not shiboken6.isValid(view):
+                if req.get("cancelled") or not alive(view):
                     finish(None)
                     return
                 finish(view.grab())
@@ -969,7 +971,7 @@ class BrowserBridge(QObject):
             def finish(pix):
                 # 先把展开的框收回，再缩回视口、放回原处、滚回原来的位置
                 def after_refold():
-                    if shiboken6.isValid(holder):
+                    if alive(holder):
                         holder.resize(old)
                     if restore is not None:
                         restore()
@@ -980,7 +982,7 @@ class BrowserBridge(QObject):
                     # 视口拉到整页高时滚动位置被压成 0；缩回去是异步生效的，缩回去之前滚过去照样被
                     # 压回 0。滚到位了才回包：下一个动作（点击、快照）要看到的是原来那一屏
                     def scroll_back():
-                        if req.get("cancelled") or not shiboken6.isValid(view):
+                        if req.get("cancelled") or not alive(view):
                             return
                         page.runJavaScript(f"scrollTo({float(sx)}, {float(sy)}); JSON.stringify([scrollX, scrollY])",
                                            world, check)
@@ -1049,7 +1051,7 @@ class BrowserBridge(QObject):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QSplitter, QStackedWidget, QVBoxLayout, QWidget
         holder = getattr(self, "_offscreen_holder", None)
-        if holder is None or not shiboken6.isValid(holder):
+        if holder is None or not alive(holder):
             holder = QWidget()
             holder.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
             QVBoxLayout(holder).setContentsMargins(0, 0, 0, 0)
@@ -1069,17 +1071,17 @@ class BrowserBridge(QObject):
         holder.show()
 
         def restore():
-            if not shiboken6.isValid(view):
+            if not alive(view):
                 return
             holder.layout().removeWidget(view)
             holder.hide()
-            if isinstance(parent, QSplitter) and shiboken6.isValid(parent):
+            if isinstance(parent, QSplitter) and alive(parent):
                 parent.insertWidget(index, view)
                 parent.setSizes(sizes)
-            elif isinstance(parent, QStackedWidget) and shiboken6.isValid(parent):
+            elif isinstance(parent, QStackedWidget) and alive(parent):
                 parent.insertWidget(index, view)
                 parent.setCurrentWidget(current)
-            elif parent is not None and shiboken6.isValid(parent) and parent.layout() is not None:
+            elif parent is not None and alive(parent) and parent.layout() is not None:
                 parent.layout().insertWidget(max(index, 0), view)
             else:
                 view.setParent(parent)
@@ -1192,8 +1194,8 @@ class BrowserBridge(QObject):
 
 
 # 点击时按着的修饰键（工具给的名字同网页 KeyboardEvent.key）→ Qt 的修饰键
-_MODIFIERS = {"Control": Qt.KeyboardModifier.ControlModifier, "Shift": Qt.KeyboardModifier.ShiftModifier,
-              "Alt": Qt.KeyboardModifier.AltModifier, "Meta": Qt.KeyboardModifier.MetaModifier}
+_MODIFIERS = {} if PLAIN else {"Control": Qt.KeyboardModifier.ControlModifier, "Shift": Qt.KeyboardModifier.ShiftModifier,
+                               "Alt": Qt.KeyboardModifier.AltModifier, "Meta": Qt.KeyboardModifier.MetaModifier}
 
 
 def _same_target(a, b) -> bool:

@@ -2,7 +2,7 @@
 
 - 每次 `_stream_with_tools` 调用产生一条 record（在 streaming.py 里 instrument）
 - 内存最多保留 MAX_RECORDS=50 条，关 app 清空（不写盘）
-- Qt Signal 通知 Inspector UI 刷新；UI 没打开时数据照样收集，打开就有
+- 信号（loop.Signal）通知界面刷新；UI 没打开时数据照样收集，打开就有
 - 含大量 base64 的 multimodal 消息会先 sanitize（截到前 200 字），单条 record 不会膨胀到几 MB
 """
 import json
@@ -12,15 +12,11 @@ import uuid
 from collections import deque
 from typing import Any, Optional
 
-# Qt 可选：headless 部署（服务器版，无 PySide6）只用数据层，Signal 通知降级为 no-op。
-# 桌面端行为完全不变（有 PySide6 时走原 QObject + Signal 路径）。
+# headless 部署（服务器版，没有 PySide6）只用数据层，没人听，不发信号
 try:
-    from PySide6.QtCore import QObject as _QtBase, Signal as _QtSignal
-    _HAS_QT = True
+    from .loop import Object as _Base, Signal as _Signal
 except ImportError:
-    _QtBase = object
-    _QtSignal = None
-    _HAS_QT = False
+    _Base, _Signal = object, None
 
 from .limits import DEBUG_BASE64_PREVIEW_CHARS, DEBUG_MAX_RECORDS, DEBUG_TEXT_PREVIEW_CHARS
 
@@ -29,10 +25,10 @@ _BASE64_PREVIEW = DEBUG_BASE64_PREVIEW_CHARS  # 多模态 image base64 截断阈
 _TEXT_PREVIEW = DEBUG_TEXT_PREVIEW_CHARS      # 单条文本消息过长时截断
 
 
-class _Recorder(_QtBase):
-    """单例——有 Qt 时挂 Signal 给 Inspector UI，headless 时纯内存 ring buffer。"""
-    if _HAS_QT:
-        record_added = _QtSignal(dict)  # 新增一条 record 时 emit
+class _Recorder(_Base):
+    """单例——有界面时发信号给「调试」页，headless 时纯内存 ring buffer。"""
+    if _Signal is not None:
+        record_added = _Signal(dict)  # 新增一条 record 时 emit
 
     def __init__(self):
         super().__init__()
@@ -43,7 +39,7 @@ class _Recorder(_QtBase):
         with self._lock:
             self._records.append(record)
         # signal 在 worker 线程 emit；接收槽默认 AutoConnection 会自动 queue 到 UI 线程
-        if _HAS_QT:
+        if _Signal is not None:
             self.record_added.emit(record)
 
     def all(self) -> list[dict]:
