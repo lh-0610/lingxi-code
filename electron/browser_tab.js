@@ -44,6 +44,8 @@ class Tab {
     this.asks = new Map();
     this.here = new Set();                      // 哪些框架里有我们那一层（报过到的）
     this.drawn = false;                         // 现在这份文档确认画出来过
+    this.held = false;                          // 让它以为自己有焦点，见 hold
+    this.subs = new Set();                      // 跨站子框架在调试协议里的通道
     this.leaveUntil = this.activeAt = 0;
     this.upload = null;                         // browser_upload 放好的文件：{ files, taken }
     this.idle = [];
@@ -74,7 +76,11 @@ class Tab {
   }
 
   heard(name, params, session) {
-    if (name === 'Target.attachedToTarget') this.watch(params.sessionId).catch(() => {});
+    if (name === 'Target.attachedToTarget') {
+      this.subs.add(params.sessionId);
+      this.watch(params.sessionId).catch(() => {});
+      if (this.held) this.pretend(true, params.sessionId);
+    } else if (name === 'Target.detachedFromTarget') this.subs.delete(params.sessionId);
     else if (name === 'Page.fileChooserOpened') this.choose(params, session);
   }
 
@@ -346,6 +352,16 @@ class Tab {
     this.up = on;
     if (!this.web.isDestroyed()) this.web.setBackgroundThrottling(!on);
   }
+
+  /** 灵犀操作它的时候，让网页以为自己有焦点。键盘其实在灵犀的输入框里：不说的话，网页要等点下去才「拿到焦点」，按钮这时冒出
+      焦点框，会被当成点击的效果报给模型——其实什么都没变。只在露着、叫醒的时候开：开着的网页不肯睡。 */
+  async hold(on) {
+    if (this.held === on || this.web.isDestroyed()) return;
+    this.held = on;
+    await Promise.all(['', ...this.subs].map(session => this.pretend(on, session)));
+  }
+
+  pretend(enabled, session) { return this.cdp('Emulation.setFocusEmulationEnabled', { enabled }, session).catch(() => {}); }
 
   /** 用户刚在这一页点过、按过键：接着弹的一个新窗口算他要的。 */
   takeActive() {

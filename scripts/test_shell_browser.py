@@ -19,8 +19,8 @@ from PySide6.QtWidgets import QApplication
 
 import shell_browser_host
 import test_browser_bridge as old
-from src import state
-from src.browser import bridge, page, shell_engine, shell_keys
+from src import session, state
+from src.browser import bridge, page, security, shell_engine, shell_keys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 FORM = "/form.html"
@@ -608,6 +608,47 @@ def test_zoom_is_only_this_tab(web, base):
     go(web, base + FORM)
     assert web.engine.call("zoom", factor=0.5) ["zoom"] == 1
     assert web.run("return [...browser.tabs.values()].map(t => t.web.getZoomFactor())") == [1, 0.5]
+
+
+# ── 不报假的变化 ──
+
+@pytest.fixture
+def tools(web, base, monkeypatch):
+    """真的工具函数，本机来源信任过、确认一律答应。"""
+    from src import permission_modes as pm
+    from src import tools_browser as tb
+    sess = session.current_session()
+    mode, allowed = pm.current(sess), set(sess.browser_origin_allowlist)
+    pm.apply(sess, "manual")
+    sess.browser_origin_allowlist |= {security.parse_origin(base), security.parse_origin(Handler.cross_base)}
+    monkeypatch.setattr(state, "ui_ref", type("UI", (), {"confirm_command": lambda *a, **k: (True, "")})())
+    yield tb
+    pm.apply(sess, mode)
+    sess.browser_origin_allowlist.clear()
+    sess.browser_origin_allowlist.update(allowed)
+
+
+@real
+@pytest.mark.parametrize("name", ["底部按钮", "埋点按钮", "焦点按钮", "过渡焦点按钮"])
+def test_what_we_did_ourselves_is_not_reported_as_a_change(web, base, tools, name):
+    """按钮点了什么都不变：滚到它、聚焦它带出来的动画和焦点框不能算成点击的效果。旧用例先等过、网页先有了焦点，碰不到这两样：
+    这里打开以后马上点，键盘在别处（真用的时候就是这样）。"""
+    for n in range(3):
+        tools.browser_open.func(f"{base}/visual.html?{n}")
+        show(web, 800, 600)
+        ref = re.search(rf'"{name}"[^\n]*?\[ref=(e\d+)\]', tools.browser_snapshot.func(mode="all"))[1]
+        out = tools.browser_click.func(ref)
+        assert "实际样式变了" not in out and "样式都没有变化" in out, out
+
+
+@real
+def test_the_same_inside_a_cross_site_frame(web, base, tools):
+    write(web, base, f"<iframe src='{Handler.cross_base}/page?%3Cbutton%3Eq%3C/button%3E' width=400 height=200></iframe>")
+    show(web, 800, 600)
+    until(lambda: web.engine.call("frames")["frames"][0]["w"] == 400, what="框架排好")
+    ref = re.search(r"\[ref=(e\d+)\]", tools.browser_snapshot.func(frame="f.0"))[1]
+    out = tools.browser_click.func(ref, frame="f.0")
+    assert "样式都没有变化" in out, out
 
 
 # ── 和 Qt 版不同的 ──

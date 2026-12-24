@@ -296,12 +296,13 @@ src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪
 - **弹框**接的是 Electron 内部的 `-run-dialog`（换掉自带的那个，它会真弹系统框）；`disableDialogs` 开着兜底：哪天内部名字改了就是一律取消，不会弹出来。`prompt()` Electron 不带，在 preload 里补，问的是同一条路。离开确认走 `will-prevent-unload`，和网页自己的 confirm 分得开
 - **不借窗口，叫醒就行**：收着、最小化、窗口在托盘里的网页平时让它睡（`backgroundThrottling`），动作期间关掉节流，照样排版、画、收点击、截得到图，屏幕上什么都不出现，醒来十几毫秒。**跳转以后是新的一层，要再叫一次**（`did-navigate`），不然连着几步的操作每下白等 3 秒。一建出来就藏着的标签页面以为自己是零乘零，要先露着量好大小再藏
 - **不碰用户的键盘**：打开网页不拿焦点（`focusOnNavigation: false`，默认会拿走），点击和按键走调试协议，网页自己以为有焦点，输入框里打的字照样进输入框
+- **不报假的变化**，这边比 Qt 版多两样要防：① 一问一答只要两毫秒，滚到元素带出来的动画（滚到可见才淡入）还没开始就去记「动作前的样子」，所以 `watchPrepare` 以后等网页画过两帧；② 键盘不在网页里，网页要等点下去才拿到焦点、冒出焦点框，所以干活时让它一直以为自己有焦点（`Tab.hold`）。② 开着网页就不肯睡，只在露着、叫醒的时候开，跨站子框架各要说一遍。两样在加之前是每次都误报
 - **登录数据**落盘在 `persist:browse`，关浏览器、退出都留着；退出前 `keep()` 写完再走（内核自己隔一阵才写）。HTTP 缓存不落盘。网站没给有效期的登录（会话 cookie）和普通浏览器一样退出就没。`ShellBridge.clear_data()` 清掉全部，做完发 `cleared`。关浏览器忘掉的：放行过的证书、弹框里填的账号密码
 - **剪贴板**：网站的脚本写不进去（点了它的「复制」也不行，和 Qt 版一样），用户按 Ctrl+C 放行；右键菜单要做「复制」时先 `tab.ask(frame, 'copy')`
 - **拖拽**：网页自己的拖放（draggable）拦下来在网页里走完。不拦的话按内核的做法会去开始系统拖放，那是跟着用户真鼠标走的（按源码推断，没敢真试）
 - **和 Qt 版不同的**：关浏览器不清登录；H.264 直接放；网站 `window.close()` 真的关标签；打不开时说得出原因（连不上、证书、停下）
 - 坑：崩掉的网页读 `mainFrame.url` 会抛错；`web.stop()` 只报 `did-stop-loading`，没有失败事件，原因在 `Page.navigate` 的回话里；藏着时 `Page.captureScreenshot` 带 `captureBeyondViewport` 一直等不到，用 `capturePage`；`DOM.setFileInputFiles` 给空单子它不理，清掉要自己来；未打包的 electron.exe 往网页控制台写安全提示，`note` 前滤掉
-- 速度（同一套工具、本机页面，中位毫秒，Electron / Qt 版 offscreen）：打开到拿到快照 33 / 47，600 行的表 101 / 122；快照 3 / 5，600 行 19 / 31；点一下到拿到页面变化 23 / 35；截图 21；整页（8000 像素高）980，其中 600 是等页面排好
+- 速度（同一套工具、本机页面，中位毫秒，Electron / Qt 版 offscreen）：打开到拿到快照 22 / 47，600 行的表 94 / 122；快照 2 / 5，600 行 17 / 31；点一下到拿到页面变化 32 / 35（其中约 10 是等两帧）；截图 18；整页（8000 像素高）950，其中 600 是等页面排好
 - 测试：旧用例换个桥照跑 `test_shell_browser_bridge.py`（跑不了的逐条写着为什么）、`test_shell_browser_gate.py`；引擎和规矩 `test_shell_browser.py`；画在哪、键盘、真外壳 `test_shell_browser_ui.py`。前三个跑在只有浏览器的小外壳里（`shell_browser_host.py`）；真焦点、真剪贴板在用户看不见的桌面 / 窗口站里跑（`hidden_desktop.py`）
 - 命令行 `-p`（`headless.py`）还用 QtWebEngine
 

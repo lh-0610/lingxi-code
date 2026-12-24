@@ -118,7 +118,7 @@ class PanelView(shell_engine._View):
 
     def show(self):
         self._place()
-        self.host.run("const t = browser.tab; await t.painted(); await t.cdp('Emulation.setFocusEmulationEnabled', { enabled: true })")
+        self.host.run("const t = browser.tab; await t.painted()")
 
     def hide(self):
         self._placed = False

@@ -97,6 +97,7 @@ class Browser {
       if (!this.tabs.size && !NO_TAB.has(op)) this.add();
       await this.tab?.ready;
       if (!OWN.has(op)) job.tab = this.tab;
+      if (job.tab && this.lit()) await job.tab.hold(true);
       if (HANDS.has(op) || (op === 'lx' && LX_HANDS.has(args.method))) this.modelAt = Date.now();
       return job.over ? null : OPS[op].call(this, args, job);
     })().catch(e => ({ ok: false, error: `浏览器出错：${e.message}` }));
@@ -235,6 +236,7 @@ class Browser {
   push() {
     clearImmediate(this.dirty);
     this.dirty = null;
+    for (const tab of this.tabs.values()) if (tab.held && !this.seen(tab) && tab !== this.awake && tab !== this.dozy) tab.hold(false);        // 藏起来了：让它睡
     const tabs = [...this.tabs.values()].filter(t => !t.web.isDestroyed()).map(t => ({
       id: t.id, url: t.url(), title: t.web.getTitle(), loading: t.loading, opener: t.opener, nav: t.nav,
       failed: t.failed && ![-3, -379].includes(t.failed.code) ? t.failed.text : '',            // 停下的、服务器回了 4xx 的不算打不开
@@ -259,9 +261,13 @@ const OPS = {
     return this.tab.open(url, job);
   },
   js({ code }) { return this.tab.ask(this.tab.frame(), 'js', { code }); },
-  lx({ method, args, frame }) {
-    const given = ['snapshot', 'find', 'describeAt'].includes(method) ? { ...args, __seed: this.seed } : args ?? {};
-    return this.tab.lx(method, given, frame);
+  async lx({ method, args, frame }) {
+    const given = ['snapshot', 'find', 'describeAt'].includes(method) ? { ...args, __seed: this.seed } : args ?? {}, tab = this.tab;
+    const got = await tab.lx(method, given, frame);
+    // 滚到元素、聚焦带出来的动画（「滚到可见才淡入」这种）要画过一帧才开始。工具接着就要记「动作前的样子」，不等的话会把它算成
+    // 点击的效果，报出假的变化。Qt 版一问一答慢，恰好躲过去了
+    if (method === 'watchPrepare' && this.lit()) await Promise.race([tab.ask(tab.frame(frame), 'drawn'), wait(1000)]);
+    return got;
   },
   async frames() {
     const found = [], walk = (frame, path) => frame.frames.forEach((child, i) => { found.push([`${path}.${i}`, child]); walk(child, `${path}.${i}`); });
@@ -314,9 +320,9 @@ const OPS = {
     return { ok: true, borrowed: true };
   },
   unshow() {
-    const tab = this.awake;
+    const tab = this.dozy = this.awake;
     this.awake = null;
-    if (tab) this.dozing = setTimeout(() => { if (this.awake !== tab) tab.wake(false); }, UNSHOW_MS);
+    if (tab) this.dozing = setTimeout(() => { this.dozy = null; if (this.awake !== tab) tab.wake(false); this.changed(); }, UNSHOW_MS);
     return { ok: true };
   },
   tabs() { return list(this); },
