@@ -158,9 +158,8 @@ def test_the_page_going_away_closes_it(ui, tmp_path):  # noqa: F811
 
 
 def test_big_pictures_are_not_kept(ui, tmp_path):  # noqa: F811
-    before = len(web_thumbs._made)
     opened(ui, picture(tmp_path / "a.png", 4000, 1000))
-    assert len(web_thumbs._made) == before
+    assert None not in web_thumbs._made and not any(len(src) > 100_000 for src in web_thumbs._made.values())
     close(ui)
 
 

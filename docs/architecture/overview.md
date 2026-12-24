@@ -81,6 +81,7 @@ src/                     # 主代码
   tools_office.py        # write_excel / edit_excel / write_document / edit_document：路径、确认卡（成品读成文字的新旧对比）、写盘走 _locked_write（new_bytes）同一条路、留撤销记录
   doc_convert.py         # 文档看一眼：Word / PPT / Excel → PDF（本机 Office → LibreOffice 兜底，带「是谁排的版」）、PDF → 页面图；按内容缓存 40 份、能停、120 秒放弃
   pdf_pages.py           # 把 PDF 的页画成图（pypdfium2，不碰 Qt）：给模型看文档、右侧预览、核对打印出来几页都用它；一把锁，一次只画一块
+  shell_print.py         # 外壳里排 PDF：交给 Electron 打印，等它回话（见 web-ui.md「外壳」）
   office_host.py         # 看不见的 Office 实例：一种程序一个线程，空闲 60 秒退；只结束自己启动的进程（进程号 + 创建时间 + 命令行），用户用上了就让给用户，异常退出后下次启动收尾
   doc_sanitize.py        # 打开前：临时副本里指向外面的引用改成指向不存在的地方、取外部内容的域换掉；表格里会联网 / 取外部数据的公式（external_source）认出来就不打开
   sheet_check.py         # 用真 Excel 核对表格：公式结果、出错的格、显示成 #### 的格（另存带格式文本再对回每一格），图表单独导出成图

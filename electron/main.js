@@ -12,6 +12,7 @@ const { SCHEME, pageHtml, plainPage, closeOff } = require('./page');
 const { Backend } = require('./backend');
 const { SideBrowser } = require('./browser');
 const { Outside } = require('./outside');
+const paper = require('./print');
 const place = require('./place');
 
 const opts = JSON.parse(process.env.LX_SHELL || '{}');       // scripts/run_shell.py 给的
@@ -93,6 +94,8 @@ const HEARD = {
     else if (existsSync(target)) shell.openPath(target);
   },
   pick: request => pick(request),
+  print: request => { const from = backend; paper.print(request).then(got => from.tell({ printed: request.id, ...got })); },
+  unprint: id => paper.stop(id),
   browse: () => browse('https://www.bilibili.com/'),
   lost: why => {
     explain('对话页面画不出来了', `${why}。等着你确认的操作都已经按「没同意」处理。`, [['reload', '重新加载'], ['quit', '退出']]);
@@ -247,6 +250,7 @@ function start() {
   }, {
     line: heard,
     gone: why => {
+      paper.stopAll();
       if (leaving || refused) return;
       if (waiting) return go(wish);      // 正等它回话：没有什么可问的了
       explain('后台进程没了', `${why}。没做完的事都停了，等着你确认的操作一律没有执行。`, [['restart', '重新启动'], ['quit', '退出']]);

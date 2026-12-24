@@ -14,7 +14,7 @@ from PySide6.QtCore import QEvent, QEventLoop, QTimer
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QLabel, QWidget
 
-from src import agent, permission_rules, session, state
+from src import agent, pdf_web, permission_rules, session, state
 from test_card_window_rules import KINDS, ask_in_worker, assert_let_go, show
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -75,7 +75,7 @@ def window():
     yield w
     shell_guard.uninstall()
     shell_files.uninstall()
-    dialogs.page = None
+    dialogs.page = pdf_web.outside = None
     if state.ui_ref is w:
         state.ui_ref = None
     w.chat_area.shutdown()
@@ -101,7 +101,7 @@ def ui(window, isolated_memory, monkeypatch):
     cards.gone = ""
     w.wire.said.clear()
     yield w
-    w._cards.closed = False
+    w._cards.closed = w.web_popups.desk.closed = w.printer._closed = False
     w._quitting = False
     w._cards.release_all()
     for sess in session.live_sessions():
@@ -325,10 +325,13 @@ def test_the_qt_overlays_are_not_opened(ui):
     ui._toggle_search()
     from PySide6.QtGui import QPixmap
     ui._show_image_dialog(QPixmap(4, 4))
-    ui._toggle_debug_inspector()
-    ui._open_browser_in_panel("http://127.0.0.1:1/")
-    assert ui.wire.told("blocked") == ["对话内搜索", "看大图", "调试面板", "侧栏浏览器"]
     assert ui._search_widget is None and getattr(ui, "_image_overlay", None) is None
+    spin(lambda: ui.wire.ops("searchBar") and ui.wire.ops("popup"), what="都交给网页画")
+    top = ui.web_popups.desk.top
+    assert top.kind == "picture" and ui.wire.told("blocked") == []
+    ui.web_popups.desk.dismiss(top.id)
+    ui._open_browser_in_panel("http://127.0.0.1:1/")
+    assert ui.wire.told("blocked") == ["侧栏浏览器"]
 
 
 # ── 别的 ──

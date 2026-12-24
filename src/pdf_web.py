@@ -10,6 +10,8 @@
 线程：WebEngine 只能在主线程用。工具在 worker 线程里调 build_pdf → 信号交给主线程的 _Printer →
 worker 分片等结果（每 0.3 秒看一次停止标志，超时就放弃）。主线程自己调（测试）时开一个局部事件循环等。
 浏览器排版用不了（没装 WebEngine、主线程没在跑事件循环、打印失败）就退回 QTextDocument，结果里说一句。
+
+界面画在 Electron 外壳里时不走 Qt：交给外壳的内核排（`outside`，见 shell_print.py、electron/print.js），规矩一样。
 """
 from __future__ import annotations
 
@@ -60,6 +62,7 @@ hr { border: none; border-top: 0.6pt solid #d0d7de; margin: 10pt 0; }
 # ── @page → 纸张与页边距 ──────────────────────────────
 
 _PAGE_SIZES = {"a3": "A3", "a4": "A4", "a5": "A5", "b5": "B5", "letter": "Letter", "legal": "Legal"}
+_PAPER_MM = {"A3": (297, 420), "A4": (210, 297), "A5": (148, 210), "B5": (176, 250), "Letter": (215.9, 279.4), "Legal": (215.9, 355.6)}
 _UNIT_MM = {"mm": 1.0, "cm": 10.0, "in": 25.4, "pt": 25.4 / 72, "px": 25.4 / 96}
 
 
@@ -271,10 +274,19 @@ class _Stopped(Exception):
     pass
 
 
+# 界面画在外壳里时由它给（shell_print.ShellPrinter）：outside(html, setup, 秒, 停了没有) → 同 render 的返回，停了是 None
+outside = None
+
+
 def render(html: str, setup: dict, timeout: float = TIMEOUT_S) -> dict:
     """在主线程把 HTML 打印成 PDF。返回 {"pdf", "pages", "blocked"} 或 {"error", "blocked"}。"""
-    from PySide6.QtCore import QCoreApplication, QEventLoop
     from . import state
+    if outside is not None:
+        got = outside(html, setup | {"paper_mm": _PAPER_MM[setup["size"]]}, timeout, lambda: state.stop_flag)
+        if got is None:
+            raise _Stopped()
+        return got
+    from PySide6.QtCore import QCoreApplication, QEventLoop
     app = QCoreApplication.instance()
     if app is None or not hasattr(app, "thread"):
         return {"error": "没有 Qt 应用", "blocked": []}
@@ -327,6 +339,8 @@ def build_pdf(md: str, resolve_image, css: str = "", base_dir: str = "") -> tupl
                          + ("…" if len(blocked) > 5 else "") + "（图片先存到本地再引用）")
         return result["pdf"], notes + warnings_out
     reason = reason or result.get("error", "未知原因")
+    if outside is not None:
+        raise DocError(f"PDF 没排成：{reason}")          # 外壳里的 Qt 一个字体都没有，简易排版也做不了
     logger.info(f"PDF 退回简易排版：{reason}")
     data, notes = build_pdf_plain(md, resolve_image)
     extra = ["浏览器排版用不了（" + reason + "），用了简易排版：CSS 和 HTML 版式没有生效"]

@@ -17,11 +17,12 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QWidget
 
-from .. import config
+from .. import config, pdf_web
 from ..control.leaving import Leaving
 from ..control.presence import Presence
 from ..paths import logger
 from ..prefs import _load_ui_prefs, _save_ui_prefs
+from ..shell_print import ShellPrinter
 from . import dialogs, shell_clipboard, shell_files, shell_guard
 from .chat_window import ChatUI
 from .theme import color as theme_color
@@ -183,6 +184,7 @@ class ShellUI(ChatUI):
 
     def __init__(self, wire):
         self._wire = wire
+        pdf_web.outside = self.printer = ShellPrinter(wire.tell)
         super().__init__()
         self.setUpdatesEnabled(False)            # 看不见，不用画；摆法照算
         self.leaving = Leaving(self._running_work_summary, lambda: wire.tell(front=True), self.web_popups.ask_leaving,
@@ -228,6 +230,8 @@ class ShellUI(ChatUI):
             self._on_notify_clicked()
         elif "out" in msg:
             self.leaving.want(msg["out"])
+        elif "printed" in msg:
+            self.printer.done(msg["printed"], msg)
         elif "quit" in msg:
             self.close_down("要退出了")
 
@@ -268,6 +272,7 @@ class ShellUI(ChatUI):
         self._quitting = self.leaving.over = True
         self._cards.shut()
         self.web_popups.shut()
+        self.printer.shut()
         self._cancel_queue_edit()
         from .. import session as _session
         for sess in _session.live_sessions():
@@ -337,6 +342,9 @@ class ShellUI(ChatUI):
 
     def _toggle_search(self):
         self.web_popups.search()
+
+    def _show_image_dialog(self, pixmap):
+        self.web_popups.picture(pixmap.toImage())
 
     def _open_browser_from_header(self):
         self._wire.tell(browse=True)             # 原型里外壳先单独开一个窗口给用户试

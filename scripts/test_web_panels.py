@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from src import session, tools, verification
 from src.ui.prefs import _load_ui_prefs
@@ -71,6 +71,17 @@ def held(w, x, y):
     QApplication.sendEvent(w.windowHandle(), QMouseEvent(QEvent.Type.MouseMove, at, QPointF(w.mapToGlobal(at.toPoint())),
                                                          Qt.MouseButton.NoButton, LEFT, NONE))
     js(w, "1")
+
+
+class _QtTab(QWidget):
+    def apply_theme(self):
+        pass
+
+
+def qt_tab(w):
+    """内容还是 Qt 控件的那种标签（现在只剩侧栏浏览器，那个要起网页内核，这里放一个空的）。"""
+    w.file_panel.open_widget_tab("lingxi:qt", "Qt", _QtTab(), header="Qt", hint="浮在网页上面", tooltip="")
+    w._settle_file_panel()
 
 
 class TestPlacement:
@@ -139,7 +150,7 @@ class TestPlacement:
         fits("放大、带提示条")
         fp.hide_banner()
         fits("放大")
-        wide._toggle_debug_inspector()
+        qt_tab(wide)
         fits("没有路径")
         wide._set_browser_expanded(False)
         fits("还原")
@@ -967,7 +978,7 @@ def open_files_quietly(w, name):
 
 def test_a_new_theme_reaches_the_shell_and_the_content(wide):
     from src.ui.theme import THEMES
-    wide._toggle_debug_inspector()                   # 还是 Qt 控件的那种标签
+    qt_tab(wide)
     was = wide.theme
     wide._toggle_theme()
     try:
@@ -982,7 +993,7 @@ def test_a_new_theme_reaches_the_shell_and_the_content(wide):
 
 
 def test_clicks_on_the_qt_content_stay_there(wide):
-    wide._toggle_debug_inspector()
+    qt_tab(wide)
     settled(wide)
     js(wide, "(window.hits = 0, addEventListener('mousedown', () => hits++, true), 1)")
     x, y, w, h = place(wide, wide.file_panel.content)

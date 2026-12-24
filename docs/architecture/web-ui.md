@@ -173,6 +173,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 ```
 electron/main.js        # 开窗口、起后台、两边传话；page.js 界面页怎么给、怎么关死；preload.js 页面唯一的口子
 electron/outside.js     # 窗口外面的：托盘、气泡、闪任务栏、系统的确认框；place.js 窗口上次摆在哪
+electron/print.js       # 把后台给的 HTML 排成 PDF
 electron/backend.js     # 后台子进程；browser.js 侧栏浏览器那一层；drive.js 自动检查用的遥控（平时不加载）
 src/shell_main.py       # 后台入口：整个应用照跑，窗口不出来（offscreen）
 src/shell_pipe.py       # 管道：标准输入输出，一行一条 JSON；win_job.py 后台没了把它起的一起带走
@@ -187,6 +188,7 @@ src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.
 - **没有人能点就是没同意**，没有备用的 Qt 卡（`ShellCards.give_up`）：页面崩了、被换成 about:blank（内核不问就跳，实测）、八秒没画出来、反复崩，等着的卡都放掉，之后来的也当场放掉，直到页面回来。和 `--web-chat` 不同：那边页面回来会把卡再画一遍
 - **断线、真的退出**（`ShellUI.close_down` → `CardDesk.shut`）：显示着的、停靠在各会话上的、之后才到的一律没同意；都停下、收掉子进程；十秒退不完直接结束自己
 - **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
+- **排 PDF 由外壳做**（`electron/print.js`、`shell_print.py`）：外壳里不加载 QtWebEngine，Qt 又是 offscreen、一个字体都没有，所以 `write_document` 出 PDF 走 `pdf_web.outside`。不露面的窗口、单独不落盘的会话，不跑脚本、只放本地文件和 `data:`、嵌的网页不加载；HTML 和 PDF 都走临时文件夹，不经过界面页。做不成就报错，不退回简易排版（会是空白的）
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
 - **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：设置、自定义模型、钩子、自定义命令、侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
 - **点 ×、Alt+F4 先问**（`Leaving.close`，用户 2026-12-24 要的，Qt 版是直接收、冒一条提示）：收进托盘还是退出，写明在跑什么，能勾「记住我的选择」（`ui_prefs` 的 `shell_on_close`，托盘菜单的「点 × 时重新问我」改回来）。回车是收进托盘，Esc 是不关了；页面崩了问不出来、后台 4 秒没回话就收进托盘，绝不当成选了退出

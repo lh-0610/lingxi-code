@@ -134,7 +134,7 @@ def test_nothing_is_sent_while_it_cannot_be_seen(panel):
     last(panel, "dbgPage")
     panel.wire.said.clear()
     debug_log.recorder.add(record(5))
-    spin(lambda: panel._debug_inspector._records, what="记下了")
+    spin(lambda: panel._debug_inspector._records and panel.chat_area._queue == [], what="记下了，要发的也发完了")
     assert not panel.wire.ops("dbgPage") and not panel.wire.ops("dbgDetail")
     panel._toggle_debug_inspector()
     assert last(panel, "dbgDetail")[0]["key"] == "r5"
