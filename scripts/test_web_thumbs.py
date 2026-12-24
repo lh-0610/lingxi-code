@@ -200,11 +200,11 @@ def test_quitting_while_it_draws(tmp_path):
             "app = QApplication(['x', '-platform', 'offscreen']); from src.ui import web_thumbs as t\n"
             "got = []; t.relay().made.connect(lambda n, s: got.append(n))\n"
             "[t.want(p, 1.5) for p in glob.glob(sys.argv[1] + '/*.png')]\n"
-            "QTimer.singleShot(30, app.quit); app.exec(); assert t._thread is None and len(got) < 12; sys.exit(0)")
-    t = time.monotonic()
-    p = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            "import time; t0 = time.monotonic(); QTimer.singleShot(30, app.quit); app.exec(); assert t._thread is None and len(got) < 12\n"
+            "print(time.monotonic() - t0); sys.exit(0)")
+    p = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     assert p.returncode == 0, p.stderr.decode("utf-8", "replace")[-1500:]
-    assert time.monotonic() - t < 30
+    assert float(p.stdout.split()[-1]) < 10, "只算退出那一下，不算导入"
 
 
 def test_markdown_is_ready_before_the_first_conversation(page, monkeypatch):

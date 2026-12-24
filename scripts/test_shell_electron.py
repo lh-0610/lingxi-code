@@ -64,7 +64,7 @@ class Shell:
         raise AssertionError(f"等不到：{code}")
 
     def ready(self):
-        self.until("!!document.querySelector('#input') && document.querySelectorAll('#top button').length > 0", 40)
+        self.until("!!document.querySelector('#input') && document.querySelectorAll('#top button').length > 0", 100)      # 后台要加载十来秒，几份测试同时跑时更久
 
     def say(self, text):
         """打字、点发送。不用回车：窗口没有焦点时，换过渲染进程以后按键到不了页面。"""
