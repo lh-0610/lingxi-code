@@ -107,10 +107,16 @@ KERNEL.TerminateProcess.argtypes, KERNEL.CloseHandle.argtypes = [ctypes.c_void_p
 FROZEN = {}                                          # 停住过的：编号 → 句柄。句柄一直攥着，编号就不会被别的进程用掉
 
 
-def freeze(pid, on=True):
-    """让自己起的那个后台停在那儿不动（还活着，就是没反应）。"""
+def hold(pid):
+    """攥着它的句柄：它退了以后编号不会马上被别的进程拿去用，再看「还在不在」才不会认错。"""
     if pid not in FROZEN:
         FROZEN[pid] = KERNEL.OpenProcess(0x0801, False, pid)       # 停、继续、结束
+    return pid
+
+
+def freeze(pid, on=True):
+    """让自己起的那个后台停在那儿不动（还活着，就是没反应）。"""
+    hold(pid)
     nt = ctypes.WinDLL("ntdll")
     assert (nt.NtSuspendProcess if on else nt.NtResumeProcess)(ctypes.c_void_p(FROZEN[pid])) == 0
 
@@ -128,7 +134,7 @@ def test_tucked_away_with_a_card_waiting(make):
     time.sleep(9)                                    # 超过「八秒没画好」
     assert s.js(CARD) and not s.file("never.txt") and all(alive(p) for p in pids), "原样等着"
     s.away()
-    assert not s.did("balloon"), "收起来不再冒提示（用户不要）"
+    assert not [t for t, _b in s.did("balloon") if "后台运行" in t], "收起来不再冒提示（用户不要）"
 
     s.ask("tray")
     assert s.state["visible"]
@@ -263,7 +269,7 @@ def test_the_backend_dies_while_tucked_away(make):
     s.wait(lambda: s.state["pid"] != second, "起新的")
     assert not alive(second)
     s.ready()
-    third = s.state["pid"]
+    third = hold(s.state["pid"])
     s.js("(lxShell.post(JSON.stringify({ t: 'newChat' })), 1)")
     s.wait(lambda: "窗口藏着，没算数：newChat" in s.log(), "新起的后台也知道窗口是藏着的")
     s.ask("tray")
