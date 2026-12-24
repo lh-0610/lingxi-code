@@ -88,7 +88,7 @@ export function fill(box: HTMLElement, view: DiffView) {
   const all = document.createElement('div');
   all.className = 'drows';
   all.style.setProperty('--gutter', `${view.gutter}ch`);
-  all.style.minWidth = `calc(${view.gutter}ch + ${Math.ceil(measure(box, widest(view.runs)))}px + 12px)`;
+  all.style.minWidth = `max(100%, calc(${view.gutter}ch + ${Math.ceil(measure(box, widest(view.runs)))}px + 12px))`;         // 窄的也铺满：底色到边，右边空着的地方也能开始选
   for (const pieces of blocks(view.runs)) {
     const block = document.createElement('div'), numbers = document.createElement('div');
     block.className = 'dblock';

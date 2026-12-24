@@ -10,9 +10,10 @@
 import base64
 import queue
 import threading
+import weakref
 
 import shiboken6
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QRect, QSize, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QCoreApplication, QIODevice, QObject, QRect, QSize, Signal
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtPdf import QPdfDocument, QPdfDocumentRenderOptions, QPdfPageRenderer
 
@@ -30,22 +31,39 @@ class _Press(QObject):
     done = Signal(int, str)
 
 
-_press = None
+_press = _thread = None
 _jobs = queue.SimpleQueue()
+_open = weakref.WeakSet()        # 开着的 PdfTiles
 _numbers = iter(range(1, 1 << 62))
 
 
 def _get_press() -> _Press:
-    global _press
+    global _press, _thread
     if _press is None:
         _press = _Press()
-        threading.Thread(target=_press_all, args=(_press,), name="pdf-tiles", daemon=True).start()
+        QCoreApplication.instance().aboutToQuit.connect(_stop)
+    if _thread is None:
+        _thread = threading.Thread(target=_press_all, args=(_press,), name="pdf-tiles", daemon=True)
+        _thread.start()
     return _press
 
 
+def _stop():
+    """退出前停干净：解释器收尾时渲染线程、压图线程还在跑的话会段错误（实测，正画着 PDF 时退出，还拖了八秒）。"""
+    global _thread
+    for tiles in list(_open):
+        if shiboken6.isValid(tiles):
+            tiles.close()
+    if _thread is not None:
+        _jobs.put(None)
+        _thread.join(5)
+        _thread = None
+
+
 def _press_all(press):
-    while True:
-        number, image = _jobs.get()
+    while (job := _jobs.get()) is not None:
+        number, image = job
+        del job
         try:
             src = _pack(image)
         except Exception:
@@ -84,7 +102,9 @@ class PdfTiles(QObject):
         self._renderer = None
         self._wanted = []                # 还没开始画的
         self._drawing, self._pressing = {}, {}          # 编号 → 那一块
+        self._closed = False
         _get_press().done.connect(self._pressed)
+        _open.add(self)
 
     def sizes(self) -> list:
         pages = [self._doc.pagePointSize(i) for i in range(self.total)]
@@ -92,6 +112,8 @@ class PdfTiles(QObject):
 
     def want(self, tiles: list):
         """现在要这几块，急的在前。正画着的画完，其余换成这一批。"""
+        if self._closed:
+            return
         going = [*self._drawing.values(), *self._pressing.values()]
         self._wanted = [t for t in tiles[:_WANT_MAX] if self._sane(t) and t not in going]
         self._next()
@@ -135,6 +157,10 @@ class PdfTiles(QObject):
 
     def close(self):
         """用完了：先停渲染线程，再放掉 PDF。"""
+        if self._closed:
+            return
+        self._closed = True
+        _open.discard(self)
         self._wanted.clear()
         self._drawing.clear()
         self._pressing.clear()

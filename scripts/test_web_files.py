@@ -168,6 +168,10 @@ class TestDiff:
         scroll_to(wide, 3000)
         assert js(wide, wide_of) == was
 
+    def test_the_tint_reaches_the_edge_of_a_short_one(self, wide):
+        show(wide, [(1, "add", "短"), (2, "ctx", "x")])
+        assert js(wide, f"(b => b.querySelector('.dblock > div:nth-child(2)').getBoundingClientRect().width - b.clientWidth)(document.querySelector({NOW + '.diff'!r}))") == pytest.approx(0, abs=1)
+
     def test_a_new_theme_is_not_sent_again(self, wide, monkeypatch):
         show(wide, many(5))
         told, real = [], wide.chat_area._send
@@ -198,16 +202,42 @@ class TestSelecting:
         drag(wide, self.line(wide, 1, 50), self.line(wide, 5, 200))
         assert copied(wide) == "一\n-二\n+三\n\n五"
 
-    def test_the_mouse_running_off_the_panel_picks_nothing_else(self, wide):
-        """选着选着滑到对话那边、标签条上去：只选到正文的边上。"""
+    def test_the_mouse_running_off_the_panel(self, wide):
+        """往左滑进对话那边：选到离鼠标最近的那一行，不把对话选进来，也不一下选到文件末尾。"""
         wide.chat_area.handle("你\n", "user_label")
         wide.chat_area.handle("对话里的字", "user_msg")
-        show(wide, many(40))
-        left, top, width, height = region(wide)
-        drag(wide, self.line(wide, 20, 90), (left + width // 2, top + height // 2))
-        assert "对话里的字" not in (copied(wide) or "")
-        assert js(wide, "document.documentElement.classList.contains('picking')") is False
-        assert js(wide, "getComputedStyle(document.getElementById('col')).userSelect") != "none", "松手以后对话里照样能选"
+        show(wide, many(2000))
+        end = self.line(wide, 8)
+        drag(wide, self.line(wide, 3, 200), (region(wide)[0] + 100, end[1]))
+        assert copied(wide) == "\n第 4 行\n第 5 行\n第 6 行\n第 7 行\n", "松在第 8 行左边很远处：选到第 8 行的开头"
+
+    @pytest.mark.parametrize("where,ahead", [("下面", True), ("上面", False)])
+    def test_holding_it_past_the_edge_scrolls_on(self, wide, where, ahead):
+        show(wide, many(2000), line=1000)
+        left, top, width, height = region(wide, NOW + ".diff")
+        was = scroll(wide)[0]
+        edge = top + height + 6 if ahead else top - 30
+        x = left + (90 if ahead else 120)                # 合成的事件时间戳都是 0，两条测试按在同一处会被算成双击
+        drag(wide, (x, top + height // 2), (x, edge), drop=False)
+        spin(lambda: abs(scroll(wide)[0] - was) > 300, 5000, "停在外面不动也接着滚")
+        held = scroll(wide)[0]
+        at = QPointF(x, edge)
+        QApplication.sendEvent(wide.windowHandle(), QMouseEvent(QEvent.Type.MouseButtonRelease, at, QPointF(wide.mapToGlobal(at.toPoint())), Qt.MouseButton.LeftButton,
+                                                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+        js(wide, "1")
+        assert (held > was) == ahead
+        stopped = scroll(wide)[0]
+        QTest.qWait(200)
+        assert scroll(wide)[0] == stopped, "松手就停"
+        lines = copied(wide).split("\n")
+        assert len(lines) > 30 and all(f"第 {1000 + (i if ahead else -i)} 行" in lines for i in (2, 15))
+
+    def test_a_double_click_takes_a_word(self, wide):
+        show(wide, [(1, "ctx", "alpha beta gamma")])
+        x, y = self.line(wide, 1, 60)
+        for _ in range(2):
+            mouse(wide, x + 40, y)
+        assert copied(wide).strip() == "beta"
 
     def test_a_selection_survives_other_tabs(self, wide):
         show(wide, many(30))
@@ -708,3 +738,32 @@ class TestSaying:
         wide.chat_area.file_clicked.emit(str(papers.folder / "报告 1&2.docx"))
         settled(wide)
         assert tabs(wide) == ["报告 1&2.docx"] and texts(wide, "#file .fhint") == []
+
+
+class TestLeaving:
+    def test_everything_is_stopped_before_it_quits(self, wide, papers):
+        """退出时正画着：先停渲染线程和压图线程，再放掉 PDF。停过以后（测试里）再开还能用。"""
+        doc = papers.open("a.docx")
+        pdf = doc._pdf
+        pdf.want([{"page": 1, "wide": 6000, "high": 8490, "col": c, "row": r} for c in range(5) for r in range(5)])
+        thread = pdf_tiles._thread
+        pdf_tiles._stop()
+        assert not thread.is_alive() and pdf._renderer is None and pdf._doc.pageCount() == 0 and not pdf_tiles._open
+        pdf.want([{"page": 1, "wide": 600, "high": 849, "col": 0, "row": 0}])
+        assert not pdf._drawing
+        wide.file_panel.close_file("a.docx")
+        papers.open("b.docx")
+
+    def test_quitting_while_drawing_ends_cleanly(self, tmp_path):
+        """真起一个进程，正画着的时候退出：以前段错误，还拖八秒。"""
+        import subprocess
+        import sys
+        sample = make_pdf(tmp_path / "a.pdf", pages=8)
+        code = ("import sys\nfrom PySide6.QtWidgets import QApplication\nfrom PySide6.QtCore import QTimer\napp = QApplication([])\n"
+                "from src.ui.pdf_tiles import PdfTiles\npdf = PdfTiles(open(sys.argv[1], 'rb').read())\n"
+                "pdf.want([{'page': p, 'wide': 6000, 'high': 8490, 'col': c, 'row': r} for p in range(1, 9) for c in range(5) for r in range(5)])\n"
+                "QTimer.singleShot(60, app.quit)\nsys.exit(app.exec())")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        done = subprocess.run([sys.executable, "-c", code, sample], cwd=root, env=os.environ | {"QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": root}, timeout=60,
+                              stdin=subprocess.DEVNULL, capture_output=True)
+        assert done.returncode == 0, done.stderr[-800:]

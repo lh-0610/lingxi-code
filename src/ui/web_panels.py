@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget
 
 from ..control import panels
 from .file_panel import BACKGROUND_KEY, FilePanel, _norm
-from .web_bodies import WebBodies, WebPane
+from .web_bodies import COLOUR_MAX, WebBodies, WebPane
 from .web_message_view import PagePart, _data_url
 
 # 外壳的尺寸，和 Qt 版一样；web/src/panels/panels.css 按同样的数摆（test_web_panels 量着核对）
@@ -352,6 +352,9 @@ class WebFilePanel(Place, FilePanel):
     def _discard(self, view):
         view.close_body()
         super()._discard(view)
+
+    def _spans_for(self, key, rows):
+        return {} if any(len(str(text)) > COLOUR_MAX for _no, _kind, text in rows) else super()._spans_for(key, rows)
 
     def _fill(self, view, rows):
         view.show_rows(rows, self._spans_for(self._path_of(view), rows), view.goto_line)

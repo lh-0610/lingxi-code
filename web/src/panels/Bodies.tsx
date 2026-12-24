@@ -9,6 +9,7 @@ import { Contain } from '../shared/ui';
 import { own } from './Background';
 import { fill, topOf } from './diff';
 import { Pages } from './pages';
+import { startPicking } from './picking';
 import { Glyph, keepFocus, Tool } from './Shell';
 
 export interface Body { diff?: DiffView; bar?: DocBar; sheets?: DocSheets | null; zoom?: number | null }
@@ -26,12 +27,6 @@ const keys = (e: KeyboardEvent) => {
   own(e);
   if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && e.key !== ' ') editor.focus();       // 在打字：这个字也落在输入框里
 };
-/** 拖着选字时鼠标滑到面板外面：别把对话里的字也选进来。 */
-const picking = (on: boolean) => document.documentElement.classList.toggle('picking', on);
-addEventListener('pointerup', () => picking(false), true);
-addEventListener('pointercancel', () => picking(false), true);
-addEventListener('blur', () => picking(false));
-
 const Diff = memo(function Diff({ id, view, shown }: { id: string; view: DiffView; shown: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const due = useRef<[number, number] | 'row' | null>(null);      // 该滚到哪儿：打开时要停的那一行，或者页面重来前的老地方
@@ -53,7 +48,7 @@ const Diff = memo(function Diff({ id, view, shown }: { id: string; view: DiffVie
   }, [id]);
   useScrolledBody(id, ref, shown);
   return <div ref={ref} className="diff" data-pick tabIndex={0} aria-label="文件内容" onKeyDown={keys}
-    onPointerDownCapture={e => { before = document.activeElement; if (!e.button) picking(true); }} onClick={giveBack} />;
+    onPointerDownCapture={() => { before = document.activeElement; }} onMouseDown={e => startPicking(ref.current!, e.nativeEvent)} onClick={giveBack} />;
 });
 
 /** 停下来报给 Python，页面重新加载后它再说一遍。 */

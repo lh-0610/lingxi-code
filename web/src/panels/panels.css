@@ -106,7 +106,6 @@
 #file .dblock > div { padding-left: calc(var(--gutter) + 4px); white-space: pre; overflow-wrap: normal; }
 #file .dblock > .dno { position: absolute; z-index: 1; inset: 0 auto auto 0; padding: 0 0 0 4px; color: var(--mv-muted2); user-select: none; pointer-events: none; }
 #file .diff::-webkit-scrollbar-corner, #file .dsheets::-webkit-scrollbar-corner { background: transparent; }
-.picking :is(#chat, #side, #top, #task) { user-select: none; }
 
 /* ── 文档预览（尺寸同 ui/doc_preview.py） ── */
 #file .dbar { flex: none; display: flex; align-items: center; gap: 2px; height: 28px; margin-top: 2px; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--mv-text-sec); }

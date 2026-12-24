@@ -21,7 +21,7 @@ def _lines(text) -> str:
 
 def _units(text) -> int:
     """网页那边数字数按 UTF-16。"""
-    return len(text) + sum(c > "\uffff" for c in text)
+    return len(text) if text.isascii() or max(text) <= "\uffff" else len(text) + sum(c > "\uffff" for c in text)
 
 
 class WebBackground(QWidget):

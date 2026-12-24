@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QWidget
 from ..control import diff_view
 from .web_background import _lines, _units
 
+COLOUR_MAX = 20_000              # 有一行比这还长（压缩过的脚本）就不上色：几十万字一行、十几万段颜色，页面要排三秒、涨到七百 MB（实测）
 _numbers = count()
 
 
@@ -33,13 +34,13 @@ def diff_of(rows, spans, line=0) -> dict:
         run["numbers"] += [diff_view.number(no if k == 0 else None, width) for k in range(tall)]
         run["text"].append(text)
         run["rows"] += tall
-        plain = text.isascii()
+        wide = _units(text) != len(text)         # 有表情这类占两个的字，才用一段段换算
         for start, end, category in spans.get(i) or ():
-            if not plain:
+            if wide:
                 start, end = _units(text[:start]), _units(text[:end])
             run["marks"].append((here + start - told, end - start, category))
             told = here + end
-        here += (len(text) if plain else _units(text)) + 1
+        here += (_units(text) if wide else len(text)) + 1
         at += tall
     for run in runs:
         run["numbers"], run["text"] = "\n".join(run["numbers"]) + "\n", "\n".join(run["text"]) + "\n"
