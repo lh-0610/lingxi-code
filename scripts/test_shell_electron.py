@@ -140,6 +140,30 @@ def test_the_page_is_closed_off_and_a_card_works(shell):
     assert s.p.wait(10) == 0
 
 
+def test_the_keys_go_to_the_card_while_the_box_keeps_the_input_method(shell):
+    """新来的卡接快捷键时焦点还在输入框里：接着打中文第一个字母就在选字；没打字时按 1 照旧算数。"""
+    s = shell
+    held = "!!document.querySelector('.gate.keys') && document.activeElement.id === 'input'"
+    s.say("写文件")
+    assert not s.js(held), "刚发出去还算在打字"
+    s.js("(document.querySelector('.gate').focus(), document.querySelector('.chead').click(), 1)")
+    s.until(held)
+    s.ask("ime", picking="ni")
+    s.until("document.querySelector('#input').value === 'ni' && !document.querySelector('.gate.keys')")
+    time.sleep(0.6)
+    s.ask("key", code="1")
+    s.ask("ime", picking="", word="你")
+    s.until("document.querySelector('#input').value.includes('你')")
+    assert s.js("!!document.querySelector('.gate')") and not os.path.exists(os.path.join(s.work, "hello.txt"))
+    s.js("(i => { i.focus(); i.select(); document.execCommand('delete'); return 1; })(document.querySelector('#input'))")
+    s.js("(document.querySelector('.gate').focus(), document.querySelector('.chead').click(), 1)")
+    s.until(held)
+    time.sleep(0.6)
+    s.ask("key", code="1")
+    s.until("document.querySelector('#col').innerText.includes('做完了')")
+    assert os.path.exists(os.path.join(s.work, "hello.txt")) and s.js("document.querySelector('#input').value") == ""
+
+
 def test_the_window_process_is_killed(shell):
     pids = shell.leave_a_question()
     shell.p.kill()

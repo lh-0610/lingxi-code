@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 
 from src import config, permission_modes as pm, permission_rules, session
 from test_card_window_rules import HOOKS, KINDS, PLAN, assert_let_go, show
-from test_web_composer import CHAT, finish_run, js, laid_out, press, sent, spin, text, texts, typing, ui, value, window  # noqa: F401
+from test_web_composer import CHAT, finish_run, ime, js, laid_out, press, sent, spin, text, texts, typing, ui, value, window  # noqa: F401
 
 K = Qt.Key
 CARD = "document.querySelector('.gate')"
@@ -91,7 +91,8 @@ def post(w, **event):
 
 
 def has_keyboard(w):
-    return js(w, f"document.activeElement === {CARD}")
+    """快捷键归这张卡：焦点在卡上，或者（多数时候）焦点留在输入框里、由它代接。"""
+    return js(w, f"{CARD}.matches(':focus, .keys')")
 
 
 # ── 五种卡各走一遍 ──
@@ -332,6 +333,43 @@ class TestTypingWhenItPops:
         _holder, done = pop(ui, "command")
         typing(ui, "hi 1")
         assert text(ui) == "hi 1" and not done.is_set() and not has_keyboard(ui)
+
+    def test_chinese_goes_on_from_the_first_letter(self, ui):  # noqa: F811
+        """卡拿着快捷键时接着打中文：系统照样开着输入法，第一个拼音就在选字，不会先漏一个英文字母；选字时的回车不算。"""
+        _holder, done = pop(ui, "command")
+        view = ui.chat_area.view.focusProxy()
+        assert has_keyboard(ui) and view.inputMethodQuery(Qt.InputMethodQuery.ImEnabled), "焦点在卡上的话这里是关的"
+        ime(ui, "ni")
+        js(ui, "1")
+        assert js(ui, "document.activeElement.id") == "input" and not has_keyboard(ui)
+        key(ui, K.Key_Return, "\r")
+        ime(ui, "", "你")
+        key(ui, K.Key_1, "1")
+        assert text(ui) == "你1" and not done.is_set() and shown(ui) and sent() == []
+
+    def test_after_clicking_the_card_too(self, ui):  # noqa: F811
+        """发完马上来的卡要点一下才接快捷键：点过以后也一样，1 算数，改打中文也不漏字。"""
+        typing(ui, "a")
+        press(ui, K.Key_Backspace)
+        for turn in ("ime", "press"):
+            holder, done = pop(ui, "command", wait=turn == "ime")
+            if turn == "press":                          # 刚按过键：先不给
+                spin(lambda: js(ui, "!!document.querySelector('.gate') && !document.querySelector('.settling')"), 3000, "真等过半秒")
+                assert not has_keyboard(ui)
+            x, y = js(ui, "(r => [r.x + 5, r.y + 5])(document.querySelector('.chead').getBoundingClientRect())")
+            QTest.mouseClick(ui.chat_area.view.focusProxy(), Qt.LeftButton, Qt.NoModifier, QPointF(x, y).toPoint())
+            spin(lambda: has_keyboard(ui) and js(ui, "document.activeElement.id") == "input", 3000, "还是由输入框代接")
+            if turn == "ime":
+                ime(ui, "ni")
+                ime(ui, "", "你")
+                js(ui, "1")
+                assert text(ui) == "你" and not done.is_set()
+                ui._cards.release_all()
+                press(ui, K.Key_Backspace)
+                js(ui, "1")
+            else:
+                key(ui, K.Key_1, "1")
+                assert holder["allow"] is True and text(ui) == ""
 
     def test_typing_elsewhere_in_the_window_is_left_alone(self, ui):  # noqa: F811
         box = QLineEdit(ui)

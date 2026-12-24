@@ -7,7 +7,7 @@ import { createStore } from '../shared/store';
 import { Config, Contain, Icon } from '../shared/ui';
 import type { Attachment, CardOp, ComposerOp, MenuItem, QueueView, QuoteItem, Setup } from '../protocol.gen';
 import { Images, Quotes } from './Attachments';
-import { Cards, waitCards } from './Cards';
+import { Cards, letGo, waitCards } from './Cards';
 import * as editor from './editor';
 import { InputBox } from './InputBox';
 import { close, gotCommands, gotFiles, pickedFile } from './lists';
@@ -29,9 +29,9 @@ const store = createStore({
 
 const does: { [K in Mine[0]]: (...args: Args<K>) => void } = {
   composer: placeholder => store.set({ on: true, placeholder }),
-  draft: editor.setDraft,
+  draft: (n, text, was) => { if (text) letGo(); editor.setDraft(n, text, was); },
   insert: editor.insert,
-  focusInput: editor.focus,
+  focusInput: () => { letGo(); editor.focus(); },            // 窗口把键盘交给输入框：之后的键是给它的，不是给卡的
   quotes: quotes => store.set({ quotes }),
   images: images => store.set({ images }),
   sendButton: (state, tip) => store.set({ send: { state, tip } }),

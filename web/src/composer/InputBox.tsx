@@ -1,6 +1,7 @@
 /** 输入框，和它背后那层「影子」：同样的字、同样的换行，用来量 @ 的位置、给选定的 @文件 垫底色
     （原生 <textarea> 里不能给一部分字单独上色，自己仿一个可编辑区输入法又不稳）。 */
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { keyForCard } from './Cards';
 import * as editor from './editor';
 import { lists, look, close, press, takes } from './lists';
 import { Lists } from './Popups';
@@ -38,6 +39,7 @@ export function InputBox({ placeholder }: { placeholder: string }) {
   }, [mark]);
 
   const key = (e: KeyboardEvent) => {
+    if (keyForCard(e.nativeEvent)) return;
     editor.typing();
     if (editor.isComposing(e.nativeEvent)) { if (e.key === 'Enter') e.preventDefault(); return; }
     if (takes(e.key, e.shiftKey)) { e.preventDefault(); press(e.key); return; }

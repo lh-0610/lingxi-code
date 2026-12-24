@@ -1,5 +1,5 @@
 /** 窗口的摆法：网页铺满整个窗口，各块在哪由 Qt 的布局算，这里只写成 CSS 变量（#chat、#side、#top 用它摆）。 */
-import { again, cover } from '../composer/Cards';
+import { again, cover, letGo } from '../composer/Cards';
 import { send, type Op } from '../shared/bridge';
 import type { Edges, FilePlace, ShellOp, TaskPlace } from '../protocol.gen';
 import { measure } from './clickable';
@@ -72,6 +72,7 @@ export function apply(batch: ShellOp[]) {
   document.documentElement.classList.toggle('noside', !side);
   // 放大浏览器时对话区整块盖在 Qt 面板底下：里面的东西不许拿着键盘，不然打的字、按的 1 都落到看不见的地方
   document.getElementById('chat')?.toggleAttribute('inert', !show);
+  if (!show) letGo();
   if (show && !shown) again();
   shown = show;
   measure(n);

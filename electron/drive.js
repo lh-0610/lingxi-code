@@ -37,6 +37,13 @@ module.exports = ({ win, marks, DO, backend, page }) => {
       renderer: web.getOSProcessId(), bounds: win.getBounds(), content: win.getContentBounds(), visible: win.isVisible(),
       metrics: app.getAppMetrics().map(m => ({ pid: m.pid, type: m.type, name: m.name, mb: Math.round(m.memory.privateBytes / 1024) })),
     }),
+    // 像输入法那样：picking 是正选着的拼音，word 是选定的字。窗口没有焦点也当有（不去抢用户的）
+    ime: async ({ picking, word }) => {
+      const bug = web.debugger;
+      if (!bug.isAttached()) { bug.attach(); await bug.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }); }
+      if (picking !== undefined) await bug.sendCommand('Input.imeSetComposition', { text: picking, selectionStart: picking.length, selectionEnd: picking.length });
+      if (word !== undefined) await bug.sendCommand('Input.insertText', { text: word });
+    },
     size: ({ width, height }) => win.setContentSize(width, height),
     kill: ({ what }) => { if (what === 'renderer') web.forcefullyCrashRenderer(); else backend().child.kill(); },
     cut: ({ what }) => (what === 'in' ? backend().child.stdin : backend().child.stdout).destroy(),

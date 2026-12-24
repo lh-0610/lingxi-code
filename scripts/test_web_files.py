@@ -431,7 +431,7 @@ class TestKeyboard:
         idle(wide)
         done, holder = threading.Event(), {"_session": session.get_active(), "kind": "command"}
         wide._on_confirm_request("git status", holder, done)
-        spin(lambda: js(wide, "document.activeElement?.classList.contains('gate') ?? false"), 3000, "卡拿到键盘")
+        spin(lambda: js(wide, "!!document.querySelector('.gate:is(:focus, .keys)')"), 3000, "卡拿到键盘")
         idle(wide)
         click(wide, "document.querySelector('.gate .cbtn')")
         assert done.is_set()

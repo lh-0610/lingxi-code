@@ -72,6 +72,13 @@ export function typing() {
 /** 刚刚还在输入框里打字（或者正在选字）。 */
 export const typedRecently = () => composing || performance.now() - keyAt < RECENT_MS;
 
+/** 用户点了确认卡，不打字了：之前按的键不再算「刚刚」。输入框里有字、正在选字就不成，返回 false。 */
+export function rest(): boolean {
+  if (!field || field.value || composing) return false;
+  keyAt = -Infinity;
+  return true;
+}
+
 /** 在一个文字框上点了右键：菜单由 Python 弹。 */
 export function rightClick(e: MouseEvent<HTMLTextAreaElement | HTMLInputElement>) {
   e.preventDefault();

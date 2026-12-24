@@ -106,7 +106,7 @@
 .gates { display: flex; flex-direction: column; gap: 8px; min-height: 0; margin-bottom: 8px; }
 .gate { display: flex; flex-direction: column; gap: 9px; min-height: 0; padding: 13px 16px; outline: 0; font-size: 13px; line-height: 20px; color: var(--mv-text);
         background: var(--input-bg); border: 1px solid var(--input-border); border-radius: 12px; }
-.gate:focus-within { border-color: var(--mv-indigo); }
+.gate:is(:focus-within, .keys) { border-color: var(--mv-indigo); }      /* keys：输入框代它接着快捷键 */
 .gate > * { flex: none; }
 .gate > .cbody, .gate > .cplan, .gate > .crows, .gate > .aopts { flex: 0 1 auto; min-height: 44px; overflow: auto; }
 .chead { display: flex; align-items: center; gap: 8px; } .chead b { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
@@ -126,12 +126,12 @@
 .cfield:focus { border-color: var(--mv-indigo); } .cfield::placeholder, .cother::placeholder { color: var(--mv-muted2); }
 .cfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .chint { flex: 1 1 180px; font-size: 12px; line-height: 18px; color: var(--mv-text-sec); } .chint.warn { color: var(--badge-warn-text); }
-.nokeys { color: var(--mv-muted); } .gate:focus-within .nokeys { display: none; }
+.nokeys { color: var(--mv-muted); } .gate:is(:focus-within, .keys) .nokeys { display: none; }
 .cbtn { flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--input-border); font-size: 13px; color: var(--mv-text-sec); transition: opacity .12s; }
 .cbtn:hover { background: var(--mv-header-bg); color: var(--mv-text); } .cbtn:disabled { color: var(--mv-muted3); background: none; cursor: default; }
 .cbtn.main { border-color: transparent; font-weight: 600; color: var(--send-text); background: var(--send-active-bg); } .cbtn.main:hover { background: var(--send-active-hover); }
 .cbtn.danger { color: var(--warn); border-color: var(--warn); } .cbtn.danger:hover { background: var(--del-btn-hover-bg); }
-.cbtn kbd { font: 600 11px/1 var(--sans); opacity: .75; } .gate:not(:focus-within) .cbtn kbd { opacity: .35; }
+.cbtn kbd { font: 600 11px/1 var(--sans); opacity: .75; } .gate:not(:focus-within, .keys) .cbtn kbd { opacity: .35; }
 .settling .cbtn, .settling .aopt, .settling .atab, .settling .cmode { opacity: .5; cursor: default; }      /* 刚出来的半秒点了不算，也看得出来 */
 .crows { display: flex; flex-direction: column; gap: 6px; max-height: 42cqh; } .crow { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 5px 12px; border: 1px solid var(--input-border); border-radius: 8px; font-size: 12.5px; }
 .crow span { flex: none; } .crow code { flex: 1; min-width: 0; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } .cevent { padding: 0 6px; border-radius: 5px; font-size: 11px; line-height: 17px; color: var(--mv-indigo); background: var(--ask-sel-bg); }

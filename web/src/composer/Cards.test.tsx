@@ -12,6 +12,8 @@ const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const input = () => $<HTMLTextAreaElement>('#input');
 const card = (id: string) => $(`[data-id="${id}"]`);
 const button = (text: string, id = 'a') => [...card(id).querySelectorAll('button')].find(b => b.textContent!.endsWith(text))!;
+/** 快捷键现在归谁：输入框代哪张卡接着就是哪张卡，不然就是焦点所在的那个。 */
+const keyboard = () => $('.gate.keys') ?? document.activeElement;
 const key = (k: string, el: Element = document.activeElement!, more = {}) => fireEvent.keyDown(el, { key: k, ...more });
 
 const b = (key: string, text: string, number = 0, look: CardButton['look'] = 'plain', enabled = true): CardButton => ({ key, text, number, look, tip: '', enabled });
@@ -62,7 +64,7 @@ it('正用键盘在侧栏、顶栏、右侧面板里走：新来的卡不抢，�
   }
   input().focus();
   show([plan()]);
-  expect(document.activeElement, '闲着的空输入框照旧让').toBe(card('a'));
+  expect(keyboard(), '闲着的空输入框照旧让').toBe(card('a'));
 });
 
 describe('画', () => {
@@ -158,9 +160,9 @@ describe('点击', () => {
 describe('键盘给谁', () => {
   it('输入框空着、没在打字：给卡；卡走了还回来', () => {
     show([command()]);
-    expect(document.activeElement).toBe(card('a'));
+    expect(keyboard()).toBe(card('a'));
     show([]);
-    expect(document.activeElement).toBe(input());
+    expect(keyboard()).toBe(input());
   });
 
   it('刚按回车发出去：两秒内照样算在打字，接着打的下一句开头是 1 也不会落到卡上', () => {
@@ -174,7 +176,7 @@ describe('键盘给谁', () => {
     show([]);
     wait(2100);
     show([command('b')]);
-    expect(document.activeElement, '停手两秒以后才让').toBe(card('b'));
+    expect(keyboard(), '停手两秒以后才让').toBe(card('b'));
   });
 
   it.each<[string, () => void]>([
@@ -207,6 +209,92 @@ describe('键盘给谁', () => {
     expect(said()).toEqual([]);
   });
 
+  describe('焦点留在输入框里，由它代卡接快捷键：接着打中文，第一个字母就在选字', () => {
+    const pressed = () => said().filter(e => e.t === 'cardPress');
+
+    it('焦点一直在输入框，1 归卡、不进输入框', () => {
+      show([command()]);
+      expect([document.activeElement, keyboard()]).toEqual([input(), card('a')]);
+      expect(key('1', input()), '拦下，字不进输入框').toBe(false);
+      expect(pressed()).toEqual([{ t: 'cardPress', id: 'a', action: 'allow' }]);
+      expect(told.filter(e => e.t === 'typing'), '不算在打字').toEqual([]);
+    });
+
+    it.each<[string, () => void]>([
+      ['开始选字', () => fireEvent.compositionStart(input())],
+      ['输入法接走了一个键', () => key('Process', input(), { keyCode: 229 })],
+      ['按了别的字', () => key('h', input())],
+      ['按了 Shift（多半是切中英文）', () => key('Shift', input())],
+      ['粘贴、拖进来了字', () => fireEvent.input(input(), { target: { value: '' } })],
+      ['Python 往输入框里填了字又清掉', () => { draft('建议'); draft(''); }],
+      ['窗口把键盘交给输入框', () => apply(['focusInput'])],
+      ['在卡以外按了鼠标', () => fireEvent.pointerDown(document.body)],
+      ['点了一下输入框', () => fireEvent.pointerDown(input())],
+      ['焦点去别处转了一圈', () => act(() => { const b = document.body.appendChild(document.createElement('button')); b.focus(); b.remove(); input().focus(); })],
+      ['在右边翻文件', () => { const f = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'fbody' })); fireEvent.wheel(f); f.remove(); }],
+      ['开过菜单', () => { apply(['openMenu', 'plus', '', '', [{ key: 'x', title: 'x', desc: '', icon: '', checked: false, number: 1, more: false }]]); key('Escape'); }],
+    ])('%s：从此不再代接，1、回车、Esc 都不是给卡的，点一下卡才算', (_name, turned) => {
+      show([command()]);
+      turned();
+      fireEvent.compositionEnd(input());
+      wait(5000);
+      for (const k of ['1', 'Enter', 'Escape']) key(k, input());
+      expect([pressed(), keyboard()]).toEqual([[], input()]);
+      fireEvent.pointerDown(card('a'));
+      fireEvent.click(card('a').querySelector('.chead')!);
+      expect([document.activeElement, keyboard()], '还是由输入框代接').toEqual([input(), card('a')]);
+      key('1', input());
+      expect(pressed()).toEqual([{ t: 'cardPress', id: 'a', action: 'allow' }]);
+    });
+
+    it('选字的那几个键一个都不算：1 是选词，回车是上屏，Esc 是取消选字', () => {
+      show([command()]);
+      for (const [k, more] of [['1', { isComposing: true }], ['Enter', { keyCode: 229 }], ['Escape', { isComposing: true }]] as const) key(k, input(), more);
+      expect(pressed()).toEqual([]);
+    });
+
+    it('输入框里有字就不代接，哪怕是没报过的', () => {
+      show([command()]);
+      input().value = '半句';
+      key('1', input());
+      expect(pressed()).toEqual([]);
+      input().value = '';
+    });
+
+    it('按住不放、带 Ctrl 的不算；Ctrl 组合照旧归输入框', () => {
+      show([command()]);
+      expect(key('1', input(), { repeat: true })).toBe(false);
+      for (const more of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) expect(key('1', input(), more)).toBe(true);
+      expect(key('v', input(), { ctrlKey: true })).toBe(true);
+      expect(pressed()).toEqual([]);
+    });
+
+    it('卡收起了、又来一张要等点的：不接着代它', () => {
+      show([command('a')]);
+      show([command('b')], { keyboard: false });
+      expect(keyboard()).toBe(input());
+      key('1', input());
+      expect(pressed()).toEqual([]);
+    });
+
+    it('点卡时输入框里写着草稿，或者是在卡上选字：焦点留在卡上，草稿不动', () => {
+      draft('写了一半');
+      show([command()]);
+      card('a').focus();
+      fireEvent.click(card('a').querySelector('.chead')!);
+      expect(document.activeElement).toBe(card('a'));
+      key('1');
+      expect([pressed(), input().value]).toEqual([[{ t: 'cardPress', id: 'a', action: 'allow' }], '写了一半']);
+      draft('');
+      show([command('b')]);
+      card('b').focus();
+      getSelection()!.selectAllChildren(card('b').querySelector('.ctext')!);
+      fireEvent.click(card('b').querySelector('.ctext')!);
+      expect(document.activeElement).toBe(card('b'));
+      getSelection()!.removeAllRanges();
+    });
+  });
+
   it('刚出来的半秒里按的键不算，还在按就接着等', () => {
     show([command()], { settled: false });
     for (let i = 0; i < 5; i++) { wait(300); key('1'); }
@@ -228,9 +316,9 @@ describe('任务面板的浮层压着它', () => {
     expect(document.activeElement).toBe(input());
     cover(false);
     show([command('b')]);
-    expect(document.activeElement).toBe(card('b'));
+    expect(keyboard()).toBe(card('b'));
     cover(true);
-    expect(card('b').contains(document.activeElement)).toBe(false);
+    expect(card('b').contains(keyboard())).toBe(false);
     wait(600);
     card('b').focus();
     for (const k of ['1', 'Enter', '2', '3', ' ']) key(k, card('b'));
