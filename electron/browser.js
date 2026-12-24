@@ -5,7 +5,7 @@
     就是不行。
 
     网站一个标签一个进程、单独一个会话（登录数据单独落盘），和界面页不共用任何东西。规矩在 browser_rules.js，标签在 browser_tab.js。 */
-const { app, session } = require('electron');
+const { app, BaseWindow, screen, session } = require('electron');
 const { randomBytes } = require('node:crypto');
 const { copyFile, rename, rm } = require('node:fs/promises');
 const { join } = require('node:path');
@@ -64,7 +64,8 @@ class Browser {
     this.tabs = new Map();
     this.current = null;
     this.place = null;                  // 哪个标签露在哪儿：{ tab, box, page }
-    this.awake = null;                  // 没露着、为了干活叫醒的那个
+    this.awake = null;                  // 没露着、为了干活叫醒的那个；dozy 是刚做完、马上要睡的
+    this.dozy = null;
     this.jobs = new Map();
     this.trusted = new Set();
     this.modelAt = 0;
@@ -127,6 +128,7 @@ class Browser {
     tab.box.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     tab.view.setBounds({ x: 0, y: 0, width, height });
     this.win.contentView.addChildView(tab.box);
+    tab.in = this.win;
     tab.box.setVisible(false);
     tab.web.setAudioMuted(this.muted);          // 自动检查时不出声
     tab.web.on('focus', () => this.focused?.(tab, true));
@@ -154,7 +156,8 @@ class Browser {
   gone(tab) {
     if (this.tabs.get(tab.id) !== tab) return;
     this.tabs.delete(tab.id);
-    if (!this.win.isDestroyed()) this.win.contentView.removeChildView(tab.box);
+    if (!tab.in.isDestroyed()) tab.in.contentView.removeChildView(tab.box);
+    this.empty();
     if (this.current === tab.id) this.current = this.tabs.has(tab.opener) ? tab.opener : [...this.tabs.keys()].at(-1) ?? null;
     if (this.place?.tab === tab.id) this.put(null);
     if (this.awake === tab) this.awake = null;
@@ -207,23 +210,47 @@ class Browser {
 
   /** 只有一个标签露着，或者都不露。box：露出来的那块在窗口里的位置；page：整个网页在那块里的位置，比它大的裁掉、不重排。 */
   put(place) {
-    const was = this.tabs.get(this.place?.tab), tab = this.tabs.get(place?.tab);
+    const was = this.tabs.get(this.place?.tab), tab = this.tabs.get(place?.tab), had = was && was !== tab && was.web.isFocused();
     this.place = tab ? place : null;
-    if (was && was !== tab) {
-      const had = was.web.isFocused();
-      was.box.setVisible(false);
-      if (had) this.focused?.(was, false);
-    }
-    if (tab) {
-      const rect = ([x, y, width, height]) => ({ x, y, width, height });
-      this.size = { width: place.page[2], height: place.page[3] };
-      tab.view.setBounds(rect(place.page));
-      tab.box.setBounds(rect(place.box));
-      tab.box.setVisible(true);
-    }
+    if (tab) this.size = { width: place.page[2], height: place.page[3] };
+    if (was && was !== tab) this.lay(was);
+    if (tab) this.lay(tab);
+    if (had) this.focused?.(was, false);
     this.changed();
   }
 
+  /** 把一个网页摆到它这会儿该在的地方。露着的在灵犀的窗口里；没露着、叫醒了干活的挪到屏幕外面的一个小窗口里，做完再挪回来；
+      其余的藏着。不挪不行：没有人把它的画面画出来，内核过一两帧就不再给它帧，靠帧来画的网页（动画、画布小游戏）会卡住，
+      只是藏着、窗口收在托盘里都这样（实测）。 */
+  lay(tab) {
+    if (this.win.isDestroyed()) return;
+    const away = tab.up && !this.seen(tab), to = away ? this.outside() : this.win, spot = this.place?.tab === tab.id ? this.place : null;
+    if (tab.in !== to) {
+      tab.in?.contentView.removeChildView(tab.box);
+      to.contentView.addChildView(tab.box);
+      tab.in = to;
+      tab.drawn = false;                // 换了窗口，要重新画过才收得到点击
+    }
+    const rect = ([x, y, width, height]) => ({ x, y, width, height }), { width, height } = spot ? { width: spot.page[2], height: spot.page[3] } : tab.view.getBounds();
+    if (away) { tab.view.setBounds({ x: 0, y: 0, width, height }); tab.box.setBounds({ x: 0, y: 0, width, height }); this.spare.setContentSize(width, height); }
+    else if (spot) { tab.view.setBounds(rect(spot.page)); tab.box.setBounds(rect(spot.box)); }
+    tab.box.setVisible(away || !!spot);
+    this.empty();
+  }
+
+  /** 小窗口里没有网页了就收起来。 */
+  empty() { if (this.spare && !this.spare.isDestroyed() && ![...this.tabs.values()].some(t => t.in === this.spare)) this.spare.hide(); }
+
+  /** 屏幕外面的那个小窗口：不进任务栏和 Alt+Tab，不要焦点。摆在灵犀那块屏的正上方老远，好让缩放和那块屏一样。 */
+  outside() {
+    if (!this.spare || this.spare.isDestroyed()) this.spare = new BaseWindow({ width: 100, height: 100, show: false, frame: false, skipTaskbar: true, focusable: false, type: 'toolbar' });
+    const { x, y } = screen.getDisplayMatching(this.win.getBounds()).bounds;
+    this.spare.setPosition(x, y - 20000);
+    if (!this.spare.isVisible()) this.spare.showInactive();
+    return this.spare;
+  }
+
+  /** 用户看得见：露在面板里，窗口也开着。 */
   seen(tab) { return !!tab && this.place?.tab === tab.id && this.win.isVisible() && !this.win.isMinimized(); }
 
   /** 键盘在哪个网页里没有。 */
@@ -236,7 +263,10 @@ class Browser {
   push() {
     clearImmediate(this.dirty);
     this.dirty = null;
-    for (const tab of this.tabs.values()) if (tab.held && !this.seen(tab) && tab !== this.awake && tab !== this.dozy) tab.hold(false);        // 藏起来了：让它睡
+    for (const tab of this.tabs.values()) {
+      if (tab.held && !this.seen(tab) && tab !== this.awake && tab !== this.dozy) tab.hold(false);        // 藏起来了：让它睡
+      if (tab.up && (tab.in === this.spare) === this.seen(tab)) this.lay(tab);          // 干活干到一半窗口露出来、收起来了
+    }
     const tabs = [...this.tabs.values()].filter(t => !t.web.isDestroyed()).map(t => ({
       id: t.id, url: t.url(), title: t.web.getTitle(), loading: t.loading, opener: t.opener, nav: t.nav,
       failed: t.failed && ![-3, -379].includes(t.failed.code) ? t.failed.text : '',            // 停下的、服务器回了 4xx 的不算打不开

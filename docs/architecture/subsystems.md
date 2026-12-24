@@ -279,7 +279,7 @@
 - **控制台按加载序号 nav 分段**：`ConsolePage` 每次 loadStarted 把 `nav_seq` 加一，控制台条目都带 `nav`；`browser_console` 默认只给最近一次加载的，改好代码重开后不会再看到上一次的旧报错。浏览器检查能顶替测试结论的条件见 [undo-and-verification.md](undo-and-verification.md)
 
 ## 侧栏浏览器：外壳里的那一套（electron/browser*.js + src/browser/shell_engine.py + ui/shell_browser.py，2026-12-24）
-外壳里网页由 Electron 开（不加载 QtWebEngine），工具、`security.py`、`tree.js`、`tree.py` 和 Qt 版是同一份。上一节讲工具的都适用；讲 QtWebEngine 毛病的（缓存闸门、借窗口、焦点还回去、转码、迟到的 loadFinished）这边没有。**现在只有引擎和工具，地址栏、提示页、下载 / 弹框的界面、「灵犀的鼠标」是下一步。**
+外壳里网页由 Electron 开（不加载 QtWebEngine），工具、`security.py`、`tree.js`、`tree.py` 和 Qt 版是同一份。上一节讲工具的都适用；讲 QtWebEngine 毛病的（缓存闸门、焦点还回去、转码、迟到的 loadFinished）这边没有。**现在只有引擎和工具，地址栏、提示页、下载 / 弹框的界面、「灵犀的鼠标」是下一步。**
 ```
 electron/browser.js          # Browser：标签、动作表 OPS（名字和 bridge.py 一样）、露在哪、报状态
 electron/browser_tab.js      # Tab：一个网页；导航到哪了、问页面话、控制台、弹框、选文件、叫醒
@@ -294,7 +294,7 @@ src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪
 - **放不放行主进程不管**：问不问用户在工具里早就定了，主进程没有一处判断动作要不要紧（`test_the_shell_never_decides_whether_to_ask`）。网页自己弄出来的事一律问后台；后台不在、没答、出错都是不行
 - **调试协议一直接着**（`web.debugger`，和开发者工具能同时开）：跨站的子框架在另一个进程里，`sendInputEvent` 送不进去；网页要选文件也只有它拦得住，跨站框架和它里面套着的各要说一遍。副作用：内核不再等转死的页面超时，离不开，所以 `unstick` 自己结束它
 - **弹框**接的是 Electron 内部的 `-run-dialog`（换掉自带的那个，它会真弹系统框）；`disableDialogs` 开着兜底：哪天内部名字改了就是一律取消，不会弹出来。`prompt()` Electron 不带，在 preload 里补，问的是同一条路。离开确认走 `will-prevent-unload`，和网页自己的 confirm 分得开
-- **不借窗口，叫醒就行**：收着、最小化、窗口在托盘里的网页平时让它睡（`backgroundThrottling`），动作期间关掉节流，照样排版、画、收点击、截得到图，屏幕上什么都不出现，醒来十几毫秒。**跳转以后是新的一层，要再叫一次**（`did-navigate`），不然连着几步的操作每下白等 3 秒。一建出来就藏着的标签页面以为自己是零乘零，要先露着量好大小再藏
+- **藏着也能干活**：面板收着、最小化、窗口在托盘里的网页平时让它睡（`backgroundThrottling`），动作期间叫醒，并且挪进屏幕外面的一个小窗口（`Browser.lay` / `outside`），做完挪回来，屏幕上什么都不出现。只叫醒、不挪不行：点击和截图都好使，看着像成了，但画面变过一次以后没有人把它画出来，内核就不再给帧，靠帧来画的网页（动画、画布小游戏）会卡住。一建出来就藏着的标签页面以为自己是零乘零，要先露着量好大小再藏
 - **不碰用户的键盘**：打开网页不拿焦点（`focusOnNavigation: false`，默认会拿走），点击和按键走调试协议，网页自己以为有焦点，输入框里打的字照样进输入框
 - **不报假的变化**，这边比 Qt 版多两样要防：① 一问一答只要两毫秒，滚到元素带出来的动画（滚到可见才淡入）还没开始就去记「动作前的样子」，所以 `watchPrepare` 以后等网页画过两帧；② 键盘不在网页里，网页要等点下去才拿到焦点、冒出焦点框，所以干活时让它一直以为自己有焦点（`Tab.hold`）。② 开着网页就不肯睡，只在露着、叫醒的时候开，跨站子框架各要说一遍。两样在加之前是每次都误报
 - **登录数据**落盘在 `persist:browse`，关浏览器、退出都留着；退出前 `keep()` 写完再走（内核自己隔一阵才写）。HTTP 缓存不落盘。网站没给有效期的登录（会话 cookie）和普通浏览器一样退出就没。`ShellBridge.clear_data()` 清掉全部，做完发 `cleared`。关浏览器忘掉的：放行过的证书、弹框里填的账号密码

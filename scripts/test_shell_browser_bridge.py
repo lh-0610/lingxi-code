@@ -24,10 +24,10 @@ ELSEWHERE = {
     "test_model_open_during_a_cache_clear": "QtWebEngine 的毛病",
     "test_clears_never_overlap": "QtWebEngine 的毛病",
     "test_close_defers_the_cache_clear_to_the_next_navigation": "QtWebEngine 的毛病",
-    # 测的是 Qt 控件怎么挪、焦点怎么还；这边不挪，也不碰焦点
-    "test_borrowing_the_view_offscreen_puts_it_back_where_it_was": f"不借窗口，叫醒就行：{NEW} test_hidden_pages_wake_up_only_while_working",
+    # 测的是 Qt 控件怎么挪、焦点怎么还；这边挪的是 Electron 的窗口，也从不碰焦点
+    "test_borrowing_the_view_offscreen_puts_it_back_where_it_was": f"分隔栏、堆叠页这些 Qt 布局：{NEW} test_hidden_pages_wake_up_only_while_working",
     "test_borrowed_view_goes_back_as_soon_as_the_panel_is_shown": f"同上：{NEW} test_the_panel_opens_while_the_page_is_awake",
-    "test_show_waits_until_the_borrowed_page_is_drawn": f"同上：{NEW} test_hidden_pages_wake_up_only_while_working",
+    "test_show_waits_until_the_borrowed_page_is_drawn": f"同上：{NEW} test_pages_that_draw_every_frame_keep_going_while_hidden",
     "test_focus_goes_back_only_when_the_user_was_typing": f"点网页从不拿走输入框的键盘：{NEW} test_the_users_keyboard_stays_where_it_is",
     "test_full_page_segments_are_in_page_pixels_on_high_dpi": f"直接喂 QPixmap：{NEW} test_high_dpi_shots_are_in_page_pixels",
     # 测的是 Qt 版面板（地址栏、错误页），外壳的下一步才有

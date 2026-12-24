@@ -100,7 +100,6 @@ class Tab {
     });
     web.on('did-navigate', (_e, url, status) => {
       Object.assign(this, { committed: this.nav, status, at: url, drawn: false, failed: null, loading: web.isLoadingMainFrame() });
-      if (this.up) { this.wake(false); this.wake(true); }                  // 新文档是新的一层，藏着的话又睡了：再叫一次
       changed();
     });
     // 框架换上了新文档：问旧文档的话没人答了
@@ -347,10 +346,12 @@ class Tab {
 
   // ── 露不露着 ──
 
-  /** 叫醒：标签没露出来、窗口收着、最小化时，页面照样排版、画、收点击。屏幕上什么都不出现。 */
+  /** 叫醒：标签没露出来、窗口收着、最小化时，页面照样排版、画、收点击。 */
   wake(on) {
     this.up = on;
-    if (!this.web.isDestroyed()) this.web.setBackgroundThrottling(!on);
+    if (this.web.isDestroyed()) return;
+    this.web.setBackgroundThrottling(!on);
+    this.browser.lay(this);
   }
 
   /** 灵犀操作它的时候，让网页以为自己有焦点。键盘其实在灵犀的输入框里：不说的话，网页要等点下去才「拿到焦点」，按钮这时冒出

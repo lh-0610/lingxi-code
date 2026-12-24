@@ -667,7 +667,8 @@ def test_hidden_pages_wake_up_only_while_working(web, base):
     assert web.engine.call("mouse", x=30, y=30)["ok"] and web.page_js("b.textContent") == str(size[0])
     shot = web.engine.call("grab")
     assert shot["ok"] and shot["width"] == size[0]
-    assert web.run("return browser.tab.box.getVisible()") is False, "没露出来"
+    where = web.run("const { x, y, width, height } = browser.tab.in.getBounds(); return [browser.tab.in !== win, browser.tab.in.isFocusable(), y + height < Math.min(...require('electron').screen.getAllDisplays().map(d => d.bounds.y))]")
+    assert where == [True, False, True], "在屏幕外面的小窗口里，不要焦点"
     # 做到一半网页跳走了：新页面接着醒着，后面几步照样点得到，不白等
     write(web, base, "<a href='/form.html' style='position:absolute;left:0;top:0'>走</a>")
     assert web.engine.call("mouse", x=8, y=8)["ok"]
@@ -677,12 +678,32 @@ def test_hidden_pages_wake_up_only_while_working(web, base):
     assert r["ok"] and r["wallMs"] < 1500 and web.page_js("[n, document.visibilityState]") == [1, "visible"], r
     web.engine.call("unshow")
     until(lambda: web.page_js("document.visibilityState") == "hidden", what="又睡了")
+    assert web.run("return [browser.tab.in === win, browser.tab.box.getVisible(), browser.spare.isVisible()]") == [True, False, False], "挪回来了，小窗口收了"
     web.run("win.hide()")                        # 窗口收进托盘：一样
     try:
         assert web.engine.call("show")["ok"] and web.engine.call("mouse", x=30, y=30)["ok"] and web.engine.call("grab")["ok"]
     finally:
         web.engine.call("unshow")
         web.run("win.showInactive()")
+
+
+@real
+@pytest.mark.parametrize("tucked", ["", "win.hide()", "win.minimize()"])
+def test_pages_that_draw_every_frame_keep_going_while_hidden(web, base, tucked):
+    """动画、画布小游戏靠一帧一帧画：面板收着、窗口在托盘里、最小化了，灵犀去操作它，它不能卡在第一帧。"""
+    write(web, base, "<h1 id=t>0</h1><script>window.R=0;(function f(){R++;t.textContent=R;requestAnimationFrame(f)})()</script>")
+    web.run(tucked)
+    try:
+        web.engine.call("show")
+        web.page_js("R = 0; 1")
+        until(lambda: web.page_js("R") > 30, 2, "接着画")
+        for _ in range(3):                       # 每动一下都要等得到帧
+            r = web.engine.call("lx", method="watchPrepare", args={"ref": "没有"})
+            assert r["wallMs"] < 400, r
+        web.engine.call("unshow")
+        until(lambda: web.page_js("document.visibilityState") == "hidden", what="睡了")
+    finally:
+        web.run("win.restore(); win.showInactive()")
 
 
 @real
@@ -694,7 +715,24 @@ def test_the_panel_opens_while_the_page_is_awake(web, base):
     assert web.engine.call("unshow")["ok"]
     time.sleep(0.4)
     assert web.page_js("[document.visibilityState, innerWidth].join()") == "visible,640"
+    assert web.run("return [browser.tab.in === win, browser.tab.box.getVisible()]") == [True, True]
     assert web.engine.call("show")["borrowed"] is False
+
+
+@real
+def test_the_window_comes_back_while_the_page_is_at_work(web, base):
+    """窗口在托盘里、灵犀正操作着面板里那一页，用户把窗口叫出来了：网页马上回到面板里原来的地方，不留个空洞。"""
+    go(web, base + FORM)
+    web.engine.place({"tab": page.current_tab_id(), "box": [30, 40, 500, 400], "page": [0, 0, 500, 400]})
+    web.run("win.hide()")
+    try:
+        assert web.engine.call("show")["borrowed"] and web.run("return browser.tab.in === win") is False
+    finally:
+        web.run("win.showInactive()")
+    until(lambda: web.run("return [browser.tab.in === win, browser.tab.box.getVisible(), browser.tab.box.getBounds().x]") == [True, True, 30], what="挪回面板里")
+    web.engine.call("unshow")
+    time.sleep(0.3)
+    assert web.page_js("[document.visibilityState, innerWidth].join()") == "visible,500"
 
 
 @real
