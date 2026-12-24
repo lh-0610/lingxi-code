@@ -184,8 +184,6 @@ class HookDialog(dialogs.CardDialog):
 
 def open_hook_dialog(parent, *, project=None, editing=None) -> str:
     """弹「新建 / 编辑钩子」；存好了返回写进的配置文件，取消返回空串。"""
-    if dialogs.page is not None:
-        return dialogs.page.settings.edit_hook(project=project, editing=editing)
     dlg = HookDialog(parent, project=project, editing=editing)
     ok = dlg.exec() == dialogs.QDialog.Accepted
     path = dlg.saved_path if ok else ""

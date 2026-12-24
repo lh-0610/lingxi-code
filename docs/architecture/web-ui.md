@@ -149,7 +149,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 
 ## 弹窗和菜单（control/popups.py + web_popups.py + web/src/popup，只有外壳用）
 确认、提示、报错、填字、多选一、看全文、编辑固定限制、所有右键和「⋯」菜单、角色和项目菜单。**默认的 Qt 版和 `--web-chat` 照旧用 Qt 弹窗**：在那里网页垫在最底层，Qt 面板会盖住画在网页里的弹窗。
-- **调用处不用改**：`dialogs.question / confirm_danger / choose / get_text / show_text …`、`context_menus.make_menu` / `add_item` 的入口和返回值都一样。`dialogs.page` 不是 None 时改由网页画。菜单拿到的是 `WebMenu`（QMenu 的子类，只换掉 `exec`；`QMenu.exec` 本身在 PySide 里换不掉），图标另用 `context_menus.show_icon` 记名字；直接写 `QMenu(self)` 的地方改成 `web_menu(self) or QMenu(self)`
+- **调用处不用改**：`dialogs.question / confirm_danger / choose / get_text / show_text …`、`context_menus.make_menu` / `add_item` 的入口和返回值都一样。`dialogs.page` 不是 None 时改由网页画。菜单拿到的是 `WebMenu`（一列普通的数据），图标给 `add_item(icon=文件名)`，网页自己按名字画；直接写 `QMenu(self)` 的地方写成 `page_menu() or QMenu(self)`
 - **等结果用嵌套的事件循环**（`WebPopups.wait`）。等的时候别的会话照跑、又来一个就叠上去。**一定等得到**：页面崩了、换过页、八秒没画出来、断线、要退出，`PopupDesk` 从上往下全按取消结束，循环跟着停；没人能点的时候新来的当场算取消，不进循环
 - **算不算数由 Python 定**（`control/popups.py`，不碰 Qt）：每开一个换一个编号，对不上、已经关掉、不是最上面那层的都不算；网页只报按了哪个按钮的编号，没给过的、灰着的不收；危险操作回车一律等于取消；刚露出来不到半秒的只收取消
 - **弹窗开着时底下的点击不算**（`WebPopups.lets_in`）：Python 已经弹了、网页还没画出来的几毫秒里，点到底下的「允许」「发送」要丢掉。打了什么字、滚到哪了这类照收。加了新事件要在 `STILL` 或测试的 `HELD` 里二选一（`test_every_event_is_either_a_report_or_held_back`）
@@ -164,7 +164,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **看大图**（`Picture.tsx`、`WebPopups.picture`）也是弹窗的一种，所以盖着时底下按不到、来的确认等着。先压暗，图在后台线程里照窗口缩好了再补上来（`web_thumbs.enlarge`，几 MB 的截图不整张发过去）；不等结果，不进嵌套循环。双击缩略图的第二下不会把它收了
 - **对话内搜索**（`messages/SearchBar.tsx`）整个在网页里，Python 只说开和收；画在 Qt 窗口里时还是 `ui/search_overlay.py` 那条 Qt 的
 - **窗口的快捷键**（Ctrl+F、F3、F12）：网页没接的键在 Qt 窗口里会传给 `chat_window.keyPressEvent`，外壳里没有这一层，`main.tsx` 里 `inShell` 时自己接
-- **选文件、选文件夹、另存为**（`shell_files.py`）：换掉 `QFileDialog` 的四个静态函数，让主进程开系统的对话框。路径只从主进程来（`picked`），不经过页面；选的时候一样算弹窗开着
+- **选文件、选文件夹、另存为**（`shell_files.FileDialog`，从 `desktop.py` 拿）：写法和返回值照 `QFileDialog` 的四个静态函数，由主进程开系统的对话框。路径只从主进程来（`picked`），不经过页面；选的时候一样算弹窗开着
 - 编辑、回退对话时对话框开着换了会话、又跑起来了、那条不在了：这次不做（`TimelineMixin._timeline_moved`，两版都是）
 - 和 Qt 版不同的几处：右键菜单放不下时翻到另一边；多行框里光标停在末尾；编辑固定限制能用 Ctrl+回车 存；菜单和弹窗出不了窗口
 - 测试：规则 `test_popups.py`，窗口 `test_shell_popups.py`，组件 `popup.test.tsx`，真后台退出 `test_shell_run.py`，真 Electron `test_shell_electron.py`
