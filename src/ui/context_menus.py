@@ -21,14 +21,18 @@ from __future__ import annotations
 import weakref
 from contextlib import contextmanager
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QAction, QTextDocument
-from PySide6.QtWidgets import (
-    QApplication, QLabel, QLineEdit, QMenu, QPlainTextEdit, QTextEdit, QWidget,
-)
-
+from ..loop import PLAIN
+from ..loop import Object as QObject
+from .desktop import clipboard
 from .fonts import UI_CSS
 from .theme import color as _c
+
+if not PLAIN:                    # 界面画在外壳里时只用得着拼菜单那几个，菜单是 web_popups.WebMenu
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QAction, QTextDocument
+    from PySide6.QtWidgets import (
+        QApplication, QLabel, QLineEdit, QMenu, QPlainTextEdit, QTextEdit, QWidget,
+    )
 
 _filter = None
 _host_ref = None
@@ -38,11 +42,17 @@ def _host():
     return _host_ref() if _host_ref is not None else None
 
 
+def host_is(window):
+    """「引用到输入框」「在侧栏浏览器打开」找谁做。"""
+    global _host_ref
+    _host_ref = weakref.ref(window)
+
+
 def install(app: QApplication, host=None):
     """装一次全局过滤器（重复调用只更新 host）。"""
-    global _filter, _host_ref
+    global _filter
     if host is not None:
-        _host_ref = weakref.ref(host)
+        host_is(host)
     if _filter is None:
         _filter = _ContextMenuFilter(app)
         app.installEventFilter(_filter)
@@ -60,8 +70,8 @@ def suspended():
     这一层把「知识库切回编码」从 0.8s 拖到 1.6s（逐个提交二分实测，第 5 批引入）。
     重画期间主线程忙着，不可能弹右键菜单；期间的右键事件排在队列里，装回去之后才分发。"""
     global _suspend_depth
-    app = QApplication.instance()
-    if _filter is None or app is None:
+    app = QApplication.instance() if _filter is not None else None
+    if app is None:
         yield
         return
     if _suspend_depth == 0:
@@ -75,22 +85,15 @@ def suspended():
             app.installEventFilter(_filter)
 
 
-def web_menu(parent: QWidget | None = None) -> QMenu | None:
-    """界面画在外壳里时用的菜单（web_popups.WebMenu）：照样 addAction、exec，画和选在网页里。别的时候是 None。"""
+def page_menu():
+    """界面画在外壳里时用的菜单（web_popups.WebMenu）：照样往里加、exec，画和选在网页里。别的时候是 None。"""
     from . import dialogs
-    return dialogs.page.menu(parent) if dialogs.page is not None else None
-
-
-def show_icon(action: QAction, name: str, danger: bool = False) -> QAction:
-    """记下这一项的图标叫什么（icons/ 里的文件名）：网页自己按名字画，用不了 QIcon。"""
-    action.setProperty("lx_icon", name)
-    action.setProperty("lx_danger", danger)
-    return action
+    return dialogs.page.menu() if dialogs.page is not None else None
 
 
 def make_menu(parent: QWidget | None = None) -> QMenu:
     """主题右键菜单的外壳：圆角 10、内边距 6、项高 32、选中靛蓝浅底（设计稿）。"""
-    menu = web_menu(parent)
+    menu = page_menu()
     if menu is not None:
         return menu
     menu = QMenu(parent)
@@ -112,10 +115,21 @@ def make_menu(parent: QWidget | None = None) -> QMenu:
     return menu
 
 
-def add_item(menu: QMenu, text: str, slot=None, *, shortcut: str = "", enabled: bool = True) -> QAction:
-    """加一项：快捷键只作显示（制表符后右对齐），不注册成真的快捷键。"""
+def add_item(menu: QMenu, text: str, slot=None, *, shortcut: str = "", enabled: bool = True, icon: str = "", danger: bool = False,
+             checked: bool | None = None, tip: str = "", paint=None) -> QAction:
+    """加一项。快捷键只作显示（制表符后右对齐），不注册成真的快捷键。icon 是 icons/ 里的文件名，paint(文件名, danger) 画成 QIcon：
+    网页自己按名字画，用不着；checked 给了就是能打勾的。"""
+    if hasattr(menu, "add"):
+        return menu.add(text, slot, shortcut=shortcut, enabled=enabled, icon=icon, danger=danger, checked=checked, tip=tip)
     act = QAction(f"{text}\t{shortcut}" if shortcut else text, menu)
     act.setEnabled(enabled)
+    if icon and paint is not None:
+        act.setIcon(paint(icon, danger))
+    if checked is not None:
+        act.setCheckable(True)
+        act.setChecked(checked)
+    if tip:
+        act.setToolTip(tip)
     if slot is not None:
         act.triggered.connect(lambda _=False: slot())
     menu.addAction(act)
@@ -146,9 +160,9 @@ def _link_items(menu: QMenu, href: str, text: str = ""):
             menu.addSeparator()
     elif href and host is not None:
         add_item(menu, "打开", lambda: host.context_menu_open_link(href))
-    add_item(menu, "复制链接地址", lambda: QApplication.clipboard().setText(href))
+    add_item(menu, "复制链接地址", lambda: clipboard.setText(href))
     if text:
-        add_item(menu, "复制链接文字", lambda: QApplication.clipboard().setText(text))
+        add_item(menu, "复制链接文字", lambda: clipboard.setText(text))
 
 
 def _anchor_text(html: str, href: str) -> str:
@@ -168,7 +182,7 @@ def build_text_menu(w: QWidget, pos) -> QMenu | None:
     """按控件类型和状态拼菜单；不认识的控件返回 None（交回 Qt 默认处理）。pos 是控件坐标
     （QTextEdit / QPlainTextEdit 用视口坐标）。"""
     menu = make_menu(w)
-    cb_text = QApplication.clipboard().text()
+    cb_text = clipboard.text()
     if isinstance(w, QLineEdit):
         ro = w.isReadOnly()
         secret = w.echoMode() != QLineEdit.Normal
@@ -212,11 +226,11 @@ def build_text_menu(w: QWidget, pos) -> QMenu | None:
     if isinstance(w, QLabel):
         sel = w.hasSelectedText()
         text = _label_selection(w) if sel else ""
-        add_item(menu, "复制", lambda: QApplication.clipboard().setText(text),
+        add_item(menu, "复制", lambda: clipboard.setText(text),
                  shortcut="Ctrl+C", enabled=sel)
         md = w.property("lx_markdown")
         if md:
-            add_item(menu, "复制为 Markdown", lambda: QApplication.clipboard().setText(md))
+            add_item(menu, "复制为 Markdown", lambda: clipboard.setText(md))
         if sel:
             _quote_item(menu, text)
         href = w.property("lx_hover_link") or ""

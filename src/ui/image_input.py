@@ -6,15 +6,19 @@
 import os
 import base64
 
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QFrame,
-    QFileDialog,
-)
-from PySide6.QtCore import Qt, QSize, QUrl
-from PySide6.QtGui import (
-    QIcon, QTextCursor, QPixmap, QImage,
-)
+from ..loop import PLAIN
+from . import desktop
+from .desktop import FileDialog as QFileDialog
+
+if not PLAIN:                # 画控件的那些要的；外壳里的窗口（shell/app.py）用同一个类，图片的小条画在网页里
+    from PySide6.QtCore import Qt, QSize, QUrl
+    from PySide6.QtGui import (
+        QIcon, QTextCursor, QPixmap, QImage,
+    )
+    from PySide6.QtWidgets import (
+        QWidget, QVBoxLayout, QHBoxLayout,
+        QPushButton, QLabel, QFrame,
+    )
 
 
 # 拖进来 / 粘贴进来的文件怎么处理（拖放、Ctrl+V、右键「粘贴」共用 _accept_local_files）
@@ -26,18 +30,6 @@ _INLINE_TEXT_EXTS = ('.txt', '.md', '.py', '.js', '.ts', '.html', '.css',
                      '.java', '.go', '.rs', '.rb', '.php', '.sql', '.csv',
                      '.log')
 _INLINE_TEXT_LIMIT = 200000  # 字符上限（不是字节——中文一个字符 3 字节）
-
-
-def local_paths_of(mime) -> list:
-    """剪贴板 / 拖放数据里的本地文件路径（Windows 写法）。不是本地文件（网址等）的不算。"""
-    if mime is None or not mime.hasUrls():
-        return []
-    out = []
-    for url in mime.urls():
-        path = url.toLocalFile()
-        if path:
-            out.append(os.path.normpath(path))
-    return out
 
 
 class ImageInputMixin:
@@ -91,25 +83,24 @@ class ImageInputMixin:
 
     def _paste_attachments(self) -> bool:
         """Ctrl+V：剪贴板里是图片或文件就按附件收下，返回 True；普通文字返回 False，照常粘贴。"""
-        from PySide6.QtWidgets import QApplication
-        clipboard = QApplication.clipboard()
-        mime = clipboard.mimeData()
-        if mime.hasImage():
-            img = clipboard.image()
-            if not img.isNull():
-                self._add_image_from_qimage(img)
-                return True
+        picture = desktop.clipboard.picture()
+        if picture:
+            self._add_picture(picture)
+            return True
         # 从资源管理器复制的文件：和拖进来一样处理（图片进待发送、文本贴内容、其它插路径）。
         # 剪贴板里同时附带 "file:///..." 文字，走默认粘贴就只剩这串网址
-        return self._accept_local_files(local_paths_of(mime), at_cursor=True)
+        return self._accept_local_files(desktop.clipboard.files(), at_cursor=True)
+
+    def _add_picture(self, png: bytes):
+        """剪贴板里的截图这类没有文件的图：存成临时文件，进待发送。"""
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False, dir=os.environ.get("TEMP", ".")) as f:
+            f.write(png)
+        self._add_pending_image(f.name)
 
     def _add_image_from_qimage(self, qimage):
-        """从 QImage（剪贴板截图等）添加待发送图片"""
-        import tempfile
-        tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False, dir=os.environ.get("TEMP", "."))
-        tmp.close()
-        qimage.save(tmp.name, "PNG")
-        self._add_pending_image(tmp.name)
+        """拖进来的图。"""
+        self._add_picture(desktop.png_of(qimage))
 
     def _insert_image_path(self, path):
         """从本地路径加载图片并插入聊天区（MessageView 图片块）。"""
@@ -122,7 +113,10 @@ class ImageInputMixin:
 
     def _insert_images_in_chat(self, images):
         """在聊天区插入用户发送的图片缩略图（MessageView 图片块）。"""
-        for path, _b64 in images:
+        for path, b64 in images:
+            if self.web_composer is not None:
+                self.chat_area.add_image(base64.b64decode(b64), max_w=480)       # 网页版要整个文件，读不了的它自己跳过
+                continue
             img = QImage(path)
             if not img.isNull():
                 self.chat_area.add_image(img, max_w=480)
@@ -324,7 +318,7 @@ class ImageInputMixin:
                 event.acceptProposedAction()
                 return
 
-        if self._accept_local_files(local_paths_of(event.mimeData()), at_cursor=False):
+        if self._accept_local_files(desktop.local_paths_of(event.mimeData()), at_cursor=False):
             event.acceptProposedAction()
             return
         super().dropEvent(event)

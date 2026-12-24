@@ -2,12 +2,14 @@
 
 这些都是 UI 模块内部的无状态 helper，与 ChatUI 解耦，可以被任何 ui/ 子模块复用。
 """
-from PySide6.QtCore import Qt, QPoint
-from PySide6.QtGui import (
-    QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygon,
-)
-
 from ..control.message_text import strip_emoji, strip_leading_emoji  # noqa: F401 - 别处从这里拿
+from ..loop import PLAIN
+
+if not PLAIN:                # 画图标的那两个要的
+    from PySide6.QtCore import Qt, QPoint
+    from PySide6.QtGui import (
+        QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygon,
+    )
 
 
 def _make_button_icon(arrow=True):
@@ -70,12 +72,10 @@ def _make_upload_icon(color="#888888"):
 
 def open_with_default_app(path):
     """用系统里关联的程序打开一个文件。"""
-    from PySide6.QtCore import QUrl
-    from PySide6.QtGui import QDesktopServices
-
     from .. import office_host
+    from . import desktop
     if not office_host.open_apart(path):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        desktop.open_path(path)
 
 
 def reveal_in_folder(path):

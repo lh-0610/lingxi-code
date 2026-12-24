@@ -1,6 +1,6 @@
 """外壳里的弹窗、菜单、选文件画在网页里（src/ui/web_popups.py、shell_files.py）：真窗口、假的外壳那头，不起 Electron。
 
-调用处照旧「叫了就等结果」。要紧的：**一定等得到**（页面没了、断线、要退出都马上返回，结果是取消），**弹窗开着时底下的点击不算**。
+在没有 Qt 的进程里跑（conftest.NO_QT_FILES）。调用处照旧「叫了就等结果」。要紧的：**一定等得到**（页面没了、断线、要退出都马上返回，结果是取消），**弹窗开着时底下的点击不算**。
 点的算不算数在 test_popups.py，网页那半在 web/src/popup/popup.test.tsx，弹窗开着时真退出在 test_shell_run.py，真 Electron 的在 test_shell_electron.py。
 """
 import json
@@ -8,17 +8,16 @@ import threading
 import time
 
 import pytest
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication, QFileDialog
 
 import gen_web_protocol
-from src import permission_modes, projects, session
+from card_helpers import ask_in_worker, show
+from src import loop, permission_modes, projects, session
 from src.control import popups
+from src.loop import Timer
 from src.ui import context_menus as cm
 from src.ui import dialogs as d
 from src.ui import shell_clipboard, shell_files, web_popups, web_protocol
-from src.ui.hook_dialog import open_hook_dialog
-from test_card_window_rules import ask_in_worker, show
+from src.ui.desktop import FileDialog
 from test_shell_view import card_id, post, spin, ui, window  # noqa: F401
 
 
@@ -33,10 +32,10 @@ class Answers:
 
     def __init__(self, w, steps):
         self.w, self.steps, self.seen, self.stuck, self.views, self.wrong = w, list(steps), set(), [], [], []
-        self.timer = QTimer(interval=5)
+        self.timer = Timer(interval=5)
         self.timer.timeout.connect(self.look)
         self.timer.start()
-        self.late = QTimer(singleShot=True, interval=4000)
+        self.late = Timer(singleShot=True, interval=4000)
         self.late.timeout.connect(self.give_up)
         self.late.start()
 
@@ -120,7 +119,7 @@ def menu(w, *items):
         cm.add_item(m, text, lambda text=text: picked.append(text), enabled=text != "灰的") if text else m.addSeparator()
     got = m.exec()
     m.deleteLater()
-    return got and got.text(), picked
+    return got and got.text, picked
 
 
 # ── 每一样都真能用，取消就是取消 ──
@@ -151,14 +150,14 @@ def everything(w):
         "看全文": (lambda: w._show_text_dialog("t", "很长"), None, click(w, "关闭"), None),
         "菜单": (lambda: menu(w, "甲", "", "乙"), (None, []), click(w, "乙"), ("乙", ["乙"])),
         "选目录": (lambda: ctl.pick_directory("t"), "", picks(w, "D:\\a\\b"), "D:/a/b"),
-        "选文件": (lambda: QFileDialog.getOpenFileName(w, "t", "", "图片 (*.png)"), ("", ""), picks(w, "D:\\a.png"), ("D:/a.png", "")),
-        "选几个文件": (lambda: QFileDialog.getOpenFileNames(w, "t"), ([], ""), picks(w, "D:\\a", "D:\\b"), (["D:/a", "D:/b"], "")),
-        "另存为": (lambda: QFileDialog.getSaveFileName(w, "t", "D:/a.txt"), ("", ""), picks(w, "D:\\b.txt"), ("D:/b.txt", "")),
+        "选文件": (lambda: FileDialog.getOpenFileName(w, "t", "", "图片 (*.png)"), ("", ""), picks(w, "D:\\a.png"), ("D:/a.png", "")),
+        "选几个文件": (lambda: FileDialog.getOpenFileNames(w, "t"), ([], ""), picks(w, "D:\\a", "D:\\b"), (["D:/a", "D:/b"], "")),
+        "另存为": (lambda: FileDialog.getSaveFileName(w, "t", "D:/a.txt"), ("", ""), picks(w, "D:\\b.txt"), ("D:/b.txt", "")),
         "设置": (settings, False, save(w), True),
         "自定义模型": (lambda: forms.edit_model({"name": "a", "model_id": "b"}), None, save(w, name="c"), {
             "name": "c", "model_id": "b", "protocol": "openai", "api_key": "", "base_url": "", "supports_vision": False, "supports_thinking": False}),
         "自定义命令": (lambda: w._open_command_dialog(body="做这个"), "", save(w, name="review"), "review"),
-        "钩子": (lambda: bool(open_hook_dialog(w)), False, save(w, run="pytest -q"), True),
+        "钩子": (lambda: bool(forms.edit_hook()), False, save(w, run="pytest -q"), True),
     }
 
 
@@ -206,7 +205,7 @@ GONE = {"页面崩了": crash, "反复崩": crash_for_good, "换了一页": lamb
 @pytest.fixture
 def quits(ui, monkeypatch):  # noqa: F811
     asked = []
-    monkeypatch.setattr(QApplication, "quit", lambda *a: asked.append(1))
+    monkeypatch.setattr(loop, "quit_app", lambda *a: asked.append(1))
     yield asked
     ui.chat_area.popups.desk.closed = False
 
@@ -220,7 +219,7 @@ def test_with_nobody_there_it_comes_back_with_a_no(ui, answer, quits, name, how)
     a = answer(lambda _p: GONE[how](ui))
     assert ask() == no and not a.stuck
     turned = []
-    QTimer.singleShot(0, lambda: turned.append(1))
+    Timer.singleShot(0, lambda: turned.append(1))
     if how not in ("换了一页", "用户要求重新加载") or not ui.chat_area._ready:
         assert everything(ui)["重命名"][0]() is None and not turned, "之后来的当场算取消，不进嵌套的事件循环"
 
@@ -282,7 +281,7 @@ def test_two_deep_and_the_window_closes(ui, answer, quits):  # noqa: F811
     order, ctl = [], ui._chat_control.ui
 
     def another(_p):
-        QTimer.singleShot(0, ui, lambda: order.append(("里", d.critical(ui, "出错了", "x"))))
+        Timer.singleShot(0, ui, lambda: order.append(("里", d.critical(ui, "出错了", "x"))))
     answer(another, lambda _p: ui.heard('{"quit": true}'))
     order.append(("外", ctl.confirm_delete_session("x")))
     assert order == [("里", d.Ok), ("外", False)] and quits
@@ -294,7 +293,7 @@ def test_the_one_underneath_waits_for_its_own_answer(ui, answer):  # noqa: F811
 
     def another(p):
         under.append(p)
-        QTimer.singleShot(0, ui, lambda: order.append(ctl.confirm_remove_project("x", "D:/x")))
+        Timer.singleShot(0, ui, lambda: order.append(ctl.confirm_remove_project("x", "D:/x")))
 
     def answer_the_wrong_one(p):
         for key in under[0].keys:
@@ -302,7 +301,7 @@ def test_the_one_underneath_waits_for_its_own_answer(ui, answer):  # noqa: F811
         post(ui, t="popupClose", id=under[0].id)
         assert not under[0].done and not p.done
         click(ui, "移除")(p)
-        QTimer.singleShot(20, ui, lambda: click(ui, "删除")(under[0]))
+        Timer.singleShot(20, ui, lambda: click(ui, "删除")(under[0]))
     answer(another, answer_the_wrong_one)
     assert ctl.confirm_delete_session("x") is True and order == [True]
 
@@ -377,12 +376,10 @@ def test_late_clicks_on_what_is_underneath(ui, answer, kind, monkeypatch):  # no
 
 def test_what_a_menu_says(ui, answer):  # noqa: F811
     m = cm.make_menu(ui)
-    cm.show_icon(cm.add_item(m, "复制 <b>&x", shortcut="Ctrl+C"), "copy_lucide.svg")
+    cm.add_item(m, "复制 <b>&x", shortcut="Ctrl+C", icon="copy_lucide.svg")
     m.addSeparator()
-    cm.show_icon(cm.add_item(m, "删除", enabled=False), "trash_lucide.svg", danger=True).setToolTip("先停下")
-    on = cm.add_item(m, "开着")
-    on.setCheckable(True)
-    on.setChecked(True)
+    cm.add_item(m, "删除", enabled=False, icon="trash_lucide.svg", danger=True, tip="先停下")
+    cm.add_item(m, "开着", checked=True)
 
     def grey(p):
         post(ui, t="popupPress", id=p.id, key="m2", text="")
@@ -470,7 +467,7 @@ def test_text_and_box_menus(ui, answer):  # noqa: F811
 def test_pasting_into_a_box_reads_the_system_only_when_asked(ui, answer, monkeypatch):  # noqa: F811
     pulled = []
     monkeypatch.setattr(shell_clipboard, "has_something", lambda: True)
-    monkeypatch.setattr(shell_clipboard, "pull", lambda: pulled.append(1) or QApplication.clipboard().setText("剪贴板里的"))
+    monkeypatch.setattr(shell_clipboard, "pull", lambda: pulled.append(1) or shell_clipboard.board.put("剪贴板里的"))
     answer(close(ui), click(ui, "粘贴"))
     post(ui, t="inputMenu", x=1, y=2, selected=False, empty=True)
     assert pulled == [], "只是弹菜单：不读"
@@ -494,7 +491,7 @@ def test_copy_takes_pythons_own_text(ui, answer):  # noqa: F811
 
 def test_limits_can_be_edited(ui, answer, monkeypatch):  # noqa: F811
     from src import task_state
-    from src.ui.task_panel import edit_constraints
+    from src.ui.edit_limits import edit_constraints
     sess = session.get_active()
     monkeypatch.setattr(sess, "current_task", None)
     task = task_state.create_or_attach_task(sess)
@@ -575,17 +572,16 @@ def test_the_kinds_of_files(text, got):
     assert [(f["name"], f["extensions"]) for f in shell_files.filters(text)] == got
 
 
-def test_everything_that_was_replaced_goes_back():
-    before = {n: QFileDialog.__dict__.get(n) for n in ("getOpenFileName", "getOpenFileNames", "getSaveFileName", "getExistingDirectory")}
-    was = dict(shell_files._was)
-    shell_files._was.clear()
+def test_everything_that_was_installed_goes_back():
+    """以前是把 QFileDialog 的四个函数换掉、再放回去；现在 FileDialog 是自己的（调用处不变），装上、卸掉的是「由谁去问」。"""
+    was = shell_files.pick, shell_files.opener
     try:
-        shell_files.install(lambda **k: [])
-        assert QFileDialog.getExistingDirectory(None, "t", "") == "" and QFileDialog.__dict__["getOpenFileName"] is not before["getOpenFileName"]
+        shell_files.install(lambda **k: ["D:\\a"])
+        assert FileDialog.getExistingDirectory(None, "t", "") == "D:/a"
         shell_files.uninstall()
-        assert {n: QFileDialog.__dict__.get(n) for n in before} == before
+        assert FileDialog.getExistingDirectory(None, "t", "") == "" and FileDialog.getOpenFileNames(None) == ([], ""), "没人能问：没选"
     finally:
-        shell_files._was.update(was)
+        shell_files.install(*was)
 
 
 # ── 底下那行 ──

@@ -654,7 +654,7 @@ def test_no_native_framed_dialogs_in_ui():
     """对话框一律是 dialogs.CardDialog / ThemedDialog（窗内卡片）；后台任务和调试是右侧停靠栏的
     标签（第 3 批），也不再是独立窗口。"""
     import ast
-    allowed = {"dialogs.py"}
+    allowed = {"dialog_cards.py"}        # 这两个类就在这里（dialogs.py 自己不碰 Qt 了）
     hits = []
     for name in sorted(os.listdir(_UI_DIR)):
         if not name.endswith(".py") or name in allowed:

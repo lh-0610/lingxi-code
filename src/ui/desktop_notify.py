@@ -6,8 +6,6 @@
 - 窗口在最前（你正看着）不弹也不闪；看的是别的对话也不弹，侧栏照旧标「待确认 / 完成」。
 - 点通知：窗口到最前、切到发通知的那个对话。
 """
-from PySide6.QtCore import Qt
-
 from ..control.notices import DETAIL_CHARS as _DETAIL_CHARS  # noqa: F401  测试照旧从这里取
 from ..control.notices import Notices
 
@@ -30,18 +28,24 @@ class DesktopNotifyMixin:
     """ChatUI 混入。`_init_desktop_notify` 在构造时调一次。"""
 
     def _init_desktop_notify(self):
-        from PySide6.QtWidgets import QApplication
         self._notices = Notices()
         self._notified = self._notices.told
+        self._watch_front()
+
+    def _watch_front(self):
+        """切回灵犀时说一声。"""
+        from PySide6.QtWidgets import QApplication
         app = QApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state_for_notify)
 
     def _on_app_state_for_notify(self, app_state):
+        from PySide6.QtCore import Qt
         if app_state == Qt.ApplicationActive:
             self._notices.came_back()
 
     def _app_in_front(self) -> bool:
+        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
         return (self.isVisible() and not self.isMinimized()
                 and QApplication.applicationState() == Qt.ApplicationActive)
@@ -66,8 +70,11 @@ class DesktopNotifyMixin:
 
     def _on_notify_clicked(self):
         """点了通知：窗口到最前，切到发通知的那个对话（它还在、不是当前对话时）。"""
-        from ..floating import show_window
-        show_window(self)
+        self._come_forward()
         sid = self._notices.take_target()
         if sid:
             self._load_session(sid)
+
+    def _come_forward(self):
+        from ..floating import show_window
+        show_window(self)

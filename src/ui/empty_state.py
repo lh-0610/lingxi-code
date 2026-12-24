@@ -3,13 +3,14 @@
 从 chat_window.py 的 ChatUI 拆出（2026-12-14），作为 mixin 混进 ChatUI；
 方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
 """
-
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QPushButton, QLabel,
-)
-from PySide6.QtCore import Qt, QSize, QTimer
-
 from .. import agent
+from ..loop import PLAIN
+
+if not PLAIN:                # 画控件的那些要的；外壳里的窗口（shell/app.py）用同一个类，欢迎页画在网页里
+    from PySide6.QtCore import Qt, QSize, QTimer
+    from PySide6.QtWidgets import (
+        QWidget, QVBoxLayout, QPushButton, QLabel,
+    )
 
 
 class EmptyStateMixin:
@@ -19,9 +20,8 @@ class EmptyStateMixin:
         if not hasattr(self, "chat_area") or (web is None and not hasattr(self, "empty_state")):
             return
         self._empty_state_visible = True
-        self.chat_area.setProperty("empty", "true")
-        self.chat_area.style().unpolish(self.chat_area)
-        self.chat_area.style().polish(self.chat_area)
+        if web is None:
+            self._mark_empty("true")
         self.chat_area.clear()
         # 首次上手：一个可用模型都没有 → 显示"填 key"引导，藏掉点了会报错的建议 chips
         try:
@@ -49,12 +49,18 @@ class EmptyStateMixin:
     def _clear_empty_state(self):
         if getattr(self, "_empty_state_visible", False):
             self._empty_state_visible = False
-            if hasattr(self, "empty_state"):
+            qt = hasattr(self, "empty_state")
+            if qt:
                 self.empty_state.hide()
             self.chat_area.clear()
-            self.chat_area.setProperty("empty", "false")
-            self.chat_area.style().unpolish(self.chat_area)
-            self.chat_area.style().polish(self.chat_area)
+            if qt:
+                self._mark_empty("false")
+
+    def _mark_empty(self, on):
+        """Qt 版的样式表认这个标记。"""
+        self.chat_area.setProperty("empty", on)
+        self.chat_area.style().unpolish(self.chat_area)
+        self.chat_area.style().polish(self.chat_area)
 
     def _welcome(self, no_key) -> dict:
         """空白页上写什么（网页版）：没有可用模型时引导去设置，否则是和项目有关 / 通用的建议。"""

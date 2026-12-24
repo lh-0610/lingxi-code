@@ -15,27 +15,20 @@ from PySide6.QtGui import (
     QIcon,
 )
 
-from .. import state
-from ..control import ChatControl
-from ..control.leaving import running_work
 from ..control.notices import STILL_RUNNING
 from ._base import BASE_DIR
 from .theme import build_stylesheet, load_saved_theme, set_active_theme
-from .widgets import (
-    QuitConfirmDialog,
-    SignalBridge,
-)
+from .widgets import QuitConfirmDialog
 from .helpers import (
     _make_button_icon, _make_upload_icon, strip_emoji,
 )
 from .prefs import _load_ui_prefs, _save_ui_prefs
 from .confirm_bars import ConfirmBarsMixin
-from .control_host import control_of
 from .ask_card import AskCardMixin
 from .plan_card import PlanCardMixin
 from .hook_trust_card import HookTrustCardMixin
 from .desktop_notify import DesktopNotifyMixin
-from .slash_menu import SlashCommandsMixin
+from .slash_input import SlashCommandsMixin
 from .markdown_render import MarkdownRenderMixin
 from .search_overlay import SearchOverlayMixin
 from .sidebar import SidebarMixin
@@ -56,6 +49,7 @@ from .input_area import InputAreaMixin
 from .image_input import ImageInputMixin
 from .mention import MentionMixin
 from .model_menu import ModelMenuMixin
+from .window_parts import WindowPartsMixin
 from .worker_bridge import WorkerBridgeMixin
 
 
@@ -81,7 +75,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
              SendMixin, RunAdmissionMixin, QueueDispatchMixin, RunResultMixin,
              TimelineMixin, QuoteInputMixin, ConfigWatchMixin,
              WindowThemeMixin, HistoryReplayMixin, EmptyStateMixin, SidePanelsMixin, InputAreaMixin,
-             ImageInputMixin, MentionMixin, ModelMenuMixin, WorkerBridgeMixin, QMainWindow):
+             ImageInputMixin, MentionMixin, ModelMenuMixin, WorkerBridgeMixin, WindowPartsMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("灵犀")
@@ -104,12 +98,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
 
-        # 注意：self.is_generating 已迁移至 session.is_generating
-        # 构造时仍初始化一份作为 fallback（不应在正常流程中使用）
-        self.is_generating = False
-        self._has_input = False
-        self._sidebar_visible = True
-        self._pending_images = []  # [(file_path, base64_data), ...]
         # 发送停止按钮图标
         self._icon_arrow = _make_button_icon(arrow=True)
         self._icon_pause = _make_button_icon(arrow=False)
@@ -117,64 +105,12 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         self._settings_btn_icon = None
         self._settings_btn_icon_hover = None
 
-        # 信号
-        self.bridge = SignalBridge()
-        self.bridge.append_signal.connect(self._append_html)
-        self.bridge.remove_thinking.connect(self._remove_thinking)
-        self.bridge.update_thinking.connect(self._update_thinking)
-        self.bridge.render_md.connect(self._render_markdown)
-        self.bridge.show_retry.connect(self._show_retry)
-        self.bridge.finished.connect(self._on_finished_sess)
-        self.bridge.token_usage.connect(self._update_token_usage)
-        self.bridge.sessions_refresh.connect(self._refresh_session_list)
-        self.bridge.session_search_done.connect(self._on_session_search_done)
-        self.bridge.confirm_request.connect(self._on_confirm_request)
-        self.bridge.edit_confirm_request.connect(self._on_edit_confirm_request)
-        self.bridge.ask_user_request.connect(self._on_ask_user_request)
-        self.bridge.plan_request.connect(self._on_plan_request)
-        self.bridge.hooks_trust_request.connect(self._on_hooks_trust_request)
-        self._init_desktop_notify()
-        self.bridge.remote_submit.connect(self._on_remote_submit)
-        self.bridge.dismiss_confirm.connect(self._on_dismiss_confirm)
-        self.bridge.show_plan.connect(self._on_plan_update)
-        self.bridge.run_result.connect(self._on_run_result)
-        self.bridge.kb_status.connect(self._on_kb_status)
-        self.bridge.kb_status_read.connect(self._on_kb_status_read)
-
-        # 让 tools.py 在 worker 线程里能找到主窗口（弹确认框用）
-        state.ui_ref = self
-
-        # 跟踪位置
-        self._ai_reply_start = None
-        self._thinking_start = None
-        self._thinking_end = None
-        self._think_block_start = None
-        self._think_block_chars = 0
-        self._think_block_text = ""        # 累积思考原文，用于折叠后查看
-        self._code_blocks = {}             # code_idx -> raw code text
+        self._start_parts()
         self.setAcceptDrops(True)
         self._search_widget = None         # Ctrl+F search floating window
-        self._msg_buffers = {}             # msg_idx -> AI message plain text
-        # 当前消息流里已经画过结果卡的 run_id（同一轮只画一张，重复信号不重复追加）
-        self._rendered_result_run_id = ""
-        # 命令 / 编辑白名单已迁移到 session.Session（会话级，见 control/cards.py）：用户"允许
-        # 并记住"只影响发起确认的那个会话，不再作为 ChatUI 全局属性跨会话共享/泄漏。
 
         self._build_ui()
-        # 启动时的会话用上次选的模式（跳过权限确认从不记成默认，见 _choose_mode）
-        from .. import permission_modes as _pm
-        from .. import session as _session
-        _pm.apply(_session.get_active(), _pm.default_for_new_session(
-            _load_ui_prefs().get("permission_mode"), "manual"))
-        self._refresh_mode_btn()
-        self._refresh_session_list()
-        self._restore_role_card_ui()
-        self._show_empty_state()
-        QTimer.singleShot(300, self, self._show_current_model_config_warning)
-        # 启动后空闲时预热知识库（加载向量库 + 读一次状态，首次约 1.8s）：第一次切到知识库就不卡
-        QTimer.singleShot(2500, self, self._prewarm_kb_status)
-        # 改设置 / 手改 config.json 当场生效，不用重启（config_watch.py → config_apply.py）
-        self._install_config_watcher()
+        self._parts_ready()
 
     def _build_ui(self):
         central = QWidget()
@@ -261,18 +197,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         # 圆角卡/思考块/工具卡走 message_view.py 的组件（QTextBrowser 画不了圆角/阴影）。
         self.chat_area = view
         self.chat_area.setObjectName("chatArea")
-        self.chat_area.image_clicked.connect(self._show_image_dialog)   # 点击图片 → 放大遮罩
-        # 命令卡上"改动了 N 个文件"里的文件名：和任务面板的改动文件一样，在文件面板里开
-        self.chat_area.file_clicked.connect(self._on_task_panel_file_clicked)
-        # 回复正文里用行内代码写的项目文件路径（可带行号）：同样在文件面板里打开
-        self.chat_area.file_link_clicked.connect(self._on_file_link_clicked)
-        # 用户气泡上的时间轴操作（参数是该消息在 chat_history 里的绝对下标）
-        self.chat_area.user_edit_requested.connect(self._on_user_edit)
-        self.chat_area.quote_requested.connect(self.context_menu_quote)
-        self.chat_area.user_rewind_requested.connect(self._on_user_rewind)
-        self.chat_area.user_fork_requested.connect(self._on_user_fork)
-        self.chat_area.user_save_command_requested.connect(self._on_user_save_command)
-        self.chat_area.meta_provider = self._stream_meta               # 回复上方那行小字里的模式
+        self._wire_chat_area()
         self.chat_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         parent_layout.addWidget(self.chat_area, 1)
         self._build_empty_state()
@@ -304,18 +229,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
                 logger.exception("网页版消息区起不来，改用 Qt 版")
         from .message_view import MessageView
         return MessageView()
-
-    def _listen_to_page(self, view):
-        view.content_lost.connect(self._redraw_chat_live)      # 渲染进程崩了：重画当前会话
-        view.toast_requested.connect(self._show_toast)
-        view.suggestion_picked.connect(self._use_suggestion)
-        view.settings_requested.connect(self._open_settings_menu)
-        return view
-
-    def _stream_meta(self):
-        from .. import permission_modes as _pm
-        from .. import session as _session
-        return {"mode": _pm.label(_pm.current(_session.get_active()))}
 
     def _style_chat_area(self):
         # 消息区是 MessageView（QScrollArea）。背景和滚动条要一次设好：setStyleSheet 会整体替换，
@@ -460,11 +373,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
                 return True
         return super().eventFilter(obj, event)
 
-    def _on_entry_enter(self):
-        """输入框里按了 Enter：有东西就发（运行中是排队），空着什么都不做——停止只能点按钮或按 Esc。"""
-        if self._has_input or self._pending_images:
-            self._send_message()
-
     def _toggle_sidebar(self):
         self._sidebar_visible = not self._sidebar_visible
         self.sidebar.setVisible(self._sidebar_visible)
@@ -513,11 +421,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         if fc is not None and event.type() == event.Type.WindowStateChange:
             fc.buttons.sync_state()
 
-    def _show_retry(self, error_msg):
-        """在聊天区显示错误信息和重试按钮（MessageView）。"""
-        self.chat_area.show_retry(error_msg, self._on_retry)
-
-
     def resizeEvent(self, event):
         """窗口尺寸变化时，让图片遮罩跟随"""
         super().resizeEvent(event)
@@ -534,29 +437,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
                         (ov.height() - pm.height()) // 2,
                         pm.width(), pm.height()
                     )
-
-    def _open_background_panel(self):
-        """用户主动打开的应用级入口，不改变当前会话或模型的工具权限。
-        停靠在对话区右边的「后台」标签（原来是独立窗口）；面板只建一次，收起再开还是它。"""
-        from .file_panel import BACKGROUND_KEY
-        if getattr(self, "_background_panel", None) is None:
-            if self.web_composer is not None:
-                from .web_background import WebBackground
-                self._background_panel = WebBackground(self.web_panels)
-            else:
-                from .background_panel import BackgroundPanel
-                self._background_panel = BackgroundPanel(self._t, self.file_panel)
-            self._background_panel.open_browser_fn = self._open_browser_in_panel
-            self._background_panel.running_count_changed.connect(
-                lambda n: self.file_panel.set_tab_badge(BACKGROUND_KEY, n))
-        self.file_panel.open_widget_tab(
-            BACKGROUND_KEY, "后台", self._background_panel, header="后台任务",
-            hint="后台命令的运行状态与输出 · 收起面板不会停止命令",
-            tooltip="后台命令（run_command 后台启动的 dev server 等）")
-        self._background_panel.refresh()
-        # 面板构造时已经刷过一次（那时信号还没接上）：标签上的运行数这里补一次，之后有变化才发信号
-        self.file_panel.set_tab_badge(BACKGROUND_KEY, self._background_panel._last_running or 0)
-        self._settle_file_panel()
 
     def closeEvent(self, event):
         # main.py 挂上系统托盘后会把 _hide_on_close 置 True；没挂（测试里直接建的窗口）就是普通关窗。
@@ -596,17 +476,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
 
-    def _running_work_summary(self) -> str:
-        """还在跑的对话和后台命令，拼成一句话（如"2 个对话、1 个后台命令还在运行"）；都没有返回空串。"""
-        from .. import background as _bg
-        from .. import session as _session
-        chats = sum(1 for s in _session.live_sessions() if self._worker_alive(s))
-        try:
-            commands = sum(1 for t in _bg.list_snapshots() if t.get("running"))
-        except Exception:
-            commands = 0
-        return running_work(chats, commands)
-
     def _hint_still_running(self, tray):
         """第一次收进托盘时冒个气泡说清楚：任务没停、怎么找回窗口、怎么真正退出。只提示这一次。"""
         prefs = _load_ui_prefs()
@@ -626,12 +495,7 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             if self._search_widget is not None and self._search_widget.isVisible():
                 self._close_search()
                 return
-            if self._close_task_overlay():
-                return
-            # 都没有要收的：灵犀在干活就停下（运行中写了字时发送键是排队发送，停止靠它）
-            from .. import session as _session
-            if _session.get_active().is_generating:
-                self._force_stop_generation()
+            if self._escape():
                 return
         # ---- #7 Ctrl+F ----
         if event.key() == Qt.Key_F and event.modifiers() & Qt.ControlModifier:
@@ -650,33 +514,6 @@ class ChatUI(ConfirmBarsMixin, AskCardMixin, PlanCardMixin, HookTrustCardMixin, 
             self._toggle_debug_inspector()
             return
         super().keyPressEvent(event)
-
-    def _toggle_debug_inspector(self):
-        """F12：打开 / 收起右侧停靠栏的「调试」标签（原来是独立的置顶窗口，懒构造、常驻复用）。"""
-        from .file_panel import DEBUG_KEY
-        if self.file_panel.is_tab_current(DEBUG_KEY):
-            self.file_panel.close_file(DEBUG_KEY)
-            return
-        insp = getattr(self, "_debug_inspector", None)
-        if insp is None:
-            if self.web_panels is not None:
-                from .web_debug import WebDebug
-                insp = WebDebug(self.web_panels)
-            else:
-                from .debug_inspector import DebugInspector
-                insp = DebugInspector(self.file_panel)
-            self._debug_inspector = insp
-        self.file_panel.open_widget_tab(
-            DEBUG_KEY, "调试", insp, header="调试",
-            hint="每次模型调用的请求、响应和用量 · F12 收起", tooltip="F12")
-        self._settle_file_panel()
-
-
-    # ---- #7 Ctrl+F in-chat search ----
-
-
-    def _on_retry(self):
-        ChatControl.on_retry(control_of(self))
 
     def _show_toast(self, text, duration=1500):
         """Brief toast notification that auto-disappears"""

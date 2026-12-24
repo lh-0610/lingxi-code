@@ -848,12 +848,12 @@ class MarkdownRenderMixin:
 
     def _render_markdown(self, md_text):
         """用 Markdown 渲染结果替换纯文本 AI 回复（MessageView：定格当前正文块为富文本）"""
-        from PySide6.QtWidgets import QApplication
+        from .desktop import clipboard
         styled_html = self._md_to_html(md_text)
         self._msg_buffers[str(len(self._msg_buffers))] = md_text
         self.chat_area.finalize_markdown(styled_html, md_text)
         self.chat_area.add_message_actions(
-            on_copy=lambda t=md_text: (QApplication.clipboard().setText(t), self._show_toast("已复制")),
+            on_copy=lambda t=md_text: (clipboard.setText(t), self._show_toast("已复制")),
             on_regen=self._on_retry,
         )
 

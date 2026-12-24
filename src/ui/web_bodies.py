@@ -7,8 +7,7 @@
 """
 from itertools import count
 
-from PySide6.QtWidgets import QWidget
-
+from ..box import Widget
 from ..control import diff_view
 from .web_background import _lines, _units
 
@@ -47,7 +46,7 @@ def diff_of(rows, spans, line=0) -> dict:
     return {"runs": runs, "gutter": width + 3 if width else 0, "row": stop}
 
 
-class WebBody(QWidget):
+class WebBody(Widget):
     """文件面板的一个标签，内容归网页画。"""
 
     kind = ""

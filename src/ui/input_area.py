@@ -3,21 +3,23 @@
 从 chat_window.py 的 ChatUI 拆出（2026-12-14），作为 mixin 混进 ChatUI；
 方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
 """
+from ..loop import PLAIN
 
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QSizePolicy, QMenu,
-)
-from PySide6.QtCore import Qt, QSize, QTimer, QPoint
-from PySide6.QtGui import (
-    QFont,
-)
+if not PLAIN:                # 下面摆控件的那些要的；外壳里的窗口（shell/app.py）用同一个类，输入框画在网页里
+    from PySide6.QtCore import Qt, QSize, QTimer, QPoint
+    from PySide6.QtGui import (
+        QFont,
+    )
+    from PySide6.QtWidgets import (
+        QWidget, QVBoxLayout, QHBoxLayout,
+        QPushButton, QLabel, QSizePolicy, QMenu,
+    )
 
-from .fonts import BODY, ui_font
-from .widgets import (
-    DragDropTextEdit, FileCompleter,
-)
-from .queue_panel import QueuePanel
+    from .fonts import BODY, ui_font
+    from .queue_panel import QueuePanel
+    from .widgets import (
+        DragDropTextEdit, FileCompleter,
+    )
 
 
 class InputAreaMixin:
@@ -157,12 +159,17 @@ class InputAreaMixin:
     def _build_web_input_area(self, parent_layout):
         """网页版：输入框和等用户点的卡都在消息区那一页里（web_composer.py、web_cards.py）。这里只在网页下面
         留一块空的：页面画不了的时候放备用的 Qt 卡（_use_spare_cards），左右和消息对齐。"""
-        from .web_composer import WebComposer
         wrapper = QWidget()
         self.input_wrapper = wrapper
         self.input_wrapper_layout = QVBoxLayout(wrapper)
         self.input_wrapper_layout.setSpacing(5)
         parent_layout.addWidget(wrapper)
+        self._start_web_composer()
+        QTimer.singleShot(0, self, self._resize_input_container)
+
+    def _start_web_composer(self):
+        """输入框、排队面板、等用户点的卡都在消息区那一页里。"""
+        from .web_composer import WebComposer
         self._pending_quotes = []
         self._init_slash_commands()
         self.web_composer = WebComposer(self.chat_area, self)
@@ -174,7 +181,6 @@ class InputAreaMixin:
         self.web_composer.set_plus(True, "上传图片 / 导入项目")
         self._refresh_model_btn()
         self._refresh_mode_btn()
-        QTimer.singleShot(0, self, self._resize_input_container)
 
     def _build_cards(self, wrapper_layout):
         """等用户点的几张卡（确认命令 / 确认改文件 / 选择 / 方案 / 信任钩子），都默认隐藏。"""

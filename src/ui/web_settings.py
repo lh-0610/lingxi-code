@@ -8,10 +8,6 @@
 """
 import os
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog
-
 from .. import __version__, hooks, paths
 from .. import slash_commands as sc
 from ..control import edit_forms as ef
@@ -21,7 +17,8 @@ from ..control import settings_lists as lists
 from ..control.popups import Popup
 from ..control.settings_view import SettingsSheet
 from ..loop import Object
-from . import dialogs
+from . import desktop, dialogs
+from .desktop import FileDialog as QFileDialog
 
 NOT_SAVED = "还没有保存"
 WAITING = "灵犀在等你确认，关掉设置就能点"
@@ -181,7 +178,7 @@ class SettingsWindow(Form):
 
     def _open(self, path):
         if path and os.path.exists(path):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            desktop.open_path(path)
         elif path:
             dialogs.warning(self._w, "找不到", "路径不存在。", detail=path, detail_label="路径")
 
@@ -217,7 +214,7 @@ class SettingsWindow(Form):
         got = dialogs.choose(self._w, "灵犀 AI 助手", "\n".join(lines), [("source", "GitHub 源码", dialogs.SECONDARY), ("ok", "知道了", dialogs.PRIMARY)],
                              tone="info", stacked=False)
         if got == "source":
-            QDesktopServices.openUrl(QUrl(sf.SOURCE_URL))
+            desktop.open_url(sf.SOURCE_URL)
 
 
 class WebSettings(Object):

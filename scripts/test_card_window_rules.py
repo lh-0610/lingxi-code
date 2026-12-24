@@ -10,38 +10,14 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from src import paths, permission_modes as pm, permission_rules, session, state, telegram_poll
+from card_helpers import BARS, HOOKS, KINDS, PLAN, QUESTIONS, ask_in_worker, assert_let_go, show  # noqa: F401 - 别的用例从这里拿
+from src import permission_modes as pm, permission_rules, session, state, telegram_poll
 from test_confirmation_ownership import confirmation_ui  # noqa: F401 - 夹具
 from test_review_ui_flow import phone  # noqa: F401 - 夹具
-
-QUESTIONS = [{"question": "用哪个库？", "header": "库", "options": [{"label": "甲", "recommended": True}, {"label": "乙"}]}]
-PLAN = {"title": "限流", "plan": "1. 加中间件", "mode": "manual"}
-HOOKS = {"path": "h.json", "hooks": [{"label": "改完文件后", "name": "x", "run": "ruff"}]}
-BARS = {"command": "command_confirm_bar", "edit": "edit_confirm_bar", "ask": "ask_user_bar", "plan": "plan_bar",
-        "hooks_trust": "hook_trust_bar"}
-KINDS = tuple(BARS)
-
-
-def show(ui, kind, sess, /, **extra):
-    """弹一张卡，返回 (结果, 完成事件)。"""
-    holder, done = {"_session": sess, **extra}, threading.Event()
-    {"command": lambda: ui._on_confirm_request("git status", holder, done),
-     "edit": lambda: ui._on_edit_confirm_request("a.py", "-old\n+new", holder, done),
-     "ask": lambda: ui._on_ask_user_request(QUESTIONS, holder, done),
-     "plan": lambda: ui._on_plan_request(PLAN, holder, done),
-     "hooks_trust": lambda: ui._on_hooks_trust_request(HOOKS, holder, done)}[kind]()
-    return holder, done
 
 
 def bar(ui, kind):
     return getattr(ui, BARS[kind])
-
-
-def assert_let_go(kind, holder, done):
-    """没点就放掉：命令 / 改文件算拒绝，其余不写结果；谁都不许变成同意。"""
-    assert done.is_set() and not holder.get("allow") and not {"answers", "decision"} & set(holder)
-    if kind in ("command", "edit"):
-        assert holder["allow"] is False
 
 
 @pytest.fixture
@@ -52,23 +28,6 @@ def one(confirmation_ui):
     session.set_active(a)
     yield ui, a
     a.stop_flag = False
-
-
-def ask_in_worker(ui, sess, data_dir, call):
-    """在绑着 sess 的工作线程里调 call()，返回 (线程, 结果列表)。"""
-    out = []
-
-    def work():
-        paths.set_data_dir(data_dir)
-        session.bind_thread(sess)
-        try:
-            out.append(call())
-        finally:
-            session.unbind_thread()
-            paths.set_data_dir(None)
-    t = threading.Thread(target=work, daemon=True)
-    t.start()
-    return t, out
 
 
 # ── 没点过的卡：停止、关窗、退出、删会话、被取代 ──

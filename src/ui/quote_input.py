@@ -6,9 +6,11 @@
 """
 from __future__ import annotations
 
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from ..control.message_text import MAX_QUOTES, clean_quote, with_quotes
+from ..loop import PLAIN
 
-from . import quotes as _q
+if not PLAIN:                # 画卡片的那几个要的；外壳里的窗口（shell/app.py）用同一个类，卡片画在网页里
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 
 class QuoteInputMixin:
@@ -26,14 +28,14 @@ class QuoteInputMixin:
     # ── 右键 / 选中浮条：引用到输入框 ──
     def context_menu_quote(self, text):
         """「引用到输入框」：加一张引用卡，光标留在输入框里接着打字。"""
-        text = _q._clean(text)
+        text = clean_quote(text)
         if not text:
             return
         if text in self._pending_quotes:
             self.entry.setFocus()
             return
-        if len(self._pending_quotes) >= _q.MAX_QUOTES:
-            self._show_toast(f"最多引用 {_q.MAX_QUOTES} 段，先去掉几段", 2500)
+        if len(self._pending_quotes) >= MAX_QUOTES:
+            self._show_toast(f"最多引用 {MAX_QUOTES} 段，先去掉几段", 2500)
             return
         self._pending_quotes.append(text)
         self._refresh_quote_cards()
@@ -44,6 +46,7 @@ class QuoteInputMixin:
         if self.web_composer is not None:
             self.web_composer.set_quotes(self._pending_quotes)
             return
+        from .quotes import QuoteCard
         lay = self.quote_area_layout
         while lay.count():
             w = lay.takeAt(0).widget()
@@ -51,7 +54,7 @@ class QuoteInputMixin:
                 w.setParent(None)
                 w.deleteLater()
         for text in self._pending_quotes:
-            card = _q.QuoteCard(text, self._t)
+            card = QuoteCard(text, self._t)
             card.removed.connect(self._remove_quote_card)
             lay.addWidget(card)
         self.quote_area.setVisible(bool(self._pending_quotes))
@@ -68,7 +71,7 @@ class QuoteInputMixin:
 
     def _compose_input(self) -> str:
         """引用卡 + 输入框里的字 → 要发送的文字（没有引用就是输入框里的字）。"""
-        return _q.compose(self._pending_quotes, self.entry.toPlainText().strip())
+        return with_quotes(self._pending_quotes, self.entry.toPlainText().strip())
 
     def _clear_quotes(self):
         if self._pending_quotes:

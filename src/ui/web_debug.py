@@ -2,13 +2,13 @@
 
 记录由 debug_log 留着（最近 50 次，关程序就没了）；看不见时只记不发。完整记录可能有几 MB，点开才发。
 """
-from PySide6.QtWidgets import QApplication, QWidget
-
 from .. import debug_log
+from ..box import Widget
 from ..control import debug_view
+from .desktop import clipboard
 
 
-class WebDebug(QWidget):
+class WebDebug(Widget):
     """文件面板的一个标签：自己什么都不画，跟着标签露出来、藏起来（同 WebBackground）。"""
 
     def __init__(self, part):
@@ -67,7 +67,7 @@ class WebDebug(QWidget):
     def _got_dbgCopy(self, key):
         record = self._picked()
         if record is not None and key == self._current:
-            QApplication.clipboard().setText(debug_log.record_to_json(record))
+            clipboard.setText(debug_log.record_to_json(record))
 
     def _got_dbgWhole(self, key, on):
         if key == self._current:

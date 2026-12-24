@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from ..control import panels, pinned_limits, task_view
 from . import dialogs as _dialogs
+from .edit_limits import edit_constraints
 from .fonts import MONO_CSS
 from .theme import color as _theme_color
 
@@ -127,25 +128,6 @@ class EditConstraintsDialog(_dialogs.CardDialog):
     @property
     def save_warning(self) -> str:
         return self.form.warning
-
-
-def edit_constraints(panel):
-    """任务面板上点了「编辑限制 / 添加固定限制」（两版共用）。"""
-    from .. import session as _session_mod
-    sess = _session_mod.get_active()
-    if _dialogs.page is not None:
-        form = pinned_limits.LimitsForm(sess)
-        if _dialogs.page.edit_limits(form):
-            panel.render_session(sess)
-        warning = form.warning
-    else:
-        dlg = EditConstraintsDialog(panel.window(), sess, on_saved=lambda: panel.render_session(sess))
-        dlg.exec()
-        warning = dlg.save_warning
-    if warning:
-        show = getattr(panel.window(), "show_message", None)
-        if callable(show):
-            show(warning, "error")
 
 
 _STEP_NAMES = {"done": "完成", "in_progress": "进行中"}

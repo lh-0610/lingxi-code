@@ -14,19 +14,23 @@ self._refresh_session_list / self._refresh_header_compactness
 """
 import os
 
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (
-    QFileDialog, QGridLayout, QHBoxLayout, QLabel, QMenu,
-    QPushButton, QWidget,
-)
-
 from .. import agent
 from ..control import ChatControl, header_view
 from ..control.sessions import role_choices
+from ..loop import PLAIN
 from ._base import BASE_DIR
 from .control_host import control_of
-from .helpers import _make_upload_icon
+from .desktop import FileDialog as QFileDialog
+
+if not PLAIN:                # 画控件的那些要的；外壳里的窗口（shell/app.py）用同一个类，顶栏画在网页里
+    from PySide6.QtCore import Qt, QSize
+    from PySide6.QtGui import QIcon, QPainter, QPixmap
+    from PySide6.QtWidgets import (
+        QGridLayout, QHBoxLayout, QLabel, QMenu,
+        QPushButton, QWidget,
+    )
+
+    from .helpers import _make_upload_icon
 
 
 class HeaderMixin:
@@ -357,29 +361,24 @@ class HeaderMixin:
     def _load_role_card(self, at=None):
         """角色菜单。at：弹在屏幕哪里（网页版给按钮的左下角），默认贴着角色按钮。"""
         # 弹出菜单：roles/ 快捷切换 / 导入 / 清除
-        from .context_menus import show_icon, web_menu
-        menu = web_menu(self) or QMenu(self)
+        from .context_menus import add_item, page_menu
+        menu = page_menu() or QMenu(self)
+        paint = self._menu_icon
         role_actions = {}
         current = agent.get_current_role_name()
         role_files = role_choices(os.path.join(BASE_DIR, "roles"))
         for name, path, on in role_files:
-            action = show_icon(menu.addAction(self._svg_icon("id_card_lucide.svg", self._t("menu_text")), name), "id_card_lucide.svg")
-            action.setCheckable(True)
-            action.setChecked(on)
-            role_actions[action] = path
+            role_actions[add_item(menu, name, icon="id_card_lucide.svg", checked=on, paint=paint)] = path
 
         if role_files:
             menu.addSeparator()
-        load_action = menu.addAction(self._svg_icon("folder_open_lucide.svg", self._t("menu_text")), "导入角色卡 (.md)")
-        show_icon(load_action, "folder_open_lucide.svg")
-        clear_action = menu.addAction(self._svg_icon("rotate_ccw_lucide.svg", self._t("menu_text")), "恢复默认角色")
-        show_icon(clear_action, "rotate_ccw_lucide.svg")
+        load_action = add_item(menu, "导入角色卡 (.md)", icon="folder_open_lucide.svg", paint=paint)
+        clear_action = add_item(menu, "恢复默认角色", icon="rotate_ccw_lucide.svg", paint=paint)
 
         # 显示当前角色
         if current:
             menu.addSeparator()
-            info = menu.addAction(f"当前: {current}")
-            info.setEnabled(False)
+            add_item(menu, f"当前: {current}", enabled=False)
 
         action = menu.exec(at or self.role_btn.mapToGlobal(self.role_btn.rect().bottomLeft()))
 

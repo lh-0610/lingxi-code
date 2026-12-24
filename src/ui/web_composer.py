@@ -7,13 +7,12 @@
 """
 import os
 
-from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QApplication
-
 from .. import pictures
+from ..box import Point
 from ..control.input_text import fuzzy_match_positions
 from ..loop import Object, Signal
 from ..slash_commands import SOURCE_BUILTIN, SOURCE_PROJECT
+from .desktop import clipboard
 from .web_cards import WebCards
 
 PREVIEW_W = 240              # 悬停看的图多宽
@@ -227,7 +226,7 @@ class WebComposer(Object):
         """图片、文件和 Qt 版走同一个入口；其余只贴纯文本（富文本的样式不带进来）。"""
         if self._w._paste_attachments():
             return
-        text = QApplication.clipboard().text()
+        text = clipboard.text()
         if text:
             self.entry.insertPlainText(text)
 
@@ -261,7 +260,7 @@ class WebComposer(Object):
         add("粘贴", "Paste", "Ctrl+V", self._view.can_paste())
         menu.addSeparator()
         add("全选", "SelectAll", "Ctrl+A", not empty)
-        menu.exec(self._view.view.mapToGlobal(QPoint(int(x), int(y))))
+        menu.exec(self._view.view.mapToGlobal(Point(int(x), int(y))))
         menu.deleteLater()
 
     # ── 菜单：里面有什么由窗口给（ModelMenuMixin._menu_content），和 Qt 菜单同一份 ──
@@ -289,7 +288,7 @@ class WebComposer(Object):
     # ── / 命令、@ 文件 ──
     def _got_askCommands(self, prefix):
         from .. import slash_commands as sc
-        from .slash_menu import MAX_ROWS
+        from .slash_input import MAX_ROWS
         found = sc.matching(prefix)
         source = {SOURCE_BUILTIN: "builtin", SOURCE_PROJECT: "project"}
         self.send("commands", prefix, [{"name": c.name, "desc": c.description or "", "source": source.get(c.source, "mine")}

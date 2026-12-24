@@ -3,30 +3,27 @@
 搜索整个在网页里（web/src/messages/SearchBar.test.tsx）；真键盘鼠标走一遍在 test_shell_electron.py。
 """
 import base64
+import io
 import os
 import threading
 
 import pytest
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 from PIL import Image
-from PySide6.QtGui import QColor, QImage
 
+from card_helpers import show
 from src import session
 from src.ui import web_thumbs
-from test_card_window_rules import show
 from test_shell_view import card_id, post, spin, ui, window  # noqa: F401
 
 
 def picture(path, w, h, fmt="PNG", color="#336699"):
-    img = QImage(w, h, QImage.Format.Format_RGB32)
-    img.fill(QColor(color))
+    img = Image.new("RGB", (w, h), color)
     if path is not None:
-        assert img.save(str(path), fmt)
+        img.save(str(path), {"JPG": "JPEG"}.get(fmt, fmt))
         return str(path)
-    data = QBuffer()
-    data.open(QIODevice.OpenModeFlag.WriteOnly)
+    data = io.BytesIO()
     img.save(data, "PNG")
-    return bytes(data.data())
+    return data.getvalue()
 
 
 def opened(w, source, key="i1"):
@@ -41,10 +38,10 @@ def opened(w, source, key="i1"):
     return top, w.wire.ops("popupPicture")[-1]
 
 
-def decoded(src) -> QImage:
+def decoded(src) -> Image.Image:
     head, _, body = src.partition(",")
     assert head in ("data:image/png;base64", "data:image/jpeg;base64")
-    return QImage.fromData(QByteArray(base64.b64decode(body)))
+    return Image.open(io.BytesIO(base64.b64decode(body))).convert("RGB")
 
 
 def close(w):
@@ -60,7 +57,7 @@ def test_a_large_picture_is_shrunk_to_the_window(ui, tmp_path):  # noqa: F811
     ratio = ui.chat_area.devicePixelRatioF()
     assert id == top.id and (wide, high) == (round(ui.width() * 0.85), round(ui.width() * 0.85 / 4))
     img = decoded(src)
-    assert (img.width(), img.height()) == (round(wide * ratio), round(high * ratio)) and img.pixelColor(5, 5) == QColor("#336699")
+    assert (img.width, img.height) == (round(wide * ratio), round(high * ratio)) and img.getpixel((5, 5)) == (0x33, 0x66, 0x99)
     close(ui)
 
 
@@ -77,7 +74,7 @@ def test_a_small_png_is_handed_over_as_it_is(ui, tmp_path):  # noqa: F811
 def test_other_formats_and_pictures_in_memory(ui, tmp_path, fmt):  # noqa: F811
     for source in (picture(tmp_path / f"a.{fmt.lower()}", 300, 200, fmt), picture(None, 300, 200)):
         _top, (_op, _id, src, wide, high) = opened(ui, source)
-        assert (wide, high) == (300, 200) and decoded(src).width() == 300
+        assert (wide, high) == (300, 200) and decoded(src).width == 300
         close(ui)
 
 
@@ -99,7 +96,7 @@ def test_a_picture_that_breaks_while_being_read_says_so(ui, tmp_path):  # noqa: 
     with open(path, "wb") as f:
         f.write(head)
     _top, op = opened(ui, path)
-    assert op[2] == "" or decoded(op[2]).width() > 0
+    assert op[2] == "" or decoded(op[2]).width > 0
     close(ui)
 
 
@@ -175,7 +172,7 @@ def test_noise_is_stored_as_jpeg(tmp_path):
 def test_the_search_button_only_tells_the_page(ui):  # noqa: F811
     ui._toggle_search()
     spin(lambda: ui.wire.ops("searchBar"), what="说一声")
-    assert ui.wire.ops("searchBar") == [["searchBar"]] and ui._search_widget is None
+    assert ui.wire.ops("searchBar") == [["searchBar"]] and getattr(ui, "_search_widget", None) is None
 
 
 def test_f12_reaches_the_window(ui, monkeypatch):  # noqa: F811

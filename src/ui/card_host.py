@@ -5,6 +5,7 @@ worker 线程从 confirm_command 这类公开方法进来；界面线程的信�
 """
 import threading
 
+from ..loop import alive
 from .control_host import control_of
 
 
@@ -88,8 +89,7 @@ class CardHostMixin:
 
     def _on_active_session_changed(self, previous, current):
         """前台换了会话（session.set_active 当场回调）。"""
-        import shiboken6
-        if threading.current_thread() is threading.main_thread() and shiboken6.isValid(self):
+        if threading.current_thread() is threading.main_thread() and alive(self):
             self._cards.switched(current)
 
     def _show_docked_card(self):
@@ -174,7 +174,7 @@ class CardHostMixin:
         if not hasattr(self, "page_lost_bar"):
             if not on:
                 return
-            from .web_cards import PageLostBar
+            from .page_lost_bar import PageLostBar
             self.page_lost_bar = PageLostBar(self._t, self.chat_area.reload, self._force_stop_generation)
             self.input_wrapper_layout.addWidget(self.page_lost_bar)
             self._build_cards(self.input_wrapper_layout)

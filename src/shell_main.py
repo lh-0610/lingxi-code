@@ -1,28 +1,17 @@
 """外壳（Electron）起的后台：python -m src.shell_main --page 编号 --scale 1.5 --size 1200 820。
 
-整个应用照跑，窗口不出来（offscreen），界面在外壳里（见 ui/shell_view.py）。只由 electron/main.js 起；自己试用
+整个应用照跑，只是没有窗口，界面在外壳里（见 shell/app.py）。**这个进程里没有 Qt**（shell/no_qt.py）。只由 electron/main.js 起；自己试用
 scripts/run_shell.py。
 
 **外壳没了就跟着退**：管道一断，等着点的卡全按没同意处理，正在跑的停下，起过的子进程收掉。十秒还没退完就直接结束；
 万一这个进程自己先没了，win_job 让系统把它起的一起收掉。
 """
 import argparse
-import gc
-import importlib.abc
 import json
-import os
 import sys
 import threading
 
 GIVE_UP_S = 10               # 断线以后最多收拾多久
-
-
-class _NoWebEngine(importlib.abc.MetaPathFinder):
-    """外壳里不许把 QtWebEngine 也带起来（多占上百 MB，画了也没人看得见）。谁要用就当没装，走各处现成的「没装」那条路。"""
-
-    def find_spec(self, name, path=None, target=None):
-        if name.startswith("PySide6.QtWebEngine"):
-            raise ImportError(f"外壳里不用 {name}")
 
 
 def _parse(argv):
@@ -40,7 +29,8 @@ def main(argv=None) -> int:
     args = _parse(argv)
     win_job.bind()
     win_job.go_last()
-    sys.meta_path.insert(0, _NoWebEngine())
+    from .shell import no_qt
+    no_qt.install()                              # 在谁导入 loop 之前
 
     from . import crash_log, win_subprocess
     from .paths import APP_DIR, LOG_DIR, logger
@@ -48,16 +38,10 @@ def main(argv=None) -> int:
     crash_log.install_exception_logging()
     win_subprocess.install()
 
-    from PySide6.QtCore import QObject, Qt, QTimer, Signal
-    from PySide6.QtWidgets import QApplication
-    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-    os.environ["QT_SCALE_FACTOR"] = str(args.scale)
-    app = QApplication(["lingxi", "-platform", "offscreen"])       # 用参数、不用环境变量：灵犀替用户跑的 Qt 程序不能也看不见
-    del os.environ["QT_SCALE_FACTOR"]
-    app.setQuitOnLastWindowClosed(False)
-    gc.disable()                                # 等下面 main_thread_gc 接手：回收只在界面线程做
+    from .loop import QUEUED, Object, Signal, Timer, on_quit, quit_app
+    from .loop_plain import loop
 
-    class Wire(QObject):
+    class Wire(Object):
         """界面线程这头。收到的话在界面线程里按先后处理，「断了」排在它前面那些后面。"""
         heard, lost = Signal(str), Signal(str)
         first_page = args.page
@@ -99,29 +83,25 @@ def main(argv=None) -> int:
         pipe.start()
         came = single_instance.notify_running(single_instance.server_name(APP_DIR), wait_s=5, sure=True)
         wire.tell(refused="已经有一个灵犀在用这份数据了（刚打开的还没准备好，或者卡住了）。先把它退出再开。", came=came)
-        QTimer.singleShot(300, app.quit)
-        app.exec()
+        Timer.singleShot(300, quit_app)
+        loop.run()
         return 3
 
     # 从这里起才加载界面和各家模型的 SDK（十来秒）：上面「已经开着一个」要马上说得出来
-    from .ui import main_thread_gc
-    main_thread_gc.install(app)
-    from .ui.fonts import ui_font
+    from .shell.app import ShellApp
     from .ui import shell_clipboard
-    from .ui.shell_view import ShellUI
     shell_clipboard.quiet = args.quiet
-    app.setFont(ui_font(13))
-    window = ShellUI(wire)
+    window = ShellApp(wire, args.scale)
     window.resize(*args.size)
     window.show()
-    wire.heard.connect(window.heard, Qt.ConnectionType.QueuedConnection)
-    wire.lost.connect(window.close_down, Qt.ConnectionType.QueuedConnection)
-    app.aboutToQuit.connect(lambda: _clean_up(single_instance))
+    wire.heard.connect(window.heard, QUEUED)
+    wire.lost.connect(window.close_down, QUEUED)
+    on_quit(lambda: _clean_up(single_instance))
     pipe.start()
 
     from .office_host import cleanup_leftovers
     threading.Thread(target=cleanup_leftovers, name="office-leftovers", daemon=True).start()
-    return app.exec()
+    return loop.run()
 
 
 def _clean_up(single_instance):

@@ -4,14 +4,14 @@
 从 chat_window.py 的 ChatUI 拆出（2026-12-14），作为 mixin 混进 ChatUI；
 方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
 """
-
-from PySide6.QtWidgets import (
-    QSizePolicy,
-)
-from PySide6.QtCore import QPoint
-
 from ..control import panels, task_view
+from ..loop import PLAIN
+from . import desktop
 from .control_host import control_of
+
+if not PLAIN:                # 摆 Qt 控件的那几个要的；外壳里的窗口（shell/app.py）用同一个类，怎么摆它自己算
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QSizePolicy
 
 
 class _Panels:
@@ -194,9 +194,7 @@ class SidePanelsMixin:
     @staticmethod
     def open_link_in_system(href):
         """右键「用系统浏览器打开」（也是公网链接的默认，侧栏浏览器播不了 H.264 视频）。"""
-        from PySide6.QtCore import QUrl
-        from PySide6.QtGui import QDesktopServices
-        QDesktopServices.openUrl(QUrl(href))
+        desktop.open_url(href)
 
     def _on_file_link_clicked(self, href):
         """点回复正文里的链接。
@@ -212,8 +210,7 @@ class SidePanelsMixin:
         if (href or "").startswith("action:copy_code:"):
             code = self._code_blocks.get(href.rsplit(":", 1)[-1])
             if code is not None:
-                from PySide6.QtWidgets import QApplication
-                QApplication.clipboard().setText(code)
+                desktop.clipboard.setText(code)
                 self._show_toast("已复制代码")
             return
         if (href or "").startswith(("http://", "https://")):

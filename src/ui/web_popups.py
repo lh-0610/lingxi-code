@@ -8,9 +8,6 @@
   打了什么字、滚到哪了这类只报个数的照收，不然两边对不上。
 - 编号、按钮代表什么、复制哪段字，都查自己这份，网页不传。
 """
-from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QApplication, QMenu
-
 from .. import pictures
 from ..control import pinned_limits
 from ..control.popups import Popup, PopupDesk, dialog_view
@@ -18,6 +15,7 @@ from ..control.presence import REPORTS
 from ..loop import EventLoop, Timer
 from ..paths import logger
 from . import web_thumbs
+from .desktop import clipboard
 from .web_message_view import PagePart
 from .web_settings import WebSettings
 
@@ -27,16 +25,38 @@ DRAW_WAIT_MS = 8000          # 等网页画出来最多多久（同确认卡）
 STILL = REPORTS | frozenset("popupPress popupEnter popupClose popupCheck popupCopy inputMenu textMenu formSave formReveal settingsDo".split())
 
 
-class WebMenu(QMenu):
-    """菜单照旧用 QAction 拼，画和选在网页里。exec 选了哪项就触发哪项、返回它；没选返回 None。"""
+class MenuItem:
+    """菜单里的一项。checked 是 None：不是能打勾的。"""
 
-    def __init__(self, popups, parent=None):
-        super().__init__(parent)
+    def __init__(self, text, run=None, *, shortcut="", enabled=True, icon="", danger=False, checked=None, tip=""):
+        self.text, self.run, self.shortcut, self.enabled = text, run, shortcut, enabled
+        self.icon, self.danger, self.checked, self.tip = icon, danger, bool(checked), tip
+
+
+class WebMenu:
+    """画和选在网页里的菜单。调用处写法和 QMenu 一样：往里加（context_menus.add_item）、exec、deleteLater。"""
+
+    def __init__(self, popups):
         self._popups = popups
+        self.items = []                  # MenuItem；None 是一条分隔线
 
-    def exec(self, at=None, right=False):
-        """at：弹在屏幕哪里；right：右上角贴着它（默认左上角）。"""
+    def add(self, text, run=None, **how) -> MenuItem:
+        item = MenuItem(text, run, **how)
+        self.items.append(item)
+        return item
+
+    def addSeparator(self):
+        self.items.append(None)
+
+    def exec(self, at=None, right=False) -> MenuItem | None:
+        """at：弹在窗口哪里；right：右上角贴着它（默认左上角）。选了哪项就做哪项、返回它；没选返回 None。"""
         return self._popups.pick(self, at, right)
+
+    def setToolTipsVisible(self, _on):
+        """有提示的一律显示。"""
+
+    def deleteLater(self):
+        """用完就没人拿着了。"""
 
 
 class WebPopups(PagePart):
@@ -142,26 +162,27 @@ class WebPopups(PagePart):
         """打开、收起对话内搜索那一条：搜和数都在网页里。"""
         self._view._send("searchBar")
 
-    def menu(self, parent=None) -> WebMenu:
-        return WebMenu(self, parent)
+    def menu(self) -> WebMenu:
+        return WebMenu(self)
 
-    def pick(self, menu, at, right) -> QAction | None:
+    def pick(self, menu, at, right) -> MenuItem | None:
         items, keys = [], {}
-        for i, act in enumerate(menu.actions()):
-            text, _tab, shortcut = act.text().partition("\t")
-            key = "" if act.isSeparator() else f"m{i}"
-            if key and act.isEnabled():
-                keys[key] = act
-            tip, plain = act.toolTip(), QAction(act.text()).toolTip()      # 没写过提示的，Qt 拿文字改一改当提示：不用再说一遍
-            items.append({"key": key, "text": text, "shortcut": shortcut, "icon": act.property("lx_icon") or "", "danger": bool(act.property("lx_danger")),
-                          "checked": act.isChecked(), "enabled": act.isEnabled(), "tip": "" if tip == plain else tip})
+        for i, item in enumerate(menu.items):
+            if item is None:
+                items.append({"key": "", "text": "", "shortcut": "", "icon": "", "danger": False, "checked": False, "enabled": True, "tip": ""})
+                continue
+            key = f"m{i}"
+            if item.enabled:
+                keys[key] = item
+            items.append({"key": key, "text": item.text, "shortcut": item.shortcut, "icon": item.icon, "danger": item.danger,
+                          "checked": item.checked, "enabled": item.enabled, "tip": item.tip})
         if not items:
             return None
         spot = self._w.mapFromGlobal(at) if at is not None else self._w.rect().center()
-        act = self.wait(Popup("menu", {"items": items, "x": spot.x(), "y": spot.y(), "right": right}, keys)).result
-        if act is not None:
-            act.trigger()
-        return act
+        item = self.wait(Popup("menu", {"items": items, "x": spot.x(), "y": spot.y(), "right": right}, keys)).result
+        if item is not None and item.run is not None:
+            item.run()
+        return item
 
     def files(self, **request) -> list:
         """系统的选文件对话框，由外壳开（ShellMessageView.open_files）。返回选了哪些路径。"""
@@ -232,10 +253,10 @@ class WebPopups(PagePart):
     def _got_popupCopy(self, id):
         popup = self.desk.find(id)
         if popup is not None:
-            QApplication.clipboard().setText(popup.view.get("detail") or popup.view.get("text", ""))
+            clipboard.setText(popup.view.get("detail") or popup.view.get("text", ""))
 
     def _got_fieldCopied(self, text):
-        QApplication.clipboard().setText(text)
+        clipboard.setText(text)
 
     def _got_debug(self):
         self._w._toggle_debug_inspector()

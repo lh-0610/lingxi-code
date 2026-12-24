@@ -8,11 +8,10 @@ import threading
 import time
 
 import pytest
-from PySide6.QtWidgets import QApplication
 
-from src import background, config, prefs, session
+from card_helpers import KINDS, assert_let_go, show
+from src import background, config, loop, prefs, session
 from src.control import notices, popups, presence
-from test_card_window_rules import KINDS, assert_let_go, show
 from test_shell_popups import answer, click, close, crash, crash_for_good, enter, quits  # noqa: F401
 from test_shell_view import card_id, post, shown, spin, ui, window  # noqa: F401
 
@@ -449,7 +448,7 @@ def test_a_waiting_card_means_work_is_running(ui, answer):  # noqa: F811
 
 
 def test_the_page_cannot_ask_to_leave(ui, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(QApplication, "quit", lambda *a: pytest.fail("退了"))
+    monkeypatch.setattr(loop, "quit_app", lambda *a: pytest.fail("退了"))
     for raw in ('{"out":"quit"}', '{"stand":[false,false]}', '{"t":"stand"}', '{"t":["cardPress"]}', '{"t":{"a":1},"action":["allow"]}'):
         ui.heard(json.dumps({"n": ui.chat_area._page_id, "post": raw}))
     assert outs(ui) == [] and ui.chat_area.presence.shown

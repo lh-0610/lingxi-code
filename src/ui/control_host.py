@@ -10,10 +10,10 @@ import functools
 import inspect
 from contextlib import contextmanager
 
-from PySide6.QtCore import QTimer
-
 from ..control import ChatControl, ControlUI
 from ..control.ui_port import MessagesUI
+from ..loop import Timer as QTimer
+from . import desktop
 
 # ui_port.EVENTS → SignalBridge 上的信号（窗口构造时已把信号接到对应的槽）
 SIGNALS = {
@@ -64,10 +64,11 @@ class QtMessagesUI(MessagesUI):
         self._w._insert_images_in_chat(images)
 
     def append_history_image(self, data):
-        from PySide6.QtGui import QImage
-        img = QImage()
-        img.loadFromData(data)
-        self._w.chat_area.add_image(img, max_w=480)      # 和实时发送时一样宽
+        area = self._w.chat_area
+        if not getattr(area, "semantic_html", False):        # Qt 版的消息区要 QImage
+            from PySide6.QtGui import QImage
+            data = QImage.fromData(data)
+        area.add_image(data, max_w=480)      # 和实时发送时一样宽
 
     def add_user_actions(self, index):
         self._w.chat_area.add_user_actions(index)
@@ -137,8 +138,7 @@ class QtMessagesUI(MessagesUI):
 
 
 def _copy_and_say(window, text):
-    from PySide6.QtWidgets import QApplication
-    QApplication.clipboard().setText(text)
+    desktop.clipboard.setText(text)
     window._show_toast("已复制")
 
 
@@ -321,9 +321,11 @@ class QtControlUI(ControlUI):
         self._w._rendered_result_run_id = run_id
 
     def show_result_card(self, view):
-        from .result_card import ResultCard
         w = self._w
-        card = getattr(w.chat_area, "result_card_class", ResultCard)(view)   # 网页版消息区自己画
+        make = getattr(w.chat_area, "result_card_class", None)       # 网页版消息区自己画
+        if make is None:
+            from .result_card import ResultCard as make
+        card = make(view)
         card.view_diff_requested.connect(w._on_result_view_diff)
         card.view_output_requested.connect(w._on_result_view_output)
         card.continue_requested.connect(
@@ -354,8 +356,7 @@ class QtControlUI(ControlUI):
         return dialogs.choose(self._w, title, text, actions, bullets=bullets)
 
     def pick_directory(self, title):
-        from PySide6.QtWidgets import QFileDialog
-        return QFileDialog.getExistingDirectory(self._w, title, "")
+        return desktop.FileDialog.getExistingDirectory(self._w, title, "")
 
     def confirm_relocate(self, why, path):
         from . import dialogs
@@ -368,8 +369,7 @@ class QtControlUI(ControlUI):
         ) == dialogs.Yes
 
     def copy_text(self, text):
-        from PySide6.QtWidgets import QApplication
-        QApplication.clipboard().setText(text)
+        desktop.clipboard.setText(text)
 
 
 class WindowControl(ChatControl):

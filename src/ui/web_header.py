@@ -3,9 +3,8 @@
 窗口的最小化 / 最大化 / 关闭还是 Qt 的（titlebar.WindowButtons），浮在右上角——Win11 的分屏布局认它们。
 顶上这一条的空白处要能拖窗口：网页把能点的地方量好报上来（clickable），titlebar.hit_test 问 `blank_at`。
 """
-from PySide6.QtCore import QPoint
-
 from .. import session as _session
+from ..box import Point
 from ..control import header_view
 from .web_message_view import PagePart
 
@@ -46,7 +45,7 @@ class WebHeader(PagePart):
             return
         w = self._w
         {"sidebar": w._toggle_sidebar, "undo": w._on_undo_click, "isolation": w._toggle_isolation,
-         "role": lambda: w._load_role_card(self._view.view.mapToGlobal(QPoint(int(x), int(y)))),
+         "role": lambda: w._load_role_card(self._view.view.mapToGlobal(Point(int(x), int(y)))),
          "search": w._toggle_search, "theme": w._toggle_theme, "browser": w._open_browser_from_header,
          "task_panel": w._toggle_task_panel}[key]()
 
@@ -55,7 +54,7 @@ class WebHeader(PagePart):
     def _got_clickable(self, n, width, rects):
         self._blank = (n, width, rects)
 
-    def blank_at(self, at: QPoint) -> bool:
+    def blank_at(self, at: Point) -> bool:
         """窗口最上面那一条里，这个位置能不能拖着窗口走。拿不准的（页面还没画好、刚改了摆法还没重新量）都当能点：
         把按钮当成拖动区就点不了了。页面没了例外：上面什么都没有，窗口总得能挪走。"""
         view = self._view

@@ -7,20 +7,23 @@ control/sessions.py，窗口上的旧方法名各剩一行。
 """
 import os
 
-from PySide6.QtCore import Qt, QSize, QTimer
-from PySide6.QtGui import QAction, QIcon
-from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
-    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
-)
-
 from .. import agent  # noqa: F401 - 测试在这里换掉列会话的函数
 from ..control import ChatControl, kb_view, sidebar_view
 from ..control.sidebar_view import relative_time as _relative_time  # noqa: F401 - 旧入口
+from ..loop import PLAIN, Timer
 from ._base import BASE_DIR
 from . import dialogs
 from .control_host import control_of
-from .widgets import ElidedButton, GroupHeader, HistoryRow
+
+if not PLAIN:                # 下面画控件的那些；外壳里的窗口（shell/app.py）用同一个类，侧栏画在网页里，走不到它们
+    from PySide6.QtCore import Qt, QSize
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import (
+        QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+        QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    )
+
+    from .widgets import ElidedButton, GroupHeader, HistoryRow
 
 
 class _Side:
@@ -57,11 +60,14 @@ class SidebarMixin:
 
     def _build_web_sidebar(self, row):
         """网页版：侧栏画在网页里，布局里只留占位的控件（什么都不画、鼠标穿过去），宽度照旧由它定。"""
-        from .web_sidebar import WebSidebar
         self.sidebar = QWidget()
         self.sidebar.setFixedWidth(260)
         self.sidebar.setAttribute(Qt.WA_TransparentForMouseEvents)
         row.addWidget(self.sidebar)
+        self._start_web_sidebar()
+
+    def _start_web_sidebar(self):
+        from .web_sidebar import WebSidebar
         self.chat_area.side_place = self.sidebar
         self.web_sidebar = WebSidebar(self.chat_area, self)
         self._start_sidebar_timers(lambda: self.web_sidebar.search_text)
@@ -70,13 +76,10 @@ class SidebarMixin:
 
     def _start_sidebar_timers(self, search_text):
         # 搜索框停手 250ms 才搜（回车立即搜）
-        self._sidebar_search_timer = QTimer(self)
-        self._sidebar_search_timer.setSingleShot(True)
-        self._sidebar_search_timer.setInterval(250)
+        self._sidebar_search_timer = Timer(self, singleShot=True, interval=250)
         self._sidebar_search_timer.timeout.connect(lambda: self._start_sidebar_search(search_text()))
         # 后台任务运行中数量：读后台注册表（加锁拷快照，很便宜），变了才改徽章
-        self._bg_badge_timer = QTimer(self)
-        self._bg_badge_timer.setInterval(2000)
+        self._bg_badge_timer = Timer(self, interval=2000)
         self._bg_badge_timer.timeout.connect(self._refresh_bg_badge)
         self._bg_badge_timer.start()
 
@@ -460,32 +463,27 @@ class SidebarMixin:
         from .. import projects as _projects
         if project_path not in [p["path"] for p in _projects.list_projects()]:
             return None
-        from .context_menus import make_menu, show_icon
+        from .context_menus import add_item, make_menu
         menu = make_menu(self)
-        a_remove = show_icon(QAction("从列表移除此项目", menu), "trash_lucide.svg", danger=True)
-        a_remove.setIcon(self._svg_icon("trash_lucide.svg", self._t("sb_danger")))
-
-        a_remove.triggered.connect(lambda: self._remove_listed_project(project_path))
-        menu.addAction(a_remove)
+        add_item(menu, "从列表移除此项目", lambda: self._remove_listed_project(project_path), icon="trash_lucide.svg", danger=True,
+                 paint=self._menu_icon)
         return menu
+
+    def _menu_icon(self, name, danger=False):
+        return self._svg_icon(name, self._t("sb_danger" if danger else "menu_text"))
 
     # ── 会话重命名 ──
 
     def _session_row_menu(self, session_id, title, generating=False):
         """会话「⋯」和右键共用的菜单：重命名 / 删除会话。生成中的会话删除置灰——
         要删先停（和早先「生成中不给 ×」同一条规则）。单独成函数，测试能直接拿到菜单项。"""
-        from .context_menus import add_item, make_menu, show_icon
+        from .context_menus import add_item, make_menu
         menu = make_menu(self)
-        a_rename = add_item(menu, "重命名",
-                            lambda s=session_id, t=title: self._rename_session_dialog(s, t))
-        show_icon(a_rename, "square-pen.svg").setIcon(self._svg_icon("square-pen.svg", self._t("menu_text")))
+        add_item(menu, "重命名", lambda: self._rename_session_dialog(session_id, title), icon="square-pen.svg", paint=self._menu_icon)
         menu.addSeparator()
-        a_del = add_item(menu, "删除会话",
-                         lambda s=session_id, t=title: self._confirm_delete_session(s, t),
-                         enabled=not generating)
-        show_icon(a_del, "trash_lucide.svg", danger=True).setIcon(self._svg_icon("trash_lucide.svg", self._t("sb_danger")))
+        add_item(menu, "删除会话", lambda: self._confirm_delete_session(session_id, title), enabled=not generating,
+                 icon="trash_lucide.svg", danger=True, tip="正在生成，先停止再删" if generating else "", paint=self._menu_icon)
         if generating:
-            a_del.setToolTip("正在生成，先停止再删")
             menu.setToolTipsVisible(True)
         return menu
 
@@ -603,45 +601,27 @@ class SidebarMixin:
             self._show_toast("知识库模式下不切换项目——请先在左侧切回「编码」工作区")
             return
         from .. import projects as _projects
-        from .context_menus import show_icon, web_menu
-        menu = web_menu(self) or QMenu(self)
-
+        from .context_menus import add_item, page_menu
+        menu = page_menu() or QMenu(self)
+        paint = self._menu_icon
         current = _projects.get_current()
         all_projects = _projects.list_projects()
 
         # "无项目（全局）" 永远在最上
-        a_none = QAction("无项目（全局）", menu)
-        show_icon(a_none, "circle_lucide.svg").setIcon(self._svg_icon("circle_lucide.svg", self._t("menu_text")))
-        a_none.setCheckable(True)
-        a_none.setChecked(current is None)
-        a_none.triggered.connect(lambda: self._switch_project(None))
-        menu.addAction(a_none)
-
+        add_item(menu, "无项目（全局）", lambda: self._switch_project(None), icon="circle_lucide.svg", checked=current is None, paint=paint)
         if all_projects:
             menu.addSeparator()
             for p in all_projects:
-                a = QAction(p["name"], menu)
-                show_icon(a, "folder_lucide.svg").setIcon(self._svg_icon("folder_lucide.svg", self._t("menu_text")))
-                a.setCheckable(True)
-                a.setChecked(current == p["path"])
-                a.setToolTip(p["path"])
-                a.triggered.connect(lambda checked=False, path=p["path"]: self._switch_project(path))
-                menu.addAction(a)
-
+                add_item(menu, p["name"], lambda path=p["path"]: self._switch_project(path), icon="folder_lucide.svg",
+                         checked=current == p["path"], tip=p["path"], paint=paint)
         menu.addSeparator()
-
-        a_add = QAction("添加项目...", menu)
-        show_icon(a_add, "plus_lucide.svg").setIcon(self._svg_icon("plus_lucide.svg", self._t("menu_text")))
-        a_add.triggered.connect(self._add_project)
-        menu.addAction(a_add)
-
+        add_item(menu, "添加项目...", self._add_project, icon="plus_lucide.svg", paint=paint)
         if current is not None:
-            a_remove = QAction("从列表移除当前项目", menu)
-            show_icon(a_remove, "trash_lucide.svg").setIcon(self._svg_icon("trash_lucide.svg", self._t("menu_text")))
-            a_remove.triggered.connect(self._remove_current_project)
-            menu.addAction(a_remove)
+            add_item(menu, "从列表移除当前项目", self._remove_current_project, icon="trash_lucide.svg", paint=paint)
+        menu.exec(self._project_menu_spot())
 
-        menu.exec(self.project_btn.mapToGlobal(self.project_btn.rect().bottomLeft()))
+    def _project_menu_spot(self):
+        return self.project_btn.mapToGlobal(self.project_btn.rect().bottomLeft())
 
     def _switch_project(self, path):
         ChatControl.switch_project(control_of(self), path)

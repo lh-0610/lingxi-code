@@ -2,23 +2,33 @@
 
 两条路进来：
 - 设置对话框保存：对话框自己调 config_apply.reload_and_apply，结果交给 _on_config_applied
-- 手改 config.json：QFileSystemWatcher 看到文件变了，等 400ms（编辑器保存常常连写几次）再重读
+- 手改 config.json：看到文件变了（Qt 版用 QFileSystemWatcher，外壳里没有 Qt，隔一秒看一眼修改时间），等 400ms
+  （编辑器保存常常连写几次）再重读
 
 两条路会撞在一起（对话框保存也会触发文件监视），重读时比较的是**值有没有变**，所以第二次是空操作。
 """
 import os
 
-from PySide6.QtCore import QFileSystemWatcher, QTimer
-
 from .. import config_apply
+from ..loop import PLAIN, Timer
 from ..paths import CONFIG_PATH, logger
 
 _DEBOUNCE_MS = 400
+_LOOK_MS = 1000              # 没有 QFileSystemWatcher 时隔多久看一眼
 
 
 class ConfigWatchMixin:
 
     def _install_config_watcher(self):
+        self._config_debounce = Timer(self, singleShot=True, interval=_DEBOUNCE_MS)
+        self._config_debounce.timeout.connect(self._reload_config_from_disk)
+        self._config_mtime = self._config_file_mtime()
+        if PLAIN:
+            self._config_watcher = Timer(self, interval=_LOOK_MS)
+            self._config_watcher.timeout.connect(self._look_at_config)
+            self._config_watcher.start()
+            return
+        from PySide6.QtCore import QFileSystemWatcher
         self._config_watcher = QFileSystemWatcher(self)
         # 文件和所在目录都看：「写临时文件再替换」的保存方式会让原文件从监视里掉出去，
         # 目录变化那一下再把它加回来
@@ -27,11 +37,6 @@ class ConfigWatchMixin:
             self._config_watcher.addPaths(paths)
         self._config_watcher.fileChanged.connect(self._on_config_file_event)
         self._config_watcher.directoryChanged.connect(self._on_config_file_event)
-        self._config_debounce = QTimer(self)
-        self._config_debounce.setSingleShot(True)
-        self._config_debounce.setInterval(_DEBOUNCE_MS)
-        self._config_debounce.timeout.connect(self._reload_config_from_disk)
-        self._config_mtime = self._config_file_mtime()
 
     @staticmethod
     def _config_file_mtime():
@@ -43,6 +48,9 @@ class ConfigWatchMixin:
     def _on_config_file_event(self, _path=""):
         if CONFIG_PATH not in self._config_watcher.files() and os.path.exists(CONFIG_PATH):
             self._config_watcher.addPath(CONFIG_PATH)
+        self._look_at_config()
+
+    def _look_at_config(self):
         # 目录里别的文件（会话、日志……）变了也会来这里：只有 config.json 本身变了才重读
         mtime = self._config_file_mtime()
         if mtime == self._config_mtime:

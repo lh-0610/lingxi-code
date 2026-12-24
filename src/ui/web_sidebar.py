@@ -7,9 +7,8 @@ control/sessions.py，这里把算好的发给网页、把点击转回去。
 import os
 import time
 
-from PySide6.QtCore import QPoint
-
 from .. import pictures, session as _session
+from ..box import Point
 from ..control import kb_view, sidebar_view
 from ._base import BASE_DIR
 from .control_host import control_of
@@ -150,10 +149,10 @@ class WebSidebar(PagePart):
     def _pop(self, menu, x, y):
         """菜单和 Qt 版同一份，右上角贴着 (x, y)。收起后告诉网页：那一行的悬停样子一直留到这时。"""
         if menu:
-            at = self._view.view.mapToGlobal(QPoint(int(x), int(y)))
+            at = self._view.view.mapToGlobal(Point(int(x), int(y)))
             if self._view.popups is not None:
                 menu.exec(at, right=True)        # 多宽由网页画出来才知道
             else:
-                menu.exec(at - QPoint(menu.sizeHint().width(), 0))
+                menu.exec(at - Point(menu.sizeHint().width(), 0))
             menu.deleteLater()
         self._view._send("sideMenuClosed")

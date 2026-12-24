@@ -7,11 +7,13 @@
 """
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtWidgets import QLabel
-
 from .. import agent
+from ..loop import PLAIN
 from .prefs import _load_ui_prefs, _save_ui_prefs
+
+if not PLAIN:                # 画按钮和 Qt 菜单要的；外壳里的窗口（shell/app.py）用同一个类，菜单画在网页里
+    from PySide6.QtCore import QPoint, Qt, QTimer
+    from PySide6.QtWidgets import QLabel
 
 
 @dataclass

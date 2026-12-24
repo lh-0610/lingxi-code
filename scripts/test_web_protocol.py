@@ -500,7 +500,7 @@ def test_every_outer_op_python_sends_fits_the_protocol(monkeypatch):
         d.show_text(host, "t", "长")
         page.edit_limits(types.SimpleNamespace(text="", warning="", count=lambda t: ("0 字", False), save=lambda t: ""))
         menu = cm.make_menu(host)
-        cm.show_icon(cm.add_item(menu, "甲", shortcut="Ctrl+C"), "search.svg", danger=True)
+        cm.add_item(menu, "甲", shortcut="Ctrl+C", icon="search.svg", danger=True)
         menu.addSeparator()
         menu.exec(host.mapToGlobal(host.rect().center()), right=True)
         for what in ("Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll"):
@@ -533,3 +533,15 @@ def test_every_outer_event_has_a_handler_with_the_same_arguments():
     for name, fn in events.items():
         got = [p for p in inspect.signature(handlers[name]).parameters if p != "self"]
         assert got == list(inspect.signature(fn).parameters), name
+
+
+def test_the_shell_and_qt_serve_the_same_page():
+    """两边照同一份模板拼：CSP 一样，外壳那份只少 qwebchannel.js。"""
+    from src.ui.web_message_view import _page_html
+    with open(os.path.join(web_build.ROOT, "electron", "page.js"), encoding="utf-8") as f:
+        shell = f.read()
+    qt = _page_html()
+    csp = qt.split('content="', 1)[1].split('"', 1)[0]
+    nonce = csp.split("nonce-", 1)[1].split("'", 1)[0]
+    assert csp.replace(nonce, "${nonce}") in shell
+    assert "{{" not in qt.split("</head>")[0]

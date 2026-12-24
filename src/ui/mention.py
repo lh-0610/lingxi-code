@@ -5,11 +5,13 @@
 """
 import os
 
-from PySide6.QtCore import QPoint
-from PySide6.QtGui import (
-    QTextCursor, QColor, QTextCharFormat,
-)
+from ..loop import PLAIN
 
+if not PLAIN:                # 浮窗跟着光标走的那几个要的；外壳里的窗口（shell/app.py）用同一个类，列表画在网页里
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import (
+        QTextCursor, QColor, QTextCharFormat,
+    )
 
 
 class MentionMixin:

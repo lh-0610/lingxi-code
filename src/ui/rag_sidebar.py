@@ -20,15 +20,18 @@
 
 依赖宿主：self.bridge / self._show_toast / self.new_chat_btn（sidebar 建）
 """
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget,
-)
-
 from ..control import ChatControl, kb_view
 from . import dialogs
+from ..loop import PLAIN
 from .control_host import control_of
+from .desktop import FileDialog as QFileDialog
+
+if not PLAIN:                # 画控件的那些要的；外壳里的窗口（shell/app.py）用同一个类，卡片画在网页里
+    from PySide6.QtCore import QSize, Qt
+    from PySide6.QtGui import QFontMetrics
+    from PySide6.QtWidgets import (
+        QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    )
 
 
 class RagSidebarMixin:

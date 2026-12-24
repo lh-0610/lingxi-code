@@ -6,12 +6,12 @@ import json
 import threading
 
 import pytest
-from PySide6.QtWidgets import QApplication
 
 from src import debug_log
 from src.control import debug_view
 from src.ui.file_panel import DEBUG_KEY
 from src.ui.web_debug import WebDebug
+from src.ui import shell_clipboard
 from test_shell_view import post, spin, ui, window  # noqa: F401
 
 NASTY = "<img src=x onerror=alert(1)>"
@@ -154,7 +154,7 @@ def test_the_whole_record_is_only_sent_when_opened(panel):
 
 def test_copy_and_clear(panel):
     debug_log.recorder.add(record(0))
-    clip = QApplication.clipboard()
+    clip = shell_clipboard.board
     clip.setText("旧的")
     post(panel, t="dbgCopy", key="r7")
     assert clip.text() == "旧的"

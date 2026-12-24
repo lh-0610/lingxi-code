@@ -1,20 +1,65 @@
-"""窗口里哪块在哪（src/control/layout.py）和现在 Qt 布局算出来的一个像素不差：真窗口（不起 Electron）逐个大小、逐种开合比。"""
+"""窗口里哪块在哪（src/control/layout.py）和 Qt 布局算出来的一个像素不差：真的 Qt 窗口（`--web-chat` 那版的摆法，网页用一块空控件占着）
+逐个大小、逐种开合比。外壳里的窗口照着它摆，在 test_shell_window.py。"""
 import itertools
 
 import pytest
+from PySide6.QtCore import QEvent
+from PySide6.QtWidgets import QApplication, QWidget
 
 from src.control import layout
 from src.control import panels as rules
 from src.control.panels import RightPanels
 from src.ui.control_host import control_of
-from test_shell_view import ui, window  # noqa: F401
+from src.ui.web_message_view import WebMessageView
+
+
+class Page(WebMessageView):
+    """不起 QtWebEngine：摆法只看控件，说给网页听的话记着就行。"""
+
+    def _open_page(self, parent):
+        view = QWidget(parent)
+        view.blank_at = None
+        return view
+
+    def _load(self):
+        self._ready = False
+
+    def _drop_page(self):
+        pass
+
+    def _paint_behind(self, _color):
+        pass
+
+
+@pytest.fixture(scope="module")
+def ui():
+    app = QApplication.instance() or QApplication(["x", "-platform", "offscreen"])
+    assert app.platformName() == "offscreen"
+    mp = pytest.MonkeyPatch()
+    from src import mcp_client, state
+    from src.ui.chat_window import ChatUI
+    mp.setattr(mcp_client, "init_mcp", lambda: None)
+    mp.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
+    mp.setattr(ChatUI, "_make_message_view", lambda self, host=None: self._listen_to_page(Page(host=host)))
+    w = ChatUI()
+    w.resize(1100, 760)
+    w.show()
+    yield w
+    if state.ui_ref is w:
+        state.ui_ref = None
+    w.chat_area.shutdown()
+    w.close()
+    w.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    mp.undo()
 
 # 夹着每条规矩的分界：对话区至少 592，侧栏 260，文件面板 320～680，任务面板 300～560
 WIDTHS = (640, 700, 852, 900, 951, 952, 1100, 1171, 1172, 1211, 1212, 1311, 1312, 1412, 1500, 1532, 1700, 1920, 2560)
 
 
 @pytest.fixture
-def kept(ui, monkeypatch):  # noqa: F811
+def kept(ui, monkeypatch):
     """偏好存在这里，不碰文件。"""
     prefs = {}
     monkeypatch.setattr(rules, "_load_ui_prefs", lambda: dict(prefs))
@@ -59,7 +104,7 @@ def compare(w, real, seen, *, side, tab, away, task, open_, overlay, wanted):
 
 
 @pytest.mark.parametrize("side,tab", itertools.product([True, False], repeat=2))
-def test_it_is_where_qt_puts_it(ui, kept, side, tab):  # noqa: F811
+def test_it_is_where_qt_puts_it(ui, kept, side, tab):
     seen = set()
     for open_, overlay, task, wanted in itertools.product([True, False], [True, False], [300, 360, 560], [320, 460, 680]):
         if not tab and wanted != 460:
@@ -75,6 +120,8 @@ def test_the_enlarged_browser(monkeypatch, kept):
         got = layout.place(kept, layout.Window(width, 800, side=True, task=360, file_kept=True))
         assert got["file"]["width"] == 0 and got["shown"] is False and got["chat"]["left"] == 260
     assert layout.place(kept, layout.Window(1300, 800, side=True, task=360, file_kept=False))["shown"] is True, "没有标签就没有放大这回事"
+    narrow = layout.place(kept, layout.Window(900, 800, side=True, task=360, file_kept=True))
+    assert narrow["file"]["width"] == 0 and narrow["shown"] is False, "放大着的时候窗口再窄也铺满，不会两块都没了"
     kept.expanded = False
 
 

@@ -6,15 +6,18 @@
 import os
 import base64
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import (
-    QIcon, QPixmap, QPainter,
-)
-
 from .. import agent
+from ..loop import PLAIN
 from ._base import BASE_DIR
 from .theme import THEMES, build_stylesheet, save_theme_choice, set_active_theme
-from .settings_dialog import SettingsDialog
+
+if not PLAIN:                # 画控件的那些要的；外壳里的窗口（shell/app.py）用同一个类，颜色归网页管
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import (
+        QIcon, QPixmap, QPainter,
+    )
+
+    from .settings_dialog import SettingsDialog
 
 
 class WindowThemeMixin:

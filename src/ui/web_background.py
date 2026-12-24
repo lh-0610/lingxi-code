@@ -7,9 +7,8 @@
   再和手里那份逐字核对，对不上就整份重发，不丢段。
 - 看不见（切到别的标签、面板收起、窗口进托盘）只停刷新，不停命令。
 """
-from PySide6.QtWidgets import QWidget
-
 from .. import session as _session
+from ..box import Widget
 from ..control.background_view import BackgroundDesk, owner_session
 from ..loop import QUEUED, Signal, Timer
 
@@ -24,7 +23,7 @@ def _units(text) -> int:
     return len(text) if text.isascii() or max(text) <= "\uffff" else len(text) + sum(c > "\uffff" for c in text)
 
 
-class WebBackground(QWidget):
+class WebBackground(Widget):
     """文件面板的一个标签：自己什么都不画，跟着标签露出来、藏起来。接口取窗口用到的那几个 BackgroundPanel 方法。"""
 
     running_count_changed = Signal(int)

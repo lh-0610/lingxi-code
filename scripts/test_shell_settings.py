@@ -8,15 +8,15 @@ import json
 import typing
 
 import pytest
-from PySide6.QtCore import QTimer
 
 import gen_web_protocol
+from card_helpers import show
 from src import config, hooks, permission_rules, session
 from src import slash_commands as sc
 from src.control import popups
 from src.control import settings_form as sf
+from src.loop import Timer
 from src.ui import web_protocol, web_settings
-from test_card_window_rules import show
 from test_shell_popups import GONE, answer, click, close, enter, picks, quits, save  # noqa: F401
 from test_shell_view import card_id, post, spin, ui, window  # noqa: F401
 from test_web_protocol import _matches
@@ -49,7 +49,7 @@ def disk(p):
 
 def later(w, step):
     """会再弹一个框的步骤：错开一拍再做。answer 的定时器在自己的回调里不会再响，当场弹的话没人替它答。"""
-    return lambda p: QTimer.singleShot(0, w, lambda: step(p))
+    return lambda p: Timer.singleShot(0, w, lambda: step(p))
 
 
 ASKS = set("addModel editModel deleteModel newCommand editCommand deleteCommand newHook editHook deleteHook browse about".split())
@@ -78,7 +78,7 @@ def then(*steps):
 
 def back(w, step):
     """这个框收起以后，在露出来的那个上接着做。"""
-    return lambda _p: QTimer.singleShot(0, w, lambda: step(w.web_popups.desk.top))
+    return lambda _p: Timer.singleShot(0, w, lambda: step(w.web_popups.desk.top))
 
 
 # ── 开、存、取消 ──
@@ -192,7 +192,7 @@ def test_when_it_cannot_be_written_it_says_so_and_stays(ui, answer, cfg, monkeyp
 
     def still_there(p):
         click(ui, "知道了")(p)
-        QTimer.singleShot(0, ui, lambda: close(ui)(ui.web_popups.desk.top))
+        Timer.singleShot(0, ui, lambda: close(ui)(ui.web_popups.desk.top))
     a = answer(later(ui, save(ui, qwen_api_key="sk-fake-justtyped-55")), still_there)
     ui._open_settings_menu()
     assert a.views[1]["title"] == "保存失败" and "正被占着" in a.views[1]["detail"] and "sk-fake-justtyped" not in json.dumps(a.views)
@@ -279,7 +279,7 @@ def test_a_key_goes_out_only_when_its_eye_is_clicked(ui, answer, cfg, caplog):  
         ui.chat_area._flush()
         assert len(ui.wire.ops("formSecret")) == 2, "盖在底下的不给"
         close(ui)(p)
-        QTimer.singleShot(0, ui, lambda: close(ui)(ui.web_popups.desk.top))
+        Timer.singleShot(0, ui, lambda: close(ui)(ui.web_popups.desk.top))
     with caplog.at_level("DEBUG"):
         answer(look, model)
         ui._open_settings_menu()
@@ -530,14 +530,14 @@ def test_another_dialog_on_top_leaves_the_settings_alone(ui, answer, cfg):  # no
     ctl, order = ui._chat_control.ui, []
 
     def another(p):
-        QTimer.singleShot(0, ui, lambda: order.append(ctl.confirm_delete_session("x")))
+        Timer.singleShot(0, ui, lambda: order.append(ctl.confirm_delete_session("x")))
 
     def on_top(p):
         under = ui.web_popups.desk.open[0]
         save(ui, agent_max_rounds="12")(under)
         assert not under.done and disk(cfg) == CONFIG
         click(ui, "删除")(p)
-        QTimer.singleShot(20, ui, lambda: save(ui, agent_max_rounds="13")(under))
+        Timer.singleShot(20, ui, lambda: save(ui, agent_max_rounds="13")(under))
     answer(another, on_top)
     ui._open_settings_menu()
     assert order == [True] and disk(cfg)["agent_max_rounds"] == 13

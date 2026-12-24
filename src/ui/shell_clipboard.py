@@ -1,27 +1,54 @@
-"""界面画在外壳里时的剪贴板：Qt 用的是看不见的平台（offscreen），它的剪贴板只在自己进程里，这里和系统的对上。
+"""界面画在外壳里时的剪贴板：自己留一份，和系统的对上。
 
-读：用户按了粘贴才读一次系统剪贴板，填进 Qt 那份，后面的规矩（图片进待发送、文件贴内容…）照旧。
-quiet：自动检查时不碰系统的那份，只用 Qt 自己的。
-写：Qt 那份变了就把字交给外壳写进系统剪贴板。
+读：用户按了粘贴才读一次系统剪贴板（`pull`），抄进自己这份，后面的规矩（图片进待发送、文件贴内容……）照旧看这份。
+quiet：自动检查时不碰系统的那份，只用自己的。
+写：自己这份的字换了，就交给外壳写进系统剪贴板。
 """
 import ctypes
 import io
+import os
 import sys
 from ctypes import wintypes
 
-from PySide6.QtCore import QMimeData, QUrl
-from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication
-
-_pulling = False
 quiet = False
+
+
+class Board:
+    """接口同 desktop._Clipboard；多出来的 picture / files 给粘贴用。"""
+
+    def __init__(self):
+        self._text, self._picture, self._files = "", None, []
+        self._write = None
+
+    def put(self, text="", picture=None, files=()):
+        """换成这些，不告诉外壳：系统里已经是它。picture 是整个图片文件的字节。"""
+        self._text, self._picture, self._files = text or "", picture, list(files)
+
+    def text(self) -> str:
+        return self._text
+
+    def setText(self, text):
+        self.put(text)
+        if self._text and self._write is not None:
+            self._write(self._text)
+
+    def picture(self):
+        return self._picture
+
+    def files(self) -> list:
+        return list(self._files)
+
+    def filled(self) -> bool:
+        return has_something()
+
+
+board = Board()
 
 
 def has_something() -> bool:
     """系统剪贴板里有没有字、图、文件。只问有没有，不读出来。"""
     if quiet or sys.platform != "win32":
-        mime = QApplication.clipboard().mimeData()
-        return mime is not None and (mime.hasText() or mime.hasImage() or mime.hasUrls())
+        return bool(board.text() or board.picture() or board.files())
     return any(ctypes.WinDLL("user32").IsClipboardFormatAvailable(kind) for kind in (13, 8, 15))       # CF_UNICODETEXT、CF_DIB、CF_HDROP
 
 
@@ -47,29 +74,17 @@ def _system_text() -> str:
 
 def pull():
     """把系统剪贴板里的图、文件、字抄一份过来。"""
-    global _pulling
     if quiet or sys.platform != "win32":
         return
     from PIL import ImageGrab
-    mime = QMimeData()
-    got = ImageGrab.grabclipboard()
-    if isinstance(got, list):
-        mime.setUrls([QUrl.fromLocalFile(p) for p in got])
-    elif got is not None:
+    got, picture = ImageGrab.grabclipboard(), None
+    if got is not None and not isinstance(got, list):
         data = io.BytesIO()
         got.save(data, "PNG")
-        mime.setImageData(QImage.fromData(data.getvalue()))
-    text = _system_text()
-    if text:
-        mime.setText(text)
-    _pulling = True
-    try:
-        QApplication.clipboard().setMimeData(mime)
-    finally:
-        _pulling = False
+        picture = data.getvalue()
+    board.put(_system_text(), picture, [os.path.normpath(p) for p in got] if isinstance(got, list) else ())
 
 
 def push_to(write):
-    """Qt 那份变了就叫 write(字)。"""
-    clip = QApplication.clipboard()
-    clip.dataChanged.connect(lambda: None if _pulling or not clip.text() else write(clip.text()))
+    """自己这份的字换了就叫 write(字)。"""
+    board._write = write
