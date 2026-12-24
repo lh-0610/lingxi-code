@@ -20,6 +20,11 @@ import tempfile
 
 import pytest
 
+# 用例里有真杀进程的：崩了别在用户屏幕上弹「应用程序错误」，起的子进程也跟着继承
+if sys.platform == "win32":
+    import ctypes
+    ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
+
 # ── WebEngine 前置（必须在任何 QApplication 创建之前）──────────────
 # WebEngine 要求 QApplication 创建前设 AA_ShareOpenGLContexts。几十个测试自建 QApplication，
 # 混跑谁先创建不确定，所以在 conftest 最前面设一次（pytest 先加载本文件，再收集测试模块）。

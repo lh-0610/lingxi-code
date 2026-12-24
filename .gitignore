@@ -41,6 +41,8 @@ config.json
 chat_memory/
 # 运行日志
 logs/
+# Electron 外壳原型试用时的数据（scripts/run_shell.py）
+.shell-data/
 
 # ─── 桌宠立绘 / GIF / sprite ───
 # 默认忽略用户自行替换的素材；下面白名单例外的是仓库自带的默认桌宠

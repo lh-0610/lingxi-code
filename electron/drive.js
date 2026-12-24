@@ -1,0 +1,67 @@
+/** 自动检查用的遥控：标准输入一行一条 {id, do, ...}，标准输出回 {id, got}。平时不加载。 */
+const { app, session } = require('electron');
+const { read } = require('node:fs');
+
+/** 真上了屏的帧：一边用真滚轮事件滚，一边录内核自己的帧记录，数「画出来了」的。 */
+async function presented(web, { secs }) {
+  const [x, y] = await web.executeJavaScript("(r => [r.left + r.width / 2, r.top + r.height / 2].map(Math.round))(document.querySelector('#scroll').getBoundingClientRect())");
+  const events = [], bug = web.debugger;
+  bug.attach();
+  const over = new Promise(done => bug.on('message', (_e, method, params) => { if (method === 'Tracing.dataCollected') events.push(...params.value); if (method === 'Tracing.tracingComplete') done(); }));
+  await bug.sendCommand('Tracing.start', { transferMode: 'ReportEvents', categories: 'cc,benchmark,viz,disabled-by-default-devtools.timeline.frame' });
+  const until = Date.now() + secs * 1000;
+  for (let n = 0; Date.now() < until; n++) {
+    web.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY: n % 200 < 100 ? 120 : -120, canScroll: true });
+    await new Promise(r => setTimeout(r, 16));
+  }
+  await bug.sendCommand('Tracing.end');
+  await over;
+  bug.detach();
+  // 一帧一条记录，开头写着这一帧最后怎样了
+  const all = events.filter(e => e.name === 'PipelineReporter' && e.ph === 'b'), count = {};
+  for (const e of all) { const how = e.args.frame_reporter?.state ?? '?'; count[how] = (count[how] ?? 0) + 1; }
+  const shown = new Set(all.filter(e => /PRESENTED/.test(e.args.frame_reporter?.state)).map(e => e.args.frame_reporter.frame_sequence));
+  const ts = all.map(e => e.ts).sort((a, b) => a - b), span = (ts.at(-1) - ts[0]) / 1e6;
+  return { span: +span.toFixed(2), count, shown: shown.size, perSec: +(shown.size / span).toFixed(1) };
+}
+
+module.exports = ({ win, marks, DO, backend, page }) => {
+  const web = win.webContents;
+  const key = (code, extra = {}) => { for (const type of ['keyDown', 'char', 'keyUp']) if (type !== 'char' || code.length === 1) web.sendInputEvent({ type, keyCode: code, ...extra }); };
+  const acts = {
+    js: ({ code }) => web.executeJavaScript(code, true),
+    key: ({ code, mods }) => key(code, { modifiers: mods ?? [] }),
+    mouse: ({ events }) => { for (const e of events) web.sendInputEvent(e); },
+    state: () => ({
+      marks, page: page(), url: web.getURL(), pid: backend().child.pid, alive: !backend().exited, title: web.getTitle(),
+      renderer: web.getOSProcessId(), bounds: win.getBounds(), content: win.getContentBounds(), visible: win.isVisible(),
+      metrics: app.getAppMetrics().map(m => ({ pid: m.pid, type: m.type, name: m.name, mb: Math.round(m.memory.privateBytes / 1024) })),
+    }),
+    size: ({ width, height }) => win.setContentSize(width, height),
+    kill: ({ what }) => { if (what === 'renderer') web.forcefullyCrashRenderer(); else backend().child.kill(); },
+    cut: ({ what }) => (what === 'in' ? backend().child.stdin : backend().child.stdout).destroy(),
+    focus: () => web.focus(),
+    trace: args => presented(web, args),
+    press: ({ name }) => DO[name](),
+    close: () => win.close(),
+    shot: async ({ path }) => { require('node:fs').writeFileSync(path, (await web.capturePage()).toPNG()); },
+    module: ({ path, args }) => require(path)({ win, app, session, args: args ?? {} }),
+  };
+  const obey = async line => {
+    const { id, do: name, ...rest } = JSON.parse(line);
+    let answer;
+    try { answer = { id, got: await acts[name](rest) ?? null }; } catch (e) { answer = { id, error: String(e?.stack ?? e) }; }
+    process.stdout.write(`${JSON.stringify(answer)}\n`);
+  };
+  // Windows 上 Electron 的 process.stdin 读不出东西（实测），直接读 0 号
+  const chunk = Buffer.alloc(1 << 16);
+  let text = '';
+  const listen = () => read(0, chunk, 0, chunk.length, null, (error, n) => {
+    if (error || !n) return;
+    const lines = (text + chunk.toString('utf8', 0, n)).split('\n');
+    text = lines.pop();
+    lines.filter(Boolean).forEach(obey);
+    listen();
+  });
+  listen();
+};

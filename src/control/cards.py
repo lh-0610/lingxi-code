@@ -88,6 +88,7 @@ class CardDesk:
     def __init__(self, ui):
         self.ui = ui
         self.open = {}              # 种类 → 正显示着的 Card，按弹出的先后
+        self.closed = False         # 界面彻底没了（见 shut）
 
     # ══════════════════════════════════════
     # worker 线程：弹卡、等结果
@@ -226,6 +227,9 @@ class CardDesk:
 
     def request(self, kind, args, holder, done) -> None:
         """来了一个请求（或停靠着的要弹回来）。"""
+        if self.closed:
+            _let_go(kind, holder, done)
+            return
         active, origin = _session.get_active(), holder.get("_session")
         # 你不在灵犀前面：右下角说一声。要在把窗口叫到前面之前判断
         self.ui.notify_waiting(origin or active, *card_view.notice(kind, args))
@@ -292,6 +296,13 @@ class CardDesk:
         """停止、关窗、退出：显示着的都放掉。"""
         for kind in list(self.open):
             self.release(kind)
+
+    def shut(self) -> None:
+        """界面彻底没了（外壳断线、正在退出）：显示着的、停靠在各个会话上的都放掉，之后再来的当场放掉。"""
+        self.closed = True
+        self.release_all()
+        for sess in _session.live_sessions():
+            self.release_docked(sess)
 
     @staticmethod
     def release_docked(sess) -> None:

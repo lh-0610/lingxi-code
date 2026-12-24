@@ -18,8 +18,10 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
 src/ui/web/messages.{js,css}   # 构建产物，一起提交（逐字节比对，见 .gitattributes）
+src/ui/web/page.html       # 整页的模板（不是构建出来的）：Qt 和外壳照同一份拼
 src/ui/web_protocol.py     # 两边消息的唯一定义
-src/ui/web_message_view.py # Python 端：接口同 MessageView；页面、通道、崩溃恢复都在这里
+src/ui/web_message_view.py # Python 端：接口同 MessageView；崩溃恢复都在这里
+src/ui/web_page_qt.py      # 页面画在 QtWebEngine 里的那部分：profile、请求拦截、QWebChannel（用到才导入）
 src/ui/web_composer.py     # Python 端的输入区：接在 WebMessageView 上（view.composer）
 src/ui/web_sidebar.py      # Python 端的侧栏（view.sidebar）
 src/ui/web_header.py       # Python 端的顶栏（view.header）；哪儿能拖窗口也在这里
@@ -137,6 +139,29 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **放大浏览器时**对话区藏着，页面照样画、照样报。Qt 卡靠控件的显示 / 隐藏事件更新面板顶上的提示条，网页卡没有这种事件，由 `_show_card` / `_hide_card` 直接通知（`_sync_expand_banner`）
 - **窗口矮的时候**先压排队面板，再压卡中间那块（在里面滚），按钮和输入框总是完整的
 - 样式名别和消息区撞（`.wait` 撞过：内容全挤在中间，点击、按键的测试照样过），`test_card_fills_the_column_like_the_box_does` 守着
+
+## 外壳（Electron 原型：electron/、src/shell_*.py、src/ui/shell_*.py）
+`python scripts/run_shell.py`：同一套界面画在 Electron 窗口里，默认用假模型、数据在 `.shell-data/`，不碰平时的。**原型，没有合进默认启动**；`main.py` 和 `--web-chat` 不变。
+```
+electron/main.js        # 开窗口、起后台、两边传话；page.js 界面页怎么给、怎么关死；preload.js 页面唯一的口子
+electron/backend.js     # 后台子进程；browser.js 侧栏浏览器那一层；drive.js 自动检查用的遥控（平时不加载）
+src/shell_main.py       # 后台入口：整个应用照跑，窗口不出来（offscreen）
+src/shell_pipe.py       # 管道：标准输入输出，一行一条 JSON；win_job.py 后台没了把它起的一起带走
+src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.py 看不见的 Qt 弹窗按取消；shell_clipboard.py
+```
+- **和 `--web-chat` 只差「网页在哪、怎么连」**：`WebMessageView` 的 `_open_page` / `_load` / `_put` / `_drop_page` / `_paint_behind` 五个方法换掉，消息定义（`web_protocol.py`）、规则、摆法都是同一份。网页那边只有 `shared/bridge.ts` 认得两种接法；页面模板 `ui/web/page.html` 两边共用，CSP 一样
+- **外壳里不许加载 QtWebEngine**（`shell_main._NoWebEngine`）：多占上百 MB、画了也没人看见。新代码要用它就在函数里导入，别放模块顶层
+- **管道占下标准输入输出**（`take_stdio`）：原来的位置换成空设备和标准错误，print、子进程的输出混不进来，子进程也继承不到这两个句柄——拿着的话后台没了外壳都等不到「断开」
+- **页面发来的整条当一个字符串包起来再转**（`{n, post}`），外壳自己的话是另外的键：页面里夹带换行也冒充不了外壳
+- **每加载一次页面换一个编号**，点击带着它；旧页面、上一个后台的迟到点击不收
+- **没有人能点就是没同意**，没有备用的 Qt 卡（`ShellCards.give_up`）：页面崩了、被换成 about:blank（内核不问就跳，实测）、八秒没画出来、反复崩，等着的卡都放掉，之后来的也当场放掉，直到页面回来。和 `--web-chat` 不同：那边页面回来会把卡再画一遍
+- **断线就退**（`ShellUI.close_down` → `CardDesk.shut`）：显示着的、停靠在各会话上的、之后才到的一律没同意；都停下、收掉子进程；十秒退不完直接结束自己
+- **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
+- **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
+- **看不见的 Qt 弹窗一律按取消**（`shell_guard`），并在界面上说一声。加了新弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（对话内搜索、看大图、调试、浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
+- **窗口被盖住也不停画**（关掉 `CalculateNativeWinOcclusion`）：不然灵犀在后台点侧栏浏览器，页面收不到
+- 侧栏浏览器（`electron/browser.js`）只验证了做得到，没有接到工具上：现成的 `tree.js` 装在隔离的那一层，点击走 `sendInputEvent`，弹框、上传、整页截图走调试协议，会话单独落盘。页面画出第一帧之前的点击内核不收；收着时不能截图，要借到不上屏的备用窗口里；`prompt()` Electron 不支持，要自己补
+- 测试：管道 `test_shell_pipe.py`，窗口和规则 `test_shell_view.py`，真后台进程 `test_shell_run.py`，真 Electron `test_shell_electron.py`（没有 electron.exe 就跳过）
 
 ## 页面里
 - **内容在 `state.ts` 的纯函数 `reduce` 里推导**（不碰 DOM、不读时钟，Vitest 直接测）；没变的部分共用同一个对象，组件靠 `memo` 跳过。展开 / 收起这类只关乎画面的状态放组件自己身上

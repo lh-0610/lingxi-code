@@ -1,0 +1,74 @@
+"""后台进程一没，它起的东西跟着一起没：Windows 作业对象（Job Object）。
+
+外壳（Electron）和后台是两个进程，后台可能被杀、自己崩掉，这时谁也来不及去停它起的命令、MCP、语言服务器。把后台自己放进
+一个「句柄关了就全部结束」的作业里：句柄只有它拿着，它没了，系统就把里面的全结束，不靠任何人善后。之后起的子进程、子进程的
+子进程都自动在里面。
+
+正常退出走原来的收尾（逐个停），停干净以后 `let_go` 去掉这条规矩：用户让它 `start` 起来的程序照旧留着。
+通过 COM 起的 Office 不是我们的子进程，不在里面，照旧由 office_host.cleanup_leftovers 下次启动时认领。
+"""
+import ctypes
+import sys
+from ctypes import wintypes
+
+_KILL_ON_CLOSE = 0x2000
+_LIMITS = 9                  # JobObjectExtendedLimitInformation
+_job = None
+
+
+class _Basic(ctypes.Structure):
+    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+
+class _Extended(ctypes.Structure):
+    _fields_ = [("Basic", _Basic), ("IoInfo", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
+def _kernel():
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    return k
+
+
+def _limit(k, flags) -> bool:
+    info = _Extended()
+    info.Basic.LimitFlags = flags
+    return bool(k.SetInformationJobObject(_job, _LIMITS, ctypes.byref(info), ctypes.sizeof(info)))
+
+
+def bind() -> bool:
+    """把当前进程放进作业。之后它起的子进程都跟着它一起结束。"""
+    global _job
+    if sys.platform != "win32" or _job is not None:
+        return _job is not None
+    k = _kernel()
+    _job = k.CreateJobObjectW(None, None)        # 默认不能继承：只有这个进程拿着
+    if _job and _limit(k, _KILL_ON_CLOSE) and k.AssignProcessToJobObject(_job, k.GetCurrentProcess()):
+        return True
+    _job = None
+    return False
+
+
+def let_go():
+    """正常退出、该停的都停了：还开着的不跟着结束。"""
+    if _job is not None:
+        _limit(_kernel(), 0)
+
+
+def die(code: int):
+    """马上结束自己，不走各个库的收尾（那里可能互相等）；作业里的一起结束。"""
+    if sys.platform == "win32":
+        k = _kernel()
+        k.TerminateProcess(k.GetCurrentProcess(), code)
+    import os
+    os._exit(code)

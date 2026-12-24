@@ -1,0 +1,165 @@
+"""真起 Electron 外壳（窗口在屏幕外、不抢焦点、不碰剪贴板）：接得通，和各种「没了」的时候没回答的确认都不算同意。
+
+没有 electron.exe（CI、别人的机器）就跳过，见 run_shell.electron。规则本身在 test_shell_view.py，管道和后台在
+test_shell_pipe.py / test_shell_run.py。
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+import run_shell
+from test_shell_pipe import alive, gone
+from test_shell_run import family
+
+EXE = run_shell.electron()
+pytestmark = pytest.mark.skipif(sys.platform != "win32" or not EXE, reason="没有 electron.exe")
+
+
+class Shell:
+    """quiet：窗口在所有屏幕外面、不进任务栏、不要焦点。"""
+
+    def __init__(self, data):
+        self.work = os.path.join(data, "work")
+        self.p = run_shell.launch(EXE, data, run_shell.prepare(data), drive=True, quiet=True, window={"width": 1200, "height": 800})
+        self._n, self._got, self._new = 0, {}, threading.Condition()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            if line.startswith(b"{"):
+                msg = json.loads(line)
+                with self._new:
+                    self._got[msg["id"]] = msg
+                    self._new.notify_all()
+
+    def ask(self, do, **what):
+        with self._new:
+            self._n += 1
+            n = self._n
+            self.p.stdin.write(json.dumps({"id": n, "do": do, **what}).encode() + b"\n")
+            self.p.stdin.flush()
+            assert self._new.wait_for(lambda: n in self._got, 15), f"外壳没回答：{do}"
+            msg = self._got.pop(n)
+        assert "error" not in msg, msg["error"]
+        return msg["got"]
+
+    def js(self, code):
+        return self.ask("js", code=code)
+
+    def until(self, code, secs=10):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            try:
+                got = self.js(code)
+            except AssertionError:
+                got = None                   # 正在换页
+            if got:
+                return got
+            time.sleep(0.03)
+        raise AssertionError(f"等不到：{code}")
+
+    def ready(self):
+        self.until("!!document.querySelector('#input') && document.querySelectorAll('#top button').length > 0", 40)
+
+    def say(self, text):
+        """打字、点发送。不用回车：窗口没有焦点时，换过渲染进程以后按键到不了页面。"""
+        self.until("!document.querySelector('#send').classList.contains('stop')")
+        self.js(f"(i => {{ i.focus(); document.execCommand('insertText', false, {json.dumps(text)}); return 1; }})(document.querySelector('#input'))")
+        self.until("document.querySelector('#send').classList.contains('enabled')")
+        self.js("(document.querySelector('#send').click(), 1)")
+        self.until("!!document.querySelector('.gate')")
+
+    def click(self, text):
+        x, y = self.js(f"(r => [r.left + r.width / 2, r.top + r.height / 2].map(Math.round))([...document.querySelectorAll('.gate button')]"
+                       f".find(b => b.innerText.includes({json.dumps(text)})).getBoundingClientRect())")
+        self.ask("mouse", events=[{"type": t, "x": x, "y": y, "button": "left", "clickCount": 1} for t in ("mouseMove", "mouseDown", "mouseUp")])
+
+    def leave_a_question(self):
+        """一条在跑的后台命令，一张没回答的确认卡；返回后台和它起的所有进程。"""
+        self.say("后台命令")
+        time.sleep(0.7)                      # 刚弹出来半秒内的点击不算
+        self.click("允许")
+        self.until("document.querySelector('#col').innerText.includes('做完了')")
+        self.say("跑命令 echo x> never.txt")
+        back = self.ask("state")["pid"]
+        kids = family(back)
+        assert kids
+        return [back, *kids]
+
+    def nothing_left(self, pids):
+        assert all(gone(p, 12) for p in pids), [p for p in pids if alive(p)]
+        assert not os.path.exists(os.path.join(self.work, "never.txt"))
+
+
+@pytest.fixture
+def shell(tmp_path):
+    s = Shell(str(tmp_path))
+    s.ready()
+    yield s
+    if s.p.poll() is None:
+        s.p.kill()
+    s.p.wait(10)
+
+
+def test_the_page_is_closed_off_and_a_card_works(shell):
+    s = shell
+    at = s.ask("state")["bounds"]
+    assert at["x"] + at["width"] < 0, "检查时窗口在屏幕外面，不打扰正在用电脑的人"
+    assert s.js("[typeof require, typeof process, typeof qt, Object.keys(lxShell).sort().join()]") == ["undefined", "undefined", "undefined", "listen,post"]
+    assert s.js("fetch('https://example.com').then(() => 'got', () => 'no')") == "no"
+    assert s.js("new Promise(r => { const i = new Image(); i.onload = () => r('got'); i.onerror = () => r('no'); i.src = 'lx://app/x.png'; })") == "no"
+    assert s.js("window.open('https://example.com') === null")
+    url = s.ask("state")["url"]
+    for where in ("https://example.com/", "file:///C:/", "lx://app/?n=other", "lx://app/do/quit", "lx://app/do/restart"):
+        s.js(f"(location.href = {where!r}, 1)")
+        time.sleep(0.1)
+        assert s.ask("state")["url"] == url and s.js("!!document.querySelector('#input')"), where
+    s.js("(location.href = 'about:blank', 1)")           # 这个内核不问就跳：马上换回自己的页面
+    s.until(f"location.href.startsWith('lx://app/') && location.href !== {url!r}")
+    s.ready()
+    back = s.ask("state")["pid"]
+    s.say("写文件")
+    s.js("(lxShell.post('{\"t\":\"x\"}\\n{\"quit\":true}'), 1)")          # 夹带换行，冒充外壳说「退出」
+    s.click("接受并写入")
+    time.sleep(0.2)
+    assert s.ask("state")["alive"] and s.ask("state")["pid"] == back
+    assert s.js("!!document.querySelector('.gate')"), "刚弹出来的半秒里不算"
+    time.sleep(0.6)
+    s.click("接受并写入")
+    s.until("document.querySelector('#col').innerText.includes('做完了')")
+    assert os.path.exists(os.path.join(s.work, "hello.txt"))
+    pids = s.leave_a_question()
+    s.ask("close")
+    s.p.stdin.close()
+    s.nothing_left(pids)
+    assert s.p.wait(10) == 0
+
+
+def test_the_window_process_is_killed(shell):
+    pids = shell.leave_a_question()
+    shell.p.kill()
+    shell.nothing_left(pids)
+    with open(os.path.join(os.path.dirname(shell.work), "logs", "shell-backend.log"), encoding="utf-8") as f:
+        assert "外壳那头断开了，退出" in f.read(), "后台是自己收尾退的，不是跟着一起被杀的"
+
+
+def test_the_page_crashes_then_the_backend_dies(shell):
+    s = shell
+    pids = s.leave_a_question()
+    s.ask("kill", what="renderer")
+    s.ready()
+    s.until("document.querySelector('#col').innerText.includes('never.txt')")
+    time.sleep(1)
+    assert not os.path.exists(os.path.join(s.work, "never.txt")) and all(alive(p) for p in pids[1:]), "只是页面崩了，后台命令接着跑"
+    subprocess.run(["taskkill", "/PID", str(pids[0]), "/F"], capture_output=True, stdin=subprocess.DEVNULL)
+    s.nothing_left(pids)
+    s.until("document.body.innerText.includes('后台进程没了')")
+    assert not s.js("!!document.querySelector('.gate')")
+    s.js("(document.querySelector('a[href$=restart]').click(), 1)")
+    s.ready()
+    assert s.ask("state")["pid"] != pids[0]
