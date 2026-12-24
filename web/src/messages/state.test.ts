@@ -100,3 +100,18 @@ describe('其余', () => {
     expect(s.seq).toBeGreaterThan(0);
   });
 });
+
+describe('缩略图', () => {
+  const row = (s: State) => find(s, 'group')[0]!.rows;
+  const from = run([['user'], ['turn', '', '', false], tool('a', { live: false }), ['toolImage', 'a', 'i1', '', '一'], ['toolImage', 'a', 'i2', '', '二'],
+    tool('b', { live: false }), ['toolImage', 'b', 'i3', '', '三']]);
+  it('画好了补在自己那一格，别的行不动', () => {
+    const s = run([['toolThumb', 'a', 'i2', 'data:x']], from);
+    expect(row(s).map(t => t.thumbs.map(p => p.src))).toEqual([['', 'data:x'], ['']]);
+    expect(row(s)[1]).toBe(row(from)[1]);
+  });
+  it('画不出来的拿掉；对不上号的不管', () => {
+    expect(row(run([['toolThumb', 'a', 'i1', '']], from))[0]!.thumbs.map(p => p.key)).toEqual(['i2']);
+    expect(row(run([['toolThumb', 'a', 'i9', 'data:x']], from))[0]!.thumbs.map(p => p.src)).toEqual(['', '']);
+  });
+});

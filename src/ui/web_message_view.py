@@ -39,6 +39,7 @@ from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoj
 from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
 from .theme import THEMES, active_theme
 from .theme import color as theme_color
+from . import web_thumbs
 from .web_protocol import CardOps, CardView, ComposerOps, HeaderOps, OuterOps, PanelOps, ShellOps, SideOps
 
 _ASSETS = Path(__file__).with_name("web")
@@ -75,6 +76,7 @@ def _dialog_icons() -> dict:
 
 
 _STREAM_MS = 40              # 流式正文最多这么久刷一次
+_WARM_MS = 1500                  # 页面好了以后过多久备好排版用的库
 _LIVE_HIGHLIGHT_MAX = 8000   # 还在写的那一截超过这么长就先不着色，写完再上
 _MAX_CRASHES = 3
 
@@ -264,6 +266,7 @@ class WebMessageView(QWidget):
         self._queue = []
         self._ready = False
         self._crashes = []
+        self._warm = False
         self._seq = 0
         self._suggestions = []
         self._reset_state()
@@ -300,6 +303,7 @@ class WebMessageView(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
+            web_thumbs.relay().made.connect(self._on_thumb)
         self.apply_theme()
         self._load()
 
@@ -494,6 +498,8 @@ class WebMessageView(QWidget):
         self._step_key = None
         self._steps = []                 # 画过的步骤分段 (步号, 步骤名)
         self._tools, self._images, self._callbacks, self._cards, self._md = {}, {}, {}, {}, {}
+        web_thumbs.forget(getattr(self, "_thumbs", ()))
+        self._thumbs = {}                # 还没画好的缩略图：第几件 → (哪次工具调用, 图的编号)
         self._find_cb = None
 
     # ── 宿主当 QScrollArea 用的那几样 ──
@@ -756,13 +762,23 @@ class WebMessageView(QWidget):
     def _tool_image(self, path):
         if self._tool is None or not path:
             return
-        made = _tc._render_thumb(path, self.devicePixelRatioF())
-        if made is None:
+        size = web_thumbs.size(path)
+        if size is None:
             return
-        pm, iw, ih = made
+        number, src = web_thumbs.want(path, self.devicePixelRatioF(), theme_color("mv_chip_border"))
+        if not number and not src:
+            return                                            # 试过，画不出来
         key = self._next_id("i")
         self._images[key] = path
-        self._send("toolImage", self._tool.id, key, _data_url(pm.toImage()), f"看原图（{iw}×{ih}）")
+        self._send("toolImage", self._tool.id, key, src, f"看原图（{size[0]}×{size[1]}）")
+        if number:
+            self._thumbs[number] = (self._tool.id, key)       # 先占着位置，画好了再补（_on_thumb）
+
+    def _on_thumb(self, number, src):
+        """后台画好了一张。换过会话、早不要了的没有登记，不管。"""
+        where = self._thumbs.pop(number, None)
+        if where is not None:
+            self._send("toolThumb", *where, src)
 
     def _hook_row(self, view):
         on_tool = view.get("event") in _tc._HOOK_ON_TOOL and self._tool is not None
@@ -974,6 +990,13 @@ class WebMessageView(QWidget):
         if self._host is not None:
             self._edge.painted(self._host.width(), self._host.height())
         self.ready.emit()
+        if not self._warm:
+            self._warm = True
+            QTimer.singleShot(_WARM_MS, self, self._warm_up)
+
+    def _warm_up(self):
+        """排版和高亮用的库第一次用要准备 0.1 秒：趁刚启动、用户还没点开对话先备好，不留给第一次打开。"""
+        self.render_markdown("```python\nx = 1\n```\n\n| a |\n|---|\n| `b` |\n")
 
     def _got_painted(self, seq, width, height):
         if self._host is not None:

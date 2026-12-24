@@ -547,6 +547,7 @@ export type PageOp =
   | [op: "toolSet", id: string, patch: ToolPatch]
   | [op: "toolOut", id: string, text: string]
   | [op: "toolImage", id: string, key: string, src: string, tip: string]
+  | [op: "toolThumb", id: string, key: string, src: string]
   | [op: "hook", toolId: string, view: HookView]
   | [op: "step", n: number, title: string, status: "pending" | "in_progress" | "done"]
   | [op: "stepStatus", statuses: Record<string, string>]

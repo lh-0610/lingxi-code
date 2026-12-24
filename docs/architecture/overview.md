@@ -172,6 +172,7 @@ src/                     # 主代码
     web_sidebar.py       # 网页版侧栏：会话列表和编号、菜单、搜索框、知识库卡片
     web_header.py        # 网页版顶栏；窗口最上面那一条哪儿能拖（blank_at）
     web_panels.py        # 网页版右侧面板摆在哪、文件面板的外壳（WebFilePanel）；标签里的 Qt 内容等网页画好了再挪
+    web_thumbs.py        # 工具截图的缩略图：后台线程里画，画过的留着
     web_bodies.py        # 网页版文件差异，和差异、文档预览共用的那部分：每开一份一个编号
     web_docs.py          # 网页版文档预览
     doc_jobs.py          # 文档预览的两件后台活（转页面、对比改动），Qt 版和网页版共用

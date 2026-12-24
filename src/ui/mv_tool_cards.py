@@ -180,7 +180,17 @@ _THUMB_W, _THUMB_H = 36, 26
 
 
 def _render_thumb(path: str, dpr: float):
-    """读图做缩略图，读不了返回 None。铺满 36×26（横向居中、从顶上裁：截图看的多是页面上部）。"""
+    """读图做缩略图：(QPixmap, 原图宽, 原图高)，读不了返回 None。"""
+    from PySide6.QtGui import QImageReader
+    img = thumb_image(path, dpr, _P["chip_border"])
+    if img is None:
+        return None
+    size = QImageReader(path).size()
+    return QPixmap.fromImage(img), size.width(), size.height()
+
+
+def thumb_image(path: str, dpr: float, border: str):
+    """铺满 36×26（横向居中、从顶上裁：截图看的多是页面上部），读不了返回 None。只用 QImage，后台线程里也能叫（web_thumbs）。"""
     from PySide6.QtGui import QImage, QPainterPath
     src = QImage(path)
     if src.isNull():
@@ -188,7 +198,7 @@ def _render_thumb(path: str, dpr: float):
     iw, ih = src.width(), src.height()
     w, h, radius = _THUMB_W, _THUMB_H, 5
     s = max(w / iw, h / ih)
-    pm = QPixmap(round(w * dpr), round(h * dpr))
+    pm = QImage(round(w * dpr), round(h * dpr), QImage.Format_ARGB32_Premultiplied)
     pm.setDevicePixelRatio(dpr)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -202,10 +212,10 @@ def _render_thumb(path: str, dpr: float):
                         Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
     p.drawImage(QRectF((w - sw) / 2, 0, sw, sh), scaled)
     p.setClipping(False)
-    p.setPen(QPen(QColor(_P["chip_border"]), 1))
+    p.setPen(QPen(QColor(border), 1))
     p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), radius, radius)
     p.end()
-    return pm, iw, ih
+    return pm
 
 
 class _Thumb(QLabel):

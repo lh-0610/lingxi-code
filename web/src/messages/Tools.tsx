@@ -62,7 +62,7 @@ export const ToolRow = memo(function ToolRow({ tool: t, cls = '' }: { tool: Tool
         {running && <span className="clock">运行中 {secs(since(t.t0))}</span>}
         {canOpen && <Icon name="right" cls="chev" />}
         {t.thumbs.map(p => (
-          <img key={p.key} className="thumb" src={p.src} title={p.tip} alt=""
+          <img key={p.key} className="thumb" src={p.src || undefined} title={p.tip} alt=""
                onClick={e => { e.stopPropagation(); send({ t: 'image', key: p.key }); }} />
         ))}
       </div>

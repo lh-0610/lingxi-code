@@ -222,6 +222,7 @@ export function reduce(s: State, op: PageOp, now: number): State {
     case 'toolSet': return patchTool(s, op[1], t => ({ ...t, ...op[2] }));
     case 'toolOut': return patchTool(s, op[1], t => addOutput(t, op[2]));
     case 'toolImage': return patchTool(s, op[1], t => ({ ...t, thumbs: [...t.thumbs, { key: op[2], src: op[3], tip: op[4] }] }));
+    case 'toolThumb': return patchTool(s, op[1], t => ({ ...t, thumbs: op[3] ? t.thumbs.map(p => (p.key === op[2] ? { ...p, src: op[3] } : p)) : t.thumbs.filter(p => p.key !== op[2]) }));
     case 'hook': return op[1] ? patchTool(s, op[1], t => ({ ...t, hooks: [...t.hooks, op[2]] })) : add(s, { kind: 'hook', view: op[2] }, now);
     case 'step': {
       const [, n, title, status] = op;

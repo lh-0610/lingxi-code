@@ -97,6 +97,7 @@ def test_every_op_python_sends_fits_the_protocol(monkeypatch):
         path = os.path.join(os.environ["LINGXI_DATA_DIR"], "pic.png")
         pic.save(path)
         v.handle(path, "tool_image")
+        v._on_thumb(next(iter(v._thumbs)), "data:image/png;base64,AA==")          # 后台画好了（web_thumbs）
         row = {"event": "PreToolUse", "name": "n", "cmd": "c", "status": "拦下", "failed": True, "outcome": "block", "out": "x"}
         v.handle(json.dumps(row), "hook_row")
         v.handle("", "reset_ai_reply")
