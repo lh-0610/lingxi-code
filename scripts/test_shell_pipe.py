@@ -148,3 +148,15 @@ def test_letting_go_leaves_them_alone():
         assert alive(child) and alive(grandchild)
     finally:
         subprocess.run(["taskkill", "/PID", str(child), "/F", "/T"], capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def test_it_looks_for_another_one_before_loading_everything():
+    """「已经开着一个」要马上说：界面和各家模型的 SDK 要加载十来秒，机器忙时更久。"""
+    with open(os.path.join(ROOT, "src", "shell_main.py"), encoding="utf-8") as f:
+        text = f.read()
+    look = text.index("single_instance.acquire(")
+    assert look < text.index("from .ui"), "界面包一导入就全带起来了"
+    before = "from src import crash_log, paths, shell_main, shell_pipe, single_instance, win_job, win_subprocess"
+    code = f"import sys\n{before}\nprint([m for m in sys.modules if m.startswith(('src.ui', 'src.agent', 'langchain', 'openai', 'anthropic'))])"
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    assert done.stdout.decode().strip() == "[]", done.stderr[-500:]

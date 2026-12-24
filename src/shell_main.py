@@ -7,6 +7,7 @@ scripts/run_shell.py。
 万一这个进程自己先没了，win_job 让系统把它起的一起收掉。
 """
 import argparse
+import gc
 import importlib.abc
 import json
 import os
@@ -54,8 +55,7 @@ def main(argv=None) -> int:
     app = QApplication(["lingxi", "-platform", "offscreen"])       # 用参数、不用环境变量：灵犀替用户跑的 Qt 程序不能也看不见
     del os.environ["QT_SCALE_FACTOR"]
     app.setQuitOnLastWindowClosed(False)
-    from .ui import main_thread_gc
-    main_thread_gc.install(app)
+    gc.disable()                                # 等下面 main_thread_gc 接手：回收只在界面线程做
 
     class Wire(QObject):
         """界面线程这头。收到的话在界面线程里按先后处理，「断了」排在它前面那些后面。"""
@@ -91,6 +91,9 @@ def main(argv=None) -> int:
         app.exec()
         return 3
 
+    # 从这里起才加载界面和各家模型的 SDK（十来秒）：上面「已经开着一个」要马上说得出来
+    from .ui import main_thread_gc
+    main_thread_gc.install(app)
     from .ui.fonts import ui_font
     from .ui import shell_clipboard
     from .ui.shell_view import ShellUI
