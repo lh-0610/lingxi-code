@@ -246,8 +246,7 @@ def _menu(w):
 
 def _dialogs(w):
     """还没换成网页的 Qt 弹窗，和「没同意」时各自该是什么。加了新的弹窗要补进来。换掉了的在 test_shell_popups.everything。"""
-    from src.ui import browser_dialogs, hook_dialog, slash_menu
-    from src.ui.settings_dialog import SettingsDialog, _CustomModelEditor
+    from src.ui import browser_dialogs
     from src.ui.widgets import QuitConfirmDialog
 
     def run(make):
@@ -260,10 +259,6 @@ def _dialogs(w):
         return go
     no = QDialog.Rejected
     return {
-        "设置": (run(lambda: SettingsDialog(w)), no),
-        "自定义模型": (run(lambda: _CustomModelEditor(w, {})), no),
-        "钩子": (run(lambda: hook_dialog.HookDialog(w)), no),
-        "自定义命令": (run(lambda: slash_menu.CommandDialog(w)), no),
         "退出前确认": (run(lambda: QuitConfirmDialog("1 个对话还在运行", w)), no),
         "网页的弹框": (run(lambda: browser_dialogs.PageDialog(w, "alert", "https://a.b", "x")), no),
         "网页要登录": (run(lambda: browser_dialogs.AuthDialog(w, "a.b", "")), no),
@@ -272,7 +267,7 @@ def _dialogs(w):
     }
 
 
-@pytest.mark.parametrize("name", ["设置", "自定义模型", "钩子", "自定义命令", "退出前确认", "网页的弹框", "网页要登录", "没走公共入口的菜单", "没走公共入口的选文件"])
+@pytest.mark.parametrize("name", ["退出前确认", "网页的弹框", "网页要登录", "没走公共入口的菜单", "没走公共入口的选文件"])
 def test_a_dialog_nobody_can_see_is_a_no(ui, name):
     stuck = []
 

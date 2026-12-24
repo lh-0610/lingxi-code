@@ -23,6 +23,7 @@ import json
 import re
 import secrets
 import time
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -63,7 +64,8 @@ def _file_icons() -> dict:
              "circle-help", "clipboard-list", "anchor", "check", "triangle-alert",
              "book-open", "book", "square-pen", "search", "chevron-right-sm", "chevron-down-sm", "ellipsis", "settings_lucide",
              "terminal", "panel-left", "undo-2", "lock", "unlock", "user", "moon", "sun", "globe", "panel-right",
-             "refresh_cw_lucide", "square-stop", "circle_lucide", "id_card_lucide", "rotate_ccw_lucide")
+             "refresh_cw_lucide", "square-stop", "circle_lucide", "id_card_lucide", "rotate_ccw_lucide",
+             "bot", "smartphone", "logs_lucide", "info_lucide")
     return {f"{n}.svg": Path(BASE_DIR, "icons", f"{n}.svg").read_text(encoding="utf-8") for n in names}
 
 
@@ -545,7 +547,7 @@ class WebMessageView(QWidget):
                                                          "new_chat_bg", "history_active_bg", "history_active_border", "history_active_text",
                                                          "history_hover_bg", "badge_run_text", "think_on_bg", "footer")})
         css.update({f"tok-{cat}": pal[token] for cat, token in TOKEN_BY_CATEGORY.items()})
-        css.update({"sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
+        css.update({"scheme": active_theme(), "sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
                     "side": f"{_mb.COLUMN_SIDE}px", "gutter": f"{_mb.GUTTER}px"})
         self._send("setup", {"css": css, "icons": _ICONS | _file_icons() | _dialog_icons(), "hint": QUEUE_HINT, "hintAfter": QUEUE_HINT_AFTER_S,
                              "clockAfter": _tc.ToolCallCard.CLOCK_AFTER_S})
@@ -975,11 +977,15 @@ class WebMessageView(QWidget):
                 return
             name = "_got_" + event
             parts = (self, self.composer, getattr(self.composer, "cards", None), self.sidebar, self.header, self.panels, self.popups,
-                     getattr(self.panels, "task", None), getattr(self.panels, "background", None), getattr(self.panels, "debug", None),
+                     getattr(self.popups, "settings", None), getattr(self.panels, "task", None), getattr(self.panels, "background", None), getattr(self.panels, "debug", None),
                      getattr(self.panels, "bodies", None))
             getattr(next((x for x in parts if hasattr(x, name)), None), name)(**msg)
-        except Exception:
-            logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")
+        except Exception as e:
+            if "formSave" in raw:                # 里面可能有刚填的密钥，报错的话里也可能带着：只说哪种错、错在哪
+                at = traceback.extract_tb(e.__traceback__)[-1]
+                logger.error(f"设置交上来的没处理成：{type(e).__name__}，{at.filename}:{at.lineno}")
+            else:
+                logger.exception(f"消息区网页发回的事件处理失败: {raw[:200]}")
 
     def _got_ready(self):
         self._ready, self.lost = True, False

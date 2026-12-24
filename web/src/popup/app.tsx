@@ -12,9 +12,11 @@ import { createStore } from '../shared/store';
 import { Config, Contain } from '../shared/ui';
 import type { OuterOp, PopupView, Setup } from '../protocol.gen';
 import { Dialog, type Note } from './Dialog';
+import { deliver, FormBox } from './Form';
 import { settled } from './keyboard';
 import { MenuBox } from './Menu';
 import { Picture, type Pic } from './Picture';
+import { SettingsBox } from './Settings';
 
 type Args<K extends OuterOp[0]> = Extract<OuterOp, [op: K, ...unknown[]]> extends [op: K, ...infer A] ? A : never;
 interface Shown { view: PopupView; note: Note; pic?: Pic }
@@ -39,7 +41,13 @@ const does: { [K in OuterOp[0]]: (...args: Args<K>) => void } = {
   fieldDo: editor.fieldDo,
   searchBar: toggleSearch,
   footer: (project, tip, usage, usageTip) => foot.set({ project, tip, usage, usageTip }),
+  formSecret: (...news) => deliver(['formSecret', ...news]),
+  formSet: (...news) => deliver(['formSet', ...news]),
+  formBad: (...news) => deliver(['formBad', ...news]),
+  settingsList: (...news) => deliver(['settingsList', ...news]),
 };
+
+const BOXES = { dialog: Dialog, sheet: Dialog, settings: SettingsBox, form: FormBox };
 
 export const isMine = (op: Op): op is OuterOp => op[0] in does;
 export const configure = (config: Setup) => store.set({ config });
@@ -58,12 +66,15 @@ function Popups() {
   const { open, config } = store.use();
   const { settling } = settled.use();
   // 画不出来的当场算取消，不能让 Python 一直等、整页点不了
-  return <Config value={config}>{open.map(({ view, note, pic }, i) => (
-    <Contain key={view.id} what="这个弹窗" watch={0} failed={() => send({ t: 'popupClose', id: view.id })}>
-      {view.kind === 'menu' ? <MenuBox view={view} /> : view.kind === 'picture' ? <Picture view={view} pic={pic} />
+  return <Config value={config}>{open.map(({ view, note, pic }, i) => {
+    if (view.kind === 'picture') return <Contain key={view.id} what="大图" watch={0} failed={() => send({ t: 'popupClose', id: view.id })}><Picture view={view} pic={pic} /></Contain>;
+    const Box = BOXES[view.kind === 'menu' ? 'dialog' : view.kind];
+    return <Contain key={view.id} what="这个弹窗" watch={0} failed={() => send({ t: 'popupClose', id: view.id })}>
+      {view.kind === 'menu' ? <MenuBox view={view} />
         : <div className={`pscrim ${settling && i === open.length - 1 ? 'settling' : ''}`} onMouseDown={e => { if (e.target === e.currentTarget) e.preventDefault(); }}>
-          <Dialog view={view} note={note} /></div>}
-    </Contain>))}</Config>;
+          <Box view={view} note={note} /></div>}
+    </Contain>;
+  })}</Config>;
 }
 
 function Foot() {

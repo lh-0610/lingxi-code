@@ -1,0 +1,311 @@
+"""设置窗口和三个编辑框（自定义模型、命令、钩子）画在网页里时，Python 这边的一半（外壳用，接在 WebPopups 上：`popups.settings`）。
+
+也是弹窗：编号只用一次、没点保存就是取消、页面没了当场算取消、弹窗开着时底下的点击不算，都用 control/popups.py 那一套。
+画什么、怎么核对、怎么存在 control/settings_view.py 和 edit_forms.py；这里只管开、问、转一手。
+
+- **密钥**：已经存着的不发给网页，点了眼睛才单独给那一个（`formReveal`）；交上来的不进日志（web_message_view._on_post 认得 formSave）。
+- 命令、钩子、权限规则改了当场生效，不等「保存」；自定义模型和表单里的项点了「保存」才写。
+"""
+import os
+
+from PySide6.QtCore import QObject, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QFileDialog
+
+from .. import __version__, hooks, paths
+from .. import slash_commands as sc
+from ..control import edit_forms as ef
+from ..control import form_view as fv
+from ..control import settings_form as sf
+from ..control import settings_lists as lists
+from ..control.popups import Popup
+from ..control.settings_view import SettingsSheet
+from . import dialogs
+
+NOT_SAVED = "还没有保存"
+WAITING = "灵犀在等你确认，关掉设置就能点"
+
+
+class Form:
+    """开着的一张表单。fields 画的那几项，交上来的照它核对；secrets：{项: 现在存着的}；save(每一项的值) 存，没成抛 ValueError / OSError。"""
+
+    def __init__(self, kind, view, *, fields=(), secrets=None, save=None):
+        self.fields, self.secrets, self._save = fields, secrets or {}, save
+        self.popup = Popup(kind, {"buttons": [{"key": "no", "text": "取消", "look": "secondary"}, {"key": "save", "text": "保存", "look": "primary"}], **view},
+                           {"no": False, "save": True}, no=False, submit=self.submit)
+
+    def submit(self, values) -> str:
+        """没存成返回原因，框留着。"""
+        try:
+            self._save(fv.filled(self.fields, fv.take(self.fields, values)))
+        except (ValueError, OSError) as e:
+            return str(e) or type(e).__name__
+        return ""
+
+
+class SettingsWindow(Form):
+    def __init__(self, host, page):
+        self._host, self._w = host, host._w
+        self.sheet = SettingsSheet(paths.CONFIG_PATH)
+        self.applied = None                      # 存完热更新的结果
+        self._picked = {}                        # 点「浏览」选过的文件夹
+        names = [p.name for p in sf.PAGES]
+        super().__init__("settings", {
+            "title": "设置", "foot": sf.HINT, "note": host.waiting, "banner": self.sheet.broken, "pages": self.sheet.view(),
+            "page": names.index(page) if page in names else 0,
+            "links": [{"what": what, "text": text, "icon": icon, "tip": tip} for what, text, icon, tip in sf.LINKS]})
+        self.secrets = self.sheet.secrets
+
+    def submit(self, values) -> str:
+        try:
+            written, bad = self.sheet.save(values)
+        except sf.Refused as e:
+            return str(e)
+        except Exception as e:
+            dialogs.critical(self._w, "保存失败", "配置没能写入 config.json，请检查文件权限。原来的内容没有动。", detail=str(e))
+            return NOT_SAVED
+        if bad:
+            self._send("formBad", [key for key, _line in bad])
+            dialogs.warning(self._w, sf.BAD_TITLE, "下面几项要改好再保存。还没有写入任何设置。", detail="\n".join(line for _key, line in bad),
+                            detail_label=sf.BAD_LABEL)
+            return NOT_SAVED
+        self.applied = sf.apply_now(written)
+        return ""
+
+    def _send(self, op, *args):
+        if not self.popup.done:                  # 问话的时候页面没了，设置跟着收了
+            self._host.send(op, self.popup.id, *args)
+
+    def _relist(self, name):
+        self._send("settingsList", self.sheet.table(name))
+
+    # ── 点了设置里的一个按钮。key：哪一行、哪一项 ──
+
+    def do(self, what, key):
+        act = getattr(self, f"_do_{what}", None)
+        if act is not None:
+            act(key)
+
+    def _do_addModel(self, _key):
+        cm = self._host.edit_model({})
+        if cm is not None:
+            self.sheet.models.add(cm)
+            self._relist("models")
+
+    def _do_editModel(self, key):
+        row = self.sheet.thing("models", key)
+        cm = self._host.edit_model(row[1]) if row is not None else None
+        if cm is not None:
+            row[1] = cm
+            self._relist("models")
+
+    def _do_deleteModel(self, key):
+        row = self.sheet.thing("models", key)
+        if row is not None and self._sure("models", row[1]):
+            self.sheet.models.drop(row)
+            self._relist("models")
+
+    def _do_revoke(self, key):
+        rule = self.sheet.thing("rules", key)
+        if rule is None:
+            return
+        if not lists.revoke(rule["id"]):
+            from .. import permission_rules
+            if any(r["id"] == rule["id"] for r in permission_rules.list_rules()):
+                dialogs.critical(self._w, "没撤销成", "权限规则没能写进文件，它还在生效。请检查文件权限后再试。")
+        self._relist("rules")
+
+    def _do_newCommand(self, _key):
+        self._host.edit_command(project=self.sheet.project)
+        self._relist("commands")
+
+    def _do_editCommand(self, key):
+        cmd = self.sheet.thing("commands", key)
+        if cmd is not None:
+            self._host.edit_command(name=cmd.name, description=cmd.description, body=cmd.body, source=cmd.source, project=self.sheet.project, editing=cmd)
+            self._relist("commands")
+
+    def _do_deleteCommand(self, key):
+        self._delete("commands", key, sc.delete)
+
+    def _do_newHook(self, _key):
+        self._host.edit_hook(project=self.sheet.project)
+        self._relist("hooks")
+
+    def _do_editHook(self, key):
+        hook = self.sheet.thing("hooks", key)
+        if hook is not None:
+            self._host.edit_hook(project=self.sheet.project, editing=hook)
+            self._relist("hooks")
+
+    def _do_deleteHook(self, key):
+        self._delete("hooks", key, hooks.delete_hook)
+
+    def _do_hookOn(self, key, on=True):
+        hook = self.sheet.thing("hooks", key)
+        if hook is None:
+            return
+        try:
+            lists.switch_hook(hook, on)
+        except (ValueError, OSError) as e:
+            dialogs.critical(self._w, "没改成", str(e))
+            self._relist("hooks")
+
+    def _do_hookOff(self, key):
+        self._do_hookOn(key, False)
+
+    def _sure(self, name, thing) -> bool:
+        return dialogs.confirm_danger(self._w, confirm_text="删除", glyph="trash", **lists.delete_words(name, thing))
+
+    def _delete(self, name, key, delete):
+        thing = self.sheet.thing(name, key)
+        if thing is None or not self._sure(name, thing):
+            return
+        try:
+            delete(thing)
+        except (OSError, ValueError) as e:
+            dialogs.critical(self._w, "没删掉", str(e))
+        self._relist(name)
+
+    def _do_browse(self, key):
+        item = sf.ITEMS.get(key)
+        if item is None or item.kind != "folder":
+            return
+        path = QFileDialog.getExistingDirectory(self._w, item.label, self._picked.get(key) or sf.text_of(self.sheet.config, key))
+        if path:
+            self._picked[key] = path
+            self._send("formSet", key, path)
+
+    # ── 打开目录和文件：交给系统的程序（外壳去开）──
+
+    def _open(self, path):
+        if path and os.path.exists(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        elif path:
+            dialogs.warning(self._w, "找不到", "路径不存在。", detail=path, detail_label="路径")
+
+    def _open_made(self, make, *where):
+        try:
+            self._open(make(*where, self.sheet.project))
+        except OSError as e:
+            dialogs.critical(self._w, "没建好", "要打开的文件夹、配置文件还没有，也没能建出来。", detail=str(e))
+
+    def _do_openMyCommands(self, _key):
+        self._open_made(lists.make_commands_dir, sc.SOURCE_MINE)
+
+    def _do_openProjectCommands(self, _key):
+        self._open_made(lists.make_commands_dir, sc.SOURCE_PROJECT)
+
+    def _do_openMyHooks(self, _key):
+        self._open_made(lists.make_hooks_file, hooks.SCOPE_MINE)
+
+    def _do_openProjectHooks(self, _key):
+        self._open_made(lists.make_hooks_file, hooks.SCOPE_PROJECT)
+
+    def _do_roles(self, _key):
+        self._open(sf.folder("roles"))
+
+    def _do_logs(self, _key):
+        self._open(sf.folder("logs"))
+
+    def _do_config(self, _key):
+        self._open(sf.folder("config"))
+
+    def _do_about(self, _key):
+        lines = ["多模型 AI 桌面客户端", "", f"版本：{__version__}", *(f"{head}：{text}" for head, text in sf.ABOUT)]
+        got = dialogs.choose(self._w, "灵犀 AI 助手", "\n".join(lines), [("source", "GitHub 源码", dialogs.SECONDARY), ("ok", "知道了", dialogs.PRIMARY)],
+                             tone="info", stacked=False)
+        if got == "source":
+            QDesktopServices.openUrl(QUrl(sf.SOURCE_URL))
+
+
+class WebSettings(QObject):
+    def __init__(self, popups, window):
+        super().__init__(popups)
+        self._popups, self._w = popups, window
+        self._open = {}                          # 开着的：编号 → Form
+        self.window = None                       # 开着的设置窗口
+        self.waiting = ""                        # 有要点的卡在等：设置盖着看不见，在底栏说一声
+
+    def send(self, *op):
+        self._popups._view._send(*op)
+
+    def _run(self, form) -> bool:
+        """弹出来，等到存了或者取消了。"""
+        popup = form.popup
+        self._open[popup.id] = form
+        try:
+            return self._popups.wait(popup).result
+        finally:
+            del self._open[popup.id]
+            popup.text = ""                      # 交上来的里面可能有密钥，不留着
+
+    # ── 开 ──
+
+    def open(self, page=""):
+        """打开设置，停在 page 那一页（settings_form.PAGES 的 name；不认识的就是第一页）。已经开着就不再开一个。"""
+        if self.window is not None:
+            return
+        self.window = SettingsWindow(self, page)
+        try:
+            saved = self._run(self.window)
+            applied = self.window.applied
+        finally:
+            self.window = None
+        if not saved:
+            return
+        self._w._on_config_applied(applied, from_settings=True)
+        if applied is not None and applied.restart_needed and dialogs.success(
+                self._w, "已保存", "其它改动已经生效。标题栏的改动要重启应用才生效。", dialogs.Yes | dialogs.No, dialogs.Yes,
+                labels={dialogs.Yes: "立即重启", dialogs.No: "稍后"}) == dialogs.Yes:
+            self._w.restart()
+
+    def edit_model(self, cm) -> dict | None:
+        """编辑一条自定义模型（{} 是新建）。返回改好的，取消是 None。这里不写盘。"""
+        made = []
+        ok = self._run(Form("form", {"title": "自定义模型", "focus": "name", "fields": (fields := ef.model_fields(cm))}, fields=fields,
+                            secrets={"api_key": str(cm.get("api_key") or "")}, save=lambda values: made.append(ef.save_model(values, cm))))
+        return made[-1] if ok else None
+
+    def edit_command(self, *, project=None, editing=None, **filled) -> str:
+        """新建 / 编辑命令，存好了返回命令名，取消返回空串。参数同 slash_menu.CommandDialog。"""
+        saved = []
+
+        def save(v):
+            sc.save(v["name"], v["description"], v["body"], v["source"], project=project, replace=editing)
+            saved.append(v["name"].strip())
+        fields = ef.command_fields(project=project, **filled)
+        view = {"title": "编辑命令" if editing is not None else "新建命令", "foot": ef.COMMAND_HINT, "focus": "body" if filled.get("name") else "name", "fields": fields}
+        return saved[-1] if self._run(Form("form", view, fields=fields, save=save)) else ""
+
+    def edit_hook(self, *, project=None, editing=None) -> str:
+        """新建 / 编辑钩子，存好了返回写进的配置文件，取消返回空串。"""
+        saved = []
+        fields, swaps = ef.hook_fields(project, editing)
+        view = {"title": "编辑钩子" if editing is not None else "新建钩子", "foot": ef.HOOK_HINT, "focus": "run" if editing is not None else "event",
+                "fields": fields, "swaps": swaps}
+        return saved[-1] if self._run(Form("form", view, fields=fields, save=lambda v: saved.append(ef.save_hook(v, project, editing)))) else ""
+
+    def card_waits(self, on):
+        """有没有要点的卡在等（ShellCards 说的）。"""
+        said = WAITING if on else ""
+        if said != self.waiting:
+            self.waiting = said
+            if self.window is not None and not self.window.popup.done:
+                self.send("popupNote", self.window.popup.id, said, False, True)
+
+    # ── 网页报上来的 ──
+
+    def _got_formSave(self, id, values):
+        if id in self._open:
+            self._popups.desk.press(id, "save", values)
+
+    def _got_formReveal(self, id, key):
+        form, top = self._open.get(id), self._popups.desk.top
+        if form is not None and top is form.popup and key in form.secrets:
+            self.send("formSecret", id, key, form.secrets[key])
+
+    def _got_settingsDo(self, id, what, key=""):
+        w = self.window
+        if w is not None and id == w.popup.id and self._popups.desk.counts(id):
+            w.do(what, key)

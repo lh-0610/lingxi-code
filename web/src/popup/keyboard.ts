@@ -21,6 +21,7 @@ interface Open {
   danger: boolean;
   first: () => HTMLElement | null;      // 一拿到键盘，焦点放哪
   text: () => string;                   // 框里现在的字
+  enter?: (on: string) => void;         // 按了回车由它自己来（表单），on 是焦点所在的按钮
   state: 'waiting' | 'soft' | 'on';
   came: Element | null;                 // 之前焦点在哪
 }
@@ -43,6 +44,7 @@ function settle() {
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
 const isField = (e: EventTarget | null): e is Field => e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement;
+const isPick = (e: EventTarget | null) => e instanceof HTMLSelectElement;
 
 // ── 用户是不是正在打字 ──
 let keyAt = -Infinity;
@@ -118,8 +120,8 @@ export function counts(id: string): boolean {
 
 // ── 键盘 ──
 
-const stops = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button, input, textarea, [tabindex="0"]')]
-  .filter(x => x.tabIndex >= 0 && !(x as HTMLButtonElement).disabled);
+const stops = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex="0"]')]
+  .filter(x => x.tabIndex >= 0 && !(x as HTMLButtonElement).disabled && !x.closest('[hidden]') && !(x instanceof HTMLInputElement && x.type === 'radio' && !x.checked));
 
 function step(p: Open, by: number) {
   const all = stops(p.el), at = all.indexOf(document.activeElement as HTMLElement);
@@ -158,13 +160,17 @@ function takes(p: Open, e: globalThis.KeyboardEvent): boolean {
   const button = target instanceof HTMLButtonElement ? target : null;
   if (key === 'Enter') {
     if (target instanceof HTMLTextAreaElement && !(e.ctrlKey || e.metaKey)) return false;            // 多行：回车换行
-    if (button && !button.dataset.key && !p.danger) return false;                                    // 「复制」：就是按它
+    if (button && !button.dataset.key && !p.danger) { early = false; return e.repeat; }              // 「复制」「编辑」：就是按它
     if (e.repeat) return true;
     if (settling()) settle();
-    else if (p.state === 'on') { rest(); send({ t: 'popupEnter', id: p.id, on: button?.dataset.key ?? '', text: p.text() }); }
+    else if (p.state === 'on') {
+      const on = button?.dataset.key ?? '';
+      rest();
+      if (p.enter) p.enter(on); else send({ t: 'popupEnter', id: p.id, on, text: p.text() });
+    }
     return true;
   }
-  if (combo || isField(target) || key.length !== 1) return false;
+  if (combo || isField(target) || isPick(target) || key.length !== 1) return false;
   if (key !== ' ') settle();                                    // 在打字、没看见弹窗：接着等，后面跟着的空格、回车不算
   else if (settling()) settle();
   else { early = false; return !button || e.repeat; }           // 空格按焦点所在的按钮，浏览器自己会点它

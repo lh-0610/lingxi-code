@@ -530,9 +530,95 @@ export interface PopupItem {
   tip: string;
 }
 
+export interface FormOption {
+  text: string;
+  value: string;
+  enabled: boolean;
+}
+
+export interface FormField {
+  key: string;
+  kind: "text" | "secret" | "lines" | "folder" | "bool" | "pick" | "parts";
+  label: string;
+  value?: string;
+  on?: boolean;
+  hint?: string;
+  note?: string;
+  unit?: string;
+  options?: FormOption[];
+  height?: number;
+  mono?: boolean;
+  off?: boolean;
+  filled?: boolean;
+  tail?: string;
+}
+
+export interface FieldPatch {
+  label?: string;
+  hint?: string;
+  note?: string;
+  off?: boolean;
+}
+
+export interface SetButton {
+  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about";
+  text: string;
+  tip: string;
+  enabled: boolean;
+}
+
+export interface SetRow {
+  key: string;
+  badge: string;
+  name: string;
+  text: string;
+  tip: string;
+  where: string;
+  whereTip: string;
+  state: string;
+  bad: boolean;
+  on: boolean | null;
+  buttons: SetButton[];
+}
+
+export interface SetGroup {
+  title: string;
+  rows: SetRow[];
+}
+
+export interface SetList {
+  name: "models" | "rules" | "commands" | "hooks";
+  errors: string[];
+  empty: string;
+  groups: SetGroup[];
+}
+
+export interface SetBlock {
+  kind: "title" | "note" | "card" | "field" | "buttons" | "list";
+  text?: string;
+  hint?: string;
+  note?: string;
+  fields?: FormField[];
+  buttons?: SetButton[];
+  table?: SetList;
+}
+
+export interface SetPage {
+  title: string;
+  icon: string;
+  blocks: SetBlock[];
+}
+
+export interface SetLink {
+  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about";
+  text: string;
+  icon: string;
+  tip: string;
+}
+
 export interface PopupView {
   id: string;
-  kind: "dialog" | "sheet" | "menu" | "picture";
+  kind: "dialog" | "sheet" | "menu" | "picture" | "settings" | "form";
   title?: string;
   buttons?: PopupButton[];
   focus?: string;
@@ -556,6 +642,12 @@ export interface PopupView {
   x?: number;
   y?: number;
   right?: boolean;
+  foot?: string;
+  fields?: FormField[];
+  swaps?: Record<string, Record<string, Record<string, FieldPatch>>>;
+  pages?: SetPage[];
+  page?: number;
+  links?: SetLink[];
 }
 
 /** Python → 网页 */
@@ -672,7 +764,11 @@ export type OuterOp =
   | [op: "fieldDo", what: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll", text: string]
   | [op: "popupPicture", id: string, src: string, width: number, height: number]
   | [op: "footer", project: string, tip: string, usage: string, usageTip: string]
-  | [op: "searchBar"];
+  | [op: "searchBar"]
+  | [op: "formSecret", id: string, key: string, text: string]
+  | [op: "formSet", id: string, key: string, text: string]
+  | [op: "formBad", id: string, keys: string[]]
+  | [op: "settingsList", id: string, table: SetList];
 
 /** 网页 → Python */
 export type HostEvent =
@@ -800,4 +896,7 @@ export type OuterEvent =
   | { t: "popupCopy"; id: string }
   | { t: "fieldCopied"; text: string }
   | { t: "projectMenu" }
-  | { t: "debug" };
+  | { t: "debug" }
+  | { t: "formSave"; id: string; values: Record<string, string | boolean> }
+  | { t: "formReveal"; id: string; key: string }
+  | { t: "settingsDo"; id: string; what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about"; key?: string };

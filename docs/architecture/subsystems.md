@@ -95,8 +95,9 @@
 - **「允许并记住」写的是真正会记下的那个**：取 `check_command` 给的 `remember_key`（`cd web && npm test` 记的是 npm），空的就不给按钮，手机上的「记住同类」同一个条件
 - `shell_cwd` 是会话自己的：切会话、切项目都不清，切回来接着在原来 cd 到的目录执行
 
-## 设置保存（src/ui/settings_dialog.py）
-- 保存时重读一遍 `config.json`，只覆盖对话框管的键（`_config_on_disk`）：对话框开着时别处加的 `mcp_servers` 之类不会被打开时的快照盖掉。自定义模型在原来那份 dict 上更新，编辑器不显示的字段（`context_window`）原样留着
+## 设置保存（src/control/settings_form.py + ui/settings_dialog.py）
+- 有哪些页哪些项（`PAGES`）、怎么读、怎么核对、怎么存，Qt 版和网页版（[web-ui.md](web-ui.md)「设置窗口」）共用一份；加设置项改 `PAGES`
+- 保存时重读一遍 `config.json`，只覆盖对话框管的键（`settings_form.update`）：对话框开着时别处加的 `mcp_servers` 之类不会被打开时的快照盖掉。自定义模型在原来那份 dict 上更新，编辑器不显示的字段（`context_window`）原样留着
 - 数字框认千分位（`150,000`）；填的不是数字就停下来列出哪几项、什么都不写，不再静默换成默认值还提示「已生效」。空着 = 用默认值；0 是合法值，重开设置照样显示 0
 
 ## 系统托盘（src/floating.py）

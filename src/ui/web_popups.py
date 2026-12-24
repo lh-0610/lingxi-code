@@ -18,11 +18,12 @@ from ..control.presence import REPORTS
 from ..paths import logger
 from . import web_thumbs
 from .web_message_view import PagePart
+from .web_settings import WebSettings
 
 DRAW_WAIT_MS = 8000          # 等网页画出来最多多久（同确认卡）
 
 # 弹窗、菜单开着时照收的：只是报个数、报打了什么字、问列表里有什么，不会让灵犀去做什么；右键菜单也是弹窗的一种
-STILL = REPORTS | frozenset("popupPress popupEnter popupClose popupCheck popupCopy inputMenu textMenu".split())
+STILL = REPORTS | frozenset("popupPress popupEnter popupClose popupCheck popupCopy inputMenu textMenu formSave formReveal settingsDo".split())
 
 
 class WebMenu(QMenu):
@@ -48,6 +49,7 @@ class WebPopups(PagePart):
         self._hidden = False                     # 窗口收在托盘里、最小化了：页面被放慢，不能拿「多久没画好」来判
         self._late = QTimer(self, singleShot=True, interval=DRAW_WAIT_MS)
         self._late.timeout.connect(lambda: self.lost("等了一阵没画出来"))
+        self.settings = WebSettings(self, window)      # 设置窗口和三个编辑框（web_settings.py）
         view.popups = self
 
     # ── 弹一个，等结果 ──

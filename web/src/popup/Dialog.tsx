@@ -37,7 +37,7 @@ function Field({ id, field: f }: { id: string; field: PopupField }) {
 }
 
 /** 能选、能右键复制的一段字。 */
-const pick = (e: MouseEvent) => {
+export const pick = (e: MouseEvent) => {
   const at = (e.target as Element).closest('[data-pick]');
   e.preventDefault();
   e.stopPropagation();

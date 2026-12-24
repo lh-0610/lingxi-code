@@ -93,3 +93,58 @@
 #foot button:hover { color: var(--text); background: var(--history-hover-bg); border-color: var(--sidebar-border); }
 #foot span { flex: none; color: var(--footer); }
 #popups .ptick { display: flex; align-items: center; gap: 8px; width: fit-content; margin-top: 14px; font-size: 12.5px; line-height: 18px; color: var(--text-dim); cursor: pointer; } #popups .lead .ptick { margin-left: 48px; } #popups .ptick input { margin: 0; width: 15px; height: 15px; accent-color: var(--mv-indigo); cursor: pointer; }
+
+/* 表单：设置窗口和三个编辑框。尺寸、颜色照 ui/settings_dialog.py、hook_dialog.py */
+#popups .pscrim:has(.fsheet) ~ .pscrim:not(.pscrim ~ .pscrim ~ .pscrim) { background: var(--dlg-scrim); }      /* 叠在设置上：两个框一样大、按钮挨着按钮，得再暗一层 */
+#popups .fsheet { user-select: none; color-scheme: var(--scheme); } #popups .fsheet.small { width: min(560px, calc(100vw - 64px)); height: auto; max-height: calc(100vh - 64px); }
+#popups .fsheet.settings { width: min(800px, calc(100vw - 64px)); height: min(620px, calc(100vh - 64px)); overflow: hidden; }
+#popups .fsheet footer { height: auto; min-height: 64px; padding: 10px 24px; }
+#popups .ffoot { flex: 1; min-width: 0; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .ffoot.bad { font-weight: 600; color: var(--dlg-err-fg); } #popups .ffoot.tell { font-weight: 600; color: var(--dlg-warn-fg); }
+#popups .fbanner { flex: none; margin: 12px 24px 0; }
+#popups .fbody { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 16px 24px 14px; }
+#popups .field { display: flex; flex-direction: column; gap: 5px; } #popups .field.fline { flex-direction: row; }
+#popups .fline { display: flex; align-items: center; gap: 6px; }
+#popups .flabel { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--mv-text); } #popups .small .flabel { font-size: 12px; font-weight: 400; color: var(--dlg-body); }
+#popups .fnote, #popups .snote { font-size: 12px; line-height: 17px; color: var(--mv-text-sec); white-space: pre-wrap; } #popups .bad { color: var(--mv-bad); }
+#popups .fbox { flex: 1 1 auto; min-width: 0; width: 100%; min-height: 32px; padding: 5px 10px; border: 1px solid var(--mv-chip-border); border-radius: 6px; font: 13px/20px var(--mono); color: var(--mv-text); background: var(--mv-header-bg); }
+#popups .fbox:focus { outline: 0; border-color: var(--mv-indigo); background-color: var(--mv-card-bg); } #popups .fbox::placeholder { color: var(--mv-muted2); }
+#popups .fbox[aria-invalid] { border-color: var(--dlg-err-fg); }
+#popups textarea.fbox { flex: none; display: block; resize: vertical; }
+#popups textarea.fbox::-webkit-scrollbar-corner { background: transparent; } #popups textarea.fbox::-webkit-resizer { background: linear-gradient(135deg, transparent 50%, var(--mv-text-sec) 50% 60%, transparent 60% 75%, var(--mv-text-sec) 75% 85%, transparent 85%); }      /* 滚动条换过样子，这个角不自己画就是白的 */
+#popups select.fbox { appearance: none; padding-right: 30px; font-family: var(--sans); text-overflow: ellipsis; background-repeat: no-repeat;
+                      background-image: linear-gradient(45deg, transparent 50%, var(--mv-text-sec) 50%), linear-gradient(135deg, var(--mv-text-sec) 50%, transparent 50%); background-position: right 15px center, right 10px center; background-size: 5px 5px; }
+#popups option { color: var(--mv-text); background: var(--mv-card-bg); } #popups option:checked { color: var(--dlg-nav-active-text); background: var(--dlg-nav-active-bg); font-weight: 600; }
+#popups .small .fbox { min-height: 34px; padding: 6px 12px; border-color: var(--dlg-input-border); border-radius: 10px; font-family: var(--sans); color: var(--dlg-title); background-color: var(--dlg-input-bg); }
+#popups .small .fbox.mono { font-family: var(--mono); } #popups .small .fbox:focus { border-color: var(--dlg-input-focus); } #popups .small .fbox:disabled { opacity: .5; }
+#popups .field.fline .fbox { flex: none; width: 72px; }
+#popups .fside { flex: none; height: 32px; padding: 0 11px; border: 1px solid var(--mv-chip-border); border-radius: 6px; font-size: 12px; color: var(--mv-text-sec); background: var(--mv-header-bg); }
+#popups :is(.fside, .sbtn):not(:disabled):hover, #popups .fside[aria-pressed=true] { color: var(--mv-indigo); border-color: var(--mv-indigo); }
+#popups :is(.fside, .sbtn, .fsheet nav button):focus-visible { box-shadow: 0 0 0 2px var(--dlg-focus-ring); }
+#popups .ftick { display: flex; align-items: center; gap: 8px; width: fit-content; font-size: 13px; line-height: 20px; color: var(--mv-text); cursor: pointer; } #popups .field:has(.ftick) .fnote { margin-left: 24px; }
+#popups .fsheet input[type=checkbox] { flex: none; margin: 0; width: 16px; height: 16px; accent-color: var(--mv-indigo); cursor: pointer; } #popups .fsheet input[type=checkbox]:focus-visible { box-shadow: 0 0 0 2px var(--dlg-focus-ring); }
+#popups .fparts { display: flex; } #popups .fparts label { position: relative; display: grid; place-items: center; min-height: 29px; padding: 0 14px; border: 1px solid var(--dlg-input-border); font-size: 13px; color: var(--dlg-title); cursor: pointer; }
+#popups .fparts input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+#popups .fparts label:first-child { border-radius: 8px 0 0 8px; border-right-width: 0; } #popups .fparts label:last-child { border-radius: 0 8px 8px 0; }
+#popups .fparts label:has(:checked:enabled) { font-weight: 600; color: var(--dlg-nav-active-text); background: var(--dlg-nav-active-bg); } #popups .fparts label:has(:disabled) { color: var(--dlg-secondary-border); cursor: default; }
+#popups .fparts label:has(:focus-visible) { box-shadow: 0 0 0 2px var(--dlg-focus-ring); }
+
+#popups .sbody { flex: 1; min-height: 0; display: flex; }
+#popups .sbody nav { flex: none; display: flex; flex-direction: column; gap: 2px; width: 168px; padding: 14px 10px; overflow-y: auto; background: var(--dlg-nav-bg); border-right: 1px solid var(--dlg-border); }
+#popups .sbody nav button { flex: none; display: flex; align-items: center; gap: 7px; height: 36px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: var(--mv-text-sec); }
+#popups .sbody nav button:hover { color: var(--mv-text); background: var(--dlg-hover-bg); }
+#popups .sbody nav button[aria-selected=true] { font-weight: 600; color: var(--dlg-nav-active-text); background: var(--dlg-nav-active-bg); }
+#popups nav .ic, #popups nav svg { width: 16px; height: 16px; } #popups .sgap { flex: 1; }
+#popups .sbody nav .slink { height: 28px; padding: 0 8px; border-radius: 6px; font-size: 12px; } #popups .sbody nav .slink:hover { color: var(--dlg-nav-active-text); } #popups .slink .ic, #popups .slink svg { width: 14px; height: 14px; }
+#popups .spage { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; padding: 20px 28px; } #popups .spage[hidden] { display: none; }
+#popups .spage > * { flex: none; }
+#popups h3 { margin: 0; padding-top: 6px; font-size: 12px; line-height: 17px; font-weight: 600; letter-spacing: 1px; color: var(--mv-text-sec); }
+#popups .scard, #popups .srow { border: 1px solid var(--mv-chip-border); border-radius: 8px; background: var(--mv-header-bg); }
+#popups .scard { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; } #popups .scard > b, #popups .srow b { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--mv-text); }
+#popups .stable, #popups .sgroup { display: flex; flex-direction: column; gap: 8px; } #popups .sbar { display: flex; flex-wrap: wrap; gap: 8px; }
+#popups .srow { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 7px 12px; }
+#popups .srow b { min-width: 72px; } #popups .rules .srow b { flex: 1; } #popups .commands .srow b { min-width: 110px; font-family: var(--mono); }
+#popups .stext { flex: 1; min-width: 0; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .hooks .stext { font-family: var(--mono); }
+#popups .models .srow { flex-wrap: wrap; } #popups .models .srow b { flex: 1; } #popups .models .stext { order: 1; flex: 0 0 100%; }
+#popups .models + .sbar .sbtn { flex: 1; min-height: 34px; border: 1.5px dashed var(--mv-chip-border); border-radius: 8px; font-size: 13px; }
+#popups .sdim { flex: none; max-width: 160px; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .sdim.bad { color: var(--mv-bad); }
+#popups .sbtn { flex: none; min-height: 28px; padding: 0 12px; border: 1px solid var(--mv-chip-border); border-radius: 6px; font-size: 12px; color: var(--mv-text-sec); } #popups .sbtn:disabled { opacity: .5; cursor: default; }

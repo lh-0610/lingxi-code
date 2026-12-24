@@ -2,7 +2,7 @@
 
 默认用假模型（不联网、不花钱），对话和设置放在仓库里的 .shell-data/，项目是 .shell-data/work，不碰平时的数据。
 
-  --config 路径    用这份 config.json（真模型）；对话记录仍放在 .shell-data/，外壳里打不开设置，不会改它
+  --config 路径    用这份 config.json（真模型）。每次启动抄一份到 .shell-data/ 里用，在设置里点保存改的是抄来的那份，原来的不动
   --project 目录   灵犀在哪个目录里干活
   --data 目录      换个地方放对话和设置
   --web / --qt     不开外壳，用同一份数据开现在的网页版 / Qt 版，好放在一起比
@@ -13,6 +13,7 @@ Electron 先找用户目录的 .lingxi/electron/<版本>/，再找仓库上层�
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -43,7 +44,7 @@ def electron() -> str:
 
 
 def prepare(data, config="", project="") -> dict:
-    """备好数据目录，返回要加的环境变量。没给 config 就开一个假模型。"""
+    """备好数据目录，返回要加的环境变量。没给 config 就开一个假模型；给了就抄一份，试用时在设置里改什么都碰不到原来那份。"""
     memory = os.path.join(data, "chat_memory")
     os.makedirs(memory, exist_ok=True)
     if not project:
@@ -52,12 +53,14 @@ def prepare(data, config="", project="") -> dict:
     project = os.path.normpath(os.path.abspath(project)).replace("\\", "/")
     with open(os.path.join(memory, "projects.json"), "w", encoding="utf-8") as f:
         json.dump({"current": project, "projects": [{"name": os.path.basename(project), "path": project}]}, f, ensure_ascii=False)
+    mine = os.path.join(data, "config.json")
     if not config:
         import shell_fake_model
-        config = os.path.join(data, "config.json")
-        with open(config, "w", encoding="utf-8") as f:
+        with open(mine, "w", encoding="utf-8") as f:
             json.dump(shell_fake_model.config(shell_fake_model.serve()), f, ensure_ascii=False)
-    return {"LINGXI_DATA_DIR": data, "LINGXI_LOG_DIR": os.path.join(data, "logs"), "LINGXI_CONFIG_PATH": os.path.abspath(config)}
+    elif os.path.abspath(config) != os.path.abspath(mine):
+        shutil.copyfile(config, mine)
+    return {"LINGXI_DATA_DIR": data, "LINGXI_LOG_DIR": os.path.join(data, "logs"), "LINGXI_CONFIG_PATH": os.path.abspath(mine)}
 
 
 def launch(exe, data, env, **options) -> subprocess.Popen:

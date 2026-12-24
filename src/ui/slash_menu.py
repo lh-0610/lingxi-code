@@ -308,6 +308,8 @@ class CommandDialog(dialogs.CardDialog):
 
 def open_command_dialog(parent, **kwargs) -> str:
     """弹「新建 / 编辑命令」；存好了返回命令名，取消返回空串。"""
+    if dialogs.page is not None:
+        return dialogs.page.settings.edit_command(**kwargs)
     dlg = CommandDialog(parent, **kwargs)
     ok = dlg.exec() == dialogs.QDialog.Accepted
     name = dlg.saved_name() if ok else ""

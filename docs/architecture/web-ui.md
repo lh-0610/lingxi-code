@@ -2,7 +2,7 @@
 
 > Qt 界面正在一块块换成 React + TypeScript。Qt 窗口先留着当外壳，每换一块，旧的留开关能切回。
 > 已换：侧栏、顶栏、消息区、输入区（含空白页、排队面板）、等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任）、任务面板、文件面板（外壳、文件差异、文档预览）、「后台任务」页，都在同一个网页里，网页铺满整个窗口。`main.py --web-chat` 或 `LINGXI_WEB_CHAT=1` 才用；默认仍是 Qt 版，网页起不来自动退回，见 `ChatUI._make_message_view`。
-> 还是 Qt 的：右上角的窗口按钮、文件面板标签里的浏览器、对话框、右键和「⋯」菜单、对话区底下那行项目和用量。后三样在外壳里已经换成网页，见「弹窗和菜单」。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
+> 还是 Qt 的：右上角的窗口按钮、文件面板标签里的浏览器、对话框（含设置）、右键和「⋯」菜单、对话区底下那行项目和用量。后三样在外壳里已经换成网页，见「弹窗和菜单」「设置窗口」。确认卡的 Qt 版还在：默认用它，网页画不出来时也退回它。
 
 ## 工程
 ```
@@ -15,7 +15,7 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/header/              # 顶栏
   src/panels/              # 右侧面板：app 应用操作 · Shell 文件面板的外壳 · Bodies 文件差异和文档预览 · diff 差异正文 · pages 文档的页面 · picking 拖着选字 · held 选中的字 · Task 任务面板 · Background 后台任务页 · output 命令输出 · Edge 左边缘的拖动条
   src/messages/            # 消息区：state 状态推导 → app 应用操作 → Round / blocks / Tools / ResultCard / Welcome 画
-  src/popup/               # 外壳才用：app 应用操作 · keyboard 键盘归谁、半秒内不算 · Dialog 弹窗 · Menu 菜单；底下那行项目和用量也在这里
+  src/popup/               # 外壳才用：app 应用操作 · keyboard 键盘归谁、半秒内不算 · Dialog 弹窗 · Menu 菜单 · Settings 设置窗口 · Form 编辑框和每一种输入框；底下那行项目和用量也在这里
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
 src/ui/web/messages.{js,css}   # 构建产物，一起提交（逐字节比对，见 .gitattributes）
@@ -34,6 +34,7 @@ src/ui/web_bodies.py       # Python 端的文件差异，和差异、预览共�
 src/ui/web_docs.py         # Python 端的文档预览；页面图由 pdf_tiles.py 按需画
 src/ui/web_cards.py        # Python 端的卡：接在输入区上（composer.cards）；网页画不了时退回 Qt 卡也在这里
 src/ui/web_popups.py       # Python 端的弹窗和菜单（外壳的 view.popups、dialogs.page）：弹出来、等结果
+src/ui/web_settings.py     # Python 端的设置窗口和三个编辑框（popups.settings）
 src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式切分
 ```
 - **改了 `web/` 源码**：`python scripts/web_build.py`（类型检查 + 构建 + 记指纹），产物一起提交。忘了构建或手改产物，`test_web_protocol.py` 和 `installer/build.py` 会报出来；CI 从源码重新构建一遍逐字节比
@@ -157,7 +158,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
   - **不抢正在打的字**：弹窗来的时候用户在打字、在选字，焦点留在原处，字照样进去，回车不算。停手两秒后才拿键盘，而且不停在按钮上，要点一下或按 Tab 才接回车、空格。用户自己点出来的马上拿
   - 刚露出来的半秒里点击、回车、空格不算，还在按就重新等；Esc 和 × 只会取消，随时都算
   - 收起后焦点回原来的地方；确认卡重新等半秒，而且要点一下才接快捷键
-- **字一律当纯文本**，`rich_text` 不认（现在只有设置里的「关于」用，设置还没换）。复制的是 Python 自己那份，网页只说要复制
+- **字一律当纯文本**，`rich_text` 不认（只有 Qt 版设置里的「关于」用；网页版的拆成了几行字加一个按钮）。复制的是 Python 自己那份，网页只说要复制
 - **要填的框**：`typed` 回一行字数、能不能交，`submit` 回没成的原因、留在原处（编辑固定限制，规则在 `control/pinned_limits.py`，和 Qt 版同一份）
 - **文字框的右键菜单**：外壳里没有 QtWebEngine 的编辑命令，由网页自己做（`fieldDo`），剪切、复制到的字报回来由 Python 写剪贴板，粘贴的字由 Python 读
 - **看大图**（`Picture.tsx`、`WebPopups.picture`）也是弹窗的一种，所以盖着时底下按不到、来的确认等着。先压暗，图在后台线程里照窗口缩好了再补上来（`web_thumbs.enlarge`，几 MB 的截图不整张发过去）；不等结果，不进嵌套循环。双击缩略图的第二下不会把它收了
@@ -168,8 +169,39 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - 和 Qt 版不同的几处：右键菜单放不下时翻到另一边；多行框里光标停在末尾；编辑固定限制能用 Ctrl+回车 存；菜单和弹窗出不了窗口
 - 测试：规则 `test_popups.py`，窗口 `test_shell_popups.py`，组件 `popup.test.tsx`，真后台退出 `test_shell_run.py`，真 Electron `test_shell_electron.py`
 
+## 设置窗口和三个编辑框（control/settings_form.py 等 + web_settings.py + popup/Settings.tsx、Form.tsx，只有外壳用）
+设置、自定义模型、自己的命令（`/` 列表里的「新建命令」、气泡上的「存成命令」也走它）、钩子。是弹窗的两种（`kind`：`settings` / `form`），编号只用一次、叠放、键盘、没人能点就是取消，全是上一节那一套。
+```
+src/control/settings_form.py    # 有哪些页哪些项（PAGES，两版都照它画）、怎么读、怎么核对、怎么存进 config.json；自定义模型改到一半的草稿
+src/control/settings_view.py    # 网页版开着的一次设置：画什么、每一行的编号、交上来的怎么存
+src/control/settings_lists.py   # 权限规则、命令、钩子、自定义模型四张列表写什么；撤销、开关怎么做
+src/control/edit_forms.py       # 三个编辑框有哪些框、选了时机别的框怎么变、填的怎么变成一条
+src/control/form_view.py        # 一个字段发给网页长什么样、交上来的怎么查（take）、密钥只给末四位
+```
+- **加一个设置项**：在 `PAGES` 里加一个 `Item`，两版都有了；再到 `test_settings_form.EACH` 补上改成什么、管哪个常量（不补会报）
+- **填了什么留在网页里，点「保存」才一次交上来，只交动过的**。取消、Esc、×、页面崩了、换页、退出、后台没了，config.json 一个字节都不动。自定义模型改到一半的在 Python 手里（`ModelsDraft`），同样要点「保存」。和 Qt 版一样，有没保存的改动时关掉不问
+- **命令、钩子、权限规则当场生效**，不等「保存」，和 Qt 版一样。设置里只有 `SetAction` 列的那些动作，没有放行、信任的口子；存到本项目的钩子第一次跑之前照样要问
+- **存（`settings_form.update`）**：重读磁盘上最新的那份，只改交上来的几项；先写临时文件再替换，替换前再看一眼，别人刚改过就在他那份上重来（最多五次）；没变化就不写。写不进去时原文件不动、说清楚、框留着。文件在但读不出来（手改坏了）就不写，免得盖掉；没了就用打开时读到的那份当底子。自定义模型按条合并，同一条两边都改过就不收，请用户重开
+- **密钥**：
+  - 表单里只有「填过没有」和末四位（不到 12 个字的连末四位也不给）；点了眼睛才由 `formReveal` 单独要那一个，收起来网页就丢掉；盖在底下的框不给
+  - 没动过的不交，原样留着；点「清空」、或者看着它删光，交上来的是空的，真的清掉。打了新的又删光算没动过
+  - 不进日志：`formSave` 处理出错时只记哪种错、错在哪一行，不记内容也不记报错的话（`WebMessageView._on_post`）；热更新出错的那段先打码
+  - 遮着的时候右键不给剪切、复制
+- **交上来的不可信**（`form_view.take`）：不认识的项、类型不对、不在下拉框里的、灰着的选项，整份不收。数字的范围也查，不在范围里的 `config.py` 会悄悄换成别的，不如当场说
+- **列表里每一行有个编号，重列一次全换新的**，晚到的点击落不到别的行上
+- **开着的时候**：
+  - 来了确认卡：送到了但盖在底下，点不了，不算同意也不算拒绝；设置底栏写着「灵犀在等你确认，关掉设置就能点」。通知照弹
+  - 又来一个弹窗：叠在上面，先答它，这时交上来的保存不算
+  - 换了会话、项目：设置照开着，「本项目」一直是打开时那个
+  - 别处改了 config.json：热更新照常，这里没动过的项不会盖掉它
+- **选了时机别的框跟着变**是一张表（`swaps`）随表单发过去的，不来回问
+- 下拉框是原生的 `<select>`：滚轮经过不改选中项（实测）；并排几块选一块是原生单选框，方向键归浏览器管——`keyboard.ts` 在最前面截着按键，组件里自己写 `onKeyDown` 收不到
+- 深浅色：原生控件（勾选框、拖高的小角、下拉列表）看 `color-scheme`，由主题变量 `--scheme` 给
+- 和 Qt 版不同：密钥框里不是一串点；眼睛写「显示 / 隐藏」；多了「清空 / 撤销」；数字查范围；填错了会翻到那一项；自定义模型缺字段说在底栏，不另弹框；「使用系统标题栏」下面注明只管 Qt 版
+- 测试：规则 `test_settings_form.py`（逐项改、存、热更新），窗口 `test_shell_settings.py`，组件 `settings.test.tsx`，真 Electron `test_shell_settings_run.py`
+
 ## 外壳（Electron 原型：electron/、src/shell_*.py、src/ui/shell_*.py）
-`python scripts/run_shell.py`：同一套界面画在 Electron 窗口里，默认用假模型、数据在 `.shell-data/`，不碰平时的。**原型，没有合进默认启动**；`main.py` 和 `--web-chat` 不变。
+`python scripts/run_shell.py`：同一套界面画在 Electron 窗口里，默认用假模型、数据在 `.shell-data/`，不碰平时的（`--config` 给的那份也是抄一份来用，在设置里保存改不到原来的）。**原型，没有合进默认启动**；`main.py` 和 `--web-chat` 不变。
 ```
 electron/main.js        # 开窗口、起后台、两边传话；page.js 界面页怎么给、怎么关死；preload.js 页面唯一的口子
 electron/outside.js     # 窗口外面的：托盘、气泡、闪任务栏、系统的确认框；place.js 窗口上次摆在哪
@@ -190,7 +222,7 @@ src/ui/shell_view.py    # ShellUI / ShellMessageView / ShellCards；shell_guard.
 - **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
 - **排 PDF 由外壳做**（`electron/print.js`、`shell_print.py`）：外壳里不加载 QtWebEngine，Qt 又是 offscreen、一个字体都没有，所以 `write_document` 出 PDF 走 `pdf_web.outside`。不露面的窗口、单独不落盘的会话，不跑脚本、只放本地文件和 `data:`、嵌的网页不加载；HTML 和 PDF 都走临时文件夹，不经过界面页。做不成就报错，不退回简易排版（会是空白的）
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
-- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：设置、自定义模型、钩子、自定义命令、侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
+- **没换成网页的 Qt 弹窗一律按取消**（`shell_guard`，最后一道），并在界面上说一声。现在剩下：侧栏浏览器的弹框和下载，和没走 `context_menus` 的菜单。加了新的 Qt 弹窗要补进 `test_shell_view._dialogs`。盖在窗口里的 Qt 浮层（浏览器标签）不建：开了看不见，却会接走 Esc 和键盘
 - **点 ×、Alt+F4 先问**（`Leaving.close`，用户 2026-12-24 要的，Qt 版是直接收、冒一条提示）：收进托盘还是退出，写明在跑什么，能勾「记住我的选择」（`ui_prefs` 的 `shell_on_close`，托盘菜单的「点 × 时重新问我」改回来）。回车是收进托盘，Esc 是不关了；页面崩了问不出来、后台 4 秒没回话就收进托盘，绝不当成选了退出
 - **收进托盘、最小化不等于没人能点**（`control/presence.py`）。收起来以后对话、命令、等你点的都原样留着：
   - 主进程报 `stand: [露没露着, 在不在最前]`，页面发来的每一条前面也核对一遍，漏听了哪个窗口事件不会一直错着。offscreen 的 Qt 窗口永远「露着」，别问它

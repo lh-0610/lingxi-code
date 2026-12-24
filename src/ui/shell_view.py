@@ -45,6 +45,17 @@ class ShellCards(WebCards):
         if self.gone:
             raise RuntimeError(f"页面没了，没人能点：{self.gone}")      # CardDesk.request 接住，按没同意放掉
         super().show(card)
+        self._tell_settings()
+
+    def hide(self, card):
+        super().hide(card)
+        self._tell_settings()
+
+    def _tell_settings(self):
+        """设置盖在上面时看不见卡：在它底栏说一声。"""
+        popups = self._composer._view.popups
+        if popups is not None:
+            popups.settings.card_waits(bool(self._cards))
 
     def give_up(self, why):
         logger.error(f"确认卡没人能点，按没同意处理：{why}")
@@ -259,6 +270,10 @@ class ShellUI(ChatUI):
 
     def request_quit(self):
         self.leaving.want("quit")
+
+    def _open_settings_menu(self, page=""):
+        """打开设置（侧栏的齿轮、空白页的「打开设置」）；page 是哪一页，见 control/settings_form.PAGES。"""
+        self.web_popups.settings.open(page if isinstance(page, str) else "")
 
     def restart(self):
         """重启（设置里的「立即重启」用）：还有任务在跑先问；答应了由外壳等这边收拾完再起一个新的。"""

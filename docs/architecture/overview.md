@@ -134,6 +134,8 @@ src/                     # 主代码
     card_forms.py        # 用户在卡上填到哪了：意见、选了哪几项、第几题
     remote_confirm.py    # 手机（Telegram）确认的登记、推送和决出，和电脑先点先到
     popups.py            # 画在网页里的弹窗和菜单：开着哪几个、点的算不算数（外壳用，见 web-ui.md）
+    settings_form.py     # 设置窗口有哪些页哪些项、怎么读、怎么核对、怎么存进 config.json（两版共用）；settings_view.py 网页版画什么、收什么；
+                         #   settings_lists.py 权限规则 / 命令 / 钩子 / 自定义模型四张列表；edit_forms.py 三个编辑框；form_view.py 字段怎么发、交上来的怎么查
     presence.py          # 外壳的窗口露没露着、在不在最前；藏着时网页发来的算不算
     debug_view.py        # 「调试」标签写什么
     leaving.py           # 真正退出、重启之前问不问、问什么
@@ -171,6 +173,7 @@ src/                     # 主代码
     web_composer.py      # 网页版输入区（和消息区同一页）：WebComposer / WebEntry（窗口上的 entry）/ 排队面板 / @ 逐层列文件；说明见 web-ui.md
     web_cards.py         # 网页版等用户点的卡：发给网页、把点击按编号转给确认台、网页画不了时退回 Qt 卡
     web_popups.py        # 外壳里画在网页上的弹窗和菜单：弹出来、用嵌套事件循环等结果；规则在 control/popups.py，说明见 web-ui.md
+    web_settings.py      # 外壳里画在网页上的设置窗口和三个编辑框（自定义模型、命令、钩子），见 web-ui.md「设置窗口」
     shell_files.py       # 外壳里的选文件 / 选文件夹 / 另存为：换掉 QFileDialog 的静态函数，由 Electron 主进程开系统的对话框
     web_sidebar.py       # 网页版侧栏：会话列表和编号、菜单、搜索框、知识库卡片
     web_header.py        # 网页版顶栏；窗口最上面那一条哪儿能拖（blank_at）

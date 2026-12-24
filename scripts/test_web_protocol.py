@@ -469,7 +469,7 @@ def test_every_outer_op_python_sends_fits_the_protocol(monkeypatch):
     from src.control import popups
     from src.ui import context_menus as cm
     from src.ui import dialogs as d
-    from src.ui import shell_view, web_popups
+    from src.ui import shell_view, web_popups, web_settings
     from PySide6.QtGui import QImage
     monkeypatch.setattr(shell_view.ShellMessageView, "_load", lambda self: None)
     monkeypatch.setattr(shell_view.shell_clipboard, "pull", lambda: None)
@@ -479,7 +479,19 @@ def test_every_outer_op_python_sends_fits_the_protocol(monkeypatch):
     monkeypatch.setattr(v, "_send", lambda *op: sent.append(json.loads(json.dumps(op))))
     page = web_popups.WebPopups(v, host)
     monkeypatch.setattr(d, "page", page)
-    monkeypatch.setattr(web_popups.WebPopups, "wait", lambda self, p: (self.desk.add(p), self.desk.write(p.id, "x"), self.desk.release_all(), p)[-1])
+    monkeypatch.setattr(web_settings.QFileDialog, "getExistingDirectory", lambda *a: "D:/x")
+
+    def wait(self, p):
+        self.desk.add(p)
+        self.desk.write(p.id, "x")
+        if p.kind == "settings":                 # 看一个密钥、选个文件夹、重列一张列表、填错一个数字
+            page.settings._got_formReveal(p.id, "qwen_api_key")
+            page.settings.window.do("browse", "default_workspace")
+            page.settings.window._relist("rules")
+            assert page.settings.window.submit({"agent_max_rounds": "x"})
+        self.desk.release_all()
+        return p
+    monkeypatch.setattr(web_popups.WebPopups, "wait", wait)
     try:
         d.confirm_danger(host, "t", "x", "删除", detail="D:/x", detail_label="目录", footnote="注", informative="补充", copyable=False)
         d.critical(host, "t", "x", detail="错")
@@ -497,6 +509,10 @@ def test_every_outer_op_python_sends_fits_the_protocol(monkeypatch):
         page.search()
         page.picture(QImage(30, 20, QImage.Format.Format_RGB32))
         assert page.pictured(next(iter(page._pictures)), "data:image/png;base64,AA==")
+        page.settings.open()
+        page.settings.edit_hook()
+        page.settings.edit_command()
+        page.settings.edit_model({"name": "a"})
     finally:
         monkeypatch.undo()
         for x in (v, host):
@@ -510,8 +526,10 @@ def test_every_outer_op_python_sends_fits_the_protocol(monkeypatch):
 
 def test_every_outer_event_has_a_handler_with_the_same_arguments():
     from src.ui.web_popups import WebPopups
+    from src.ui.web_settings import WebSettings
+    handlers = {n.removeprefix("_got_"): fn for part in (WebPopups, WebSettings) for n, fn in vars(part).items() if n.startswith("_got_")}
     events = dict(gen_web_protocol.members(web_protocol.OuterEvents))
-    assert {n.removeprefix("_got_") for n in vars(WebPopups) if n.startswith("_got_")} == set(events)
+    assert set(handlers) == set(events)
     for name, fn in events.items():
-        got = [p for p in inspect.signature(getattr(WebPopups, "_got_" + name)).parameters if p != "self"]
+        got = [p for p in inspect.signature(handlers[name]).parameters if p != "self"]
         assert got == list(inspect.signature(fn).parameters), name

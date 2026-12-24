@@ -62,14 +62,14 @@ class Popup:
 
     def __init__(self, kind, view, keys, *, no=None, enter=None, danger=False, text="", typed=None, submit=None):
         self.id = secrets.token_hex(8)
-        self.kind, self.keys = kind, dict(keys)              # kind：dialog / sheet / menu / files
+        self.kind, self.keys = kind, dict(keys)              # kind：dialog / sheet / menu / files / settings / form
         self.view = {**view, "id": self.id, "kind": kind}
         self.no, self.result = no, no                        # 没回答时的结果
         self.enter = enter                                   # 回车按哪个（编号）
         self.danger = danger
         self.text = text                                     # 填的字，随打随报
         self.typed = typed                                   # typed(字) → 框底下改成什么：{"note", "bad", "ok"}
-        self.submit = submit                                 # submit(字) → 不让交的原因，空就是交了。没给就是点了就交
+        self.submit = submit                                 # submit(字，表单是 {项: 值}) → 不让交的原因，空就是交了。没给就是点了就交
         self.checked = False                                 # 底下那个勾选框勾了没有
         self.done = False
         self.dropped = False                                 # 不是用户选的取消，是没人能点了（页面没了、画不出来、要退出）
@@ -143,6 +143,11 @@ class PopupDesk:
             p.text = text
             if p.typed is not None:
                 self._note(p, *p.typed(text))
+
+    def counts(self, id) -> bool:
+        """在 id 这个弹窗自己的内容上点的一下算不算数：它在最上面，露出来也够半秒了。"""
+        p = self._mine(id)
+        return p is not None and time.monotonic() - p.since >= SETTLE_S
 
     def tick(self, id, on):
         p = self._mine(id)

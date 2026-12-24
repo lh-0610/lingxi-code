@@ -17,6 +17,7 @@ from src.control import popups
 from src.ui import context_menus as cm
 from src.ui import dialogs as d
 from src.ui import shell_clipboard, shell_files, web_popups, web_protocol
+from src.ui.hook_dialog import open_hook_dialog
 from test_card_window_rules import ask_in_worker, show
 from test_shell_view import card_id, post, spin, ui, window  # noqa: F401
 
@@ -96,6 +97,11 @@ def write(w, text, words):
     return go
 
 
+def save(w, **values):
+    """表单上点「保存」，交上动过的几项。"""
+    return lambda p: post(w, t="formSave", id=p.id, values=values)
+
+
 def close(w):
     return lambda p: post(w, t="popupClose", id=p.id)
 
@@ -123,6 +129,12 @@ def everything(w):
     """名字 → (怎么叫, 取消时是什么, 怎么答应, 答应了是什么)。"""
     ctl = w._chat_control.ui
     q = {"text": "旧的", "id": "q", "images": []}
+    forms = w.web_popups.settings
+
+    def settings():
+        w.wire.said.clear()
+        w._open_settings_menu()
+        return any(t.startswith("设置已保存") for t in w.wire.told("toast"))
     return {
         "删除会话": (lambda: ctl.confirm_delete_session("x"), False, click(w, "删除"), True),
         "移除项目": (lambda: ctl.confirm_remove_project("x", "D:/x"), False, click(w, "移除"), True),
@@ -142,11 +154,16 @@ def everything(w):
         "选文件": (lambda: QFileDialog.getOpenFileName(w, "t", "", "图片 (*.png)"), ("", ""), picks(w, "D:\\a.png"), ("D:/a.png", "")),
         "选几个文件": (lambda: QFileDialog.getOpenFileNames(w, "t"), ([], ""), picks(w, "D:\\a", "D:\\b"), (["D:/a", "D:/b"], "")),
         "另存为": (lambda: QFileDialog.getSaveFileName(w, "t", "D:/a.txt"), ("", ""), picks(w, "D:\\b.txt"), ("D:/b.txt", "")),
+        "设置": (settings, False, save(w), True),
+        "自定义模型": (lambda: forms.edit_model({"name": "a", "model_id": "b"}), None, save(w, name="c"), {
+            "name": "c", "model_id": "b", "protocol": "openai", "api_key": "", "base_url": "", "supports_vision": False, "supports_thinking": False}),
+        "自定义命令": (lambda: w._open_command_dialog(body="做这个"), "", save(w, name="review"), "review"),
+        "钩子": (lambda: bool(open_hook_dialog(w)), False, save(w, run="pytest -q"), True),
     }
 
 
 NAMES = ["删除会话", "移除项目", "改到别的目录", "跳过权限确认", "重命名", "编辑消息", "编辑排队消息", "回退对话", "暂时无法继续", "一般确认", "提示", "报错", "看全文",
-         "菜单", "选目录", "选文件", "选几个文件", "另存为"]
+         "菜单", "选目录", "选文件", "选几个文件", "另存为", "设置", "自定义模型", "自定义命令", "钩子"]
 
 
 def test_the_list_is_complete(ui):  # noqa: F811

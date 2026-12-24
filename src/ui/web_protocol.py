@@ -860,9 +860,106 @@ class PopupItem(TypedDict):
     tip: str
 
 
+# ── 表单：设置窗口，和自定义模型、命令、钩子三个编辑框（control/form_view.py 做，web_settings.py 收）──
+#
+# 也是弹窗的两种（kind 是 settings / form），编号、叠放、键盘都一样。填了什么留在网页里，点「保存」才一次交上来，只交动过的几项。
+
+class FormOption(TypedDict):
+    text: str
+    value: str
+    enabled: bool
+
+
+class FormField(TypedDict):
+    key: str
+    kind: Literal["text", "secret", "lines", "folder", "bool", "pick", "parts"]      # lines 多行；folder 带「浏览」；pick 下拉框；parts 并排几块选一块
+    label: str
+    value: NotRequired[str]                  # secret 永远是空的：已经存着的密钥不发过来
+    on: NotRequired[bool]                    # bool
+    hint: NotRequired[str]                   # 框里的提示字
+    note: NotRequired[str]                   # 框下面的说明
+    unit: NotRequired[str]                   # 有它就排成一行：标签 框 单位
+    options: NotRequired[list[FormOption]]
+    height: NotRequired[int]
+    mono: NotRequired[bool]
+    off: NotRequired[bool]                   # 灰着，不能填
+    filled: NotRequired[bool]                # secret：已经填过
+    tail: NotRequired[str]                   # secret：末四位；太短的不给看
+
+
+class FieldPatch(TypedDict, total=False):
+    """选了某个值以后，别的框换成什么样。"""
+    label: str
+    hint: str
+    note: str
+    off: bool
+
+
+SetAction = Literal[
+    "addModel", "editModel", "deleteModel", "revoke", "newCommand", "editCommand", "deleteCommand", "openMyCommands", "openProjectCommands",
+    "newHook", "editHook", "deleteHook", "hookOn", "hookOff", "openMyHooks", "openProjectHooks", "browse", "roles", "logs", "config", "about"]
+
+
+class SetButton(TypedDict):
+    what: SetAction
+    text: str
+    tip: str
+    enabled: bool
+
+
+class SetRow(TypedDict):
+    """列表里的一行。key 由 Python 发，点了哪行只报它。"""
+    key: str
+    badge: str                               # 开头的小字：命令 / 文件
+    name: str
+    text: str
+    tip: str
+    where: str                               # 我的 / 本项目 / 全局 / 项目名
+    whereTip: str
+    state: str                               # 钩子上次运行的结果
+    bad: bool                                # state 是没通过
+    on: bool | None                          # 有开关的：开着没有
+    buttons: list[SetButton]
+
+
+class SetGroup(TypedDict):
+    title: str
+    rows: list[SetRow]
+
+
+class SetList(TypedDict):
+    name: Literal["models", "rules", "commands", "hooks"]
+    errors: list[str]
+    empty: str                               # 一行都没有时的话
+    groups: list[SetGroup]
+
+
+class SetBlock(TypedDict):
+    kind: Literal["title", "note", "card", "field", "buttons", "list"]
+    text: NotRequired[str]                   # title、note、card 的标题
+    hint: NotRequired[str]                   # card 标题下面那行
+    note: NotRequired[str]                   # card 最底下那行
+    fields: NotRequired[list[FormField]]     # card、field
+    buttons: NotRequired[list[SetButton]]
+    table: NotRequired[SetList]              # list
+
+
+class SetPage(TypedDict):
+    title: str
+    icon: str
+    blocks: list[SetBlock]
+
+
+class SetLink(TypedDict):
+    what: SetAction
+    text: str
+    icon: str
+    tip: str
+
+
 class PopupView(TypedDict):
     id: str
-    kind: Literal["dialog", "sheet", "menu", "picture"]     # sheet：带标题栏和底栏的大框（看全文、编辑固定限制）；picture：看大图
+    kind: Literal["dialog", "sheet", "menu", "picture", "settings", "form"]     # sheet：带标题栏和底栏的大框（看全文、编辑固定限制）；picture：看大图
     title: NotRequired[str]
     buttons: NotRequired[list[PopupButton]]
     focus: NotRequired[str]                  # 默认按钮：一打开焦点在它上面（有框的在框里）
@@ -888,6 +985,13 @@ class PopupView(TypedDict):
     x: NotRequired[int]
     y: NotRequired[int]
     right: NotRequired[bool]                 # 右上角贴着 (x, y)，不是左上角
+    # 表单
+    foot: NotRequired[str]                   # 底栏左边那行说明；note 有字时换成 note
+    fields: NotRequired[list[FormField]]     # form
+    swaps: NotRequired[dict[str, dict[str, dict[str, FieldPatch]]]]      # 哪一项 → 选了什么 → 别的哪几项换成什么样
+    pages: NotRequired[list[SetPage]]        # settings
+    page: NotRequired[int]                   # 打开时在第几页
+    links: NotRequired[list[SetLink]]
 
 
 class OuterOps:
@@ -898,6 +1002,11 @@ class OuterOps:
     def popupPicture(id: str, src: str, width: int, height: int): "大图画好了，照多大摆；src 是空的：打不开"
     def footer(project: str, tip: str, usage: str, usageTip: str): "对话区底下那一行：当前项目（点了弹菜单）、用量"
     def searchBar(): "打开、收起对话内搜索那一条（搜和数都在网页里）"
+    # 表单
+    def formSecret(id: str, key: str, text: str): "点了眼睛要的那一个密钥"
+    def formSet(id: str, key: str, text: str): "这一项换成 text（选好的文件夹）"
+    def formBad(id: str, keys: list[str]): "这几项填得不对：标出来，翻到第一个那儿"
+    def settingsList(id: str, table: SetList): "设置里的一张列表整份换掉"
 
 
 class OuterEvents:
@@ -911,3 +1020,7 @@ class OuterEvents:
     def fieldCopied(text: str): "fieldDo 的剪切、复制拿到的字"
     def projectMenu(): ...
     def debug(): "按了 F12"
+    # 表单
+    def formSave(id: str, values: dict[str, str | bool]): "点了「保存」：动过的几项。没动过的密钥不在里面，空的是要清掉"
+    def formReveal(id: str, key: str): "点了眼睛：要看这一个密钥"
+    def settingsDo(id: str, what: SetAction, key: str = ""): "点了设置里的一个按钮；key：哪一行、哪一项"
