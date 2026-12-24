@@ -14,15 +14,16 @@ const { Browser } = require('./browser');
 const { Outside } = require('./outside');
 const paper = require('./print');
 const place = require('./place');
+const { where } = require('./where');
 
-const opts = JSON.parse(process.env.LX_SHELL || '{}');       // scripts/run_shell.py 给的
-delete process.env.LX_SHELL;
-const root = opts.root ?? join(__dirname, '..');
+const opts = where(), { root } = opts;
 const t0 = process.getCreationTime();
 
 // quiet：自动检查用。窗口放在所有屏幕外面、不进任务栏、不要焦点、不碰剪贴板、不开选文件的对话框（用 picks 里备好的）、出错也不弹框，
 // 托盘、气泡、闪任务栏、系统的确认框一样也不真做（outside.js）——用户多半正用着这台电脑
 if (opts.quiet) process.on('uncaughtException', e => { console.error(e); app.exit(70); });
+// 打好的包不给人从外面接调试口：接上了就能替用户点「允许」。--inspect 那类在 exe 里关掉了（installer/build_shell.py）
+if (app.isPackaged && process.argv.some(a => /^--?remote-debugging/i.test(a))) app.exit(64);
 if (opts.userData) app.setPath('userData', opts.userData);
 app.enableSandbox();
 // 窗口被别的窗口盖住时别停画：灵犀在后台操作侧栏浏览器，页面停画就收不到点击（实测）。最小化照旧停
@@ -260,7 +261,7 @@ function start() {
   const { width, height } = win.getContentBounds();
   const id = freshId();
   backend = new Backend({
-    python: opts.python ?? 'python', root, logs: opts.logs ?? join(app.getPath('userData'), 'logs'), env,
+    command: opts.backend, home: opts.home, logs: opts.logs ?? join(app.getPath('userData'), 'logs'), env,
     args: ['--page', id, '--scale', String(screen.getDisplayMatching(win.getBounds()).scaleFactor), '--size', String(width), String(height), ...(opts.quiet ? ['--quiet'] : [])],
   }, {
     line: heard,

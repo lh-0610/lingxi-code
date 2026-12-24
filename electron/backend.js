@@ -5,7 +5,7 @@ const { join } = require('node:path');
 
 class Backend {
   /** on.line(一行 Buffer)、on.gone(为什么)：没了只叫一次，之后什么都不再传。 */
-  constructor({ python, root, logs, env, args }, on) {
+  constructor({ command: [exe, ...first], home, logs, env, args }, on) {
     this.on = on;
     this.gone = false;
     this.up = false;                    // 说过话了：之前它还在加载，手里没有任何任务
@@ -14,7 +14,7 @@ class Backend {
     const log = openSync(join(logs, 'shell-backend.log'), 'a');
     // detached：不进 Node 给子进程建的那个作业。进了的话外壳一被杀，系统马上把后台也杀掉，来不及收尾；不进，后台会读到
     // 管道断开，自己按没同意处理、存好会话、收掉子进程再退（src/shell_main.py）。它要是自己先没了，由 win_job 善后
-    this.child = spawn(python, ['-m', 'src.shell_main', ...args], { cwd: root, env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', log] });
+    this.child = spawn(exe, [...first, ...args], { cwd: home, env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', log] });
     closeSync(log);
     this.child.on('error', e => this.lost(`起不来：${e.message}`));
     this.child.on('exit', (code, signal) => { this.exited = true; this.lost(`退出了（${signal ?? code}）`); });
