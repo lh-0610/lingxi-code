@@ -15,62 +15,10 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QPushButton, QSizePolicy, QWidget,
 )
 
+from ..control.message_text import MAX_QUOTES, split_leading_quotes  # noqa: F401 - 文字怎么拼、怎么拆在那边
+from ..control.message_text import clean_quote as _clean
+from ..control.message_text import with_quotes as compose  # noqa: F401
 from ._base import plain_tip
-
-MAX_QUOTES = 5
-
-
-# ── 文本：拼装 / 拆开 ─────────────────────────────────────────
-
-def _clean(text: str) -> str:
-    # QLabel 选中的富文本里段落之间是 U+2029 / U+2028
-    return (text or "").replace(" ", "\n").replace(" ", "\n").strip()
-
-
-def compose(quotes, text: str) -> str:
-    """引用 + 正文 → 发给模型的文字（Markdown 引用）。没有引用时原样返回正文。"""
-    blocks = []
-    for q in quotes or ():
-        lines = [ln.rstrip() for ln in _clean(q).splitlines()]
-        if lines:
-            blocks.append("\n".join(("> " + ln) if ln.strip() else ">" for ln in lines))
-    text = (text or "").strip()
-    if not blocks:
-        return text
-    head = "\n\n".join(blocks)
-    return head + "\n\n" + text if text else head
-
-
-def split_leading_quotes(text: str):
-    """开头连续的「> 」行拆成引用（空行分段），返回 (引用列表, 剩下的正文)。
-
-    只认开头：正文中间的「> 」是用户自己写的 Markdown，照原样留在正文里。"""
-    lines = (text or "").split("\n")
-    quotes, cur, i = [], None, 0
-    while i < len(lines):
-        line = lines[i]
-        if line.startswith(">"):
-            body = line[1:]
-            if body.startswith(" "):
-                body = body[1:]
-            if cur is None:
-                cur = []
-            cur.append(body)
-        elif not line.strip():
-            # 空行：结束当前这段引用；开头的空行、段与段 / 引用与正文之间的空行都跳过
-            if cur is not None:
-                quotes.append(cur)
-                cur = None
-        else:
-            break
-        i += 1
-    if cur is not None:
-        quotes.append(cur)
-    out = ["\n".join(q).strip() for q in quotes]
-    out = [q for q in out if q]
-    if not out:
-        return [], text or ""
-    return out, "\n".join(lines[i:]).strip()
 
 
 # ── 控件 ─────────────────────────────────────────────────────

@@ -12,7 +12,12 @@
     DISPLAY 20  空状态等大标题
 字重只用常规（400）和中粗（600）。
 """
-from PySide6.QtGui import QFont
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:                # 网页那半只要字体名字，不把 Qt 带进来
+    from PySide6.QtGui import QFont
 
 UI_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI"]
 MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Microsoft YaHei UI"]
@@ -31,6 +36,7 @@ SEMIBOLD = 600
 
 
 def ui_font(px: int = UI, weight: int | None = None) -> QFont:
+    from PySide6.QtGui import QFont
     font = QFont()
     font.setFamilies(UI_FAMILIES)
     font.setPixelSize(px)
@@ -40,6 +46,7 @@ def ui_font(px: int = UI, weight: int | None = None) -> QFont:
 
 
 def mono_font(px: int = UI) -> QFont:
+    from PySide6.QtGui import QFont
     font = QFont()
     font.setFamilies(MONO_FAMILIES)
     font.setStyleHint(QFont.StyleHint.Monospace)

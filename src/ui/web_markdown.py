@@ -9,6 +9,7 @@
 import html as _html
 import re
 
+from ..control.message_text import link_tip
 from . import markdown_render as _mr
 from . import syntax_highlight as _sh
 
@@ -57,7 +58,6 @@ def _code_block(lang: str, code: str, highlight: bool) -> str:
 
 def _web_link(m) -> str:
     from ..browser import security
-    from .mv_base import link_tip
     href, inner = m.group(1), m.group(2)
     raw = _html.unescape(href)
     text = _html.unescape(re.sub(r"<[^>]+>", "", inner)).strip()

@@ -11,7 +11,6 @@
 配色全部取当前主题的 mv_* token（_P）；已经画出来的块不会自己变色，切主题后由 ChatUI 重绘。
 """
 from contextlib import contextmanager
-import re
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -29,13 +28,14 @@ from .theme import color as theme_color
 # 这里原样转出它们的名字：`from .message_view import X` 照常可用。
 # **替换（monkeypatch）要替换到定义它的那个模块**（如 mv_base._render_icon）。
 # ══════════════════════════════════════
+from ..control.tool_view import one_line as _one_line, parse_tag as _parse_tool_tag  # noqa: F401
 from .mv_base import (  # noqa: F401  转出给外部 / 测试用
     _ViewRoot, _ThemePalette, _P, _SANS, _MONO, GUTTER, _ANSWER_DY, _CX, COLUMN_MAX, COLUMN_SIDE,
     mv_qss, _ICON_CACHE_MAX, _icon, _render_icon, _set_prop, _set_style_prop, _icon_label, _svg,
     SVG_CLIPBOARD, SVG_STAR, SVG_COPY, SVG_REFRESH, SVG_UNDO, SVG_FORK, SVG_TERMINAL, SVG_FILE,
     SVG_PEN, SVG_BOOKMARK, SVG_SEARCH, SVG_TOOL, SVG_CHEVRON_RIGHT, SVG_CHEVRON_DOWN,
     SVG_CHEVRON_UP, SVG_QUESTION, SVG_ANCHOR, SVG_GLOBE, _TOOL_ICONS, _tool_icon, _esc, _fmt_secs,
-    _one_line, highlight_json, _ElidedLabel, _FitLabel, _FlatButton, _RESULT_TONE, _draw_node,
+    highlight_json, _ElidedLabel, _FitLabel, _FlatButton, _RESULT_TONE, _draw_node,
     _HfwCachedLabel, BodyText, link_tip, MetaLine, _hold_scroll, _settle_layout,
     _invalidate_sublayouts, _label_plain_text, _deleted,
 )
@@ -724,13 +724,3 @@ class MessageView(_ViewRoot, QScrollArea):
         self._cur_assistant = None
         return card
 
-
-def _parse_tool_tag(text):
-    """从 tool_tag 文本里拆出工具名和（同一行带来的）参数摘要：去掉开头的 emoji 图标。
-
-    普通工具的参数随后由 tool_detail 送来；Claude Code 模式把参数和名字放在同一行，
-    中间隔两个空格。"""
-    s = (text or "").strip()
-    s = re.sub(r'^[\U0001F000-\U0001FAFF☀-➿️←-⇿\s]+', '', s)
-    name, _, detail = s.partition("  ")
-    return name.strip(), detail.strip()

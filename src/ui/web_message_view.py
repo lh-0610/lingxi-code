@@ -35,12 +35,14 @@ from PySide6.QtWidgets import QApplication, QScrollBar, QVBoxLayout, QWidget
 from .. import pictures
 from ..loop import QUEUED, Object, Signal, Timer
 from ..paths import logger
-from . import mv_base as _mb
-from . import mv_tool_cards as _tc
+from ..control import tool_view as _tc
+from ..control.message_text import (
+    QUEUE_HINT, QUEUE_HINT_AFTER_S, notice_tone, split_leading_quotes, split_recovery_text, strip_leading_emoji, waiting_phase,
+)
+from . import glyphs as _mb
 from ._base import BASE_DIR
 from .fonts import MONO_CSS, UI_CSS
-from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoji
-from .mv_turns import QUEUE_HINT, QUEUE_HINT_AFTER_S, _notice_tone, _split_recovery_text, waiting_phase
+from .helpers import open_with_default_app, reveal_in_folder
 from .theme import THEMES, active_theme
 from .theme import color as theme_color
 from . import web_thumbs
@@ -75,9 +77,9 @@ def _file_icons() -> dict:
 @functools.cache
 def _dialog_icons() -> dict:
     """弹窗标题旁边那个图标：和 Qt 弹窗同一组路径。"""
-    from .dialogs import _GLYPHS
+    from .glyphs import DIALOG
     return {f"dlg-{name}": f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{2.2 if name == "check" else 2}" '
-                           f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>' for name, body in _GLYPHS.items()}
+                           f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>' for name, body in DIALOG.items()}
 
 
 _STREAM_MS = 40              # 流式正文最多这么久刷一次
@@ -213,10 +215,8 @@ def _page_html() -> str:
 
 # ── 一次工具调用、一张结果卡在 Python 这边的状态 ──────────────────
 
-class _Tool:
-    """成败判断和 Qt 版共用同一份规则：逐行推来的命令输出以退出码为准（_command_outcome 原样借用）。"""
-
-    _command_outcome = _tc.ToolCallCard._command_outcome
+class _Tool(_tc.Outcome):
+    """成败判断和 Qt 版共用同一份规则：逐行推来的命令输出以退出码为准（tool_view.Outcome）。"""
 
     def __init__(self, tid, name, live):
         self.id, self.name = tid, name
@@ -577,7 +577,7 @@ class WebMessageView(QWidget):
         css.update({"scheme": active_theme(), "sans": UI_CSS, "mono": MONO_CSS, "column": f"{_mb.COLUMN_MAX}px",
                     "side": f"{_mb.COLUMN_SIDE}px", "gutter": f"{_mb.GUTTER}px"})
         self._send("setup", {"css": css, "icons": _ICONS | _file_icons() | _dialog_icons(), "hint": QUEUE_HINT, "hintAfter": QUEUE_HINT_AFTER_S,
-                             "clockAfter": _tc.ToolCallCard.CLOCK_AFTER_S})
+                             "clockAfter": _tc.CLOCK_AFTER_S})
 
     # ── 空白页 ──
     def show_welcome(self, title, lines, suggestions, setup):
@@ -621,7 +621,6 @@ class WebMessageView(QWidget):
             self.add_user_turn()
 
     def append_user_text(self, text):
-        from .quotes import split_leading_quotes
         self._need_user()
         self._user_text = text or ""
         quotes, rest = split_leading_quotes(self._user_text)
@@ -742,10 +741,10 @@ class WebMessageView(QWidget):
         t = self._tool = _Tool(self._next_id("t"), name, self._turn_live)
         self._tools[t.id] = t
         icon = "star" if any(k in name for k in ("步骤", "step")) else _ICON_NAME.get(_mb._tool_icon(name), "tool")
-        kind = _tc._tool_kind(name)
+        kind = _tc.kind_of(name)
         self._send("tool", t.id, {
-            "name": name, "verb": _tc._tool_verb(name), "kind": kind, "icon": icon, "live": self._turn_live,
-            "alone": kind == "edit" or name in _tc._DOC_TOOLS, "multi": name == "读取多个文件"})
+            "name": name, "verb": _tc.verb_of(name), "kind": kind, "icon": icon, "live": self._turn_live,
+            "alone": kind == "edit" or name in _tc.DOC_TOOLS, "multi": name == "读取多个文件"})
         if detail:
             self._tool_detail(detail)
 
@@ -756,10 +755,10 @@ class WebMessageView(QWidget):
             return
         cmd, mark, script = (text or "").strip().partition(SCRIPT_MARK)
         cmd, script = cmd.strip(), script.strip("\n") if mark else ""
-        patch = {"detail": cmd, "line": _mb._one_line(cmd), "args": "\n" in cmd}
+        patch = {"detail": cmd, "line": _tc.one_line(cmd), "args": "\n" in cmd}
         if script:
             from .web_markdown import code_html
-            lang = _tc._script_language(cmd)
+            lang = _tc.script_language(cmd)
             ext = {"python": "py", "javascript": "js"}.get(lang, "")
             patch.update(script=script, scriptHtml=code_html(script, ext),
                          scriptLang={"python": "Python", "javascript": "JavaScript"}.get(lang, ""))
@@ -772,17 +771,17 @@ class WebMessageView(QWidget):
         if t is None:
             self.notice(raw.strip())
             return
-        if t.name in _tc._COMMAND_TOOLS:
+        if t.name in _tc.COMMAND_TOOLS:
             t._command_outcome(raw)
         else:
-            tone, label = _tc._tool_outcome(raw)
+            tone, label = _tc.outcome_of(raw)
             if tone and (t.tone != "bad" or tone == "bad"):
                 t.tone, t.status_text = ("" if tone == "ok" else tone), label
         chunk = strip_leading_emoji(raw).strip("\n")
         t._chunks += 1
         patch = {"tone": t.tone, "status": t.status_text}
-        if t.name in _tc._DOC_TOOLS and not t.doc:
-            done = _tc._DOC_DONE_RE.match(chunk.split("\n")[0].strip())
+        if t.name in _tc.DOC_TOOLS and not t.doc:
+            done = _tc.DOC_DONE_RE.match(chunk.split("\n")[0].strip())
             if done:
                 t.doc = patch["doc"] = done.group(1)
         self._send("toolOut", t.id, chunk)
@@ -810,17 +809,17 @@ class WebMessageView(QWidget):
             self._send("toolThumb", *where, src)
 
     def _hook_row(self, view):
-        on_tool = view.get("event") in _tc._HOOK_ON_TOOL and self._tool is not None
+        on_tool = view.get("event") in _tc.HOOK_ON_TOOL and self._tool is not None
         if not on_tool:
             self._before_block(end_think=False, end_tool=False)
         event, failed = view.get("event", ""), bool(view.get("failed"))
-        blocks = failed and event in _tc._HOOK_BLOCKS_TOOL
+        blocks = failed and event in _tc.HOOK_BLOCKS_TOOL
         if on_tool and blocks:
             self._tool.tone, self._tool.status_text = "bad", "被钩子拦下"
             self._send("toolSet", self._tool.id, {"tone": "bad", "status": "被钩子拦下"})
         status = view.get("status", "") + (f" → {view['note']}" if view.get("note") else "")
         self._send("hook", self._tool.id if on_tool else "", {
-            "head": "钩子拦下" if blocks else _tc._HOOK_HEADS.get(event, "钩子"),
+            "head": "钩子拦下" if blocks else _tc.HOOK_HEADS.get(event, "钩子"),
             "name": "" if event == "before_finish" else view.get("name", ""), "cmd": view.get("cmd", ""),
             "status": status, "failed": failed, "out": view.get("out") or "",
             "tone": "bad" if failed else "ok" if view.get("outcome") == "ok" else "warn"})
@@ -846,12 +845,12 @@ class WebMessageView(QWidget):
     # ── 提示、步骤、等待、重试 ──
     def notice(self, text):
         self._before_block(end_think=False, end_tool=False)
-        self._send("notice", strip_leading_emoji((text or "").strip()), _notice_tone(text))
+        self._send("notice", strip_leading_emoji((text or "").strip()), notice_tone(text))
 
     def _recovery_note(self, text):
         prev = self._recovery_title
         self._before_block(end_think=False, end_tool=False)
-        title, details = _split_recovery_text(text)
+        title, details = split_recovery_text(text)
         if not title:
             return
         if prev is not None:
@@ -960,8 +959,7 @@ class WebMessageView(QWidget):
             if any(w in text for w in ("⚠️", "⛔", "🔒", "未知工具")):
                 self.notice(text.strip())
             else:
-                from .message_view import _parse_tool_tag
-                self._tool_start(*_parse_tool_tag(text))
+                self._tool_start(*_tc.parse_tag(text))
         elif tag == "recovery_note":
             self._recovery_note(text)
         elif tag == "tool_detail":

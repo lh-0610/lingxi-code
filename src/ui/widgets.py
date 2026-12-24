@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget, QStyle, QStyledItemDelegate,
 )
 
+from ..control.input_text import fuzzy_match_positions, fuzzy_score
 from .dialogs import ThemedDialog
 from .layouts import layout_widgets
 
@@ -511,49 +512,7 @@ class FileCompleter(QWidget):
             return
         self.hide()
 
-    # ── 排序支持 ──
-    @staticmethod
-    def fuzzy_score(query: str, text: str) -> int:
-        """简单的子序列模糊匹配得分，用于后续排序（阶段2预置接口）。"""
-        qi = 0
-        score = 0
-        prev_match = False
-        for ch in text.lower():
-            if qi < len(query) and ch == query[qi]:
-                score += 10 if prev_match else 5  # 连续匹配加分
-                # 路径分隔符后匹配额外加分（更像文件名匹配）
-                if not prev_match and score > 5:
-                    score += 2
-                prev_match = True
-                qi += 1
-            else:
-                prev_match = False
-        return score if qi == len(query) else -1
-
-    @staticmethod
-    def fuzzy_match_positions(query: str, text: str):
-        """子序列匹配，返回 (score, positions)。
-
-        positions: query 各字符在 text.lower() 中命中的下标列表；
-        未完全匹配时返回 (-1, [])。
-        """
-        q = query.lower()
-        t = text.lower()
-        qi = 0
-        score = 0
-        prev_match = False
-        positions = []
-        for i, ch in enumerate(t):
-            if qi < len(q) and ch == q[qi]:
-                score += 10 if prev_match else 5
-                if not prev_match and score > 5:
-                    score += 2
-                prev_match = True
-                positions.append(i)
-                qi += 1
-            else:
-                prev_match = False
-        return (score, positions) if qi == len(q) else (-1, [])
+    fuzzy_score, fuzzy_match_positions = staticmethod(fuzzy_score), staticmethod(fuzzy_match_positions)
 
 
 class ElidedButton(QPushButton):

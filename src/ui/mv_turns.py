@@ -15,7 +15,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .helpers import strip_leading_emoji
+from ..control.message_text import QUEUE_HINT, QUEUE_HINT_AFTER_S, strip_leading_emoji, waiting_phase
+from ..control.message_text import _WAITING_LABEL  # noqa: F401 - 测试从这里拿
+from ..control.message_text import notice_tone as _notice_tone
+from ..control.message_text import split_recovery_text as _split_recovery_text
 from .fonts import BODY, MONO_CSS, ui_font
 from .layouts import layout_widgets
 from .mv_base import (
@@ -26,7 +29,6 @@ from .mv_base import (
 from .mv_tool_cards import (
     _HOOK_ON_TOOL, _ToolGroup, HookRow, ToolCallCard,
 )
-
 
 
 class _Round(QWidget):
@@ -331,15 +333,6 @@ class Notice(QLabel):
         self.setText(text)
 
 
-def _notice_tone(text: str) -> str:
-    s = (text or "").lstrip()
-    if s.startswith(("❌", "⛔")):
-        return "bad"
-    if s.startswith(("⚠", "🔒", "⏱", "⏹")):
-        return "orange"
-    return "muted2"
-
-
 class StepHeader(QWidget):
     """计划步骤分段：线上一个带编号的圆（完成 / 进行中 / 待办），右边是步骤名。
 
@@ -383,24 +376,6 @@ class StepHeader(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet(f"#stepHeader {{ background:{_P['indigo_soft']}; border-radius:6px; }}")
         QTimer.singleShot(ms, self, lambda: self.setStyleSheet(""))
-
-
-_WAITING_LABEL = "等待响应"
-# 一个 chunk 都没收到超过这么久，多半是服务商在排队（DeepSeek 高峰期会让请求排到 10 分钟）
-QUEUE_HINT_AFTER_S = 30
-QUEUE_HINT = "服务商可能在排队，高峰期常见。可以先停止，过会儿再继续。"
-
-
-def waiting_phase(text: str) -> tuple[str, bool]:
-    """streaming 发来的指示器整句 → (标签, 是不是还没收到任何东西)。
-
-    整句形如「等待响应... (12s)」「模型思考中... (12s)」「🔧 正在生成工具调用 write_file... (3s)」，
-    秒数由指示器自己走，这里只取前面的标签。只有「等待响应」才可能是服务商在排队：
-    后两种说明 chunk 已经在来了，只是还没有正文。
-    """
-    label = strip_leading_emoji((text or "").strip())
-    label = re.sub(r"(\.\.\.|…)?\s*(\(\d+s\))?$", "", label).strip() or _WAITING_LABEL
-    return label, label == _WAITING_LABEL
 
 
 class WaitingIndicator(QWidget):
@@ -560,14 +535,6 @@ class RecoveryNote(QWidget):
         self.link.setText("收起" if self._open else "详情")
         self.detail.setVisible(self._open and bool(self._details))
         _settle_layout(self)
-
-
-def _split_recovery_text(text: str):
-    """恢复说明 → (标题, 细节行)：第一行去掉开头的表情是标题，其余是细节。"""
-    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
-    if not lines:
-        return "", []
-    return strip_leading_emoji(lines[0]).strip(), lines[1:]
 
 
 class _HoverButtons:

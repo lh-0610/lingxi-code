@@ -3,11 +3,9 @@
 
 从 message_view.py 拆出（2026-12-14）。
 """
-import json
 import math
 from collections import deque
 import os
-import re
 import time
 
 from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer, Signal
@@ -19,73 +17,24 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .helpers import open_with_default_app, reveal_in_folder, strip_leading_emoji
+from ..control.message_text import strip_leading_emoji
+from ..control.tool_view import (  # noqa: F401 - 消息流各模块、测试从这里拿
+    _EXIT_RE, _FAIL_RE, _KIND_OF, _SCRIPT_LANGS, CLOCK_AFTER_S, COMMAND_TOOLS as _COMMAND_TOOLS, DOC_DONE_RE as _DOC_DONE_RE,
+    DOC_TOOLS as _DOC_TOOLS, EDIT_TOOLS as _EDIT_TOOLS, HOOK_BLOCKS_TOOL as _HOOK_BLOCKS_TOOL, HOOK_HEADS as _HOOK_HEADS,
+    HOOK_ON_TOOL as _HOOK_ON_TOOL, hook_row_view, kind_of as _tool_kind, one_line as _one_line, outcome_of as _tool_outcome,
+    Outcome, script_language as _script_language, verb_of as _tool_verb, VERBS as _TOOL_VERBS,
+)
+from .helpers import open_with_default_app, reveal_in_folder
 from .fonts import mono_font
 from .theme import color as theme_color
 from .mv_base import (
-    _ElidedLabel, _esc, _fmt_secs, _hold_scroll, _icon, _one_line, _P, _set_prop, _set_style_prop,
+    _ElidedLabel, _esc, _fmt_secs, _hold_scroll, _icon, _P, _set_prop, _set_style_prop,
     _settle_layout, _tool_icon, highlight_json, SVG_ANCHOR, SVG_CHEVRON_DOWN, SVG_CHEVRON_RIGHT,
     SVG_CHEVRON_UP,
 )
 
 
-
 # ── 工具调用：一行一条，连续的收成一组（设计稿「消息区：工具调用改成一行一条」）──
-
-# 改文件的工具单独一行、不进组：改了什么要一眼看得到
-_EDIT_TOOLS = ("写入文件", "追加文件", "精确编辑", "批量补丁", "删除文件", "移动/重命名",
-               "复制文件", "新建目录")
-_COMMAND_TOOLS = ("执行命令",)      # 输出逐行推来、最后一行是退出码的
-# 生成 / 修改办公文档：做成了行尾给「打开」「在文件夹中显示」。也单独一行，收进折叠的组里就看不到了
-_DOC_TOOLS = ("生成表格", "修改表格", "生成文档", "修改文档")
-_DOC_DONE_RE = re.compile(r"^已(?:生成|修改) (?:Word|PPT|PDF|Excel)：(.+\.(?:docx|pptx|pdf|xlsx|xlsm))$", re.I)
-_TOOL_VERBS = {
-    "执行命令": "运行", "读取文件": "读取", "读取多个文件": "读取", "读取图片": "读取",
-    "列出目录": "列出", "单文件搜索": "搜索", "跨文件搜索": "搜索", "精确编辑": "编辑",
-    "写入文件": "写入", "追加文件": "追加", "批量补丁": "补丁", "删除文件": "删除",
-    "移动/重命名": "移动", "复制文件": "复制", "网络搜索": "搜索网页",
-    # 不叫「打开网页」：fetch_url 是直接抓网页正文、不经过侧栏浏览器，叫「打开」看着像
-    # 浏览器该打开了却没开（用户实测）
-    "抓取网页": "抓取网页",
-}
-_KIND_OF = (
-    ("read", ("读取文件", "读取多个文件", "读取图片")),
-    ("list", ("列出目录",)),
-    ("search", ("单文件搜索", "跨文件搜索", "跳转定义", "查找引用", "查找测试", "关联文件",
-                "探索代码", "知识库检索", "代码地图")),
-    ("cmd", ("执行命令", "跑测试", "代码检查", "批量查看（程序）")),
-    ("web", ("网络搜索", "抓取网页")),
-)
-
-
-def _tool_kind(name: str) -> str:
-    if name in _EDIT_TOOLS:
-        return "edit"
-    if "浏览器" in name:
-        return "browser"
-    for kind, names in _KIND_OF:
-        if name in names:
-            return kind
-    return "other"
-
-
-_SCRIPT_LANGS = {
-    "python": "python", "python3": "python", "py": "python", "pythonw": "python",
-    "node": "javascript", "nodejs": "javascript",
-}
-
-
-def _script_language(command: str) -> str:
-    """交了脚本的命令按解释器认语言（python / python3 / py → python，node → javascript），
-    认不出返回空串（不着色）。路径和 .exe 后缀去掉再认：C:\\Python314\\python.exe -。"""
-    first = (command or "").strip().split()
-    if not first:
-        return ""
-    exe = re.split(r"[\\/]", first[0].strip('"'))[-1].lower()
-    exe = exe[:-4] if exe.endswith(".exe") else exe
-    exe = re.sub(r"\d+(\.\d+)*$", "", exe) if exe.startswith("python") else exe
-    return _SCRIPT_LANGS.get(exe, "")
-
 
 class _ScriptHighlighter(QSyntaxHighlighter):
     """脚本框按语言着色：范围由文件面板那套 syntax_highlight 算（tree-sitter），这里只按行上色。
@@ -113,37 +62,6 @@ class _ScriptHighlighter(QSyntaxHighlighter):
             fmt = QTextCharFormat()
             fmt.setForeground(QColor(theme_color(_sh.token_for(category))))
             self.setFormat(start, end - start, fmt)
-
-
-def _tool_verb(name: str) -> str:
-    return _TOOL_VERBS.get(name, name)
-
-
-_EXIT_RE = re.compile(r"^[✓\s]*退出码[:：]?\s*(-?\d+)")
-_FAIL_RE = re.compile(r"^(\S{0,8}?失败)[:：]")
-
-
-def _tool_outcome(text: str):
-    """从工具输出判断这次调用是不是失败了：(tone, 标签)；看不出来返回 ("", "")。
-
-    宁可不标也不错标：只认确定的信号——非零退出码、❌ / ⛔ 开头、「失败：」「读取失败:」这类
-    开头，以及用户中断。输出里出现 error / 失败字样不算（测试名、正常日志里常有）。"""
-    for line in (text or "").splitlines():
-        m = _EXIT_RE.match(line)
-        if m:
-            code = int(m.group(1))
-            return ("bad", f"退出码 {code}") if code else ("ok", "")
-    first = next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "")
-    if not first:
-        return "", ""
-    if first.startswith(("❌", "⛔")):
-        return "bad", "失败"
-    if first.startswith("⏹") or first.startswith(("用户中断", "已停止")):
-        return "warn", "已停止"
-    m = _FAIL_RE.match(strip_leading_emoji(first))
-    if m:
-        return "bad", m.group(1)
-    return "", ""
 
 
 class _RowHead(QWidget):
@@ -243,7 +161,7 @@ class _Thumb(QLabel):
             self.clicked.emit(self.path)
 
 
-class ToolCallCard(QFrame):
+class ToolCallCard(Outcome, QFrame):
     """一次工具调用 = 一行：图标 · 动作 · 对象 · 右边的状态（失败 / 已停止 / 运行中 / 增删行数）。
 
     做完了不加标记；失败时图标和结果变红（判断见 _tool_outcome，宁可不标不错标）。运行超过
@@ -256,7 +174,7 @@ class ToolCallCard(QFrame):
     _OUT_MAX_LINES = 16      # 展开后输出框最多这么高，更多的在框里滚动
     _OUT_MAX_BLOCKS = 4000   # 最多保留的行数（长命令的流式输出），更早的丢弃
     _FILES_MAX_LINKS = 6     # "改动了 N 个文件"那一行最多列几个文件名，全部的在悬停提示里
-    CLOCK_AFTER_S = 2        # 跑了这么久还没结束才出「运行中 N 秒」：快的工具不闪一下
+    CLOCK_AFTER_S = CLOCK_AFTER_S
     # 展开区（参数 + 输出框）和这一行的底色左边对齐：展开时行头整条有底色，框再缩进去一截
     # 看着像错位（用户实测）。最后一行输出 / 改动文件那两行小字没有框，仍和动作文字对齐（QSS 里的 31）
     _BODY_INDENT = 0
@@ -513,32 +431,6 @@ class ToolCallCard(QFrame):
 
     def doc_links(self) -> list:
         return list(self._doc_links)
-
-    def _command_outcome(self, raw: str):
-        """命令的输出是逐行推来的，成败以最后那行退出码为准。
-
-        输出里有一行以 ❌ /「登录失败:」开头不算失败——那是命令自己打印的（复审 V5：退出码 0 的命令
-        被标成红色「失败」，重开会话又不标）。只有一段、又没有退出码的才看开头：命令被拒绝、
-        被钩子拦下、没跑起来时就是这样。"""
-        first = raw.strip()
-        last = first.splitlines()[-1].strip()
-        if last.startswith("✓ 退出码") or (not self._chunks and first.startswith("退出码")):
-            tone, label = _tool_outcome(last if last.startswith("✓ 退出码") else first.splitlines()[0])
-        elif first.startswith("⏹"):
-            tone, label = _tool_outcome(first)
-        elif not self._chunks:
-            tone, label = _tool_outcome(first)
-            if self.is_running():
-                self._held = (tone, label) if tone else None
-                return
-        elif self._held is None and self._chunks == 1 and self.tone:
-            tone, label = "ok", ""           # 第一段是命令自己的输出，后面还有：撤掉刚才的判断
-        else:
-            self._held = None
-            return
-        self._held = None
-        if tone:
-            self.tone, self.status_text = ("" if tone == "ok" else tone), label
 
     def set_changed_files(self, paths: list):
         """列出这条命令运行期间变了的文件：前几个是可点的文件名，全部的在悬停提示里。"""
@@ -849,30 +741,6 @@ class ToolCallCard(QFrame):
             self.header.style().unpolish(self.header)
             self.header.style().polish(self.header)
         self._sync_chevron()
-
-
-_HOOK_HEADS = {
-    "after_edit": "钩子", "before_command": "钩子", "before_finish": "完成前检查",
-    "before_send": "发消息前的钩子", "after_turn": "一轮结束后的钩子",
-    "PreToolUse": "调用工具前的钩子", "PostToolUse": "调用工具后的钩子",
-    "UserPromptSubmit": "提交消息时的钩子", "SessionStart": "会话开始时的钩子",
-    "SessionEnd": "会话结束时的钩子", "PreCompact": "压缩上下文前的钩子",
-    "SubagentStart": "子 Agent 开始时的钩子", "SubagentStop": "子 Agent 结束前的钩子",
-    "Stop": "回答结束前的钩子",
-}
-# 挂在工具行下面的钩子（调用前后跑的）；其中拦下了这次调用的，工具行也标「被钩子拦下」
-_HOOK_ON_TOOL = ("after_edit", "before_command", "PreToolUse", "PostToolUse")
-_HOOK_BLOCKS_TOOL = ("before_command", "PreToolUse")
-
-
-def hook_row_view(text: str):
-    """hook_row 那条消息（JSON）→ 一行的数据；坏的返回 None。"""
-    try:
-        from ..hooks import clean_views
-        rows = clean_views([json.loads(text)])
-    except Exception:
-        return None
-    return rows[0] if rows else None
 
 
 class _HookHead(QFrame):

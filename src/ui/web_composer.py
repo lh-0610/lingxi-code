@@ -11,6 +11,7 @@ from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QApplication
 
 from .. import pictures
+from ..control.input_text import fuzzy_match_positions
 from ..loop import Object, Signal
 from ..slash_commands import SOURCE_BUILTIN, SOURCE_PROJECT
 from .web_cards import WebCards
@@ -79,10 +80,9 @@ class _Files:
         self.dir = ""
 
     def rows(self, query):
-        from .widgets import FileCompleter
         found = []
         for name, folder in self._list(self.dir):
-            score, hits = FileCompleter.fuzzy_match_positions(query, name) if query else (0, [])
+            score, hits = fuzzy_match_positions(query, name) if query else (0, [])
             if score >= 0:
                 found.append({"name": name, "folder": folder, "hits": hits})
         return found
@@ -103,7 +103,7 @@ class _Files:
 
 
 class WebQueuePanel:
-    """窗口上的 `queue_panel`：排队面板画在网页里，画什么和 Qt 版同一份描述（queue_panel.describe）。"""
+    """窗口上的 `queue_panel`：排队面板画在网页里，画什么和 Qt 版同一份描述（queue_view.describe）。"""
 
     def __init__(self, composer):
         self._composer = composer
@@ -117,7 +117,7 @@ class WebQueuePanel:
         """颜色跟着页面的 CSS 变量走，不用重画。"""
 
     def _view(self):
-        from . import queue_panel as qp
+        from ..control import queue_view as qp
         view = qp.describe(self._queue)
         if view is None:
             return None
