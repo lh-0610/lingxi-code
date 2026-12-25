@@ -250,7 +250,7 @@ def _row(doc, anchor):
 # ── 各种改动 ──────────────────────────────────────────
 
 def _replace(doc, ch, marks, _tools) -> str:
-    find, new, every = str(ch.get("find") or ""), str(ch.get("with", "")), bool(ch.get("all"))
+    find, new, every = str(ch.get("find") or ""), "" if ch.get("with") is None else str(ch["with"]), bool(ch.get("all"))
     if not find:
         raise DocError("replace 要给 find（要找的原文）")
     paragraphs = _docx_all_paragraphs(doc)
@@ -288,14 +288,29 @@ def _insert(doc, ch, marks, tools) -> str:
 def _delete(doc, ch, marks, _tools) -> str:
     hits = _anchor(doc, str(ch.get("anchor") or ""), allow_many=bool(ch.get("all")))
     for p in hits:
-        marks.drop(p)
+        if not marks.on and p.find(f"{_W}pPr/{_W}sectPr") is not None:         # 段落上挂着分节：删字不删它，不然前面那节的纸张方向、页眉跟着变
+            for child in [c for c in p if c.tag != _W + "pPr"]:
+                p.remove(child)
+        else:
+            marks.drop(p)
     return f"删除含「{ch['anchor']}」的段落 {len(hits)} 个"
+
+
+def _kids(parent, tag) -> list:
+    """下一层的行 / 格 / 段。表单里的常包着一层内容控件（w:sdt），不看进去就数漏了，后面的全错位。"""
+    out = []
+    for el in parent:
+        if el.tag == _W + tag:
+            out.append(el)
+        elif el.tag in (_W + "sdt", _W + "sdtContent", _W + "customXml"):
+            out += _kids(el, tag)
+    return out
 
 
 def _spans(tr) -> list:
     """[(从第几列起, 格子)]：横着合并的占好几列。"""
     out, at = [], 0
-    for tc in tr.findall(_W + "tc"):
+    for tc in _kids(tr, "tc"):
         out.append((at, tc))
         span = tc.find(f"{_W}tcPr/{_W}gridSpan")
         at += int(span.get(_W + "val")) if span is not None else 1
@@ -303,13 +318,16 @@ def _spans(tr) -> list:
 
 
 def _cell_text(tc) -> str:
-    return "".join(text_of(p) for p in tc.findall(_W + "p"))
+    return "".join(text_of(p) for p in _kids(tc, "p"))
 
 
 def _set_cell(tc, text, marks, look=None) -> None:
     """一格的字换成 text，字体照这一格原来的（空格子照回车的，再没有就照 look）。"""
-    paragraphs = tc.findall(_W + "p")
+    paragraphs = _kids(tc, "p") or [tc.add_p()]
     p = paragraphs[0]
+    for sdt in [*tc.iterancestors(_W + "sdt"), *tc.iter(_W + "sdt")]:          # 「单击此处输入文字」：记着这个的话，Word 把填的字也当提示，点一下就没了
+        for hint in sdt.findall(f"{_W}sdtPr/{_W}showingPlcHdr"):
+            hint.getparent().remove(hint)
     first = next(iter(_runs(p)), None)
     style = first.find(_W + "rPr") if first is not None else p.find(f"{_W}pPr/{_W}rPr")
     style = _Like._copy(style if style is not None else look, ("w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange"))
@@ -318,7 +336,7 @@ def _set_cell(tc, text, marks, look=None) -> None:
             marks.drop_run(run)
     for extra in paragraphs[1:]:
         if not marks.on:
-            tc.remove(extra)
+            extra.getparent().remove(extra)
     if not marks.on:                                     # 空的链接、书签之类的壳也不留
         for child in [c for c in p if c.tag != _W + "pPr"]:
             p.remove(child)
@@ -345,7 +363,7 @@ def _fill_cell(doc, ch, marks, _tools) -> str:
         raise DocError('fill_cell 要给 label（旁边那格里的字，如 "姓名"）、text，side 是 right（默认，填右边那格）或 below（填下面那格）')
     hits = []
     for n, table in enumerate(doc.element.body.iter(_W + "tbl"), 1):
-        rows = table.findall(_W + "tr")
+        rows = _kids(table, "tr")
         for r, tr in enumerate(rows):
             cells = _spans(tr)
             for k, (at, tc) in enumerate(cells):
@@ -374,13 +392,21 @@ def _add_rows(doc, ch, marks, _tools) -> str:
     if not isinstance(rows, list) or not rows or not all(isinstance(r, list) for r in rows):
         raise DocError("add_rows 要给 rows：[[第一格, 第二格, …], …]")
     like = last = _row(doc, str(ch.get("anchor") or ""))
-    cells = like.findall(_W + "tc")
+    cells = _kids(like, "tc")
+    after = next((tr for tr in like.itersiblings(_W + "tr")), None)
+    goes_on = {at for at, tc in _spans(after) if (m := tc.find(f"{_W}tcPr/{_W}vMerge")) is not None and m.get(_W + "val") != "restart"} if after is not None else set()
     for row in rows:
         if len(row) > len(cells):
             raise DocError(f"那一行只有 {len(cells)} 格，给了 {len(row)} 个")
         new = _clean_row(like)
-        for tc, value in zip(new.findall(_W + "tc"), [*row, *[""] * (len(cells) - len(row))]):
-            _set_cell(tc, "" if value is None else str(value), _Silent())
+        for (at, tc), value in zip(_spans(new), [*row, *[""] * (len(cells) - len(row))]):
+            value = "" if value is None else str(value)
+            merge = tc.find(f"{_W}tcPr/{_W}vMerge")
+            if merge is not None and value:              # 接着上面合并的格子里的字看不见：给了字就另起一格
+                if at in goes_on:
+                    raise DocError(f"「{value}」要写的那格和上下几行是合并的，放在中间会把它拆开。anchor 换成合并的最后一行，或者那一格留空")
+                merge.set(_W + "val", "restart")
+            _set_cell(tc, value, _Silent())
         last.addnext(new)
         last = new
         marks.added(new)
@@ -414,7 +440,7 @@ def _clean_row(tr):
 def _delete_row(doc, ch, marks, _tools) -> str:
     tr = _row(doc, str(ch.get("anchor") or ""))
     table = tr.getparent()
-    if len(table.findall(_W + "tr")) == 1:
+    if len(_kids(table, "tr")) == 1:
         raise DocError("这个表格只剩这一行了，删了就剩一个空壳")
     marks.drop(tr)
     return f"删除表格里含「{ch['anchor']}」的行"
@@ -559,7 +585,7 @@ def _edge(doc, ch, marks, _tools) -> str:
     name = "页眉" if top else "页脚"
     if align not in (None, "left", "center", "right"):
         raise DocError("align 用 left / center / right")
-    others = 0
+    others, boxes = 0, False
     for n, section in enumerate(doc.sections):
         part = section.header if top else section.footer
         if n and part.is_linked_to_previous:
@@ -567,7 +593,10 @@ def _edge(doc, ch, marks, _tools) -> str:
         if part.is_linked_to_previous:
             part.is_linked_to_previous = False           # 第一节还没有页眉：新建一个
         holder = part._element
-        paragraphs = holder.findall(_W + "p") or [holder.add_p()]
+        if inside := [t for tc in holder.iter(_W + "tc") if (t := _cell_text(tc).strip())]:
+            raise DocError(f"{name}是用表格排的（{'｜'.join(inside[:6])}），整个换掉会弄乱。用 replace 改里面的字")
+        paragraphs = _kids(holder, "p") or [holder.add_p()]          # Word 自带的「插入页码」包在内容控件里，也算
+        boxes |= any(text_of(p).strip() for p in holder.iter(_W + "p") if next(p.iterancestors(_W + "txbxContent"), None) is not None)
         keep = next((p for p in paragraphs if text_of(p).strip()), paragraphs[0])
         first = next((r for r in _runs(keep) if r.find(_W + "t") is not None), None)
         look = _Like._copy(first.find(_W + "rPr"), ("w:rPrChange",)) if first is not None else None
@@ -588,7 +617,7 @@ def _edge(doc, ch, marks, _tools) -> str:
             Paragraph(keep, None).alignment = getattr(WD_ALIGN_PARAGRAPH, align.upper())
         others += section.different_first_page_header_footer
     said = f"{name}写成「{text}」" if text else f"{name}清空"
-    return said + ("（首页用的是另一份，没有动）" if others else "") + ("（奇偶页不同，只改了奇数页那份）" if doc.settings.odd_and_even_pages_header_footer else "")
+    return said + ("（里面还有带字的文本框，没有动）" if boxes else "") + ("（首页用的是另一份，没有动）" if others else "") + ("（奇偶页不同，只改了奇数页那份）" if doc.settings.odd_and_even_pages_header_footer else "")
 
 
 def _plain_run(text):

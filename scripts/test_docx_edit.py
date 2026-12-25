@@ -332,7 +332,7 @@ def chapters(doc):
 
 def toc_lines(data):
     doc = docx.Document(io.BytesIO(data))
-    first, last, _code = docx_toc._old(doc)
+    first, last = docx_toc._old(doc)[:2]
     out, p = [], first
     while p is not None:
         out.append("".join(t.text or "" if t.tag == W + "t" else "\t" for t in p.iter(W + "t", W + "tab") if t.getparent().tag == W + "r"))
@@ -402,6 +402,136 @@ def test_refreshing_keeps_how_the_lines_look(pages):
     first.find(f"{W}pPr/{W}ind").set(W + "left", "777")
     again = docx.Document(io.BytesIO(edit(save(doc), {"op": "toc"})[0]))
     assert [p.find(f"{W}pPr/{W}ind").get(W + "left") for p in again.element.iter(W + "p") if p.find(f"{W}pPr/{W}pStyle") is not None and "oc" in p.find(f"{W}pPr/{W}pStyle").get(W + "val")] == ["777", "777"]
+
+
+def _run(kind):
+    return f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+
+
+def old_contents(doc, code, before="", after="", ppr=""):
+    """别的程序做的目录：第一段前面、最后一段后面可以连着别的字，最后一段上可以挂着分节。"""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    doc.add_paragraph("封面")
+    end = doc.element.body[-1]
+    said = lambda t: f"<w:r><w:t>{t}</w:t></w:r>" if t else ""       # noqa: E731
+    for inner in (said(before) + _run("begin") + "".join(f'<w:r><w:instrText xml:space="preserve">{c}</w:instrText></w:r>' for c in code) + _run("separate") + said("旧章 1"),
+                  said("旧章 2"), ppr + _run("end") + after):
+        end.addprevious(parse_xml(f"<w:p {nsdecls('w')}>{inner}</w:p>"))
+    for text in ("第一章", "第二章"):
+        doc.add_heading(text, 1)
+        doc.add_paragraph("内容")
+
+
+def test_only_the_contents_are_replaced(pages):
+    """重做目录时以前把头尾两段整个删掉：连着的正文没了，段上挂着的分节也没了，横过来的页变回竖的。"""
+    sect = '<w:pPr><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr></w:pPr>'
+    data = make(lambda d: old_contents(d, [' TOC \\o "1-2"', " \\h "], "目录如下：", '<w:r><w:t>注：只到二级</w:t></w:r><w:r><w:br w:type="page"/></w:r>', sect))
+    doc = docx.Document(io.BytesIO(edit(data, {"op": "toc"})[0]))
+    texts = [p.text for p in doc.paragraphs]
+    assert len(doc.sections) == 2 and doc.sections[0].page_width > doc.sections[0].page_height
+    assert [t.strip() for t in texts if t.strip()] == ["封面", "目录如下：", "第一章\t2", "第二章\t3", "注：只到二级", "第一章", "内容", "第二章", "内容"] and "旧章" not in "".join(texts)
+    empty = make(lambda d: old_contents(d, ["TOC"], ppr=sect))
+    doc = docx.Document(io.BytesIO(edit(empty, {"op": "toc"})[0]))
+    assert len(doc.sections) == 2 and [p.text.strip() for p in doc.paragraphs][:4] == ["封面", "第一章\t2", "第二章\t3", ""]
+
+
+def test_a_list_of_figures_is_not_the_contents(pages):
+    data = make(lambda d: old_contents(d, [' TOC \\h \\z \\c "图" ']))
+    new, said = edit(data, {"op": "toc"})
+    texts = [p.text for p in docx.Document(io.BytesIO(new)).paragraphs]
+    assert "加了目录" in said[0] and "旧章 1" in texts and "旧章 2" in texts and "第一章\t2" in texts
+
+
+# ── 审查出来的（2026-12-26）──
+
+def wrap(el, extra=""):
+    """包上一层内容控件，像表单里那样。"""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    box = parse_xml(f"<w:sdt {nsdecls('w')}><w:sdtPr>{extra}<w:text/></w:sdtPr><w:sdtContent/></w:sdt>")
+    el.addprevious(box)
+    box[1].append(el)
+    return box
+
+
+def test_cells_inside_content_controls_are_counted():
+    """以前跳过包着的那格：填「姓名」，却把「性别」两个字盖成了张三。"""
+    def build(doc):
+        t = doc.add_table(1, 4)
+        for c, v in enumerate(("姓名", "单击输入", "性别", "")):
+            t.cell(0, c).text = v
+        wrap(t.rows[0]._tr.findall(W + "tc")[1], "<w:showingPlcHdr/>")
+    new, said = edit(make(build), {"op": "fill_cell", "label": "姓名", "text": "张三"})
+    doc = docx.Document(io.BytesIO(new))
+    assert ["".join(t.text for t in c.iter(W + "t")) for c in doc.element.body.iter(W + "tc")] == ["姓名", "张三", "性别", ""] and "原来是「单击输入」" in said[0]
+    assert not list(doc.element.body.iter(W + "showingPlcHdr")), "还当成提示字的话，在 Word 里点一下就没了"
+
+
+def merged(doc):
+    t = doc.add_table(4, 2)
+    for r, row in enumerate((("地区", "人"), ("华东", "甲"), ("", "乙"), ("华南", "丁"))):
+        for c, v in enumerate(row):
+            t.cell(r, c).text = v
+    t.cell(1, 0).merge(t.cell(2, 0))
+
+
+def test_rows_added_under_merged_cells_show_their_text():
+    new, _ = edit(make(merged), {"op": "add_rows", "anchor": "乙", "rows": [["华北", "丙"], ["", "戊"]]})
+    rows = [[c.text.strip() for c in r.cells] for r in docx.Document(io.BytesIO(new)).tables[0].rows]
+    assert rows == [["地区", "人"], ["华东", "甲"], ["华东", "乙"], ["华北", "丙"], ["华北", "戊"], ["华南", "丁"]], "给了字的另起一格，空着的接着合并"
+    with pytest.raises(X.DocError, match="和上下几行是合并的"):
+        edit(make(merged), {"op": "add_rows", "anchor": "甲", "rows": [["华北", "丙"]]})
+    new, _ = edit(make(merged), {"op": "add_rows", "anchor": "甲", "rows": [["", "丙"]]})
+    assert [r.cells[0].text.strip() for r in docx.Document(io.BytesIO(new)).tables[0].rows][1:4] == ["华东"] * 3
+
+
+def test_a_page_number_put_in_by_word_is_replaced():
+    def build(doc):
+        doc.add_paragraph("x")
+        footer = doc.sections[0].footer
+        footer.is_linked_to_previous = False
+        p = footer.paragraphs[0]._p
+        for run in X._field("PAGE", "7", None):
+            p.append(run)
+        wrap(p)
+    new, _ = edit(make(build), {"op": "footer", "text": "第 {page} 页"})
+    xml = docx.Document(io.BytesIO(new)).sections[0].footer._element.xml
+    assert xml.count("PAGE") == 1 and ">7<" not in xml
+
+
+def test_a_header_laid_out_as_a_table_is_not_flattened():
+    from docx.shared import Cm
+
+    def build(doc):
+        doc.add_paragraph("x")
+        header = doc.sections[0].header
+        header.is_linked_to_previous = False
+        t = header.add_table(1, 2, Cm(15))
+        t.cell(0, 0).text, t.cell(0, 1).text = "旧公司", "机密"
+    with pytest.raises(X.DocError, match="旧公司｜机密.*用 replace"):
+        edit(make(build), {"op": "header", "text": "新公司"})
+    new, _ = edit(make(build), {"op": "replace", "find": "旧公司", "with": "新公司"})
+    assert "新公司" in docx.Document(io.BytesIO(new)).sections[0].header._element.xml, "照说明改得成"
+
+
+def test_deleting_text_keeps_the_section_break():
+    from docx.enum.section import WD_ORIENT
+
+    def build(doc):
+        doc.add_paragraph("横着的")
+        doc.sections[0].orientation = WD_ORIENT.LANDSCAPE
+        doc.add_section()
+        doc.add_paragraph("后面")
+        p = next(p for p in doc.paragraphs if p._p.find(f"{W}pPr/{W}sectPr") is not None)
+        p.add_run("删我")
+    doc = docx.Document(io.BytesIO(edit(make(build), {"op": "delete", "anchor": "删我"})[0]))
+    assert len(doc.sections) == 2 and doc.sections[0].orientation == WD_ORIENT.LANDSCAPE and "删我" not in doc.element.xml
+
+
+def test_replacing_with_nothing(workspace):  # noqa: F811
+    new, _ = edit(make(lambda d: d.add_paragraph("合同（草稿）")), {"op": "replace", "find": "（草稿）", "with": None})
+    assert docx.Document(io.BytesIO(new)).paragraphs[0].text == "合同"
 
 
 # ── 工具 ──

@@ -44,29 +44,52 @@ def _level(p, styles) -> int:
 
 
 def _old(doc) -> tuple:
-    """现在的目录：(从哪一段, 到哪一段, 域代码)。没有是 (None, None, "")。"""
-    depth, first, code = 0, None, ""
+    """现在的目录：(从哪一段, 到哪一段, 域代码, 开头那个 run, 结尾那个 run)。没有是 (None, None, "", None, None)。
+
+    `\\c`、`\\a` 的是图目录、表目录，不是它。域代码可能分在几个 run 里，看到分隔处才算完。"""
+    depth, first, code, opened = 0, None, "", (None, None)
     for p in doc.element.body.iter(_W + "p"):
         for run in _runs(p):
             for el in run:
                 kind = el.get(_W + "fldCharType") if el.tag == _W + "fldChar" else ""
+                if kind and depth == 1 and first is None and (m := _CODE.match(code)) and not re.search(r"\\[ac]\b", m["rest"], re.I):
+                    first = opened[0]
                 if kind == "begin":
                     depth += 1
-                    if first is None:
-                        opened = p
+                    if depth == 1:
+                        opened, code = (p, run), ""
                 elif kind == "end":
-                    depth -= 1
+                    depth = max(depth - 1, 0)
                     if first is not None and depth == 0:
-                        return first, p, code
-                elif el.tag == _W + "instrText" and depth == 1 and first is None and _CODE.match(el.text or ""):
-                    first, code = opened, el.text
-        if first is None:
-            depth = max(depth, 0)
-    return None, None, ""
+                        return first, p, code, opened[1], run
+                elif el.tag == _W + "instrText" and depth == 1 and first is None:
+                    code += el.text or ""
+    return None, None, "", None, None
+
+
+def _take_out(inside, first, last, begin, end) -> bool:
+    """去掉旧目录。它头一段前面、最后一段后面可能还连着别的字，段落上还可能挂着分节：那些不是目录，留着。返回头一段前面有没有字。"""
+    before = False
+    for p in inside:
+        kids = [c for c in p if c.tag != _W + "pPr"]
+        inner = lambda run: next((i for i, c in enumerate(kids) if c is run or run in c.iter(run.tag)), None)       # noqa: E731  域可能包在链接里
+        start = inner(begin) if p is first else 0
+        stop = inner(end) if p is last else len(kids) - 1
+        for c in kids[start:stop + 1]:
+            p.remove(c)
+        left = [c for c in p if c.tag != _W + "pPr"]
+        has = bool(text_of(p).strip()) or any(c.tag.endswith(("}drawing", "}pict")) or c.tag == _W + "br" and c.get(_W + "type") for c in p.iter())
+        before |= p is first and has and bool(kids[:start])
+        if not has and p.find(f"{_W}pPr/{_W}sectPr") is None:
+            p.getparent().remove(p)
+        elif not left or not has:                        # 只剩分节：别带着目录的样子占一行
+            for c in left:
+                p.remove(c)
+    return before
 
 
 def put(doc, before: str, levels, should_stop=None) -> str:
-    first, last, code = _old(doc)
+    first, last, code, begin, end = _old(doc)
     if levels in (None, ""):
         m = re.search(r'\\o\s*"\d-(\d)"', code)
         levels = int(m[1]) if m else 3
@@ -123,10 +146,13 @@ def put(doc, before: str, levels, should_stop=None) -> str:
     made.append(closing)
 
     if first is not None:
+        spot = _make("p")                                # 先占着位置：头一段可能会去掉
+        first.addprevious(spot)
+        if _take_out(sorted(inside, key=lambda e: e.getparent().index(e)), first, last, begin, end):
+            first.addnext(spot)
         for el in made:
-            first.addprevious(el)
-        for p in inside:
-            p.getparent().remove(p)
+            spot.addprevious(el)
+        spot.getparent().remove(spot)
         said = f"目录按现在的标题重做了（{len(heads)} 条）"
     else:
         ready = None if before else next((p for p in doc.element.body.iterchildren(_W + "p") if re.sub(r"\s", "", text_of(p)) == "目录"), None)
@@ -174,7 +200,7 @@ def _bookmark(doc, p, n) -> str:
 def _entry_look(doc, level):
     """目录一行的样子：缩进一级比一级多，页码靠右、中间用点连起来。文档里有「TOC n」样式的带上。"""
     section = doc.sections[0]
-    width = int((section.page_width - section.left_margin - section.right_margin) / 635)
+    width = int(((section.page_width or 7560310) - (section.left_margin or 1143000) - (section.right_margin or 1143000)) / 635)          # 没写的按 A4、默认边距
     ppr = _make("pPr")
     for s in doc.styles.element.iter(_W + "style"):
         name = s.find(_W + "name")

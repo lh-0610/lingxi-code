@@ -1512,7 +1512,7 @@ def edit_pptx(data: bytes, changes, resolve_image) -> tuple:
         op = str(ch.get("op") or "")
         if op == "replace":
             n = _replace_everywhere(_pptx_all_paragraphs(prs), qn("a:t"), str(ch.get("find") or ""),
-                                    str(ch.get("with", "")), bool(ch.get("all")), "幻灯片")
+                                    "" if ch.get("with") is None else str(ch["with"]), bool(ch.get("all")), "幻灯片")
             summary.append(f"替换「{ch['find']}」→「{ch.get('with', '')}」{n} 处")
         elif op == "add_slide":
             after = _slide_no(prs, ch.get("after", len(prs.slides)), "after", allow_end=True)
