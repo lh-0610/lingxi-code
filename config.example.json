@@ -15,6 +15,8 @@
   "mimo_models":      ["mimo-v2.5-pro", "mimo-v2.5", "mimo-v2-pro", "mimo-v2-omni"],
   "qwen_cloud_models":["qwen3.5-plus", "qwen-max", "qwen-plus", "qwen-turbo"],
   "ollama_models":    ["qwen3.5:latest"],
+  "ollama_num_ctx": 65536,
+  "_ollama_num_ctx_说明": "本地模型一次能看多少 token。Ollama 默认只有 4096，灵犀的提示和工具说明就有两万多，会被截掉。至少 32768；越大越占显存，放不下会变慢。设置 → 模型 → Ollama 本地，立即生效。",
   "anthropic_models": ["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"],
   "gemini_models":    [],
   "deepseek_models":  ["deepseek-flash", "deepseek-v4-pro"],

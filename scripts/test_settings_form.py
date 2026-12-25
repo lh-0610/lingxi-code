@@ -65,6 +65,7 @@ EACH = {
     "gemini_models": ("g1", ["g1"], ("GEMINI_MODELS", ["g1"])),
     "ollama_base_url": ("http://o.invalid", "http://o.invalid", ("OLLAMA_BASE_URL", "http://o.invalid")),
     "ollama_models": ("o1", ["o1"], ("OLLAMA_MODELS", ["o1"])),
+    "ollama_num_ctx": ("40000", 40000, ("OLLAMA_NUM_CTX", 40000)),
     "claude_code_model": ("cc", "cc", ("CLAUDE_CODE_MODEL", "cc")),
     "default_model_id": ("dm", "dm", ("DEFAULT_MODEL_ID", "dm")),
     "vision_model_id": ("⚙ 甲", "⚙ 甲", ("VISION_MODEL_ID", "⚙ 甲")),

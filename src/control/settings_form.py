@@ -15,7 +15,7 @@ import traceback
 from dataclasses import dataclass, field
 
 from ..limits import (
-    AGENT_MAX_ROUNDS_DEFAULT, CONTEXT_TRIM_TOKENS_DEFAULT, CONTEXT_TRIM_TOKENS_MIN, RAG_MIN_CHUNK_SIZE,
+    AGENT_MAX_ROUNDS_DEFAULT, CONTEXT_TRIM_TOKENS_DEFAULT, CONTEXT_TRIM_TOKENS_MIN, OLLAMA_NUM_CTX_DEFAULT, OLLAMA_NUM_CTX_MIN, RAG_MIN_CHUNK_SIZE,
 )
 from ..paths import logger
 from .form_view import Refused
@@ -106,7 +106,9 @@ PAGES = (
                   "挂其它支持 /responses 的网关就改 Base URL。"),
         Card("Google Gemini", (_key("google_api_key", "AIza..."), _models("gemini_models")),
              note="默认为空，有需要请自行填入 model ID（如 gemini-2.0-flash）"),
-        Card("Ollama 本地", (_url("ollama_base_url", "http://127.0.0.1:11434"), _models("ollama_models")), hint="本机部署，无需 API Key"),
+        Card("Ollama 本地", (_url("ollama_base_url", "http://127.0.0.1:11434"), _models("ollama_models"),
+                           Item("ollama_num_ctx", "number", "上下文大小（token）", str(OLLAMA_NUM_CTX_DEFAULT), str(OLLAMA_NUM_CTX_DEFAULT))), hint="本机部署，无需 API Key",
+             note="灵犀的提示和工具说明就有两万多 token，至少要 32768。越大越占显存，放不下会变慢"),
         Title("Claude Code"),
         Item("claude_code_model", "text", "底层模型（可选，留空 = CLI 默认）", "例如：claude-sonnet-4-20250514"),
         Title("默认模型"),
@@ -271,6 +273,7 @@ NUMBERS = {
     "agent_max_rounds": Number(int, AGENT_MAX_ROUNDS_DEFAULT, "单次交互的最大轮次", lambda n: 0 <= n <= 1_000_000, "不能是负数"),
     "context_trim_tokens": Number(int, CONTEXT_TRIM_TOKENS_DEFAULT, "上下文回收线", lambda n: n == 0 or CONTEXT_TRIM_TOKENS_MIN <= n <= 100_000_000,
                                   f"要么是 0，要么至少 {CONTEXT_TRIM_TOKENS_MIN}"),
+    "ollama_num_ctx": Number(int, OLLAMA_NUM_CTX_DEFAULT, "Ollama 上下文大小", lambda n: OLLAMA_NUM_CTX_MIN <= n <= 10_000_000, f"至少 {OLLAMA_NUM_CTX_MIN}"),
 }
 BAD_TITLE, BAD_TEXT, BAD_LABEL = "数字填得不对", "下面几项不是数字，改好再保存。还没有写入任何设置。", "需要改的"
 

@@ -474,6 +474,8 @@ def context_window_for(mtype: str, model_id: str) -> int:
                 val = cm.get("context_window")
                 if val is not None:
                     return int(val)
+        if mtype == "ollama":            # 窗口多大是载入时定的，不看模型本来能有多大
+            return config.OLLAMA_NUM_CTX
         # 2) 内置映射表（子串匹配）
         mid = (model_id or "").lower()
         for key, cwin in _DEFAULT_CONTEXT_WINDOWS.items():
@@ -511,7 +513,7 @@ def _create_llm(model_index=None, reasoning=None, effort=None):
     LONG_TIMEOUT = 1800  # 30 分钟
 
     if mtype == "ollama":
-        kwargs = {"model": model_id, "base_url": config.OLLAMA_BASE_URL}
+        kwargs = {"model": model_id, "base_url": config.OLLAMA_BASE_URL, "num_ctx": context_window_for(mtype, model_id)}          # 不说它按 4096 载入
         # 本地模型只有布尔的 reasoning；off 以外一律按"开"
         if action in ("on", "low", "high", "max"):
             kwargs["reasoning"] = True

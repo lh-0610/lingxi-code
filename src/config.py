@@ -324,6 +324,8 @@ AGENT_MAX_ROUNDS: int = max(0, _cfg_num(_config, "agent_max_rounds", _AGENT_MAX_
 from .limits import (  # noqa: E402
     CONTEXT_TRIM_TOKENS_DEFAULT as _CONTEXT_TRIM_TOKENS_DEFAULT,
     CONTEXT_TRIM_TOKENS_MIN as _CONTEXT_TRIM_TOKENS_MIN,
+    OLLAMA_NUM_CTX_DEFAULT as _OLLAMA_NUM_CTX_DEFAULT,
+    OLLAMA_NUM_CTX_MIN as _OLLAMA_NUM_CTX_MIN,
 )
 
 
@@ -336,6 +338,9 @@ def _context_trim_tokens_from(cfg: dict) -> int:
 
 
 CONTEXT_TRIM_TOKENS: int = _context_trim_tokens_from(_config)
+# 本地模型（Ollama）一次能看多少 token。不说的话它按 4096 载入，而光系统提示和工具说明就有两万多：前面的全被截掉，也不报错
+# （2026-12-26 实测）。设大了多占显存和内存，放不下的挪到 CPU 上变慢；低于 32768 装不下提示和工具
+OLLAMA_NUM_CTX: int = max(_OLLAMA_NUM_CTX_MIN, _cfg_num(_config, "ollama_num_ctx", _OLLAMA_NUM_CTX_DEFAULT))
 
 _model_pricing = _config.get("model_pricing")
 MODEL_PRICING: dict = _model_pricing if isinstance(_model_pricing, dict) else {}

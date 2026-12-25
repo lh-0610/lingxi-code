@@ -21,7 +21,7 @@ _TELEGRAM_KEYS = frozenset({"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "REMOTE_CO
 _LSP_KEYS = frozenset({"LSP_SERVERS", "LSP_LANGUAGES"})
 _MCP_KEYS = frozenset({"MCP_SERVERS", "MCP_ENABLED"})
 # 模型列表 / 模型客户端跟着变的常量：密钥、端点、各家模型清单、自定义模型
-_MODEL_EXTRA_KEYS = frozenset({"CUSTOM_MODELS", "OLLAMA_BASE_URL"})
+_MODEL_EXTRA_KEYS = frozenset({"CUSTOM_MODELS", "OLLAMA_BASE_URL", "OLLAMA_NUM_CTX", "MODEL_CONTEXT_WINDOWS"})
 
 
 def _affects_models(name: str) -> bool:

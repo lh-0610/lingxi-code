@@ -113,3 +113,5 @@ QUEUE_MAX_ITEMS = 20                 # 每会话排队条数上限
 QUEUE_MAX_TEXT_CHARS = 20_000        # 单条正文上限（字符）
 QUEUE_MAX_TOTAL_CHARS = 100_000      # 队列正文总量上限（字符）
 QUEUE_EXCERPT_CHARS = 80             # 面板摘录长度（仅展示，保存仍用全文）
+
+OLLAMA_NUM_CTX_DEFAULT, OLLAMA_NUM_CTX_MIN = 65_536, 32_768        # 本地模型一次能看多少 token，见 config.OLLAMA_NUM_CTX
