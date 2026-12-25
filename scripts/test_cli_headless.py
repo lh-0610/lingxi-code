@@ -444,6 +444,7 @@ def test_without_electron_only_the_steps_that_need_it_fail(env, tmp_path, monkey
     from src.browser import bridge, page
     monkeypatch.setenv("LINGXI_ELECTRON", str(tmp_path / "没有.exe"))
     monkeypatch.setattr(electron_app, "_over", False)
+    monkeypatch.setattr(electron_app, "_app", None)               # 同一个进程里前面的用例可能起过一个，不能拿来用
     monkeypatch.setattr(electron_app, "_App", lambda exe: pytest.fail("没有还去起"))
     monkeypatch.setattr(bridge, "_bridge", None)
     monkeypatch.setattr(page, "_browser", None)

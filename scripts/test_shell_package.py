@@ -61,7 +61,7 @@ def parts(tmp_path, monkeypatch):
         (e / name).parent.mkdir(parents=True, exist_ok=True)
         (e / name).write_text(name)
     (b / "_internal").mkdir(parents=True)
-    (b / "灵犀Code.exe").write_text("后台")
+    (b / "灵犀Code.exe").write_text("后台", encoding="utf-8")
     (b / "_internal" / "x.dll").write_text("x")
     monkeypatch.setattr(B, "dress", lambda *a: None)
     monkeypatch.setattr(B, "set_fuses", lambda *a: None)
