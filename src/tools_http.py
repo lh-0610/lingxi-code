@@ -5,14 +5,17 @@
 - **每次都问**（KIND_HTTP），卡上写清楚发到哪、带什么；只有本机地址（localhost / 127.0.0.1 / ::1）能在卡上「记住」，
   记的是「协议://主机:端口」。发到公网的每次都要看一眼：请求可能花钱、改数据、把东西发出去。
 - **不跟着跳转**：同意的是这个地址，跳到哪由模型看了 Location 再说。
+- **卡上写的就是发出去的**：不带用户 `.netrc` 里的账号（`_proxies`）。子 Agent 没人点卡，只许它调本机的（`streaming._no_one_to_ask`）。
 - 云主机的元数据地址（169.254.x.x 这一段）一律不发：那里能拿到整台机器的凭证。
 """
 from __future__ import annotations
 
 import ipaddress
 import json as _json
+import os
 import re
 import socket
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -20,6 +23,7 @@ from langchain_core.tools import tool
 
 from . import state
 from .paths import logger
+from .tools_common import fence
 from .tools_web import _canonical_url, _decode_body, _not_public, _safe_close
 
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
@@ -120,7 +124,10 @@ def confirmation(args) -> tuple:
     if mask(raw) != raw:
         lines.append("⚠️ 注意：里面带着设置里存的密钥\n")
     if headers:
-        lines.append("请求头：\n" + "\n".join(f"{k}: {v[:6] + f'…（{len(v)} 字）' if _HIDE.search(k) and len(v) > 8 else v[:200]}" for k, v in headers.items()) + "\n")
+        def shown(k, v):
+            size = 6 if _HIDE.search(k) and len(v) > 8 else 200
+            return v if len(v) <= size else f"{v[:size]}…（一共 {len(v)} 字，没显示完）"
+        lines.append("请求头：\n" + "\n".join(f"{k}: {shown(k, v)}" for k, v in headers.items()) + "\n")
     if data is not None:
         text = data.decode("utf-8", "replace")
         lines.append(f"内容（{len(data)} 字节）：\n{text[:3000]}" + ("\n……（没显示完）" if len(text) > 3000 else "") + "\n")
@@ -149,39 +156,77 @@ def http_request(url: str, method: str = "GET", headers: dict | None = None, bod
         return f"请求失败：{type(e).__name__}: {e}"
 
 
+class _Exchange:
+    """一次收发，在自己的线程里跑：服务器一点一点地给（SSE、慢慢给的响应头）时，读会一直停在那儿，时间到了、用户点了停止得有人喊停。"""
+
+    def __init__(self, session, method, url, **how):
+        self.resp = self.error = None
+        self.chunks, self.done, self.over = [], threading.Event(), False
+        self._session, self._ask = session, (method, url, how)
+        threading.Thread(target=self._work, daemon=True, name="http-request").start()
+
+    def _work(self):
+        method, url, how = self._ask
+        try:
+            self.resp = resp = self._session.request(method, url, **how)
+            size = 0
+            while method != "HEAD" and not self.over and size <= MAX_BYTES:
+                chunk = resp.raw.read1(65536, decode_content=True)          # 来多少给多少：iter_content 要攒够一块才给
+                if not chunk:
+                    break
+                size += len(chunk)
+                self.chunks.append(chunk)
+        except Exception as e:                # 喊停时连接是从外面关掉的，这里读出什么错都不要紧
+            self.error = e
+        finally:
+            self.done.set()
+
+    def stop(self):
+        self.over = True
+        if self.resp is not None:
+            _safe_close(self.resp)
+        self._session.close()
+
+
+def _proxies(url) -> dict:
+    """系统代理。不用 requests 的 trust_env：那样还会去读用户的 .netrc，把里面的账号密码发出去、顶掉写好的 Authorization，卡上也看不出来。"""
+    from requests.utils import get_environ_proxies
+    return get_environ_proxies(url)
+
+
 def _send(method, url, headers, data, where, _address, timeout, max_chars) -> str:
     import requests
     session = requests.Session()
-    session.trust_env = where == "public"                # 本机和内网不走系统代理，走了连的是代理那台机器的 localhost
-    if where != "public":
-        session.proxies = {"http": "", "https": ""}
-    begin = time.monotonic()
+    session.trust_env = False
+    # 本机和内网不走系统代理，走了连的是代理那台机器的 localhost
+    proxies = _proxies(url) if where == "public" else {"http": "", "https": ""}
+    verify = (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or True) if where != "local" else False
+    begin, cut = time.monotonic(), ""
+    going = _Exchange(session, method, url, headers={"User-Agent": "lingxi", **headers}, data=data, timeout=(min(timeout, 15), timeout), allow_redirects=False, stream=True, verify=verify, proxies=proxies)
     try:
-        resp = session.request(method, url, headers={"User-Agent": "lingxi", **headers}, data=data, timeout=(min(timeout, 15), timeout), allow_redirects=False, stream=True, verify=where != "local")
-    except requests.exceptions.ConnectionError as e:
-        why = "没有程序在这个端口上听" if where == "local" and ("refused" in str(e).lower() or "10061" in str(e)) else "连不上"
-        raise _Bad(f"{why}（{origin(url)}）" + ("。服务要先用 run_command 在后台跑起来" if where == "local" else f"：{str(e)[:300]}")) from None
-    except requests.exceptions.Timeout:
-        raise _Bad(f"等了 {timeout} 秒没有回应") from None
-    except requests.exceptions.RequestException as e:
-        raise _Bad(str(e)[:400]) from None
-    raw, cut = b"", ""
-    try:
-        for chunk in resp.iter_content(65536) if method != "HEAD" else ():
-            raw += chunk
+        while not going.done.wait(.1):
             if state.stop_flag:
                 cut = "用户停止了，只收了一部分"
-            elif len(raw) > MAX_BYTES:
-                cut = f"内容超过 {MAX_BYTES // 1024 ** 2} MB，只收了前面的"
-            elif time.monotonic() - begin > timeout:         # 一直在推的（SSE）：收到时间到为止
+            elif time.monotonic() - begin > timeout:
                 cut = f"{timeout} 秒到了还在发，只收了前面的"
             if cut:
                 break
-    except requests.exceptions.RequestException as e:
-        cut = "没收完就断了" if raw else f"没收到内容（{type(e).__name__}）"
     finally:
-        _safe_close(resp)
-        session.close()
+        resp, e, raw = going.resp, None if cut else going.error, b"".join(going.chunks)          # 先看清楚再关：关了那边就会报错
+        going.stop()
+    if resp is None:
+        if cut:
+            raise _Bad("已停止，还没收到回应" if state.stop_flag else f"等了 {timeout} 秒没有回应")
+        if isinstance(e, requests.exceptions.Timeout):
+            raise _Bad(f"等了 {timeout} 秒没有回应")
+        if isinstance(e, requests.exceptions.ConnectionError):
+            why = "没有程序在这个端口上听" if where == "local" and ("refused" in str(e).lower() or "10061" in str(e)) else "连不上"
+            raise _Bad(f"{why}（{origin(url)}）" + ("。服务要先用 run_command 在后台跑起来" if where == "local" else f"：{str(e)[:300]}"))
+        raise _Bad(str(e)[:400])
+    if len(raw) > MAX_BYTES:
+        cut = f"内容超过 {MAX_BYTES // 1024 ** 2} MB，只收了前面的"
+    elif e is not None:
+        cut = "没收完就断了" if raw else f"没收到内容（{type(e).__name__}）"
     spent = time.monotonic() - begin
     kept = [f"{k}: {v[:300]}" for k, v in resp.headers.items() if k.lower() in _SHOW_HEADERS]
     lines = [f"{resp.status_code} {resp.reason or ''}".strip() + f"（{method} {url}，{spent * 1000:.0f} 毫秒，{len(raw)} 字节）", *kept]
@@ -207,4 +252,4 @@ def _body(raw, resp, max_chars) -> str:
                 text = "（说是 JSON，但格式不对）\n" + text
     if len(text) > max_chars:
         text = text[:max_chars] + f"\n……（一共 {len(text)} 字，只显示前 {max_chars}）"
-    return "\n\n<http-response untrusted>\n" + re.sub(r"</?http-response[^>]*>", "", text) + "\n</http-response>"
+    return "\n\n" + fence("http-response", text)

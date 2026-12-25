@@ -1913,6 +1913,21 @@ def _mcp_call_refusal(mcp_name: str, ui) -> str:
     return ""
 
 
+def _no_one_to_ask(name: str, args: dict) -> str:
+    """每次都要先问的工具，子 Agent 那边没人能答：它的确认是自动放行的（HeadlessUI），派出时那次同意只说了改文件、跑命令，
+    管不到往外发请求、读外部服务。返回拒绝说明；放行返回空串。本机的接口可以调：试自己刚改的服务要用。"""
+    from . import session as _session
+    if not getattr(_session.current_session(), "is_subagent", False):
+        return ""
+    if name == "read_mcp":
+        return "已拒绝：子 Agent 不能读 MCP 服务的资源和提示词，那是用户的外部服务和真实数据。把需要的写进结果，交回主会话去读。"
+    if name == "http_request":
+        from .tools_http import confirmation
+        if not confirmation(args)[1]:            # 第二项是能记住的来源：只有本机地址有
+            return "已拒绝：子 Agent 只能请求本机的接口（localhost）。要发到别处的写进结果，交回主会话由用户确认后再发；只是读公开网页用 fetch_url。"
+    return ""
+
+
 def _append_to_result(result, note: str):
     """工具结果后面接一段说明；带图的结果（截图 / 读图）图照样留着。"""
     from .tool_images import WithImages
@@ -2156,6 +2171,10 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             return
     _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr"}
     _asks_first = _git_write_tools | {"http_request", "read_mcp"}
+    if _refused := _no_one_to_ask(name, args):
+        state.chat_history.append(ToolMessage(content=_refused, tool_call_id=call_id))
+        logger.warning(f"子 Agent 调 {name} 没让")
+        return
     if mcp_name or name in _asks_first:
         _ui = ui if hasattr(ui, "confirm_command") else getattr(state, "ui_ref", None)
         if _ui is None and name in _asks_first:

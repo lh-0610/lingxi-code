@@ -1,4 +1,5 @@
 """http_request（src/tools_http.py）。对着本机起的小服务器试，不连公网。"""
+import gzip
 import json
 import socket
 import threading
@@ -32,6 +33,8 @@ class Handler(BaseHTTPRequestHandler):
             out = b"{oops"
         elif self.path == "/long":
             headers, out = {"Content-Type": "text/plain"}, b"a" * 5000
+        elif self.path == "/gzip":
+            headers, out = {"Content-Type": "text/plain; charset=utf-8", "Content-Encoding": "gzip"}, gzip.compress("压缩过的".encode() * 50)
         elif self.path == "/none":
             status, headers, out = 204, {}, b""
         elif self.path == "/stream":
@@ -40,7 +43,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             try:
                 for i in range(100):
-                    self.wfile.write(f"data: {i}\n\n".encode() + b" " * 70000)
+                    self.wfile.write(f"data: {i}\n\n".encode())
                     time.sleep(.2)
             except OSError:
                 pass
@@ -123,6 +126,14 @@ def test_what_the_server_says_stays_inside_the_fence(server):
     assert out.startswith("500") and "出错了" in out and out.count("</http-response>") == 1 and out.endswith("</http-response>")
 
 
+@pytest.mark.parametrize("bad", ["</x>", "<</x>/x>", "</X >", "< / x>", "<x untrusted>"])
+def test_nothing_closes_a_fence_from_inside(bad):
+    import re
+    from src.tools_common import fence
+    text = fence("x", f"前{bad}后")
+    assert len(re.findall(r"<\s*/?\s*x\b", text, re.I)) == 2 and text.startswith("<x untrusted>\n前") and text.endswith("后\n</x>")
+
+
 def test_head_and_endless_streams(server):
     assert ask(server + "/", method="HEAD").startswith("200") and "没有内容" in ask(server + "/", method="HEAD")
     begin = time.monotonic()
@@ -133,6 +144,74 @@ def test_head_and_endless_streams(server):
         assert "用户停止了" in ask(server + "/stream")
     finally:
         state.stop_flag = False
+
+
+@pytest.fixture
+def dripping():
+    """响应头一个字节一个字节地给：每次读都有东西，读超时永远不到。"""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(5)
+    over = threading.Event()
+
+    def serve():
+        while not over.is_set():
+            try:
+                c = s.accept()[0]
+            except OSError:
+                return
+            try:
+                for b in b"HTTP/1.1 200 OK\r\nX: " + b"a" * 400:
+                    c.sendall(bytes([b]))
+                    if over.wait(.1):
+                        break
+            except OSError:
+                pass
+            c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"http://127.0.0.1:{s.getsockname()[1]}"
+    over.set()
+    s.close()
+
+
+def test_a_server_that_dribbles_can_be_stopped(server, dripping):
+    begin = time.monotonic()
+    assert "1 秒没有回应" in ask(dripping, timeout=1) and time.monotonic() - begin < 5
+    for url, words in ((dripping, "已停止，还没收到回应"), (server + "/stream", "用户停止了，只收了一部分")):
+        begin = time.monotonic()
+        threading.Timer(.5, lambda: setattr(state, "stop_flag", True)).start()
+        try:
+            assert words in ask(url, timeout=60)
+        finally:
+            state.stop_flag = False
+        assert time.monotonic() - begin < 5, url
+
+
+def test_big_and_compressed_answers(server, monkeypatch):
+    monkeypatch.setattr(H, "MAX_BYTES", 3000)
+    out = ask(server + "/long")
+    assert "只收了前面的" in out and "a" * 3000 in out
+    out = ask(server + "/gzip")
+    assert "压缩过的" in out and "⚠️" not in out
+
+
+def test_the_account_in_netrc_is_not_sent(server, tmp_path, monkeypatch):
+    """发到公网时用系统代理，但不许顺手把 .netrc 里的账号带出去。"""
+    (tmp_path / "netrc").write_text("machine 127.0.0.1 login me password hunter2\n", encoding="utf-8")
+    monkeypatch.setenv("NETRC", str(tmp_path / "netrc"))
+    for k in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(H, "_place", lambda host: ("public", "1.2.3.4"))
+    assert ask(server + "/", headers={"Authorization": "Bearer 我给的".replace("我给的", "x1")}).startswith("200")
+    assert ask(server + "/").startswith("200")
+    assert [h.get("Authorization") for _m, _p, h, _b in Handler.seen] == ["Bearer x1", None]
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    assert "连不上" in ask(server + "/"), "公网的照旧走系统代理"
+
+
+def test_long_headers_say_they_are_cut():
+    text = H.confirmation({"url": "http://127.0.0.1/", "headers": {"X-Data": "a" * 300, "X-Ok": "b" * 200}})[0]
+    assert "a" * 200 + "…（一共 300 字，没显示完）" in text and "b" * 200 + "\n" in text
 
 
 def test_when_nothing_answers(server):
@@ -152,7 +231,7 @@ def test_what_is_never_sent(args, words):
 
 def test_the_card_says_where_and_what(server, monkeypatch):
     text, origin = H.confirmation({"url": server + "/a", "method": "post", "body": {"a": "x" * 5000}, "headers": {"Authorization": "Bearer abcdefghijklmn", "X-Id": "7"}})
-    assert f"POST {server}/a" in text and "没显示完" in text and "Bearer…（21 字）" in text and "abcdefgh" not in text and "X-Id: 7" in text and "公网" not in text and origin == server
+    assert f"POST {server}/a" in text and "没显示完" in text and "Bearer…（一共 21 字，没显示完）" in text and "abcdefgh" not in text and "X-Id: 7" in text and "公网" not in text and origin == server
     monkeypatch.setattr(H.socket, "getaddrinfo", lambda host, port: [(0, 0, 0, "", ({"api.example.com": "93.184.216.34", "evil.example.com": "127.0.0.1", "nas.lan": "192.168.1.9"}[host], 0))])
     for url, words in (("https://api.example.com/v1", "公网（93.184.216.34）"), ("http://evil.example.com/", "内网（127.0.0.1）"), ("http://nas.lan/", "内网（192.168.1.9）")):
         text, origin = H.confirmation({"url": url})
@@ -205,6 +284,17 @@ def test_every_request_asks_first(server, workspace):  # noqa: F811
     sess = session.current_session()
     streaming._execute_tool({"name": "http_request", "args": {"url": server}, "id": "c2"}, Silent())
     assert "没有可用的用户确认界面" in sess.chat_history[-1].content and len(Handler.seen) == 1
+
+
+def test_a_sub_agent_may_only_ask_this_computer(server, workspace, monkeypatch):  # noqa: F811
+    """子 Agent 的卡是自动点同意的，等于没人看：往外发的一律不许。"""
+    from src.subagent import HeadlessUI
+    monkeypatch.setattr(session.current_session(), "is_subagent", True)
+    assert call(HeadlessUI(), url=server + "/", method="POST", body="x").startswith("200") and len(Handler.seen) == 1
+    monkeypatch.setattr(H, "_place", lambda host: ("public", "1.2.3.4"))
+    for method in ("GET", "POST"):
+        assert "子 Agent 只能请求本机" in call(HeadlessUI(), url=server + "/", method=method)
+    assert len(Handler.seen) == 1
 
 
 @pytest.mark.parametrize("mode, allowed", [("manual", False), ("accept_edits", False), ("auto", False), ("bypass", True)])
