@@ -91,6 +91,53 @@ def test_a_wrong_line_is_not_guessed(shop):
     assert "第 5 行没有 save，离得最近的在第 2 行" in out and not ui.cards
 
 
+def test_every_file_is_changed_not_just_the_first_thirty(workspace):  # noqa: F811
+    """jedi 只解析前 30 个写着它的文件，后面的不看也不说：以前改了一半还报成功，没改到的 import 直接坏掉。"""
+    write(workspace, core_dot_py="def shared():\n    return 1\n")
+    for i in range(45):
+        write(workspace, **{f"use{i:02}_dot_py": "from core import shared\n\nprint(shared())\n"})
+    found = tools.find_references.invoke({"name": "shared", "path": "core.py", "line": 1})
+    assert "91" in found.split("\n")[0] and "只看了" not in found
+    out, _ui = rename("shared", "common", "core.py")
+    left = [p.name for p in workspace.glob("*.py") if "shared" in p.read_text(encoding="utf-8")]
+    assert left == [] and "46 个文件，91 处" in out
+
+
+def test_when_it_cannot_see_everything_it_does_nothing(shop, monkeypatch):
+    from src import tools_nav
+    monkeypatch.setattr(R, "JEDI_FILES", 1)
+    monkeypatch.setattr(tools_nav, "JEDI_FILES", 1)
+    before = (shop / "store.py").read_bytes()
+    out, ui = rename("commit", "finish", "store.py")
+    assert "2 个文件里写着 commit，太多" in out and not ui.cards and (shop / "store.py").read_bytes() == before
+    assert "只看了前 1 个写着它的文件，一共 2 个" in tools.find_references.invoke({"name": "commit", "path": "store.py"})
+
+
+def test_very_short_names_are_not_looked_up_elsewhere(workspace):  # noqa: F811
+    """两个字以内的名字 jedi 根本不去别的文件找。"""
+    write(workspace, a_dot_py="def go():\n    return 1\n\n\ndef me():\n    x = 1\n    return x\n", b_dot_py="from a import go\n\ngo()\n")
+    out, ui = rename("go", "run_it", "a.py")
+    assert "名字太短" in out and not ui.cards and "名字太短只看了这个文件" in tools.find_references.invoke({"name": "go", "path": "a.py"})
+    assert rename("me", "you", "a.py")[0].startswith("成功改名"), "只在这一个文件里的照样能改"
+
+
+def test_built_ins_written_in_c_are_not_ours(workspace):  # noqa: F811
+    write(workspace, a_dot_py="import math\n\nprint(math.sqrt(4))\n")
+    out, ui = rename("sqrt", "root", "a.py")
+    assert "标准库里的" in out and not ui.cards and "math.sqrt(4)" in (workspace / "a.py").read_text(encoding="utf-8")
+
+
+def test_a_server_pointing_at_the_wrong_place(workspace, monkeypatch):  # noqa: F811
+    """服务器手里的文件是旧的，给的位置差了一行：照着改就把别的字换掉了，还报成功。"""
+    from types import SimpleNamespace
+    write(workspace, a_dot_ts="const other = 1;\nconst name = 2;\n")
+    path = str(workspace / "a.ts")
+    spot = {"range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 10}}, "newText": "fresh"}
+    monkeypatch.setattr(lsp_client, "get_server", lambda group: SimpleNamespace(rename=lambda *a: ({"changes": {lsp_client._path_to_uri(path): [spot]}}, "")))
+    out, ui = rename("name", "fresh", "a.ts")
+    assert "位置对不上现在的文件" in out and not ui.cards and "other" in (workspace / "a.ts").read_text(encoding="utf-8")
+
+
 def test_modules_are_files(shop):
     assert "move_path" in rename("store", "shop", "app.py")[0]
 

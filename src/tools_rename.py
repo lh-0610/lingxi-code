@@ -13,7 +13,7 @@ import re
 from langchain_core.tools import tool
 
 from .tools_common import _mark_current_dirty, _resolve_path, _subagent_path_rejection, root_of, seen_from, work_root
-from .tools_nav import _pick_symbol_pos
+from .tools_nav import JEDI_FILES, _pick_symbol_pos, files_with, jedi_sees_all
 
 MAX_FILES = 300
 _WORD = r"[^\W\d][\w$]*|\$[\w$]*"
@@ -71,7 +71,7 @@ def _rename(name, new_name, path, line) -> str:
 def _who_changes(full, python, line, col, name, new_name) -> tuple:
     """({完整路径: 改后全文}, 谁算的)。"""
     from . import lsp_client
-    changes, why = lsp_client.rename(full, line, col, new_name)
+    changes, why = lsp_client.rename(full, line, col, new_name, name)
     if changes:
         return changes, "语言服务器"
     if not python:
@@ -81,10 +81,19 @@ def _who_changes(full, python, line, col, name, new_name) -> tuple:
         import jedi
     except ImportError:
         raise _Refused("没装 jedi（pip install jedi）") from None
-    script = jedi.Script(path=full, project=jedi.Project(work_root(full)))
+    root = work_root(full)
+    if (n := files_with(root, name)) > JEDI_FILES or len(name) <= 2 and n > 1:         # jedi 看不全：漏改几处比不改还糟
+        raise _Refused(f"{n} 个文件里写着 {name}，" + ("名字太短" if len(name) <= 2 else "太多") + "，算不全哪些是它。装 pyright（pip install pyright）再改名，或者用 search_files 找全了逐处改")
+    script = jedi.Script(path=full, project=jedi.Project(root))
     try:
-        done = script.rename(line, col, new_name=new_name)
+        for d in script.goto(line, col, follow_imports=True, follow_builtin_imports=True):
+            if d.module_path is None or not root_of(str(d.module_path)):         # C 写的内置函数没有源文件，光看要改哪些文件挡不住
+                raise _Refused(f"{name} 是装的包或标准库里的（{d.module_path or d.module_name or '内置'}），不能改")
+        with jedi_sees_all():
+            done = script.rename(line, col, new_name=new_name)
         files = {str(p): f.get_new_code() for p, f in done.get_changed_files().items()}
+    except _Refused:
+        raise
     except Exception as e:                               # jedi 解析不了时什么都可能抛
         raise _Refused(f"算不出哪些地方要改（{e}）" + (f"；语言服务器说：{why}" if why else "")) from None
     if list(done.get_renames()):

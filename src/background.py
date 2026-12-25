@@ -234,10 +234,15 @@ def write_input(bg_id, text, *, close=False, owner_id=None, timeout=5.0) -> str:
             failed.append(f"[{bg_id}] 写不进去：{exc}（可能刚退出）。")
     # 另起线程写：它不读的话，写满缓冲区会一直卡住
     writer = threading.Thread(target=work, daemon=True, name=f"{bg_id}-input")
+    with _LOCK:
+        before = getattr(task, "input_writer", None)
+        if before is not None and before.is_alive():
+            return f"[{bg_id}] 上一次的输入它还没读完，这次的没有送。等它读，或者停掉它。"
+        task.input_writer = writer
     writer.start()
     writer.join(timeout)
     if writer.is_alive():
-        return f"[{bg_id}] {timeout:g} 秒没有把输入收下，它现在不在读输入。"
+        return f"[{bg_id}] {timeout:g} 秒了还没把输入读完。已经排着队了，它来读就会收到，**不要重发**；用 read_background_output 看它有没有动静，一直不动就停掉它。"
     return failed[0] if failed else ""
 
 

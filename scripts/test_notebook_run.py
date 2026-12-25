@@ -157,6 +157,39 @@ def test_the_card_shows_all_the_code(workspace, ui):  # noqa: F811
     assert pm.check_command(sess, "python -", stdin=stdin).script_write and not pm.check_command(sess, "python -", stdin=stdin).allowed, "会写文件的代码，自动模式也要问"
 
 
+def test_shell_lines_are_judged_as_commands(workspace, ui, monkeypatch):  # noqa: F811
+    """直接 run_command 要问的命令，写进笔记本加个 ! 就不问了：自动模式下目录真的删掉过。"""
+    from src import session
+    from src.permission_modes import check_command
+    sess = session.current_session()
+    (workspace / "build").mkdir()
+    (workspace / "build" / "x.txt").write_text("1", encoding="utf-8")
+    path = book(workspace, "a = 1\n!rmdir build /s /q", "!!echo hi\n%pip --version\n!echo hi")
+    asked = []
+
+    def like_the_app(text, kind="command", stdin="", **_k):
+        if check_command(sess, text, kind=kind, stdin=stdin).allowed:
+            return True, ""
+        asked.append(text)
+        return False, "不许删"
+    ui.confirm_command = like_the_app
+    pm.apply(sess, "auto")
+    out = run(path)
+    assert asked == ["rmdir build /s /q"] and "已拒绝" in out and "不许删" in out and (workspace / "build" / "x.txt").exists()
+    pm.apply(sess, "manual")
+    sess.command_prefix_allowlist.add("python")
+    asked.clear()
+    run(path)
+    assert asked == ["rmdir build /s /q"], "记住过 python 不等于记住了别的命令"
+    assert N._shell_lines([{"cell": 1, "source": "!!echo hi\n%pip --version\n  !echo hi\nx = 1 != 2\n!"}]) == ["echo hi", "pip --version"]
+
+
+def test_hooks_see_the_shell_lines_too(workspace, monkeypatch):  # noqa: F811
+    from src import hooks
+    monkeypatch.setattr(hooks, "before_command", lambda command, stdin="": ("不许 push" if command.startswith("git push") else "", ""))
+    assert run(book(workspace, "!git push")) == "不许 push"
+
+
 def test_nobody_to_ask_and_hooks(workspace, monkeypatch):  # noqa: F811
     from src import hooks
     path = book(workspace, "open('x.txt', 'w')")

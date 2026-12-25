@@ -690,10 +690,11 @@ def _from_u16(line: str, units: int) -> int:
     return len(line.encode("utf-16-le")[:units * 2].decode("utf-16-le", "ignore"))
 
 
-def rename(path: str, line: int, col: int, new_name: str) -> tuple:
+def rename(path: str, line: int, col: int, new_name: str, name: str = "") -> tuple:
     """改名会动哪些文件：({完整路径: 改后的全文}, 说明)。没有服务器是 (None, "")；服务器说不行是 (None, 原因)。
 
-    只算出来，不写盘。line 从 1 数，col 从 0 数。"""
+    只算出来，不写盘。line 从 1 数，col 从 0 数。name：现在的名字，给了就核对它要换掉的正是这几个字
+    （服务器手里的文件是旧的时，位置会差着，照着改就写坏了）。"""
     group = language_group_for_path(path)
     if group is None:
         return None, ""
@@ -715,13 +716,16 @@ def rename(path: str, line: int, col: int, new_name: str) -> tuple:
     for file, edits in changes.items():
         with open(file, encoding="utf-8") as f:
             before = f.read()
+        if name and any(end > start and name not in before[start:end] for start, end, _new in _spans(before, edits)):
+            return None, "语言服务器给的位置对不上现在的文件（它看的可能是旧的），再试一次"
         after = _apply_edits(before, edits)
         if after != before:
             out[file] = after
     return (out or None), "" if out else why
 
 
-def _apply_edits(text: str, edits: list) -> str:
+def _spans(text: str, edits: list) -> list:
+    """[(从第几个字, 到第几个字, 换成什么)]，后面的在前。"""
     lines = text.split("\n")
     starts = [0]
     for one in lines:
@@ -730,8 +734,11 @@ def _apply_edits(text: str, edits: list) -> str:
     def at(pos):
         n = min(int(pos["line"]), len(lines))
         return len(text) if n == len(lines) else starts[n] + _from_u16(lines[n], int(pos["character"]))
-    spans = sorted(((at(e["range"]["start"]), at(e["range"]["end"]), e.get("newText", "")) for e in edits), reverse=True)
-    for start, end, new in spans:
+    return sorted(((at(e["range"]["start"]), at(e["range"]["end"]), e.get("newText", "")) for e in edits), reverse=True)
+
+
+def _apply_edits(text: str, edits: list) -> str:
+    for start, end, new in _spans(text, edits):
         text = text[:start] + new + text[end:]
     return text
 

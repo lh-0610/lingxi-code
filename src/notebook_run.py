@@ -13,6 +13,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -288,15 +289,24 @@ def _ask_outside(full) -> bool:
     return _confirm_file_write(full, "", "把跑出来的输出写回这个笔记本，代码不动\n")[0]
 
 
+def _shell_lines(todo) -> list:
+    """代码格里会当命令跑的行（`!` 和 `%pip`），去掉重复的。宁可多认：字符串里碰巧以 ! 开头的行也算进来，多问一句。"""
+    found = (m[1].strip() for c in todo for m in re.finditer(r"^[ \t]*(?:!+|%(?=pip\b))(.*)$", c["source"], re.M))
+    return list(dict.fromkeys(filter(None, found)))
+
+
 def _ask(full, todo, upto, save) -> None:
     from . import hooks
     code = "\n\n".join(f"# ── 第 {c['cell']} 格 ──\n{c['source']}" for c in todo)
-    blocked, _note = hooks.before_command("python -", stdin=code)            # 用户设的「执行命令前」规则也管它
-    if blocked:
-        raise _Refused(blocked)
+    shell = _shell_lines(todo)
+    for one, script in (("python -", code), *((s, "") for s in shell)):
+        blocked, _note = hooks.before_command(one, stdin=script)            # 用户设的「执行命令前」规则也管它
+        if blocked:
+            raise _Refused(blocked)
     if getattr(_session.current_session(), "is_subagent", False):
-        if reject := _subagent_command_rejection("python -\n" + code, os.path.dirname(full)):
-            raise _Refused(reject)
+        for one in ("python -\n" + code, *shell):
+            if reject := _subagent_command_rejection(one, os.path.dirname(full)):
+                raise _Refused(reject)
         return
     ui = getattr(state, "ui_ref", None)
     if ui is None:
@@ -306,6 +316,10 @@ def _ask(full, todo, upto, save) -> None:
     head = f"# 笔记本 {full}，从头跑到第 {upto} 格" + ("，输出写回文件\n\n" if save else "，不写回文件\n\n")
     try:
         allowed, said = ui.confirm_command("python -", stdin=head + code)
+        for one in shell:                    # `!` 行就是命令：照 run_command 的规矩各过一遍，不能因为写在笔记本里就不问了
+            if not allowed:
+                break
+            allowed, said = ui.confirm_command(one)
     except Exception as e:
         raise _Refused(f"用户确认对话框出错，没有跑: {e}") from None
     if not allowed:

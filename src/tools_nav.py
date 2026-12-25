@@ -3,6 +3,10 @@
 从 tools.py 按领域拆出（2026-12-14）；tools.py 现在只做注册表，并转出这里的名字。
 """
 import os
+import re
+import threading
+from contextlib import contextmanager
+
 from langchain_core.tools import tool
 
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
@@ -228,6 +232,48 @@ def _callers(refs, where, root, depth) -> list:
     return out if len(out) < 200 else [*out, "  …太多了，只列到这里"]
 
 
+JEDI_FILES = 300
+_jedi_lock = threading.RLock()
+
+
+@contextmanager
+def jedi_sees_all():
+    """jedi 找引用时，写着这个名字的文件只解析前 30 个，后面的不看、也不说：45 个文件用到的函数只报 31 处（实测）。
+    这里放到 JEDI_FILES 个；它没有给别人调的口子，只能改它模块里的数。"""
+    from jedi.inference import references as inner
+    names = [n for n in ("_PARSED_FILE_LIMIT", "_OPENED_FILE_LIMIT") if hasattr(inner, n)]
+    with _jedi_lock:
+        old = [getattr(inner, n) for n in names]
+        for n, much in zip(names, (JEDI_FILES + 1, 100_000)):
+            setattr(inner, n, much)
+        try:
+            yield
+        finally:
+            for n, was in zip(names, old):
+                setattr(inner, n, was)
+
+
+def files_with(root, name) -> int:
+    """项目里有几个 Python 文件写着这个名字。"""
+    from .code_graph import project_files
+    word, found = re.compile(rb"(?<![\w])" + re.escape(name.encode()) + rb"(?![\w])"), 0
+    for full, *_more in project_files(root, (".py", ".pyi")):
+        try:
+            with open(full, "rb") as f:
+                found += bool(word.search(f.read()))
+        except OSError:
+            continue
+    return found
+
+
+def _jedi_note(root, name) -> str:
+    """jedi 看不全的时候说一声，别让人当成全部。"""
+    n = files_with(root, name)
+    if len(name) <= 2 and n > 1:
+        return f"jedi，名字太短只看了这个文件；一共 {n} 个文件里写着它，用 search_files 找"
+    return f"jedi，只看了前 {JEDI_FILES} 个写着它的文件，一共 {n} 个，后面的用 search_files 找" if n > JEDI_FILES else "jedi"
+
+
 def _references(name, path, line):
     """([(完整路径, 第几行)], 谁查的, 根目录)；查不了是一句说明。"""
     proj_dir = work_root(_resolve_path(path)) if path else _project_cwd()
@@ -266,9 +312,10 @@ def _references(name, path, line):
     if path:
         script = jedi.Script(code=src, path=resolved, project=proj)
         spots = _locate_all_symbols(src, name)
-        for ln, col in sorted(spots, key=lambda s: s[0] != line):        # 说了第几行的先试那一行
-            if refs := script.get_references(ln, col, include_builtins=False):
-                break
+        with jedi_sees_all():
+            for ln, col in sorted(spots, key=lambda s: s[0] != line):        # 说了第几行的先试那一行
+                if refs := script.get_references(ln, col, include_builtins=False):
+                    break
         if not refs:
             return (f"在 {path} 里没找到 `{name}` 的可解析引用（可能只是注释/字符串里提到它）；"
                     f"留空 path 可先在全项目定位定义再找引用。")
@@ -276,5 +323,6 @@ def _references(name, path, line):
         defs = list(proj.search(name))
         if not defs:
             return f"项目里没找到符号 `{name}`，无引用可查。"
-        refs = jedi.Script(path=str(defs[0].module_path), project=proj).get_references(defs[0].line, defs[0].column, include_builtins=False)
-    return [(str(r.module_path), r.line) for r in refs if r.module_path], "jedi", proj_dir
+        with jedi_sees_all():
+            refs = jedi.Script(path=str(defs[0].module_path), project=proj).get_references(defs[0].line, defs[0].column, include_builtins=False)
+    return [(str(r.module_path), r.line) for r in refs if r.module_path], _jedi_note(proj_dir, name), proj_dir

@@ -149,7 +149,8 @@ def test_a_program_that_does_not_read(ui, workspace, monkeypatch):  # noqa: F811
     monkeypatch.setattr("src.tools_exec.INPUT_WAIT_S", .5)
     assert "（还没有）" in say(bg_id, "x")
     owner = session.current_session().background_owner_id
-    assert "没有把输入收下" in background.write_input(bg_id, "字" * 200_000, owner_id=owner, timeout=1), "写满缓冲区也不能卡住"
+    assert "不要重发" in background.write_input(bg_id, "字" * 200_000, owner_id=owner, timeout=1), "写满缓冲区也不能卡住；以前说「没有收下」，照着重发它会收到两遍"
+    assert "上一次的输入它还没读完" in background.write_input(bg_id, "又一次", owner_id=owner, timeout=1)
     begin = time.monotonic()
     background.stop(bg_id)
     assert time.monotonic() - begin < 8
