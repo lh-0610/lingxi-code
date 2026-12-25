@@ -137,11 +137,11 @@ def custom_commands(project: str | None = None) -> list[Command]:
 def all_commands(project: str | None = None) -> list[Command]:
     custom = custom_commands(project)
     taken = {c.name.lower() for c in custom}
-    return [*BUILTINS, *custom, *(c for c in SHIPPED if c.name not in taken)]
+    return [*BUILTINS, *(c for c in SHIPPED if c.name not in taken), *custom]
 
 
 def matching(prefix: str, project: str | None = None) -> list[Command]:
-    """按名字开头匹配（不分大小写），列表顺序：内置、本项目、我的、自带的几段话。"""
+    """按名字开头匹配（不分大小写），列表顺序：内置、自带的几段话、本项目、我的。"""
     p = (prefix or "").lower()
     return [c for c in all_commands(project) if c.name.lower().startswith(p)]
 
