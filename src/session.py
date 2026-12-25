@@ -136,7 +136,7 @@ class Session:
         "background_owner_id", "replay_pending",
         "hooks_declined", "hooks_started", "hook_session_context", "hook_turn_context", "hook_stop",
         "child_agents", "parent_inbox",
-        "headless", "also_reads", "ephemeral",
+        "headless", "also_reads", "extra_dirs", "ephemeral",
     )
 
     # 旧的布尔开关保留为派生视图（不是存储字段）：读 = 档位不是 off；写 = 开→high、关→off。
@@ -238,6 +238,8 @@ class Session:
         self.headless = False
         # 探索子代理（只有读和搜的工具）除了自己的根还能读的目录：派它的那个会话的附加目录
         self.also_reads = ()
+        # 命令行 --add-dir 给的附加目录，只管这一次运行；项目自己存着的另算（projects.extra_dirs）
+        self.extra_dirs = ()
         # 不落盘、不进会话列表（命令行没加 --save）：save_session 跳过，和子 Agent 一样
         self.ephemeral = False
         # 本轮生成开始时冻结的角色卡快照（roles.capture_active_role() 的返回 dict）。
@@ -356,7 +358,8 @@ def extra_roots(sess=None) -> list[str]:
     if sess.worktree or getattr(sess, "is_subagent", False):
         return []
     from . import projects
-    return projects.extra_roots(project_of(sess))
+    roots = projects.extra_roots(project_of(sess))
+    return roots + [real for p in sess.extra_dirs if (real := projects.usable_root(p))]
 
 
 def renders_live(sess, active=None) -> bool:

@@ -45,6 +45,14 @@
 ## 项目（工作区）
 - **状态**：`state.current_project` 持当前项目根路径，None = 无项目；`chat_memory/projects.json` 持久化项目列表 + current
 - **启动恢复**：`src/agent.py` 启动时 `state.current_project = _projects.get_current()` 自动恢复
+- **附加目录**（前端、后端分在两个文件夹时用）：一个项目最多带 5 个，存在 `projects.json` 那一项的 `extra` 里，算「项目内」——权限模式怎么管项目里的就怎么管它们，能撤销、能看改动、改完要检查
+  - **算不算在内只有一个问法**：`tools_common.root_of(路径)`（按真实位置，落在哪个根里）；全部的根是 `project_roots()`，主的在最前。确认卡、写盘那一步（`file_history.prepare_write`）、补丁、建目录、撤销都问它，别另写一套比较
+  - **只有用户能加**：界面上的小框（项目菜单「附加目录…」，选哪个是系统的对话框给的，网页给不了路径）、命令行 `--add-dir`。模型没有工具能改名单，项目自带的文件也不算数——不然打开别人的仓库，它自己就能把免确认的范围扩出去
+  - **哪些不能加**（`projects.extra_dir_problem`，用的时候 `usable_root` 再核一遍，手改名单也绕不过）：整个盘、用户文件夹、AppData、系统和程序的文件夹、灵犀自己放设置和会话的地方、和项目互相包含的
+  - **存的是当时的真实路径**：之后它或上层被换成链接、指到别处，就不再算；文件夹没了也只是不算，名单里留着、界面上标「找不到了」
+  - **隔离模式和子 Agent 没有**（`session.extra_roots`）：隔离区只复制了主项目，附加目录是真的那份。只读的探索子代理能读（`Session.also_reads`）
+  - **相对路径仍按主项目算**。只在项目内干活的工具用 `confined(path)` 拿到「完整路径 + 在哪个目录里跑」：git 到那边的仓库、测试用那边的配置、定义用那边的语言服务器。结果里的相对路径从附加目录算时，开头用 `seen_from` 说一声；让模型再查一次的提示要写完整路径
+  - **规则文件读进来，钩子不跑**：附加目录的 CLAUDE.md 等排在项目规则后面，每个最多 `_EXTRA_RULES_MAX` 字，冲突时以项目的为准
 - **新对话沿用项目**：`reset_history()` 不动 `current_project`，所以 `save_session` 仍用当前项目打 tag
 - **删项目时批量改归属**：`memory.move_sessions_to_no_project(old_path)` 把所有 `project == old_path` 的会话改成 None，三处一起改：**① 内存里已打开的 `Session.project`**（关键——只改磁盘的话，移除当前项目后 `_switch_project` 的 `save_session` 会按旧内存锚点把会话写回已删项目，后台会话下次 save 也复发）+ ② index.json + ③ 各 session 文件。个别会话文件写失败 → 抛 `SessionMigrationError`（内存锚点已置 None、下次 save 自愈，caller 据此提示用户）
 - **工具按项目根解析路径**：`src/tools_common.py:_project_cwd()` / `_resolve_path()` 让 `read_file('foo.txt')` 解析到 `state.current_project/foo.txt`；`run_command` 的 cwd 也是项目根
@@ -126,7 +134,7 @@
 - 子 Agent 递归深度天然封顶：`spawn_agents` 里 `is_subagent` 的会话不许再派生
 
 ## 命令行无界面运行（src/cli.py + src/headless.py）
-- **用法**：`python main.py -p "任务" [--project 目录] [--model 名字] [--mode plan|manual|accept_edits|auto|bypass] [--output text|json|stream-json] [--save] [--max-rounds N] [--verbose]`，不开窗口跑完一个任务就退出。`-p -` 从标准输入读任务；`--project` 默认当前目录；`--model` 先按显示名 / model_id 精确认（`models.resolve_model_ref`），再按片段找，不给就和界面一样（上次用的 → `default_model_id` → 能直接用的）。main.py 在最前面认 `-p` / `--print`（`cli.wants_cli`），窗口代码一概不碰。打包版没有控制台，这个入口只在源码运行时用
+- **用法**：`python main.py -p "任务" [--project 目录] [--add-dir 目录]… [--model 名字] [--mode plan|manual|accept_edits|auto|bypass] [--output text|json|stream-json] [--save] [--max-rounds N] [--verbose]`，不开窗口跑完一个任务就退出。`-p -` 从标准输入读任务；`--project` 默认当前目录；`--add-dir` 可以写几次，规矩同界面上的附加目录、只管这一次（界面上给这个项目加过的自动算在内）；`--model` 先按显示名 / model_id 精确认（`models.resolve_model_ref`），再按片段找，不给就和界面一样（上次用的 → `default_model_id` → 能直接用的）。main.py 在最前面认 `-p` / `--print`（`cli.wants_cli`），窗口代码一概不碰。打包版没有控制台，这个入口只在源码运行时用
 - **和界面共用一套，不另写逻辑**：同一个 `agent_loop`（主循环、完成闸门、验证闭环、钩子、运行记录与账本）、同一种 `Session`、同一份权限判定。发送这一步照界面的 `_do_send` / `_run_agent` 做（`tag_user_message` + `sync_user_requests`、开跑时冻结角色卡、worker 绑会话）。区别只有三处，都挂在会话上：`Session.headless`（不起标题、不推完成通知、不改界面下次默认的模型 `last_model.json`）、`Session.ephemeral`（不落盘，见下）、审批走 `headless.CliUI`
 - **审批：判到要问就拒绝，原因交给模型**（同 Continue `cn -p`）。`CliUI` 既是 agent_loop 的 ui 又是 `state.ui_ref`；它的 `confirm_command` / `confirm_edit` 和界面确认卡调**同一个**判定（`permission_modes.check_command` / `check_edit`，和界面弹卡前（`control/cards.py`）问的是同一份：模式 → 本会话记住的 → 持久规则 → 旧版精确白名单）。判到放行就放行；判到要问，没人能答 → 返回拒绝，工具结果里写明「这是无界面运行……{模式}下 X 要先问用户，已自动拒绝。不要重试同样的操作，换个不需要确认的做法，做不到就在最终回复里写明需要用户做什么（用户可以换 --mode 重新运行）」，并记进输出的 `denied`。**不停止这一轮**（界面上用户点拒绝会停）：让模型换路或把卡住的地方说清楚。按模式：
   - `manual`（默认）：改文件、跑命令都要问 → 都拒绝，只能读和查

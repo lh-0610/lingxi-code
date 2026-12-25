@@ -47,6 +47,8 @@ def build_parser():
     ap.add_argument("-p", "--print", dest="prompt", required=True, metavar="任务",
                     help="要做的任务；写 - 从标准输入读")
     ap.add_argument("--project", default=None, metavar="目录", help="项目目录（默认当前目录）")
+    ap.add_argument("--add-dir", action="append", default=[], metavar="目录",
+                    help="这次运行里也当项目内对待的文件夹，可以写几次；在界面上给这个项目加过的附加目录自动算在内")
     ap.add_argument("--model", default="", metavar="名字",
                     help="模型显示名或 model_id（可以只写一段）；默认和界面一样：上次用的，没有就是设置里的默认模型")
     ap.add_argument("--mode", choices=MODES, default="manual", help="权限模式，见下（默认 manual）")
@@ -252,6 +254,21 @@ def main(argv=None, *, stdout=None, stderr=None, shutdown: bool = True) -> int:
         sys.stdout = real_stdout
 
 
+def _extra_dirs(given, project) -> tuple[tuple, str]:
+    """--add-dir 给的：(能用的 realpath, 哪个不行、为什么)。规矩和界面上加的一样；已经算在内的不算错。"""
+    from src import projects
+    have, new = projects.extra_roots(project), []
+    for path in given:
+        real = os.path.realpath(os.path.abspath(path))
+        if real in have:
+            continue
+        if why := projects.extra_dir_problem(project, real, have):
+            return (), f"--add-dir {path}：{why}"
+        have.append(real)
+        new.append(real)
+    return tuple(new), ""
+
+
 def _hold_ctrl_c():
     """收尾（关浏览器、停后台命令、写结果）几秒钟里又按的 Ctrl+C 先不理：打断了会剩下没关的东西，结果也写不出来。
     收尾卡住了还能走：第三次照旧打断。返回原来的处理方式。"""
@@ -286,6 +303,10 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
     if issues:
         err.write("模型还不能用：" + "；".join(issues) + "\n")
         return EXIT_USAGE
+    extra, problem = _extra_dirs(args.add_dir, project)
+    if problem:
+        err.write(problem + "\n")
+        return EXIT_USAGE
     name, mtype, model_id, _ = models.MODEL_LIST[idx]
     model = {"name": name, "id": model_id, "type": mtype}
     _wait_mcp(err)
@@ -295,7 +316,7 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
     sess.headless = True
     sess.ephemeral = not args.save
     _pm.apply(sess, args.mode)
-    sess.project = project
+    sess.project, sess.extra_dirs = project, extra
     sess.current_model_index = idx
     if args.max_rounds is not None:
         sess.max_rounds = args.max_rounds
@@ -314,7 +335,7 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
     start = len(sess.chat_history)
     ui = headless.CliUI(sess, on_event=printer.event)
     state.ui_ref = ui
-    printer.event({"type": "init", "project": project, "model": model, "mode": args.mode,
+    printer.event({"type": "init", "project": project, "extra_dirs": _session.extra_roots(sess), "model": model, "mode": args.mode,
                    "save": bool(args.save)})
 
     def _work():

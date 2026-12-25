@@ -522,3 +522,52 @@ def test_eval_case_same_result_via_cli_and_runner(env, tmp_path, monkeypatch):
     assert obj["changed_files"] == ["calc.py"]
     assert obj["usage"]["rounds"] == metrics["ledger"]["rounds"]
     assert obj["usage"]["tools"] == metrics["ledger"]["tools"]
+
+
+# ══════════════════════════════════════
+# --add-dir：除了项目，还当项目内对待的文件夹
+# ══════════════════════════════════════
+
+def _started(out):
+    return json.loads(out.splitlines()[0])
+
+
+def test_add_dir_counts_as_the_project_for_this_run(env, tmp_path):
+    from src import projects
+    run, use_model, project, _ = env
+    api, near = tmp_path / "api", tmp_path / "api2"
+    api.mkdir()
+    near.mkdir()
+    writes = lambda: [tool("write_file", {"path": str(api / "a.txt"), "content": "x"}, "w1"),  # noqa: E731
+                      tool("write_file", {"path": str(near / "a.txt"), "content": "x"}, "w2"), say("好了。")]
+    use_model(writes())
+    code, out, _err = run("--mode", "accept_edits", "--add-dir", str(api), output="stream-json")
+    assert _started(out)["extra_dirs"] == [os.path.realpath(api)] and (api / "a.txt").exists() and not (near / "a.txt").exists()
+    denied = json.loads(out.splitlines()[-1])["denied"]
+    assert len(denied) == 1 and "api2" in str(denied), "旁边的照样不许"
+    (api / "a.txt").unlink()
+    use_model(writes())
+    run("--mode", "accept_edits")
+    assert not (api / "a.txt").exists() and projects.extra_dirs(str(project)) == [], "只管那一次，不写进名单"
+
+
+def test_add_dir_follows_the_same_rules_as_the_window(env, tmp_path):
+    run, use_model, project, _ = env
+    (project / "sub").mkdir()
+    use_model([say("不该跑到这里。")])
+    for path, why in ((tmp_path / "没有", "不存在"), (project / "sub", "已经在项目里"), (os.environ["SystemRoot"], "系统"), (os.path.expanduser("~"), "范围太大")):
+        code, out, err = run("--add-dir", str(path))
+        assert code == 2 and why in err and str(path) in err and out == "", path
+
+
+def test_folders_added_in_the_window_are_there_too(env, tmp_path):
+    from src import projects
+    run, use_model, project, _ = env
+    dirs = [tmp_path / n for n in ("api", "types")]
+    for d in dirs:
+        d.mkdir()
+    projects.add_project(str(project))
+    assert projects.add_extra_dir(projects.list_projects()[0]["path"], str(dirs[0])) == ""
+    use_model([say("好。")])
+    _code, out, _err = run("--add-dir", str(dirs[1]), "--add-dir", str(dirs[0]), "--add-dir", str(dirs[1]), output="stream-json")
+    assert _started(out)["extra_dirs"] == [os.path.realpath(d) for d in dirs], "重复给的不算错，也不列两遍"

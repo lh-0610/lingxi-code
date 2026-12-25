@@ -312,7 +312,7 @@ src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪；shel
 | `chat_memory/doc_cache/<内容哈希>/` | 文档转成的 PDF（`doc.pdf`）、图表的图、表格核对结果、是谁排的版和用的打印机（`meta.json`），最多 40 份，见 tools.md「文档看一眼」。可以随时删 |
 | `chat_memory/libreoffice_profile/` | 灵犀自己用的 LibreOffice 配置（宏关着），和用户开着的互不影响。可以随时删 |
 | `chat_memory/office_instances/<进程号>.json` | 灵犀启动的、看不见的 Office 实例：进程号、创建时间、起它的灵犀。实例退了就删；灵犀异常退出时留着，下次启动据此收尾 |
-| `chat_memory/projects.json` | 注册的项目列表 + 当前激活项目（`{current, projects: [{path, name}]}`） |
+| `chat_memory/projects.json` | 注册的项目列表 + 当前激活项目（`{current, projects: [{path, name, extra}]}`，extra 是附加目录，可以没有） |
 | `chat_memory/role_config.json` | 当前激活的角色卡名 |
 | `chat_memory/ui_prefs.json` | UI 偏好（如关闭按钮记住的选择） |
 | `chat_memory/theme_config.json` | 主题选择（light / dark） |

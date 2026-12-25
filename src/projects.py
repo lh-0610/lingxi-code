@@ -203,8 +203,9 @@ def _off_limits(real: str) -> str:
 
 
 def extra_dirs(project: str | None) -> list[str]:
-    """这个项目存着的附加目录，现在能不能用不管。"""
-    found = next((p for p in list_projects() if p.get("path") == project), None) if project else None
+    """这个项目存着的附加目录，现在能不能用不管。路径怎么写都认（命令行给的是反斜杠）。"""
+    at = os.path.normpath(project) if project else ""
+    found = next((p for p in list_projects() if at and _same(os.path.normpath(p.get("path") or ""), at)), None)
     extra = (found or {}).get("extra")
     return [p for p in extra if isinstance(p, str) and p] if isinstance(extra, list) else []
 
