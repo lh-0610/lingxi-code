@@ -12,7 +12,7 @@ import { counts, opened, pointed } from './keyboard';
 
 export type Values = Record<string, string | boolean>;
 export type SetAction = SetButton['what'];
-export type News = Extract<OuterOp, [op: 'formSecret' | 'formSet' | 'formBad' | 'settingsList', ...unknown[]]>;
+export type News = Extract<OuterOp, [op: 'formSecret' | 'formSet' | 'formBad' | 'settingsList' | 'settingsUsage', ...unknown[]]>;
 
 /** Python 单独捎给哪张表单的。不放进共用的状态里：密钥跟着表单一起没。 */
 const boxes = new Set<(news: News) => void>();

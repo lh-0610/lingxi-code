@@ -25,6 +25,10 @@
 - **账本不装正文**：`cache_breaks` 事件只收白名单字段（轮次/位置/原因/来源/模型/哈希/数值），`args`、`prompt`、`messages`、`content`、`result` 这类键一律拒收；`logs/run_ledger.jsonl` 每行只有 run_id / session_id / model / 起止时间 / outcome / 汇总。提示词和工具输出不进这条跨会话统计流
 - **落盘两处**：`finalize_run` 把快照写进 `last_run.ledger`（`normalize_last_run` 显式认这个键，读写一次不丢；旧记录没有它 → 读成 `None`，结果卡不画用量行），并追加一行 JSONL 供跨会话统计。追加失败只记日志，不影响本轮结果
 - **`normalize` 只验结构、不补零、不重算金额**：校验失败整份作废返回 `None`，绝不把坏数字改成 0 蒙混过关；历史金额按当时算好的存着，改单价之后重绘旧卡不会按新价格重新标价
+- **跨会话的用量统计**（设置 → 用量，2026-12-26）：`usage_stats.py` 把这份 JSONL 按天、模型、项目、会话加起来，`control/usage_view.py` 换成字，网页 `popup/Usage.tsx` 只管画。翻到那一页才读，读在后台线程（一万次运行 13 MB，约 0.8 秒），换一段时间不再读
+  - 不知道的不当 0：没上报用量、没配单价的各有几次写在下面；命中率只除以上报了缓存的那些输入；不同货币不相加
+  - 每一次都有金额、又是同一种货币，柱子和排序才按钱，不然按 token。金额用收尾时记下的，不按现在的单价补算
+  - 日子按本机时间算（账本里存的是 UTC）；两个月以内一天一根柱，再长按周、按月
 - 回归守卫：`scripts/test_run_ledger_core.py`（累加器/定价/校验的纯逻辑）、`scripts/test_run_ledger.py`（真实调用边界、落盘往返、结果卡文案、四种断裂构造）
 
 ## 工具边界的 inflight sidecar（src/run_records.py + streaming._execute_tool）

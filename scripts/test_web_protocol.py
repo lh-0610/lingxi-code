@@ -435,6 +435,10 @@ def test_every_outer_op_python_sends_fits_the_protocol(w, monkeypatch):
     assert d.page is page
     monkeypatch.setattr(web_settings.QFileDialog, "getExistingDirectory", lambda *a: "D:/x")
 
+    from test_usage_stats import TODAY, line, row
+    from src import usage_stats
+    runs = [usage_stats.Run(TODAY, "s", tuple(line(1, row(cost=("CNY", 1.0)))["ledger"]["models"]))]
+
     def wait(self, p):
         self.desk.add(p)
         self.desk.write(p.id, "x")
@@ -442,6 +446,8 @@ def test_every_outer_op_python_sends_fits_the_protocol(w, monkeypatch):
             page.settings._got_formReveal(p.id, "qwen_api_key")
             page.settings.window.do("browse", "default_workspace")
             page.settings.window._relist("rules")
+            page.settings.window._range = "30"
+            page.settings.window.show_usage((runs, {}))
             assert page.settings.window.submit({"agent_max_rounds": "x"})
         self.desk.release_all()
         return p

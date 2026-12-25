@@ -638,7 +638,7 @@ export interface FieldPatch {
 }
 
 export interface SetButton {
-  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder";
+  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage";
   text: string;
   tip: string;
   enabled: boolean;
@@ -671,13 +671,54 @@ export interface SetList {
 }
 
 export interface SetBlock {
-  kind: "title" | "note" | "card" | "field" | "buttons" | "list";
+  kind: "title" | "note" | "card" | "field" | "buttons" | "list" | "usage";
   text?: string;
   hint?: string;
   note?: string;
   fields?: FormField[];
   buttons?: SetButton[];
   table?: SetList;
+}
+
+export interface UsageRange {
+  key: string;
+  text: string;
+}
+
+export interface UsageTile {
+  name: string;
+  text: string;
+  tip: string;
+}
+
+export interface UsageBar {
+  at: string;
+  text: string;
+  tall: number;
+}
+
+export interface UsageRow {
+  name: string;
+  tip: string;
+  cells: string[];
+}
+
+export interface UsageTable {
+  title: string;
+  heads: string[];
+  rows: UsageRow[];
+  more: string;
+}
+
+export interface UsageView {
+  range: string;
+  ranges: UsageRange[];
+  empty: string;
+  tiles: UsageTile[];
+  chart: string;
+  bars: UsageBar[];
+  tables: UsageTable[];
+  notes: string[];
 }
 
 export interface SetPage {
@@ -687,7 +728,7 @@ export interface SetPage {
 }
 
 export interface SetLink {
-  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder";
+  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage";
   text: string;
   icon: string;
   tip: string;
@@ -848,7 +889,8 @@ export type OuterOp =
   | [op: "formSecret", id: string, key: string, text: string]
   | [op: "formSet", id: string, key: string, text: string]
   | [op: "formBad", id: string, keys: string[]]
-  | [op: "settingsList", id: string, table: SetList];
+  | [op: "settingsList", id: string, table: SetList]
+  | [op: "settingsUsage", id: string, view: UsageView];
 
 /** 网页 → Python */
 export type HostEvent =
@@ -981,4 +1023,4 @@ export type OuterEvent =
   | { t: "debug" }
   | { t: "formSave"; id: string; values: Record<string, string | boolean> }
   | { t: "formReveal"; id: string; key: string }
-  | { t: "settingsDo"; id: string; what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder"; key?: string };
+  | { t: "settingsDo"; id: string; what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage"; key?: string };

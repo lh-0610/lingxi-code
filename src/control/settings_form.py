@@ -61,6 +61,11 @@ class Part:
 
 
 @dataclass(frozen=True)
+class Usage:
+    """用量统计（usage_view.py）：翻到这一页才去数。"""
+
+
+@dataclass(frozen=True)
 class Page:
     name: str
     title: str
@@ -173,6 +178,7 @@ PAGES = (
              "• 改了立即生效，不用重启，也不用点「保存」"),
         Part("hooks"),
     )),
+    Page("usage", "用量", "chart-column.svg", (Usage(),)),
     Page("advanced", "高级", "settings_lucide.svg", (
         Title("Agent 主循环"),
         Item("agent_max_rounds", "number", "单次交互的最大轮次（0 = 不限）", str(AGENT_MAX_ROUNDS_DEFAULT), str(AGENT_MAX_ROUNDS_DEFAULT)),

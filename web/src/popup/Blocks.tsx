@@ -4,6 +4,7 @@ import { send } from '../shared/bridge';
 import type { SetBlock, SetButton, SetList, SetRow } from '../protocol.gen';
 import { Field, useNews, type FormState, type SetAction } from './Form';
 import { counts } from './keyboard';
+import { Usage } from './Usage';
 
 export type Act = (what: SetAction, key: string) => void;
 
@@ -35,12 +36,13 @@ const Table = ({ t, id, act }: { t: SetList; id: string; act: Act }) => <div cla
   </div>)}
 </div>;
 
-export function Block({ b, tables, form, id, act }: { b: SetBlock; tables: Record<string, SetList>; form: FormState; id: string; act: Act }) {
+export function Block({ b, tables, form, id, act, shown = true }: { b: SetBlock; tables: Record<string, SetList>; form: FormState; id: string; act: Act; shown?: boolean }) {
   const fields = b.fields?.map(f => <Field key={f.key} f={f} form={form} act={act} />);
   if (b.kind === 'title') return <h3>{b.text}</h3>;
   if (b.kind === 'note') return <div className="snote" data-pick>{b.text}</div>;
   if (b.kind === 'buttons') return <div className="sbar"><Keys buttons={b.buttons!} act={act} /></div>;
   if (b.kind === 'list') return <Table t={tables[b.table!.name] ?? b.table!} id={id} act={act} />;
+  if (b.kind === 'usage') return <Usage id={id} shown={shown} />;
   if (b.kind === 'field') return <>{fields}</>;
   return <section className="scard"><b>{b.text}</b>{b.hint && <div className="snote">{b.hint}</div>}{fields}{b.note && <div className="snote">{b.note}</div>}</section>;
 }

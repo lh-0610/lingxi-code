@@ -149,3 +149,19 @@
 #popups .sdim { flex: none; max-width: 120px; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .sdim.bad { color: var(--mv-bad); }
 #popups .sbtn { flex: none; min-height: 28px; padding: 0 12px; border: 1px solid var(--mv-chip-border); border-radius: 6px; font-size: 12px; color: var(--mv-text-sec); } #popups .sbtn:disabled { opacity: .5; cursor: default; }
 @container (max-width: 460px) { #popups .stable .srow { flex-wrap: wrap; } #popups .stable .srow b { flex: 1; max-width: none; } #popups .stable .stext { order: 1; flex: 0 0 100%; } }      /* 窄窗口：说明换到下一行 */
+
+/* 设置里的「用量」 */
+#popups .sbtn[aria-pressed=true] { font-weight: 600; color: var(--dlg-nav-active-text); background: var(--dlg-nav-active-bg); border-color: var(--mv-indigo); }
+#popups .utiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+#popups .utiles > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px; border: 1px solid var(--mv-chip-border); border-radius: 8px; background: var(--mv-header-bg); }
+#popups .utiles span { font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .utiles b { font-size: 16px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; color: var(--mv-text); }
+#popups .ufig { margin: 0; } #popups .ufig figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--mv-text); }
+#popups .ufig figcaption span { font-size: 12px; font-weight: 400; color: var(--mv-text-sec); }
+#popups .ubars { display: flex; gap: 2px; height: 108px; margin-top: 8px; border-bottom: 1px solid var(--mv-chip-border); border-radius: 4px 4px 0 0; position: relative; } #popups .ubars input { position: absolute; inset: 0; opacity: 0; pointer-events: none; } #popups .ubars:has(:focus-visible) { box-shadow: 0 0 0 2px var(--dlg-focus-ring); }
+#popups .ubars > div { flex: 1; min-width: 1px; display: flex; align-items: flex-end; justify-content: center; } #popups .ubars > .on { background: var(--dlg-hover-bg); }
+#popups .ubars i { width: 100%; max-width: 24px; border-radius: 4px 4px 0 0; background: var(--mv-indigo); }
+#popups .uends { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--mv-text-sec); }
+#popups .utable table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; line-height: 18px; color: var(--mv-text); font-variant-numeric: tabular-nums; }
+#popups .utable :is(th, td) { padding: 6px 8px; border-bottom: 1px solid var(--mv-chip-border); text-align: right; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#popups .utable :is(th, td):first-child { width: 36%; padding-left: 0; text-align: left; } #popups .utable thead th { color: var(--mv-text-sec); } #popups .utable thead th:first-child { font-size: 13px; font-weight: 600; color: var(--mv-text); }
+#popups .utable .snote { margin-top: 6px; }

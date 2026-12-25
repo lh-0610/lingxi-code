@@ -46,6 +46,7 @@ const does: { [K in OuterOp[0]]: (...args: Args<K>) => void } = {
   formSet: (...news) => deliver(['formSet', ...news]),
   formBad: (...news) => deliver(['formBad', ...news]),
   settingsList: (...news) => deliver(['settingsList', ...news]),
+  settingsUsage: (...news) => deliver(['settingsUsage', ...news]),
 };
 
 const BOXES = { dialog: Dialog, sheet: Dialog, settings: SettingsBox, form: FormBox };

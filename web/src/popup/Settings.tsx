@@ -35,7 +35,7 @@ export function SettingsBox({ view: v, note }: { view: PopupView; note: Note }) 
         {v.links!.map(l => <button key={l.what} type="button" className="slink" title={l.tip || undefined} onClick={() => act(l.what, '')}><Icon name={l.icon} />{l.text}</button>)}
       </nav>
       {pages.map((p, i) => <div key={p.title} className="spage" role="tabpanel" aria-label={p.title} hidden={i !== page}>
-        {p.blocks.map((b, k) => <Block key={k} b={b} tables={tables} form={form} id={id} act={act} />)}
+        {p.blocks.map((b, k) => <Block key={k} b={b} tables={tables} form={form} id={id} act={act} shown={i === page} />)}
       </div>)}
     </div>
   </Frame>;

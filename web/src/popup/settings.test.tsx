@@ -1,6 +1,6 @@
 import { act, fireEvent } from '@testing-library/react';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FormField, OuterEvent, OuterOp, PopupView, SetList, SetRow } from '../protocol.gen';
+import type { FormField, OuterEvent, OuterOp, PopupView, SetList, SetRow, UsageView } from '../protocol.gen';
 
 const told: OuterEvent[] = [];
 vi.mock('../shared/bridge', () => ({ send: (e: OuterEvent) => told.push(e) }));
@@ -367,5 +367,63 @@ describe('附加目录', () => {
     expect($('.stable').textContent).toBe('（还没有附加目录）');
     press(button('完成'));
     expect(said('popupPress')).toEqual([{ t: 'popupPress', id: 'f', key: 'no', text: '' }]);
+  });
+});
+
+describe('用量', () => {
+  const usage = (over: Partial<UsageView> = {}): UsageView => ({
+    range: '30', ranges: [{ key: '7', text: '近 7 天' }, { key: '30', text: '近 30 天' }], empty: '', tiles: [{ name: '费用', text: 'CNY 3.00', tip: '' }], chart: '每天的费用',
+    bars: [{ at: '1日', text: '1 元', tall: 0.5 }, { at: '2日', text: '2 元', tall: 1 }, { at: '3日', text: '没有用', tall: 0 }],
+    tables: [{ title: '按会话', heads: ['运行'], rows: [{ name: '<b>甲</b>', tip: '', cells: ['3'] }], more: '还有 2 个' }], notes: ['只算对话里的'], ...over });
+  const page = (at: number) => settings({ page: at, pages: [{ title: '模型', icon: 'a.svg', blocks: [] }, { title: '用量', icon: 'b.svg', blocks: [{ kind: 'usage' }] }] });
+  const status = () => $('.ufig [role=status]').textContent;
+
+  it('翻到这一页才去要，只要一次；刚打开的半秒里也要', () => {
+    apply(['popup', page(0)]);
+    expect(said('settingsDo')).toEqual([]);
+    wait(600);
+    press(button('用量'));
+    expect(said('settingsDo')).toEqual([{ t: 'settingsDo', id: 's', what: 'usage', key: '30' }]);
+    expect($('.spage:not([hidden])').textContent).toBe('正在统计…');
+    apply(['settingsUsage', 's', usage()]);
+    press(button('模型'));
+    press(button('用量'));
+    expect(said('settingsDo').length).toBe(1);
+    apply(['popupGone', 's'], ['popup', page(1)]);
+    expect(said('settingsDo').length).toBe(2);
+  });
+
+  it('数和字照 Python 给的画，外面来的字是纯文本', () => {
+    apply(['popup', page(1)], ['settingsUsage', 's', usage()]);
+    expect($('.utiles').textContent).toBe('费用CNY 3.00');
+    expect($('.utable').textContent).toBe('按会话运行<b>甲</b>3还有 2 个');
+    expect($$('.ubars i').map(i => i.style.height)).toEqual(['50%', '100%', '0%']);
+    expect($('.uends').textContent).toBe('1日3日');
+    apply(['settingsUsage', 's', usage({ empty: '没有用过' })]);
+    expect([$('.spage:not([hidden])').textContent, $('.ubars')]).toEqual(['近 7 天近 30 天没有用过只算对话里的', null]);
+  });
+
+  it('指着哪根说哪根，键盘也能一根根走，离开了说最高的', () => {
+    apply(['popup', page(1)], ['settingsUsage', 's', usage()]);
+    expect(status()).toBe('最多：2日 · 2 元');
+    wait(600);
+    fireEvent.pointerEnter($$('.ubars > div')[2]!);
+    expect(status()).toBe('3日 · 没有用');
+    fireEvent.pointerLeave($('.ubars'));
+    expect(status()).toBe('最多：2日 · 2 元');
+    const slide = $<HTMLInputElement>('.ubars input');
+    expect([slide.value, slide.max, slide.getAttribute('aria-valuetext')]).toEqual(['1', '2', '2日 2 元']);
+    fireEvent.change(slide, { target: { value: '0' } });      // 方向键由浏览器管
+    expect(status()).toBe('1日 · 1 元');
+    fireEvent.blur(slide);
+    expect(status()).toBe('最多：2日 · 2 元');
+  });
+
+  it('换一段时间：再要一次，按下去的是新的那个', () => {
+    apply(['popup', page(1)], ['settingsUsage', 's', usage()]);
+    told.length = 0;
+    press(button('近 7 天'));
+    expect(said('settingsDo')).toEqual([{ t: 'settingsDo', id: 's', what: 'usage', key: '7' }]);
+    expect([button('近 7 天').getAttribute('aria-pressed'), button('近 30 天').getAttribute('aria-pressed')]).toEqual(['true', 'false']);
   });
 });

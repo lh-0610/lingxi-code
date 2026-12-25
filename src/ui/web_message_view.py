@@ -61,7 +61,7 @@ def _file_icons() -> dict:
              "circle-help", "clipboard-list", "anchor", "check", "triangle-alert",
              "book-open", "book", "square-pen", "arrow-down-to-line", "search", "chevron-right-sm", "chevron-down-sm", "ellipsis", "settings_lucide",
              "terminal", "panel-left", "undo-2", "lock", "unlock", "user", "moon", "sun", "globe", "panel-right",
-             "refresh_cw_lucide", "square-stop", "circle_lucide", "id_card_lucide", "rotate_ccw_lucide",
+             "refresh_cw_lucide", "square-stop", "circle_lucide", "id_card_lucide", "rotate_ccw_lucide", "chart-column",
              "bot", "smartphone", "logs_lucide", "info_lucide", "folder_plus_lucide")
     return {f"{n}.svg": Path(BASE_DIR, "icons", f"{n}.svg").read_text(encoding="utf-8") for n in names}
 

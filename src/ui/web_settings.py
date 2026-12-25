@@ -8,16 +8,19 @@
 """
 import itertools
 import os
+import threading
+from datetime import date
 
-from .. import __version__, hooks, paths, projects
+from .. import __version__, hooks, paths, projects, usage_stats
 from .. import slash_commands as sc
 from ..control import edit_forms as ef
 from ..control import form_view as fv
 from ..control import settings_form as sf
 from ..control import settings_lists as lists
+from ..control import usage_view
 from ..control.popups import Popup
 from ..control.settings_view import SettingsSheet
-from ..loop import Object
+from ..loop import Object, Signal
 from . import desktop, dialogs
 from .control_host import control_of
 from .desktop import FileDialog as QFileDialog
@@ -89,6 +92,7 @@ class SettingsWindow(Form):
         self.sheet = SettingsSheet(paths.CONFIG_PATH)
         self.applied = None                      # 存完热更新的结果
         self._picked = {}                        # 点「浏览」选过的文件夹
+        self._range, self._runs = "", None       # 用量：看的是哪一段、数出来的 (运行, 会话)
         names = [p.name for p in sf.PAGES]
         super().__init__("settings", {
             "title": "设置", "foot": sf.HINT, "note": host.waiting, "banner": self.sheet.broken, "pages": self.sheet.view(),
@@ -194,6 +198,25 @@ class SettingsWindow(Form):
     def _do_hookOff(self, key):
         self._do_hookOn(key, False)
 
+    def _do_usage(self, key):
+        """翻到「用量」、换了一段时间。账本可能有十几兆，第一次放后台线程读。"""
+        first, self._range = not self._range, key
+        if self._runs is not None:
+            self.show_usage(self._runs)
+        elif first:
+            threading.Thread(target=self._count, daemon=True, name="usage-stats").start()
+
+    def _count(self):
+        try:
+            sessions = usage_view.index()
+        except (OSError, ValueError, KeyError, TypeError):       # 会话列表读不出来：没有标题，数照样有
+            sessions = {}
+        self._host.counted.emit(self, (usage_stats.read(), sessions))
+
+    def show_usage(self, runs):
+        self._runs = runs
+        self._send("settingsUsage", usage_view.view(runs[0], date.today(), self._range, runs[1]))
+
     def _sure(self, name, thing) -> bool:
         return dialogs.confirm_danger(self._w, confirm_text="删除", glyph="trash", **lists.delete_words(name, thing))
 
@@ -260,8 +283,11 @@ class SettingsWindow(Form):
 
 
 class WebSettings(Object):
+    counted = Signal(object, object)             # 用量数好了：(哪个设置窗口, (运行, 会话))
+
     def __init__(self, popups, window):
         super().__init__(popups)
+        self.counted.connect(self._on_counted)
         self._popups, self._w = popups, window
         self._open = {}                          # 开着的：编号 → Form
         self.window = None                       # 开着的设置窗口
@@ -334,6 +360,9 @@ class WebSettings(Object):
             if self.window is not None and not self.window.popup.done:
                 self.send("popupNote", self.window.popup.id, said, False, True)
 
+    def _on_counted(self, window, runs):
+        window.show_usage(runs)                  # 关了的那个发不出去（SettingsWindow._send）
+
     # ── 网页报上来的 ──
 
     def _got_formSave(self, id, values):
@@ -347,5 +376,5 @@ class WebSettings(Object):
 
     def _got_settingsDo(self, id, what, key=""):
         w = self._open.get(id)
-        if hasattr(w, "do") and self._popups.desk.counts(id):
+        if hasattr(w, "do") and (what == "usage" or self._popups.desk.counts(id)):       # 看用量只是读，刚打开的半秒也算
             w.do(what, key)

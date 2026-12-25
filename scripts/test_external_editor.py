@@ -159,6 +159,26 @@ def test_no_editor_no_item(ui, right_click, code):
         ui.file_panel.close_all()
 
 
+def test_an_editor_we_do_not_know_is_not_promised_a_line(ui, right_click, pc, code, monkeypatch):
+    monkeypatch.setattr(config, "EXTERNAL_EDITOR", pc("我的", "别的.exe"))
+    try:
+        opened(ui, code, [(1, "ctx", "a")])
+        assert "在 别的 中打开" in labels(right_click("textMenu", text="", row=0))
+    finally:
+        ui.file_panel.close_all()
+
+
+def test_a_link_to_somewhere_else_does_not_open(ui, monkeypatch, tmp_path):
+    from src import session
+    did = []
+    monkeypatch.setattr(ui, "_open_file_in_panel", lambda path, **k: did.append(path))
+    monkeypatch.setattr(session, "extra_roots", lambda *a: [str(tmp_path / "附加")])
+    for path in ("附加/a.py", "别处/b.py"):
+        ui._on_file_link_clicked("lingxi-file:" + str(tmp_path / path).replace("\\", "/"))
+    ui._on_file_link_clicked("lingxi-file:src/a.py")
+    assert [os.path.basename(p) for p in did] == ["a.py", "a.py"] and "附加" in did[0]
+
+
 def test_from_a_link_in_a_reply(ui, right_click, pc, code, monkeypatch, tmp_path):
     exe = pc("LOCALAPPDATA", "Programs", "Microsoft VS Code", "Code.exe")
     root, name = os.path.split(code)

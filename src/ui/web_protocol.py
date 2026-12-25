@@ -984,7 +984,7 @@ class FieldPatch(TypedDict, total=False):
 
 SetAction = Literal[
     "addModel", "editModel", "deleteModel", "revoke", "newCommand", "editCommand", "deleteCommand", "openMyCommands", "openProjectCommands",
-    "newHook", "editHook", "deleteHook", "hookOn", "hookOff", "openMyHooks", "openProjectHooks", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder"]
+    "newHook", "editHook", "deleteHook", "hookOn", "hookOff", "openMyHooks", "openProjectHooks", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder", "usage"]
 
 
 class SetButton(TypedDict):
@@ -1022,13 +1022,54 @@ class SetList(TypedDict):
 
 
 class SetBlock(TypedDict):
-    kind: Literal["title", "note", "card", "field", "buttons", "list"]
+    kind: Literal["title", "note", "card", "field", "buttons", "list", "usage"]     # usage：翻到那一页才要（settingsDo usage），Python 回 settingsUsage
     text: NotRequired[str]                   # title、note、card 的标题
     hint: NotRequired[str]                   # card 标题下面那行
     note: NotRequired[str]                   # card 最底下那行
     fields: NotRequired[list[FormField]]     # card、field
     buttons: NotRequired[list[SetButton]]
     table: NotRequired[SetList]              # list
+
+
+class UsageRange(TypedDict):
+    key: str
+    text: str
+
+
+class UsageTile(TypedDict):
+    name: str
+    text: str
+    tip: str
+
+
+class UsageBar(TypedDict):
+    at: str                                  # 哪天 / 哪几天
+    text: str
+    tall: float                              # 最高的那根是 1
+
+
+class UsageRow(TypedDict):
+    name: str
+    tip: str
+    cells: list[str]
+
+
+class UsageTable(TypedDict):
+    title: str
+    heads: list[str]                         # 名字那一列之后的
+    rows: list[UsageRow]
+    more: str
+
+
+class UsageView(TypedDict):
+    range: str
+    ranges: list[UsageRange]
+    empty: str                               # 一次都没有时的话；空的是有
+    tiles: list[UsageTile]
+    chart: str
+    bars: list[UsageBar]
+    tables: list[UsageTable]
+    notes: list[str]
 
 
 class SetPage(TypedDict):
@@ -1095,6 +1136,7 @@ class OuterOps:
     def formSet(id: str, key: str, text: str): "这一项换成 text（选好的文件夹）"
     def formBad(id: str, keys: list[str]): "这几项填得不对：标出来，翻到第一个那儿"
     def settingsList(id: str, table: SetList): "设置里的一张列表整份换掉"
+    def settingsUsage(id: str, view: UsageView): "用量统计数好了"
 
 
 class OuterEvents:

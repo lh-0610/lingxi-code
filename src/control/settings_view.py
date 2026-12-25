@@ -39,6 +39,8 @@ class SettingsSheet:
             return [{"kind": "card", "text": block.title, "hint": block.hint, "note": block.note, "fields": [self._field(i) for i in block.items]}]
         if isinstance(block, sf.Item):
             return [{"kind": "field", "fields": [self._field(block)]}]
+        if isinstance(block, sf.Usage):
+            return [{"kind": "usage"}]
         table = {"kind": "list", "table": self.table(block.name)}
         if block.name == "models":
             return [table, {"kind": "buttons", "buttons": [_button("addModel", "+ 添加自定义模型")]}, {"kind": "note", "text": sf.MODEL_TIP}]
