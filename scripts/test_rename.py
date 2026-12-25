@@ -91,11 +91,22 @@ def test_a_wrong_line_is_not_guessed(shop):
     assert "第 5 行没有 save，离得最近的在第 2 行" in out and not ui.cards
 
 
-def test_modules_and_other_peoples_code(shop):
+def test_modules_are_files(shop):
     assert "move_path" in rename("store", "shop", "app.py")[0]
-    write(shop, lib_dot_py="import json\n\njson.dumps(1)\n")
-    out, ui = rename("dumps", "dump2", "lib.py")
-    assert "标准库里的" in out and not ui.cards
+
+
+def test_other_peoples_code_is_left_alone(shop, tmp_path, monkeypatch):
+    """「装的包」是临时目录里造的，别拿真的标准库当靶子：2026-12-26 去掉保护试测试抓不抓得到，真把
+    Python 自带的 json.dumps 改了名，整台机器的 Python 都坏了。"""
+    import jedi
+    package = tmp_path / "装的包" / "thirdparty.py"
+    package.parent.mkdir()
+    package.write_text("def helper():\n    return 1\n", encoding="utf-8")
+    real = jedi.Project
+    monkeypatch.setattr(jedi, "Project", lambda root: real(root, added_sys_path=[str(package.parent)]))
+    write(shop, lib_dot_py="import thirdparty\n\nthirdparty.helper()\n")
+    out, ui = rename("helper", "aid", "lib.py")
+    assert "标准库里的" in out and "thirdparty.py" in out and not ui.cards and "def helper" in package.read_text(encoding="utf-8")
 
 
 def test_a_name_already_in_use_is_pointed_out(shop):

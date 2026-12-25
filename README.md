@@ -324,7 +324,7 @@ chat_memory/  logs/   运行时生成：会话、记忆、设置；日志
 | 改文件 | `edit_file`（分层容错匹配）`apply_patch`（多文件，失败回滚）`write_file` `append_file` `notebook_edit` |
 | 文件操作 | `delete_path` `move_path` `copy_path` `make_directory` |
 | 办公文档 | `write_excel` `edit_excel` `write_document` `edit_document` `fill_template` `edit_pdf` |
-| 命令 | `run_command`（默认 5 分钟超时，`background=True` 转后台）`read_background_output` `list_background_commands` `stop_background_command` |
+| 命令 | `run_command`（默认 5 分钟超时，`background=True` 转后台）`read_background_output` `send_input` `list_background_commands` `stop_background_command` |
 | 检查 | `run_tests`（自动认 pytest / npm / Maven / Gradle / go / cargo / dotnet）`check_code` |
 | Git | `git_diff` `git_log` `git_status` `git_stage` `git_unstage` `git_commit` `git_switch` `git_push`（不强推） `create_pr` `read_pr` |
 | 子 Agent | `spawn_agents` `agent_status` `message_agent` `stop_agent` |

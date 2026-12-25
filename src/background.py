@@ -78,6 +78,7 @@ class _Task:
         self.output_total_lines = self.output_chars = self.output_total_chars = 0
         self.output_dropped_lines = self.output_dropped_chars = 0
         self.output_head_dropped = self.output_truncated = False
+        self.partial = b""                 # 读到了、还没换行的那半行：等人输入的提示（"继续吗? [y/N] "）就停在这里
         self.read_error = ""
         self.reader_done = threading.Event()
         self.stop_lock = threading.Lock()  # 单任务控制互斥，不阻塞其他任务的快照/停止
@@ -161,14 +162,16 @@ def _reader(task):
                     text, pending = _decode_prefix(pending)
                     with _LOCK:
                         _append_output_locked(task, text)
+            task.partial = pending
     except Exception as exc:
         with _LOCK:
             task.read_error = f"{type(exc).__name__}: {exc}"[:1000]
         logger.warning(f"后台任务 [{task.bg_id}] 输出读取失败: {exc}")
     finally:
         # 异常前已读到的半行同样有诊断价值，不能随异常丢掉。
-        if pending:
-            with _LOCK:
+        with _LOCK:
+            task.partial = b""
+            if pending:
                 _append_output_locked(task, _decode_chunk(pending))
         try:
             task.proc.stdout.close()
@@ -189,6 +192,53 @@ def _monitor(task):
     with _LOCK:
         _confirm_exit_locked(task)
         _evict_ended_locked()
+    _close_input(task.proc)
+
+
+def _input_of(proc):
+    """还开着的输入口；起的时候没留、或者已经关了是 None。"""
+    pipe = getattr(proc, "stdin", None)
+    return None if pipe is None or pipe.closed else pipe
+
+
+def _close_input(proc):
+    try:
+        if pipe := _input_of(proc):
+            pipe.close()
+    except (OSError, ValueError):
+        pass
+
+
+def write_input(bg_id, text, *, close=False, owner_id=None, timeout=5.0) -> str:
+    """往后台命令的标准输入里写。写成了是空串，写不成是原因。"""
+    with _LOCK:
+        _refresh_locked()
+        task = _tasks.get(bg_id)
+        if task is None or owner_id is not None and task.owner_id != owner_id:
+            return f"未找到后台命令 '{bg_id}'。可用 list_background_commands() 查看所有。"
+        if task.ended_at is not None:
+            return f"[{bg_id}] 已经退出了（退出码 {task.exit_code}），没有写进去。"
+        had, pipe = getattr(task.proc, "stdin", None), _input_of(task.proc)
+    if pipe is None:
+        return f"[{bg_id}] 起的时候没有留输入口，写不进去：停掉它，用 run_command(background=True, interactive=True) 重新起。" if had is None else f"[{bg_id}] 的输入已经关上了。"
+    failed = []
+
+    def work():
+        try:
+            if text:
+                pipe.write(text.encode("utf-8"))
+                pipe.flush()
+            if close:
+                pipe.close()
+        except (OSError, ValueError) as exc:
+            failed.append(f"[{bg_id}] 写不进去：{exc}（可能刚退出）。")
+    # 另起线程写：它不读的话，写满缓冲区会一直卡住
+    writer = threading.Thread(target=work, daemon=True, name=f"{bg_id}-input")
+    writer.start()
+    writer.join(timeout)
+    if writer.is_alive():
+        return f"[{bg_id}] {timeout:g} 秒没有把输入收下，它现在不在读输入。"
+    return failed[0] if failed else ""
 
 
 def start(command, proc, *, cwd, project, session_id, session_key,
@@ -301,6 +351,7 @@ def _snapshot_locked(task):
         "stop_dispatched": task.stop_dispatched,
         "stop_error": task.stop_error, "tree_error": task.tree_error,
         "read_error": task.read_error, "output_complete": task.reader_done.is_set(),
+        "output_partial": _decode_chunk(task.partial), "accepts_input": _input_of(task.proc) is not None,
         "output_tail": list(task.output), "output_chars": task.output_chars,
         "output_total_lines": task.output_total_lines,
         "output_total_chars": task.output_total_chars,

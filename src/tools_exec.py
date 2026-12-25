@@ -4,6 +4,7 @@
 从 tools.py 按领域拆出（2026-12-14）；tools.py 现在只做注册表，并转出这里的名字。
 """
 import os
+import re
 import time
 import contextlib
 import subprocess
@@ -86,17 +87,18 @@ def _command_env():
 
 @tool(parse_docstring=True)
 def run_command(command: str, timeout: int | None = None, background: bool = False,
-                stdin: str = "") -> str:
+                stdin: str = "", interactive: bool = False) -> str:
     """执行一条命令，流式显示输出；返回第一行是「退出码: N」，非 0 先查原因再往下走。执行前会弹确认卡。
     看文件、搜内容、找文件用 read_file / search_files，别用命令；删 / 挪 / 复制 / 建目录用对应的文件工具（确认卡上看得到动的是哪个文件，也能撤销）。
     运行环境是 Windows cmd.exe（不是 bash）：设环境变量写 `set "X=1" && 命令`（不加引号，&& 前的空格会算进值里）。默认在项目根执行。
-    stdin 是一次性喂入的固定文本，不支持交互式应答：等待输入的命令（REPL、密码提示）会拿到 EOF 或卡住，改用非交互参数。
+    stdin 是一次性喂入的固定文本，不支持交互式应答：等待输入的命令会拿到 EOF 或卡住，优先改用非交互参数（如 --yes）；非得一问一答的（调试器、安装向导），用 background + interactive 起，再用 send_input 打字。
 
     Args:
         command: 要执行的命令。跑多行脚本写 "python -"（或 "node -"），代码放进 stdin——别拼 python -c，也别在项目里写临时脚本。
         timeout: 超时秒数，默认 300，最多 600。
         background: True 时转后台运行（dev server、watch 等长服务），立即返回 bg_id，用 read_background_output / stop_background_command 管理。不能和 stdin 一起用。
         stdin: 交给命令标准输入的文本。
+        interactive: 和 background 一起用：之后要用 send_input 给它打字时写 True。
     """
     from .workspace_changes import track_workspace_changes
     from . import hooks as _hooks
@@ -106,7 +108,7 @@ def run_command(command: str, timeout: int | None = None, background: bool = Fal
         return blocked
     root = _project_cwd()
     with track_workspace_changes(root) as changed:
-        result = _run_command(command, timeout, background, stdin)
+        result = _run_command(command, timeout, background, stdin, interactive)
     return result + _report_command_changes(root, changed) + (f"\n\n{hook_note}" if hook_note else "")
 
 
@@ -146,13 +148,15 @@ def _report_command_changes(root: str, changed: list) -> str:
             "如果是脚本改的，用 git_diff 核对一遍实际改动。）")
 
 
-def _run_command(command: str, timeout: int | None, background: bool, stdin: str = "") -> str:
+def _run_command(command: str, timeout: int | None, background: bool, stdin: str = "", interactive: bool = False) -> str:
     import threading as _thr_local
 
     caller_session = _session.current_session()
     effective_timeout = timeout if timeout is not None else RUN_COMMAND_TIMEOUT_S
     if stdin and background:
-        return "stdin 不能和 background 一起用：后台命令起来以后没法再交输入。"
+        return "stdin 不能和 background 一起用：后台命令加 interactive=True 起，再用 send_input 给它输入。"
+    if interactive and not background:
+        return "interactive 要和 background=True 一起用：起在后台，再用 send_input 一句一句地输入。"
 
     cmd_lower = command.lower().strip()
     for blocked in BLOCKED_COMMANDS:
@@ -220,7 +224,7 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
         proc = subprocess.Popen(
             command, shell=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+            stdin=subprocess.PIPE if stdin or interactive else subprocess.DEVNULL,
             cwd=run_cwd,
             bufsize=0,
             env=_command_env(),
@@ -241,6 +245,7 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
             f"（会话 {identity['session_id']}，目录 {run_cwd}）\n"
             f"用 read_background_output('{bg_id}') 看输出，"
             f"stop_background_command('{bg_id}') 停止。"
+            + (f"\n用 send_input('{bg_id}', …) 给它输入。" if interactive else "")
         )
 
     output_chunks: list[str] = []
@@ -425,7 +430,7 @@ def read_background_output(bg_id: str, tail: int = 50) -> str:
             f"缓冲保留 {len(snap['output_tail'])} 段 / {snap['output_chars']} 字符；"
             f"累计已读 {snap['output_total_lines']} 段 / {snap['output_total_chars']} 字符")
 
-    lines = list(snap["output_tail"])
+    lines = list(snap["output_tail"]) + ([snap["output_partial"]] if snap["output_partial"] else [])
     if tail > 0 and len(lines) > tail:
         lines = lines[-tail:]
         truncated_hint = f"\n... (仅显示最后 {tail} 行/段，缓冲保留 {len(snap['output_tail'])} 段)"
@@ -443,7 +448,9 @@ def read_background_output(bg_id: str, tail: int = 50) -> str:
         notes.append(f"上次停止操作提示：{snap['stop_error']}")
     if snap["tree_error"]:
         notes.append(f"进程树停止提示：{snap['tree_error']}")
-    if not snap["output_complete"]:
+    if snap["output_partial"] and snap["running"]:
+        notes.append("最后一行没有换行，可能在等输入" + ("（用 send_input 回答）" if snap["accepts_input"] else "（起的时候没留输入口，回答不了）"))
+    elif not snap["output_complete"]:
         notes.append("输出仍在读取，当前内容可能尚未齐全")
     note_text = ("\n⚠ " + "；".join(notes)) if notes else ""
 
@@ -455,6 +462,80 @@ def read_background_output(bg_id: str, tail: int = 50) -> str:
         body = body[-allowance:] if allowance else ""
         truncated_hint += f"\n[本次只展示尾部，省略 {omitted} 字符；缓冲保留量见上方说明]"
     return head + note_text + "\n" + body + truncated_hint
+
+
+_ASKS_PASSWORD = re.compile(r"(?:password|passphrase|passcode|密码|口令|\bPIN\b)[^\n]{0,80}[:：]$", re.I)
+INPUT_WAIT_S = 8
+
+
+@tool(parse_docstring=True)
+def send_input(bg_id: str, text: str = "", close: bool = False) -> str:
+    """给正在跑的后台命令输入一行，等它回应，返回新的输出。命令要用 run_command(background=True, interactive=True) 起的。密码不要替用户输。
+
+    Args:
+        bg_id: 后台命令。
+        text: 要输入的内容，会自动加回车；空的就是只按回车。
+        close: 写完关上输入（告诉它没有了，相当于 Ctrl+Z / Ctrl+D）。
+    """
+    owner = _session.current_session().background_owner_id
+    snap = _bg.get_snapshot(bg_id, owner_id=owner)
+    if snap is None:
+        return f"未找到后台命令 '{bg_id}'。可用 list_background_commands() 查看所有。"
+    if snap["running"] is False:
+        return f"[{bg_id}] 已经退出了（退出码 {snap['exit_code']}），没有写进去。"
+    if len(text) > 20_000:
+        return "一次输入太长了（最多两万字）。大段内容写成文件，让它去读。"
+    asked = ("".join(snap["output_tail"][-3:]) + snap["output_partial"]).rstrip()
+    if _ASKS_PASSWORD.search(asked):
+        return f"[{bg_id}] 在要密码：「{asked[-80:]}」。密码不能由你来输，请用户在自己的终端里跑这条命令。"
+    refusal = _ask_before_input(bg_id, snap, text, close, asked)
+    if refusal:
+        return refusal
+    from .workspace_changes import track_workspace_changes
+    root = _project_cwd()
+    with track_workspace_changes(root) as changed:
+        before = snap["output_total_chars"] + len(snap["output_partial"])
+        if why := _bg.write_input(bg_id, text + "\n" if text or not close else "", close=close, owner_id=owner):
+            return why
+        reply, snap = _wait_reply(bg_id, owner, before)
+    state_line = _background_status(snap) if snap else "已经不在了"
+    return f"已输入 [{bg_id}]（{state_line}）。新的输出：\n{reply or '（还没有）'}" + _report_command_changes(root, changed)
+
+
+def _ask_before_input(bg_id, snap, text, close, asked) -> str:
+    """同意返回空串，不同意返回给模型的话。子 Agent 不逐条问，和它跑命令一样。"""
+    if getattr(_session.current_session(), "is_subagent", False):
+        return _subagent_command_rejection(text, snap["cwd"] or _project_cwd()) or ""
+    ui = getattr(state, "ui_ref", None)
+    if ui is None:
+        return _no_ui_refusal("给后台命令输入") or ""
+    from .permission_modes import KIND_INPUT
+    shown = (f"给后台命令 [{bg_id}] 输入\n\n命令：{snap['command'][:500]}\n\n" + (f"它最后说：\n{asked[-400:]}\n\n" if asked else "")
+             + f"输入：\n{text or '（只按回车）' if text or not close else '（不输入，直接关上）'}" + ("\n\n输入完关上它的输入" if close and text else ""))
+    try:
+        allowed, said = ui.confirm_command(shown, kind=KIND_INPUT)
+    except Exception as e:
+        logger.warning(f"确认对话框异常，默认拒绝输入: {e}")
+        return f"用户确认对话框出错，没有输入: {e}"
+    return "" if allowed else "已拒绝：用户不允许输入。" + (f"\n用户补充说明：{said}" if said else "")
+
+
+def _wait_reply(bg_id, owner, before) -> tuple:
+    """等它回应：有了新输出、又安静了半秒就算说完；一直没动静等到时间为止。"""
+    end, last, quiet = time.monotonic() + INPUT_WAIT_S, before, time.monotonic()
+    while True:
+        snap = _bg.get_snapshot(bg_id, owner_id=owner)
+        if snap is None:
+            return "", None
+        total, now = snap["output_total_chars"] + len(snap["output_partial"]), time.monotonic()
+        if total != last:
+            last, quiet = total, now
+        ended = snap["running"] is False and snap["output_complete"]
+        if ended or total > before and now - quiet > .5 or now > end or state.stop_flag:
+            text = "".join(snap["output_tail"]) + snap["output_partial"]
+            fresh = text[-(total - before):] if total > before else ""
+            return fresh if len(fresh) <= 8000 else "……（前面的省略了）\n" + fresh[-8000:], snap
+        time.sleep(.1)
 
 
 def _background_status(snap):

@@ -25,7 +25,7 @@ from .tools_edit import (  # noqa: F401  转出给外部 / 测试用
 )
 from .tools_exec import (  # noqa: F401  转出给外部 / 测试用
     BLOCKED_COMMANDS, _SECRET_ENV_PARTS, _scrubbed_env, _command_env, run_command,
-    _COMMAND_CHANGES_LIST_MAX, _report_command_changes, _run_command, read_background_output,
+    _COMMAND_CHANGES_LIST_MAX, _report_command_changes, _run_command, read_background_output, send_input,
     _background_status, list_background_commands, stop_background_command, stop_all_background,
 )
 from .tools_check import (  # noqa: F401  转出给外部 / 测试用
@@ -102,7 +102,7 @@ ALL_TOOLS = [
     notify_user,
     ask_user,
     propose_plan,
-    read_background_output, list_background_commands, stop_background_command,
+    read_background_output, send_input, list_background_commands, stop_background_command,
     code_map,
     git_diff, git_log,
     git_status, git_stage, git_unstage, git_commit, git_switch, git_push, create_pr, read_pr,
@@ -224,6 +224,7 @@ TOOL_DISPLAY_NAMES = {
     "update_plan": "📋 更新计划",
     "set_step_status": "📍 更新步骤",
     "read_background_output": "📋 读取后台输出",
+    "send_input": "⌨️ 给后台命令输入",
     "list_background_commands": "📋 列出后台命令",
     "stop_background_command": "⏹ 停止后台命令",
     "code_map": "🗺 代码地图",

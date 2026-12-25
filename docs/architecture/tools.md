@@ -35,6 +35,7 @@
 | `list_directory` | 列目录 |
 | `run_command` | 执行命令（默认 300s 超时、可传 `timeout`；屏蔽交互式，**执行前弹内联确认卡**；cwd = 项目根；流式输出 + taskkill 杀进程树；**`background=True` 转后台**跑 dev server/长服务，立即返回 bg_id；**`stdin` 交给命令标准输入**：多行脚本用 `command="python -"` 加代码一次跑完，不用拼 `python -c`、不在项目里写临时脚本——文件面板语法高亮那次 87 轮里有 25 条 `python -c` 在试库的用法。确认卡在命令下面列出整段输入，危险判定和子 Agent 沙箱检查也扫它；「记住」和 python 命令共用（信任所有 python 类），旧版精确白名单不覆盖带 stdin 的调用；不能和 background 一起用） |
 | `read_background_output` / `list_background_commands` / `stop_background_command` | 管理本会话后台命令（read·list 进 `PLAN_MODE_READONLY_TOOLS`、不弹确认）；通过 `background.py` 获取快照/请求停止，停止后保留结果，失败可重试；应用退出时 `stop_all_background` 统一有界清理 |
+| `send_input` | 给用 `interactive=True` 起的后台命令输入一行，返回新的输出；每次都问。见 [background.md](background.md)「给后台命令输入」 |
 | `search_in_file` | 单文件关键词（`offset`/`limit` 分页）；单行超过 300 字只显示匹配附近 |
 | `search_files` | 跨文件正则搜索，与 `code_map` 共用 `code_graph.project_files` 清单，**默认遵守 Git 忽略规则、包含未跟踪新文件**；`file_pattern` 按文件名筛选，支持 `*.{ts,tsx}`。非 Git 项目自动遍历；`include_ignored=True` 用于跨目录查被忽略的日志/会话/生成文件，仍跳过噪声目录。`path` 点名单文件时不受忽略规则、文件名筛选和大小上限影响；点名的子目录整个被忽略时才回退遍历该目录（普通子目录照旧遵守忽略规则），细则见下。**单行超过 300 字只显示匹配附近的一段、一次最多交回 8000 字**（按行截，说明列了几处、还剩几处） |
 | `find_definition` / `find_references` | 跳符号定义 / 找所有引用（LSP→jedi→search 降级链，比正则准；只读、Plan 放行）。LSP **多语言**：按扩展名选服务器（Python/TS/JS/Go/Rust/C-C++/Java），jedi 只兜 Python，非 Python 且无服务器时提示装服务器 / 用 search_files |
