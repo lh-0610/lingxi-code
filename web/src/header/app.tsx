@@ -1,5 +1,5 @@
 /** 顶栏：侧栏开关在左，其余靠右。每个按钮什么样由 Python 算好（control/header_view.py），这里只画、只报点了哪个。
-    最右边让出来给 Qt 的窗口按钮；空白处能拖窗口，见 shell/clickable.ts。 */
+    最右边让出来给窗口按钮；空白处能拖窗口（样式在 electron/main.js 里加）。 */
 import { type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -7,7 +7,6 @@ import type { HeaderButton, HeaderOp, Setup } from '../protocol.gen';
 import { send, type Op } from '../shared/bridge';
 import { createStore } from '../shared/store';
 import { Config, Contain, Icon } from '../shared/ui';
-import { measure } from '../shell/clickable';
 
 const store = createStore({ config: { css: {}, icons: {}, hint: '', hintAfter: 0, clockAfter: 0 } as Setup, scene: 0, buttons: [] as HeaderButton[] });
 
@@ -17,9 +16,8 @@ export const configure = (config: Setup) => store.set({ config });
 export function apply(batch: HeaderOp[]) {
   const last = batch.at(-1);
   if (!last) return;
-  const [, n, scene, buttons] = last;
+  const [, scene, buttons] = last;
   flushSync(() => store.set({ scene, buttons }));
-  measure(n);
 }
 
 function Header() {

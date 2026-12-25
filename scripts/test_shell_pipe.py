@@ -1,4 +1,4 @@
-"""外壳和后台之间的管道（src/shell_pipe.py）、后台没了把子进程一起带走（src/win_job.py）。都用真进程、真管道，不碰 Qt。"""
+"""外壳和后台之间的管道（src/shell_pipe.py）、后台没了把子进程一起带走（src/win_job.py）。都用真进程、真管道。"""
 import json
 import os
 import subprocess

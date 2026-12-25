@@ -1,4 +1,4 @@
-"""换会话 / 换项目 / 换工作区 / 撤销隔离 / 重试的先后规则，在真窗口上看（2026-12-24，搬进 src/control/ 之前先写下来）。
+"""换会话 / 换项目 / 换工作区 / 撤销隔离 / 重试的先后规则，在真窗口上看（假外壳，不起 Electron）。
 
 已经有测试守着的不重复：切走停靠确认卡、暂停队列、换角色见 test_review_ui_flow.py；删会话等 worker 退出、
 准入闸见 test_b09_exit_barrier.py；撤销文件改动见 test_b11a_undo_button.py；切会话不改顺序见
@@ -10,6 +10,7 @@ import threading
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from fake_shell import post
 from src import agent, config, input_queue, memory, projects, session, state
 from src.roles import RAG_SYSTEM_PROMPT
 from test_confirmation_ownership import confirmation_ui  # noqa: F401 - 夹具
@@ -41,6 +42,12 @@ def saved(text="问", *, kind="code", project=None, sid=None):
 
 def said(sess):
     return [m.content for m in sess.chat_history if isinstance(m, HumanMessage)]
+
+
+def button(win, key):
+    """顶栏上这个按钮此刻的样子；没露着是 None。"""
+    win.chat_area._flush()
+    return next((b for b in win.wire.ops("header")[-1][2] if b["key"] == key), None)
 
 
 def project(tmp_path, name):
@@ -193,7 +200,7 @@ class TestNewSession:
         a.last_worker.start()
         try:
             assert win._gate_new_run_request(a, "send", text="等着") == "queued"
-            {"/clear": lambda: win._run_builtin("clear"), "新对话": win.new_chat_btn.click,
+            {"/clear": lambda: win._run_builtin("clear"), "新对话": lambda: post(win, t="newChat"),
              "第一次进知识库": lambda: win._set_ui_mode("kb")}[how]()
             assert session.get_active() is not a and win._pending_run_for(a) is None
             assert "已切换到其它会话，待发送的消息已取消（输入保留在输入框）" in win.toasts
@@ -315,19 +322,16 @@ class TestRemovingAProject:
         assert len(win.warned) == 1 and "个别会话的归类文件未能即时写入" in win.warned[0]
         assert projects.get_current() is None
 
-    def test_removing_another_one_from_its_title_keeps_this_chat_open(self, two, monkeypatch):
+    def test_removing_another_one_from_its_title_keeps_this_chat_open(self, two):
         win, a, p, q = two
-        menus = []
-        monkeypatch.setattr(win, "_exec_sidebar_menu", lambda menu, anchor: menus.append(menu))
-        win._show_project_header_menu(None, q)
-        next(x for x in menus[0].actions() if x.text() == "从列表移除此项目").trigger()
+        (item,) = win._project_header_menu(q).items
+        assert item.text == "从列表移除此项目" and item.danger
+        item.run()
         assert [x["path"] for x in projects.list_projects()] == [p]
         assert projects.get_current() == p and session.get_active() is a
 
-    def test_a_project_that_is_not_in_the_list_has_no_menu(self, two, monkeypatch, tmp_path):
-        win, *_ = two
-        monkeypatch.setattr(win, "_exec_sidebar_menu", lambda *a: pytest.fail("不该有菜单"))
-        win._show_project_header_menu(None, str(tmp_path / "没登记过"))
+    def test_a_project_that_is_not_in_the_list_has_no_menu(self, two, tmp_path):
+        assert two[0]._project_header_menu(str(tmp_path / "没登记过")) is None
 
 
 # ── 编码 / 知识库 ──
@@ -438,12 +442,12 @@ class TestIsolation:
 
     def test_on_and_back(self, iso):
         win, a = iso
-        assert win.isolation_btn.isVisibleTo(win) and win.isolation_btn.property("on") != "true"
+        assert button(win, "isolation")["on"] is False
         win._toggle_isolation()
-        assert a.worktree == "C:/wt" and win.isolation_btn.property("on") == "true"
+        assert a.worktree == "C:/wt" and button(win, "isolation")["on"] is True
         assert win.toasts == ["隔离模式已开启，worktree: C:/wt"] and "隔离模式" in win.project_btn.toolTip()
         win._toggle_isolation()
-        assert a.worktree is None and win.isolation_btn.property("on") == "false"
+        assert a.worktree is None and button(win, "isolation")["on"] is False
         assert win.toasts[-1] == "✓ 隔离区改动已恢复到主项目"
 
     def test_uncommitted_changes_are_mentioned_first(self, iso):
@@ -457,7 +461,7 @@ class TestIsolation:
         win._toggle_isolation()
         win.done = (False, "合不回去：a.py 冲突")
         win._toggle_isolation()
-        assert a.worktree == "C:/wt" and win.isolation_btn.property("on") == "true" and win.toasts[-1] == "合不回去：a.py 冲突"
+        assert a.worktree == "C:/wt" and button(win, "isolation")["on"] is True and win.toasts[-1] == "合不回去：a.py 冲突"
 
     def test_not_a_repository(self, iso):
         win, a = iso
@@ -474,6 +478,8 @@ class TestIsolation:
         state.current_project = None
         win._toggle_isolation()
         assert not a.worktree and len(win.toasts) == 1
+        win._refresh_project_indicator()
+        assert button(win, "isolation") is None, "没有项目：没有这个按钮"
 
 
 # ── 重试 ──
@@ -524,18 +530,18 @@ class TestRoleCard:
     @pytest.fixture
     def pick(self, win, monkeypatch):
         """点开角色菜单，选文字是 choice 的那一项。"""
-        from PySide6.QtWidgets import QMenu
-        from src.ui import header
+        from src.ui.web_popups import WebMenu
 
         def go(choice):
             seen = []
 
-            class Pick(QMenu):
-                def exec(self, *a, **k):
-                    seen.extend((x.text(), x.isChecked(), x.isEnabled()) for x in self.actions() if x.text())
-                    return next((x for x in self.actions() if x.text() == choice), None)
-            monkeypatch.setattr(header, "QMenu", Pick)
-            win._load_role_card()
+            def pick_one(menu, *_a, **_k):
+                items = [x for x in menu.items if x is not None]
+                seen.extend((x.text, bool(x.checked), x.enabled) for x in items)
+                return next((x for x in items if x.text == choice), None)
+            monkeypatch.setattr(WebMenu, "exec", pick_one)
+            win._sync_header_from_session()
+            post(win, t="headerClick", scene=win.web_header._scene, key="role", x=1, y=1)
             return seen
         session.set_active(win.new_session())
         yield win, go
@@ -547,20 +553,20 @@ class TestRoleCard:
         a = session.get_active()
         card = tmp_path / "严格的审稿人.md"
         card.write_text("你很严格", encoding="utf-8")
-        monkeypatch.setattr(header.QFileDialog, "getOpenFileName", staticmethod(lambda *x, **k: (str(card), "")))
+        monkeypatch.setattr(header.FileDialog, "getOpenFileName", staticmethod(lambda *x, **k: (str(card), "")))
         go("导入角色卡 (.md)")
         b = session.get_active()
         assert b is not a and agent.get_current_role_name() == "严格的审稿人"
-        assert win.role_btn.property("on") == "true" and "严格的审稿人" in win.role_btn.toolTip()
+        assert button(win, "role")["on"] is True and "严格的审稿人" in button(win, "role")["tip"]
         assert ("当前: 严格的审稿人", False, False) in go("恢复默认角色")
         assert session.get_active() is not b and not agent.get_current_role_name()
-        assert win.role_btn.property("on") == "false" and win.role_btn.text() == "默认助手"
+        assert button(win, "role")["on"] is False and button(win, "role")["text"] == "默认助手"
 
     def test_a_card_that_cannot_be_read_keeps_this_chat(self, pick, tmp_path, monkeypatch):
         from src.ui import dialogs, header
         win, go = pick
         a, said_ = session.get_active(), []
-        monkeypatch.setattr(header.QFileDialog, "getOpenFileName", staticmethod(lambda *x, **k: (str(tmp_path / "没有.md"), "")))
+        monkeypatch.setattr(header.FileDialog, "getOpenFileName", staticmethod(lambda *x, **k: (str(tmp_path / "没有.md"), "")))
         monkeypatch.setattr(dialogs, "critical", lambda parent, title, text, **k: said_.append(title))
         go("导入角色卡 (.md)")
         assert said_ == ["读取角色卡失败"] and session.get_active() is a

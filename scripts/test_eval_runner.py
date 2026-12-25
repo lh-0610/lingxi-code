@@ -260,8 +260,7 @@ class TestToolResultNotContains:
 def _run_check(cwd):
     import subprocess
     check = os.path.join(os.path.dirname(__file__), "evals", "checks", "browser_page_ok.py")
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu",
-               PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
     return subprocess.run([sys.executable, check], cwd=cwd, env=env, capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=90,
                           stdin=subprocess.DEVNULL)

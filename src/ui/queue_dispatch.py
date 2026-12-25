@@ -1,7 +1,7 @@
 """运行中输入队列（B09b）在窗口上的入口，规则在 src/control/queue_dispatch.py；
-队列面板本身见 queue_panel.py，状态机见 src/input_queue.py。
+队列面板画什么见 control/queue_view.py，状态机见 src/input_queue.py。
 
-ChatUI mixin。编辑对话框留在这里。
+窗口（shell/app.ShellApp）的 mixin。
 """
 from ..control import ChatControl
 from .control_host import control_of
@@ -53,17 +53,6 @@ class QueueDispatchMixin:
                                              advance_ok=advance_ok, pause_reason=pause_reason, auto=auto)
 
     # ── 队列面板动作（主线程槽） ──
-
-    def _show_queue_edit_dialog(self, item):
-        """编辑排队消息的对话框。独立成方法：测试可整只替换，不必戳控件树。
-        返回新正文（strip 过）；取消返回 None。"""
-        from . import dialogs
-        text, ok = dialogs.get_text(self, "编辑排队消息", "消息内容", item.get("text") or "",
-                                    ok_text="保存", multiline=True, rows=6)
-        return text.strip() if ok else None
-
-    def _on_queue_edit_requested(self, item_id):
-        ChatControl.on_queue_edit_requested(control_of(self), item_id)
 
     def _begin_queue_edit(self, item_id):
         return ChatControl.begin_queue_edit(control_of(self), item_id)

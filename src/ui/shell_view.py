@@ -1,17 +1,15 @@
-"""界面画在外壳（Electron）里时，网页那一头在 Python 这边的样子。窗口本身在 shell/app.py，这里不碰 Qt。
+"""界面页在 Python 这边的样子。窗口本身在 shell/app.py，消息定义在 web_protocol.py，规则在 control/。
 
-和 `--web-chat` 的差别只有「网页在哪、怎么连」：消息定义（web_protocol）、规则（control/）都是同一份。
-
-- `ShellMessageView`：页面不在 Qt 里，操作和点击走管道（shell_pipe）。每加载一次页面换一个编号，点击带着它回来，
+- `ShellMessageView`：操作和点击走管道（shell_pipe）。每加载一次页面换一个编号，点击带着它回来，
   旧页面、上一个后台的迟到点击一律不收。
-- `ShellCards`：**没有备用的 Qt 卡**（画了也没人看得见）。页面崩了、画不出来，等着的卡一律按没同意处理。
+- `ShellCards`：页面崩了、画不出来，等着的卡一律按没同意处理。
 - 弹窗和菜单画在网页里（web_popups），选文件用外壳开的系统对话框（shell_files），底下那行项目和用量也画在网页里。
 - 窗口露没露着、在不在最前由外壳报来（control/presence.py）：藏着时卡和弹窗一直等，网页发来的动作不算。
 """
 import json
 import secrets
 
-from ..box import Widget
+from ..box import Box
 from ..browser.bridge import get_bridge
 from ..control.presence import Presence
 from ..paths import logger
@@ -70,12 +68,6 @@ class ShellCards(WebCards):
             self._wait.stop()
 
 
-class _Stand(Widget):
-    """网页在外壳里，铺满整个窗口：多大、点在哪，照旧问它。"""
-
-    blank_at = None
-
-
 class ShellMessageView(WebMessageView):
     cards_class = ShellCards
 
@@ -87,7 +79,7 @@ class ShellMessageView(WebMessageView):
         self.page_lost.connect(lambda why: wire.tell(lost=why))
 
     def _open_page(self, parent):
-        return _Stand(parent)
+        return Box(parent)                       # 网页铺满整个窗口：多大、点在哪，问它
 
     def _place_page(self):
         """网页一直和窗口一样大。"""
@@ -107,9 +99,6 @@ class ShellMessageView(WebMessageView):
 
     def _put(self, raw):
         self._wire.send(f'{{"ops":{raw},"n":"{self._page_id}"}}')
-
-    def _drop_page(self):
-        pass
 
     def _paint_behind(self, color):
         self._wire.tell(paint=color.lower(), ink=theme_color("text"))
@@ -150,17 +139,6 @@ class ShellMessageView(WebMessageView):
         """键盘在侧栏的网页里：ShellCards 自己先问过了；窗口里别的地方都是这一页。"""
         return False
 
-    def _page_came(self):
-        pass
-
-    def _page_painted(self, _width, _height):
-        """网页跟着窗口变大变小由外壳管，露不出没画的边。"""
-
-    def _scrolled(self, _at, _end):
-        """「回到底部」由网页自己画。"""
-
-    def _scrolled_to_end(self):
-        pass
 
     def _press_escape(self):
         self._host.press_escape()

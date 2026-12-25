@@ -1,6 +1,6 @@
 """侧栏、顶栏、知识库卡片画什么（src/control/ 的 sidebar_view / header_view / kb_view）：不起窗口，直接看算出来的数据。
 
-Qt 版和网页版画的是同一份。换会话的先后规则在 test_session_window_rules.py（真窗口）和本文件后半（假界面）。
+网页画的就是这一份。换会话的先后规则在 test_session_window_rules.py（真窗口）和本文件后半（假界面）。
 """
 import json
 from datetime import datetime

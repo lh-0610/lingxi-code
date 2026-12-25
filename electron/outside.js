@@ -1,7 +1,7 @@
 /** 窗口外面的几样：托盘图标、气泡、任务栏闪、系统自己的确认框。说不说、说什么由后台定（src/control/notices.py、leaving.py），这里只管做。
 
     - **quiet（自动检查）时一样也不真做**，本来要做什么记在 did 里：用户多半正用着这台电脑。
-    - **气泡用托盘自己的**（Windows 10 / 11 上就是右下角的系统通知，和 Qt 版同一种），不用 Electron 的 Notification：碰它一下（连
+    - **气泡用托盘自己的**（Windows 10 / 11 上就是右下角的系统通知），不用 Electron 的 Notification：碰它一下（连
       isSupported 都算），Electron 就往开始菜单写快捷方式、往注册表写 CLSID（45 的 windows_toast_activator.cc）。
     - 资源管理器重启以后图标由 Electron 自己补上（notify_icon_host.cc 听 TaskbarCreated）。 */
 const { Menu, Tray, dialog } = require('electron');

@@ -1,13 +1,15 @@
-"""Real Qt cards with two bound workers; all I/O uses isolated data and fake models."""
+"""两个会话各有一个工作线程在等确认：卡归谁、记住记给谁、拒绝停谁。真窗口、假外壳，模型和网络都是假的。"""
 import socket
 import threading
-import time
 from unittest.mock import Mock
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from src import config, memory, paths, session, state
+from card_helpers import body, buttons, drawn, press, write
+from fake_shell import one_window, ready, spin
+from src import agent, config, memory, models, paths, session, state
+from src.loop import loop as thread_loop
 
 
 def _forbidden(*args, **kwargs):
@@ -16,29 +18,25 @@ def _forbidden(*args, **kwargs):
 
 @pytest.fixture
 def confirmation_ui(monkeypatch, isolated_memory):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr(socket.socket, "connect", _forbidden)
     monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import models, mcp_client, tools
-    fake_llm = Mock()
-    fake_llm.bind_tools.return_value = fake_llm
-    fake_llm.invoke.side_effect = _forbidden
-    fake_llm.stream.side_effect = _forbidden
-    monkeypatch.setattr(models, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    from src.ui.chat_window import ChatUI
-    from src import agent
-    from PySide6.QtWidgets import QApplication
-    monkeypatch.setattr(agent, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
+    monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
     monkeypatch.setattr(state, "llm", state.llm)
     monkeypatch.setattr(state, "llm_with_tools", state.llm_with_tools)
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(state, "ui_ref", None)
-    ui = ChatUI()
+    with one_window() as ui:
+        ready(ui)
+        # 自己一份 MonkeyPatch：要比窗口先还原，不然窗口换上的那个会留在模块里
+        with pytest.MonkeyPatch.context() as mp:
+            fake_llm = Mock()
+            fake_llm.bind_tools.return_value = fake_llm
+            fake_llm.invoke.side_effect = _forbidden
+            fake_llm.stream.side_effect = _forbidden
+            for where in (models, agent):
+                mp.setattr(where, "_create_llm", lambda *args: fake_llm)
+            yield from _with_workers(ui, str(isolated_memory.parent))
+
+
+def _with_workers(ui, data_dir):
     workers, sessions, errors = [], [], []
 
     def new_session():
@@ -53,7 +51,7 @@ def confirmation_ui(monkeypatch, isolated_memory):
         output = []
 
         def worker():
-            paths.set_data_dir(str(isolated_memory.parent))
+            paths.set_data_dir(data_dir)
             session.bind_thread(sess)
             try:
                 output.append(ui.confirm_command(target, stdin=stdin) if kind == "command"
@@ -70,16 +68,12 @@ def confirmation_ui(monkeypatch, isolated_memory):
         return thread, output
 
     def pump_until(check):
-        deadline = time.monotonic() + 5
-        while not check():
-            app.processEvents()
-            assert time.monotonic() < deadline, "Qt confirmation event timeout"
-        app.processEvents()
+        spin(check, what="确认卡")
+        thread_loop.spin_once()
 
     try:
         yield ui, new_session, start, pump_until
     finally:
-        app.processEvents()
         ui._release_pending_confirm()
         ui._release_pending_edit()
         for sess in sessions:
@@ -87,9 +81,6 @@ def confirmation_ui(monkeypatch, isolated_memory):
                 _release_background(sess)
         for thread in workers:
             thread.join(5)
-        ui.hide()
-        ui.deleteLater()
-        app.processEvents()
         for sess in sessions:
             session.drop(sess.key)
         assert not any(thread.is_alive() for thread in workers)
@@ -116,12 +107,7 @@ def _release_background(sess):
     ("edit", "same.py", "same.py"),
 ])
 @pytest.mark.parametrize("background_kind", ["command", "edit"])
-@pytest.mark.parametrize("keyboard", [False, True])
-def test_remember_belongs_to_visible_card(
-    confirmation_ui, kind, target, next_target, background_kind, keyboard,
-):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
+def test_remember_belongs_to_visible_card(confirmation_ui, kind, target, next_target, background_kind):
     ui, new_session, start, pump = confirmation_ui
     a, b = new_session(), new_session()
     session.set_active(a)
@@ -131,10 +117,7 @@ def test_remember_belongs_to_visible_card(
     pump(lambda: b.pending_confirm is not None)
     assert _holder(ui, kind)["_session"] is a
     assert session.get_active() is a
-    if keyboard:
-        QTest.keyClick(getattr(ui, f"{kind}_confirm_bar"), Qt.Key_3)
-    else:
-        (ui._cmd_remember_btn if kind == "command" else ui._edit_trust_btn).click()
+    press(ui, kind, "remember")
     ta.join(5)
     assert not ta.is_alive()
     assert ra == [(True, "")]
@@ -167,8 +150,6 @@ def test_remember_belongs_to_visible_card(
 @pytest.mark.parametrize("kind,target", [("command", "git status"), ("edit", "same.py")])
 @pytest.mark.parametrize("feedback", ["", "try another approach"])
 def test_reject_stops_card_owner_not_active(confirmation_ui, kind, target, feedback):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
     ui, new_session, start, pump = confirmation_ui
     a, b = new_session(), new_session()
     session.set_active(a)
@@ -178,8 +159,8 @@ def test_reject_stops_card_owner_not_active(confirmation_ui, kind, target, feedb
     assert _holder(ui, kind) is None and a.pending_confirm is not None, "换前台：卡停靠回 A，不留在 B 的界面上"
     session.set_active(a)
     pump(lambda: _holder(ui, kind) is not None)
-    getattr(ui, f"{kind}_confirm_feedback").setText(feedback)
-    QTest.keyClick(getattr(ui, f"{kind}_confirm_bar"), Qt.Key_Escape)
+    write(ui, kind, feedback)
+    press(ui, kind, "deny")
     ta.join(5)
     assert result == [(False, feedback)]
     assert a.stop_flag is (not bool(feedback))
@@ -230,6 +211,7 @@ def test_phone_confirmation_retains_request_owner(confirmation_ui, monkeypatch, 
     assert not _trust(b, kind)
     pump(lambda: _holder(ui, kind) is None)
 
+
 def test_the_script_handed_to_a_command_is_on_the_card(confirmation_ui):
     """python - 加一段脚本：卡片上要看得到这段代码——用户同意的是它，不只是 "python -"。"""
     ui, *_ = confirmation_ui
@@ -237,9 +219,7 @@ def test_the_script_handed_to_a_command_is_on_the_card(confirmation_ui):
     result, done = {"kind": "command", "destructive": False, "remember_key": "python",
                     "stdin": script}, threading.Event()
     ui._on_confirm_request("python -", result, done)
-    text = ui.command_confirm_text.toPlainText()
-    assert "python -" in text and "交给它的输入" in text
-    assert "for i in range(3):" in text and "print('从 stdin 来的', i)" in text
+    assert body(ui, "command") == "python -" and drawn(ui, "command")["stdin"] == script
     ui._resolve_command_confirm(False)
     assert done.is_set()
 
@@ -254,9 +234,9 @@ def test_script_write_card_marks_it_and_hides_remember(confirmation_ui):
     result, done = {"_session": sess, "kind": "command", "destructive": False,
                     "script_write": True, "remember_key": "python", "stdin": script}, threading.Event()
     ui._on_confirm_request("python -", result, done)
-    assert "会改文件" in ui._cmd_confirm_title.text()
-    assert ui._cmd_confirm_badge.text() == "脚本改文件"
-    assert not ui._cmd_remember_btn.isVisible()
+    card = drawn(ui, "command")
+    assert "会改文件" in card["title"] and card["badge"] == "脚本改文件"
+    assert set(buttons(ui, "command")) == {"allow", "deny"}
     ui._resolve_command_confirm(True, remember=True)
     assert done.is_set() and result["allow"] is True
     assert not sess.command_prefix_allowlist
@@ -272,14 +252,14 @@ def test_script_write_card_says_which_line_writes(confirmation_ui):
     ta, ra = start(a, "command", "python -", stdin=script)
     pump(lambda: _holder(ui, "command") is not None)
     assert _holder(ui, "command")["script_write_reason"] == "脚本第 4 行：open(p, 'wb').write(b'x')"
-    assert "依据：脚本第 4 行：open(p, 'wb').write(b'x')" in ui._cmd_confirm_desc.text()
+    assert "依据：脚本第 4 行：open(p, 'wb').write(b'x')" in drawn(ui, "command")["desc"]
     ui._resolve_command_confirm(False)
     ta.join(5)
 
     # 普通命令卡不带依据（上一张卡的依据不残留）
     tb, rb = start(a, "command", "git status")
     pump(lambda: _holder(ui, "command") is not None and _holder(ui, "command").get("script_write") is False)
-    assert "依据" not in ui._cmd_confirm_desc.text()
+    assert "依据" not in drawn(ui, "command")["desc"]
     ui._resolve_command_confirm(False)
     tb.join(5)
 

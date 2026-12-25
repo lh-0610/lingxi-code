@@ -18,7 +18,7 @@
 已经能定位到具体 key。纯字母的值只认完整出现。
 
 刷新时机：进程内首次用到时构建一次；设置页保存配置后调 `refresh()` 重建
-（`src/ui/settings_dialog.py` 已接）。**不改变 config.json 的存储方式，也不禁止读它**——
+（`src/ui/web_settings.py` 已接）。**不改变 config.json 的存储方式，也不禁止读它**——
 打码只作用于工具结果，配置文件照旧可读，只是读出来的密钥值会被替换。
 
 `verification.redact` 是另一套东西（证据摘要用的正则打码），保持不动。

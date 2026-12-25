@@ -1,11 +1,10 @@
-"""把 Electron 外壳原型跑起来：python scripts/run_shell.py
+"""试用灵犀的窗口，不碰平时的数据：python scripts/run_shell.py（平时用的是 python main.py）
 
-默认用假模型（不联网、不花钱），对话和设置放在仓库里的 .shell-data/，项目是 .shell-data/work，不碰平时的数据。
+默认用假模型（不联网、不花钱），对话和设置放在仓库里的 .shell-data/，项目是 .shell-data/work。
 
   --config 路径    用这份 config.json（真模型）。每次启动抄一份到 .shell-data/ 里用，在设置里点保存改的是抄来的那份，原来的不动
   --project 目录   灵犀在哪个目录里干活
   --data 目录      换个地方放对话和设置
-  --web / --qt     不开外壳，用同一份数据开现在的网页版 / Qt 版，好放在一起比
 
 Electron 先找用户目录的 .lingxi/electron/<版本>/，再找仓库上层的 .claude/tools/electron/<版本>/，别处的用环境变量 LINGXI_ELECTRON 指。
 放在仓库里的那份在有的机器上挂不上托盘图标（见 web-ui.md「外壳」），要试托盘就放用户目录。
@@ -20,6 +19,7 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path[:0] = [os.path.join(ROOT, "scripts"), ROOT]
 
+from src import open_shell  # noqa: E402
 from src.electron_app import find as electron  # noqa: E402  electron.exe 在哪；没有返回空串
 
 
@@ -45,13 +45,7 @@ def prepare(data, config="", project="") -> dict:
 
 def launch(exe, data, env, **options) -> subprocess.Popen:
     """起外壳。options 见 electron/main.js 的 opts；drive=True 时标准输入输出归自动检查用。"""
-    given = {"root": ROOT, "python": sys.executable, "userData": os.path.join(data, "shell"), "logs": os.path.join(data, "logs"), **options}
-    if options.get("quiet") and sys.platform == "win32":
-        import ctypes
-        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)          # 子进程跟着继承：崩了也别弹「应用程序错误」
-    drive = options.get("drive")
-    return subprocess.Popen([exe, os.path.join(ROOT, "electron")], cwd=ROOT, env={**os.environ, **env, "LX_SHELL": json.dumps(given)},
-                            stdin=subprocess.PIPE if drive else subprocess.DEVNULL, stdout=subprocess.PIPE if drive else None)
+    return open_shell.launch(exe, os.path.join(data, "shell"), os.path.join(data, "logs"), env, **options)
 
 
 def main():
@@ -59,21 +53,15 @@ def main():
     p.add_argument("--config", default="")
     p.add_argument("--project", default="")
     p.add_argument("--data", default=os.path.join(ROOT, ".shell-data"))
-    p.add_argument("--web", action="store_true")
-    p.add_argument("--qt", action="store_true")
     a = p.parse_args()
     if a.config and not os.path.isfile(a.config):
         sys.exit(f"没有这份配置：{a.config}")
     data = os.path.abspath(a.data)
     env = prepare(data, a.config, a.project)
-    if a.web or a.qt:
-        run = subprocess.Popen([sys.executable, os.path.join(ROOT, "main.py"), *(["--web-chat"] if a.web else [])], cwd=ROOT, env={**os.environ, **env},
-                               stdin=subprocess.DEVNULL)
-    else:
-        exe = electron()
-        if not exe:
-            sys.exit("没找到 electron.exe：放到仓库的 .claude/tools/electron/<版本>/ 里，或者用 LINGXI_ELECTRON 指出来")
-        run = launch(exe, data, env)
+    exe = electron()
+    if not exe:
+        sys.exit("没找到 Electron：先运行 python scripts/get_electron.py")
+    run = launch(exe, data, env)
     print(f"数据在 {data}；关掉窗口只是收进托盘，右键托盘图标 → 退出才结束。", flush=True)
     sys.exit(run.wait())
 

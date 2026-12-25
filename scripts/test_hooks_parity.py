@@ -2,7 +2,7 @@
 
 钩子一律是真的子进程（python -c）。改写参数的守卫是这批测试的重点：改过的参数必须照常走灵犀自己的
 全部判断（确认卡、危险命令判定、脚本写文件判定、权限模式、越界检查、Plan / 遥控限制），结果和模型
-一开始就给出这组参数完全一样——钩子不能借改参数绕过确认。确认判定用真的 ConfirmBarsMixin.confirm_command
+一开始就给出这组参数完全一样——钩子不能借改参数绕过确认。确认判定用真的 CardHostMixin.confirm_command
 / confirm_edit（假宿主只替代「弹卡」那一下），无界面用真的 headless.CliUI，主循环用真的 agent.agent_loop
 （只换掉调模型那一步），子 Agent 用真的 subagent.spawn。
 """
@@ -66,12 +66,12 @@ def proj(project_dir, isolated_memory, monkeypatch):
 
 
 class _Host:
-    """真实的确认判定（ConfirmBarsMixin）；要弹卡时记下卡上带的东西，按 answer 回答。"""
+    """真实的确认判定（CardHostMixin）；要弹卡时记下卡上带的东西，按 answer 回答。"""
 
     def __new__(cls, answer=False):
-        from src.ui.confirm_bars import ConfirmBarsMixin
+        from src.ui.card_host import CardHostMixin
 
-        class Host(ConfirmBarsMixin):
+        class Host(CardHostMixin):
             pass
         host = Host()
         host.cards = []

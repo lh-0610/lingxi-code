@@ -1,26 +1,19 @@
-"""主题弹窗：跟随主题明暗的窗内卡片，取代原生 QMessageBox / QInputDialog。
-
-设计稿是画布「灵犀弹窗设计」：无边框窗，背后一层变暗的遮罩，中间一张宽 440、圆角 14 的卡片。
-颜色全部来自 theme 的 ``dlg_*`` token（打开弹窗那一刻按当前主题取），图标底色表示类型：
-普通靛蓝、完成绿、警告琥珀、错误 / 危险红。路径和报错放在灰色等宽框里，带「复制」。
-
-六种用法，对外 API 尽量对齐 QMessageBox / QInputDialog，调用处可以机械替换：
+"""弹窗：窗内的卡片，背后一层变暗的遮罩，画在网页里（web_popups）。图标底色表示类型：普通靛蓝、完成绿、警告琥珀、错误 / 危险红。
+路径和报错放在灰色等宽框里，带「复制」。
 
 - ``question``：确认（返回 ``Yes`` / ``No`` 等标准按钮值；``danger=True`` 变危险样式）
 - ``success``：完成提示，可附动作按钮
 - ``critical``：报错，``detail`` 放进可复制的等宽框
 - ``information`` / ``warning``：普通提示
 - ``choose``：多个出口（返回所选动作的 key，Esc / 关闭返回 None）
-- ``get_text``：输入（返回 ``(文本, 是否确定)``，同 QInputDialog.getText）
+- ``get_text``：输入（返回 ``(文本, 是否确定)``）
 - ``confirm_danger``：危险操作（返回 bool）
 
 键盘：Esc 等于取消（关闭按钮同）；Enter 触发默认按钮——普通对话框默认是主按钮（调用方
 给了 ``default`` 就按它），焦点停在别的按钮上时 Enter 按那个按钮；**危险对话框默认聚焦
 「取消」，Enter 永远等于取消**，危险按钮只能用鼠标点或 Tab 过去按空格。
 
-弹窗的控件（ThemedDialog、CardDialog……）在 dialog_cards.py，照旧从这里取，用到才加载；这个文件自己不碰 Qt。
-
-所有弹窗都是模态的 ``exec()``，必须在主线程调用（跨线程照旧走 Signal，见 CLAUDE.md）。
+弹窗都要等到有结果才返回，必须在界面线程里叫（别的线程走 Signal）。
 """
 from __future__ import annotations
 
@@ -29,7 +22,6 @@ from enum import IntFlag
 
 
 class StandardButton(IntFlag):
-    """与 QMessageBox.StandardButton 数值一致，方便对照迁移。"""
     NoButton = 0x0
     Ok = 0x400
     Yes = 0x4000
@@ -55,8 +47,7 @@ _STD_ORDER = (No, Cancel, Close, Ok, Yes)          # 次按钮在左、主按钮
 _ACCEPT_STD = (Yes, Ok)
 _ESCAPE_STD = (No, Cancel, Close, Ok, Yes)         # Esc 落在哪个按钮上：取消类优先
 
-# 界面画在外壳里时，由 shell_view 放上 web_popups.WebPopups：下面的便捷函数、看全文改由网页画，入口和返回值不变；
-# 右键菜单（context_menus.web_menu）也看它。None：用这里的 Qt 弹窗
+# 窗口建的时候放上 web_popups.WebPopups：弹窗、看全文、右键菜单都由它画
 page = None
 
 
@@ -67,23 +58,12 @@ class Action:
     role: str = SECONDARY
 
 
-def __getattr__(name):
-    """控件和取色这些在 Qt 那边：`dialogs.CardDialog`、`from .dialogs import _svg_pixmap` 照旧能用。"""
-    if name.startswith("__"):
-        raise AttributeError(name)
-    from . import dialog_cards
-    return getattr(dialog_cards, name)
-
-
 def _ask(parent, **spec) -> tuple:
     """弹一个、等到有结果。返回 (按了哪个的 key, 输入框里的字)。"""
-    if page is not None:
-        return page.ask(**spec)
-    from .dialog_cards import run
-    return run(parent, **spec)
+    return page.ask(**spec)
 
 
-# ── 对齐 QMessageBox 的便捷入口 ─────────────────────────────────────
+# ── 便捷入口 ─────────────────────────────────────
 
 def _std_actions(buttons, labels, danger, *, single_ok_label="确定"):
     acts = []
@@ -173,7 +153,7 @@ def choose(parent, title, text="", actions=(), *, tone="warning", glyph=None, st
 
 def get_text(parent, title, label, text="", *, placeholder="", ok_text="确定",
              cancel_text="取消", multiline=False, banner="", rows=4) -> tuple[str, bool]:
-    """输入框，用法同 ``QInputDialog.getText``：返回 ``(文本, 是否确定)``。
+    """输入框，返回 ``(文本, 是否确定)``。
     单行时 Enter 确定；多行时 Ctrl+Enter 确定。Esc 取消。"""
     acts = [Action(Cancel, cancel_text, SECONDARY), Action(Ok, ok_text, PRIMARY)]
     key, value = _ask(parent, title=title, actions=acts, tone="info", show_icon=False,
@@ -185,8 +165,4 @@ def get_text(parent, title, label, text="", *, placeholder="", ok_text="确定",
 
 def show_text(parent, title, text):
     """看一段长文字（验证输出、完整日志）。"""
-    if page is not None:
-        page.show_text(title, text)
-    else:
-        from .dialog_cards import run_text
-        run_text(parent, title, text)
+    page.show_text(title, text)

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { groupSummary } from '../messages/Tools';
 import { jsonTokens, secs } from './format';
 
-it('用时的写法和 Qt 版一样', () => expect([0.4, 59.9, 61, 3725].map(secs)).toEqual(['0 秒', '59 秒', '1 分 01 秒', '1 小时 02 分']));
+it('用时的写法', () => expect([0.4, 59.9, 61, 3725].map(secs)).toEqual(['0 秒', '59 秒', '1 分 01 秒', '1 小时 02 分']));
 it('参数着色分得出键、字符串、数字，拼回去和原文一样', () => {
   const text = '{\n  "path": "a\\"b.py",\n  "line": -12.5\n}';
   const tokens = jsonTokens(text);

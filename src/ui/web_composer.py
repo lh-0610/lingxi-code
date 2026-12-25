@@ -75,7 +75,7 @@ class _Files:
     而且必须是刚列出来的那一层里的——拼不出别处的路径。"""
 
     def __init__(self, list_dir):
-        self._list = list_dir                # 相对项目根的目录 → [(名字, 是不是文件夹)]，同 Qt 版
+        self._list = list_dir                # 相对项目根的目录 → [(名字, 是不是文件夹)]
         self.dir = ""
 
     def rows(self, query):
@@ -102,7 +102,7 @@ class _Files:
 
 
 class WebQueuePanel:
-    """窗口上的 `queue_panel`：排队面板画在网页里，画什么和 Qt 版同一份描述（queue_view.describe）。"""
+    """窗口上的 `queue_panel`：排队面板画在网页里，画什么见 queue_view.describe。"""
 
     def __init__(self, composer):
         self._composer = composer
@@ -135,7 +135,7 @@ class WebQueuePanel:
 
 
 class WebComposer(Object):
-    """接在 WebMessageView 上：`view.composer`。window 是主窗口（ChatUI）。"""
+    """接在 WebMessageView 上：`view.composer`。window 是主窗口。"""
 
     def __init__(self, view, window):
         super().__init__(view)
@@ -212,10 +212,6 @@ class WebComposer(Object):
     def _got_typed(self, n, text):
         self.entry.reported(n, text)
 
-    def _got_typing(self):
-        from ..browser import page
-        page.note_user_typing()
-
     def _got_enter(self):
         self._w._on_entry_enter()
 
@@ -223,7 +219,7 @@ class WebComposer(Object):
         self._w._on_send_click()
 
     def _got_paste(self):
-        """图片、文件和 Qt 版走同一个入口；其余只贴纯文本（富文本的样式不带进来）。"""
+        """图片、文件走窗口的入口；其余只贴纯文本（富文本的样式不带进来）。"""
         if self._w._paste_attachments():
             return
         text = clipboard.text()
@@ -245,10 +241,10 @@ class WebComposer(Object):
         self._view.bottom_inset = h
 
     def _got_inputMenu(self, x, y, selected, empty, undo=False, redo=False):
-        """右键菜单：同 Qt 输入框那份（context_menus.build_text_menu）。排队消息的编辑框也用它，
+        """右键菜单（context_menus.build_text_menu）。排队消息的编辑框也用它，
         所以粘贴走浏览器自己的命令——贴到光标所在的那个框里，主输入框会再转成 paste 事件。"""
         from . import context_menus as cm
-        menu = cm.make_menu(self._view)
+        menu = cm.make_menu()
 
         def add(text, what, shortcut, enabled=True):
             cm.add_item(menu, text, lambda: self._view.edit_field(what), shortcut=shortcut, enabled=enabled)
@@ -263,7 +259,7 @@ class WebComposer(Object):
         menu.exec(self._view.view.mapToGlobal(Point(int(x), int(y))))
         menu.deleteLater()
 
-    # ── 菜单：里面有什么由窗口给（ModelMenuMixin._menu_content），和 Qt 菜单同一份 ──
+    # ── 菜单：里面有什么由窗口给（ModelMenuMixin._menu_content）──
     def _got_askMenu(self, name):
         from .. import session as _session
         if name == "plus" and _session.get_active().is_generating:

@@ -1,4 +1,4 @@
-"""网页能发的每一种事件，在没有 Qt 的后台里都真做一遍：一条错都不许记。在没有 Qt 的进程里跑（conftest.NO_QT_FILES）。
+"""网页能发的每一种事件，在没有 Qt 的后台里都真做一遍：一条错都不许记。
 
 窗口上的方法和 Qt 版是同一份，画 Qt 控件的那些外壳走不到——这里就是核对「真的走不到」：漏了哪条路，跑到就是 NameError / ImportError，
 日志里有一条出错。规则对不对各有各的测试，这里不重复；加了新事件这里要补一条（`test_nothing_is_left_out`）。
@@ -16,7 +16,7 @@ from card_helpers import KINDS, show
 from src import debug_log, projects, session
 from src.control import popups
 from src.loop import Timer
-from src.loop_plain import loop as thread
+from src.loop import loop as thread
 from src.ui import shell_clipboard, web_protocol
 from test_shell_view import card_id, post, spin, ui, window  # noqa: F401 - 夹具
 
@@ -89,14 +89,11 @@ def test_the_conversation(page):
     w = page
     say(w, "ready")
     say(w, "painted", seq=w.chat_area.seq, width=w.width(), height=w.height())
-    say(w, "scroll", v=10, max=100)
-    say(w, "clickable", n=1, width=1500, rects=[[0, 0, 40, 40]])
     for href in ("https://example.com/", "http://127.0.0.1:1/", "lingxi-file:a.py:1", "action:copy_code:0", "别的"):
         say(w, "link", href=href)
     say(w, "file", path="a.py")
     say(w, "copy", text="字")
     say(w, "quote", text="引用这句")
-    say(w, "find", n=1, total=2)
     w._render_markdown("刚写完的一段")
     body = next(iter(w.chat_area._md))
     say(w, "menu", x=5, y=6, text="选中", href="https://example.com/", label="例子", body=body)
@@ -185,7 +182,6 @@ def test_the_box(page):
     assert {r["name"] for r in last(w, "files")[2]} >= {"a.py", "子目录"} or session.get_active().project != str(w.repo)
     say(w, "pickFile", name="子目录")
     say(w, "pickFile", name="..")
-    say(w, "typing")
     say(w, "typed", n=w.entry._version, text="你好 @a.py")
     say(w, "composerHeight", h=130)
     w._add_pending_image(w.picture_file)
@@ -376,7 +372,7 @@ def test_the_side_browser(page, monkeypatch, tmp_path):
 def test_nothing_is_left_out(page, request):
     """协议里的每一种事件都发过。只跑一部分用例时不算。"""
     P = web_protocol
-    events = {n for cls in (P.HostEvents, P.ShellEvents, P.SideEvents, P.HeaderEvents, P.PanelEvents, P.ComposerEvents, P.CardEvents, P.OuterEvents)
+    events = {n for cls in (P.HostEvents, P.SideEvents, P.HeaderEvents, P.PanelEvents, P.ComposerEvents, P.CardEvents, P.OuterEvents)
               for n, _fn in gen_web_protocol.members(cls)}
     here = [i for i in request.session.items if i.path == request.node.path]
     if len(here) < 14:

@@ -1,7 +1,7 @@
-"""对话时间轴 UI 测试：用户气泡的操作按钮/信号 + TimelineMixin 编排逻辑。
+"""对话时间轴 UI 测试：TimelineMixin 编排逻辑 + 用户气泡上的操作从网页点到底。
 
-MessageView 用真 Qt（offscreen）断言按钮与信号；TimelineMixin 用轻量宿主桩接住
-协作方法（重绘/发送/激活等），后端 truncate/rewind/fork 走真实实现。
+TimelineMixin 用轻量宿主桩接住协作方法（重绘/发送/激活等），后端 truncate/rewind/fork 走真实实现；
+气泡上那一行按钮由网页画（web/src/messages/Round.tsx），这里看它们挂在哪条消息上、点了做什么。
 """
 import json
 import os
@@ -12,14 +12,9 @@ from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from card_helpers import answering
+from fake_shell import one_window, post, ready
 from src.ui.timeline import TimelineMixin
-
-
-@pytest.fixture()
-def qt_app(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
 
 
 def _history():
@@ -30,53 +25,6 @@ def _history():
         HumanMessage(content="q2"),
         AIMessage(content="a2"),
     ]
-
-
-# ── MessageView：按钮与信号 ───────────────────────────────
-class TestUserActionButtons:
-    def _view_with_user(self, qt_app):
-        from src.ui.message_view import MessageView
-        mv = MessageView()
-        mv.resize(760, 900)
-        mv.handle("你\n", "user_label")
-        mv.handle("修一下登录\n\n", "user_msg")
-        return mv
-
-    def test_four_buttons_added(self, qt_app):
-        from PySide6.QtWidgets import QPushButton
-        mv = self._view_with_user(qt_app)
-        mv.add_user_actions(1)
-        mv.show()
-        qt_app.processEvents()
-        btns = [b for b in mv.findChildren(QPushButton) if b.objectName() == "msgAction"]
-        assert [b.toolTip() for b in btns][3].startswith("存成命令")   # 编辑 / 回退 / 分叉 / 存成命令
-        assert len(btns) == 4
-        mv.close()
-
-    def test_buttons_emit_index(self, qt_app):
-        from PySide6.QtWidgets import QPushButton
-        mv = self._view_with_user(qt_app)
-        mv.add_user_actions(3)
-        mv.show()
-        qt_app.processEvents()
-        seen = {"edit": [], "rewind": [], "fork": []}
-        mv.user_edit_requested.connect(lambda i: seen["edit"].append(i))
-        mv.user_rewind_requested.connect(lambda i: seen["rewind"].append(i))
-        mv.user_fork_requested.connect(lambda i: seen["fork"].append(i))
-        btns = [b for b in mv.findChildren(QPushButton) if b.objectName() == "msgAction"]
-        for b in btns:
-            b.click()
-        qt_app.processEvents()
-        assert seen == {"edit": [3], "rewind": [3], "fork": [3]}
-        mv.close()
-
-    def test_no_user_turn_is_noop(self, qt_app):
-        from PySide6.QtWidgets import QPushButton
-        from src.ui.message_view import MessageView
-        mv = MessageView()
-        mv.add_user_actions(1)                      # 没有用户气泡 → 不建按钮
-        assert not [b for b in mv.findChildren(QPushButton) if b.objectName() == "msgAction"]
-        mv.close()
 
 
 # ── TimelineMixin：编排逻辑（宿主桩 + 真后端）──────────────
@@ -191,7 +139,7 @@ class TestEdit:
 
 
 def _stored_with_hints(original="看看 @src/app.py 这个文件"):
-    """复刻 send._do_send + chat_window._expand_file_mentions 真正拼进历史的 send_text：
+    """复刻 send._do_send + input_text.expand_file_mentions 真正拼进历史的 send_text：
     原始输入 + @ 引用提示 + 图片路径提示（顺序与生产一致：@ 在前、图片在后）。"""
     at_hint = ("\n\n[用户用 @ 引用了以下文件/目录，请【务必先调用对应工具读取其内容】"
                "再据此回答，不要凭空作答]：\n  - src/app.py（文件）→ 用 read_file 读取")
@@ -318,129 +266,87 @@ class TestHumanAt:
         assert host._human_at(99) is None
 
 
-# ── 真 ChatUI：信号接线 + 重绘挂按钮 + 点击端到端 ───────────
+# ── 真窗口：重绘挂按钮 + 点击端到端 ───────────
 @pytest.fixture()
-def chat_ui(qt_app, monkeypatch, isolated_memory):
-    import gc
-    import socket
-    from PySide6.QtCore import QEvent
-
-    def _forbidden(*a, **k):
-        raise AssertionError("timeline UI 测试禁止网络")
-
-    monkeypatch.setattr(socket.socket, "connect", _forbidden)
-    monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import models, mcp_client, tools, config, state, agent
-    from src.ui.chat_window import ChatUI
-
-    def _no_llm(*a, **k):
-        raise AssertionError("timeline UI 测试禁止建/调模型")
-
-    monkeypatch.setattr(models, "_create_llm", _no_llm)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    monkeypatch.setattr(agent, "_create_llm", _no_llm)
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
-    monkeypatch.setattr(state, "ui_ref", None)
-    ui = ChatUI()
-    yield ui
-    import shiboken6
-    if shiboken6.isValid(ui):
-        if state.ui_ref is ui:
-            state.ui_ref = None
-        ui.close()
-        qt_app.processEvents()
-        qt_app.processEvents()
-        ui.deleteLater()
-        gc.collect()
-        qt_app.sendPostedEvents(None, QEvent.DeferredDelete)
-        qt_app.processEvents()
+def chat_ui(isolated_memory):
+    with one_window() as ui:
+        ready(ui)
+        yield ui
 
 
-def _user_action_rows(ui):
-    from PySide6.QtWidgets import QWidget
-    return [w for w in ui.chat_area.findChildren(QWidget) if w.objectName() == "userActions"]
+def _user_actions(ui):
+    """网页上哪几条用户消息带着操作按钮（在历史里的下标）。"""
+    ui.chat_area._flush()
+    return [index for _op, index in ui.wire.ops("userActions")]
 
 
-def _row_buttons(row):
-    from PySide6.QtWidgets import QPushButton
-    return [b for b in row.findChildren(QPushButton) if b.objectName() == "msgAction"]
-
-
-class TestChatUIWiring:
+class TestWiring:
     def _populate(self, ui):
         from src import session as sm
         s = sm.get_active()
         s.chat_history = _history()
         ui._reset_render_state()
+        ui.wire.said.clear()
         ui._redraw_chat()
         return s
 
-    def test_replay_attaches_actions_to_each_user_turn(self, chat_ui, qt_app):
+    def test_replay_attaches_actions_to_each_user_turn(self, chat_ui):
         self._populate(chat_ui)
-        qt_app.processEvents()
-        rows = _user_action_rows(chat_ui)
-        assert len(rows) == 2                      # 两条用户消息各一行
-        assert all(len(_row_buttons(r)) == 4 for r in rows)
+        assert _user_actions(chat_ui) == [1, 3]     # 两条用户消息各一行
 
-    def test_edit_button_truncates_and_resends(self, chat_ui, qt_app, monkeypatch):
+    def test_no_user_turn_is_noop(self, chat_ui):
+        chat_ui.chat_area.clear()
+        chat_ui.wire.said.clear()
+        chat_ui.chat_area.add_user_actions(1)       # 没有用户气泡 → 不挂按钮
+        assert _user_actions(chat_ui) == []
+
+    def test_edit_button_truncates_and_resends(self, chat_ui, monkeypatch):
         s = self._populate(chat_ui)
         monkeypatch.setattr(chat_ui, "_show_timeline_edit_dialog", lambda old, note=None: "new q1")
         sent = []
         monkeypatch.setattr(chat_ui, "_do_send",
                             lambda text, images=None, message_id=None: sent.append(text) or True)
-        qt_app.processEvents()
-        _row_buttons(_user_action_rows(chat_ui)[0])[0].click()   # 第一行编辑按钮（index 1）
-        qt_app.processEvents()
+        post(chat_ui, t="user", action="edit", index=1)
         assert sent == ["new q1"]
         assert len(s.chat_history) == 1
 
-    def test_rewind_button_truncates(self, chat_ui, qt_app, monkeypatch, project_dir):
+    def test_rewind_button_truncates(self, chat_ui, monkeypatch, project_dir):
         s = self._populate(chat_ui)
         monkeypatch.setattr(chat_ui, "_confirm_rewind", lambda plan=None: chat_ui.REWIND_CHAT)
-        qt_app.processEvents()
-        _row_buttons(_user_action_rows(chat_ui)[1])[1].click()   # 第二行回退按钮（index 3）
-        qt_app.processEvents()
+        post(chat_ui, t="user", action="rewind", index=3)
         assert len(s.chat_history) == 3
 
-    def test_fork_button_activates_new_session(self, chat_ui, qt_app):
+    def test_fork_button_activates_new_session(self, chat_ui):
         from src import session as sm
         s = self._populate(chat_ui)
-        qt_app.processEvents()
-        _row_buttons(_user_action_rows(chat_ui)[1])[2].click()   # 第二行分叉按钮（index 3）
-        qt_app.processEvents()
+        post(chat_ui, t="user", action="fork", index=3)
         active = sm.get_active()
         assert active is not s
         assert len(active.chat_history) == 3
         assert len(s.chat_history) == 5            # 源会话不动
 
+    def test_save_button_offers_the_original_words(self, chat_ui, monkeypatch):
+        s = self._populate(chat_ui)
+        s.chat_history[1] = HumanMessage(content=_stored_with_hints("看看 @src/app.py"))
+        asked = []
+        monkeypatch.setattr(chat_ui, "_open_command_dialog", lambda *a, **k: asked.append(k.get("body", a and a[0])))
+        post(chat_ui, t="user", action="save", index=1)
+        assert asked == ["看看 @src/app.py"]
 
-# ── 真编辑对话框：note 标签确实渲染（只桩掉阻塞的模态 exec）──
-class TestEditDialogRealQt:
-    def _open(self, chat_ui, monkeypatch, old_text, note):
-        from PySide6.QtWidgets import QDialog
-        seen = []
 
-        def _fake_exec(self):
-            seen.append(self)
-            return QDialog.Accepted
-        monkeypatch.setattr(QDialog, "exec", _fake_exec)
-        chat_ui._show_timeline_edit_dialog(old_text, note=note)
-        return seen[0]
+class TestEditDialog:
+    """编辑框里真的写着原来的字和那句提醒（答了什么、取消算什么在 test_shell_popups.py）。"""
 
-    def test_note_label_rendered_above_edit(self, chat_ui, qt_app, monkeypatch):
-        from PySide6.QtWidgets import QLabel, QPlainTextEdit
+    def _open(self, ui, old_text, note):
+        from test_shell_popups import close
+        with answering(ui, close(ui)) as views:
+            assert ui._show_timeline_edit_dialog(old_text, note=note) is None
+        return views[0]
+
+    def test_note_is_shown_above_the_box(self, chat_ui):
         note = "这条消息原本带有图片。编辑重发只发送文字，图片不会保留；如需图片请重新上传。"
-        dlg = self._open(chat_ui, monkeypatch, "原始输入", note)
-        assert note in [l.text() for l in dlg.findChildren(QLabel)]
-        edits = dlg.findChildren(QPlainTextEdit)
-        assert edits and edits[0].toPlainText() == "原始输入"
+        view = self._open(chat_ui, "原始输入", note)
+        assert view["banner"] == note and view["field"]["text"] == "原始输入"
 
-    def test_no_note_means_no_extra_label(self, chat_ui, qt_app, monkeypatch):
-        from PySide6.QtWidgets import QFrame, QLabel
-        dlg = self._open(chat_ui, monkeypatch, "纯文字", None)
-        # 主题输入框自带标题和「消息内容」标签；没有提醒时不出现琥珀提醒条
-        assert not [f for f in dlg.findChildren(QFrame) if f.objectName() == "lxDlgBanner"]
-        assert [lb.text() for lb in dlg.findChildren(QLabel) if lb.text()] == ["编辑消息", "消息内容"]
+    def test_no_note_means_no_banner(self, chat_ui):
+        assert not self._open(chat_ui, "纯文字", None).get("banner")

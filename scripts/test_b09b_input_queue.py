@@ -6,9 +6,9 @@
 - 保存失败 / 线程构造与启动失败 / 附件缺失或变化 / 归属漂移：保留条目并如实说明。
 - 异常终态暂停自动推进；只有 completed 且保存成功才推进。
 - 真新进程恢复：队列默认暂停；派发准备后崩溃与 begin_run 接纳后崩溃都标待核对。
-- B05 要求来源不重复、内部消息不混入；GUI 真实渲染可用。
+- B05 要求来源不重复、内部消息不混入；面板上的每个按钮都走得通。
 
-测试纪律：真实 ChatUI + Qt 事件循环 + Event 控制的 worker；不碰真实模型/CLI/
+测试纪律：真窗口（外壳那头是假的）+ 真的界面线程循环 + Event 控制的 worker；不碰真实模型/CLI/
 Telegram；数据根线程本地（worker 用 _worker_data_root 带根）；写入路径守卫防越界；
 finally 放行 Event 并 join 测试线程，断言失败也能清理。
 """
@@ -23,9 +23,10 @@ import time
 import pytest
 from langchain_core.messages import SystemMessage
 
-from src import agent, input_queue, limits, memory, run_records, session, state
+from fake_shell import one_window, post, ready
+from src import agent, input_queue, limits, memory, run_records, session
 from src.agent_result import AgentResult
-from src.ui.chat_window import ChatUI
+from src.loop import loop
 
 _PNG_1PX = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -59,6 +60,18 @@ def _memory_write_guard(monkeypatch, isolated_memory):
     monkeypatch.setattr(memory, "_atomic_write_json", _spy_write)
     yield
     assert not bad, f"chat_memory 写入越界 {len(bad)} 次: {sorted(set(bad))[:3]}"
+
+
+def edit_with(ui, item, writing):
+    """在页面上改一条排队的消息：writing(这条) 是改的那段时间里发生的事，返回新正文，None 是取消。"""
+    held = ui._begin_queue_edit(item["queue_item_id"])
+    if held is None:
+        return
+    text = None
+    try:
+        text = writing(held)
+    finally:
+        ui._finish_queue_edit(text)
 
 
 def _api_models():
@@ -399,48 +412,24 @@ print(sess.current_session_id)
 
 
 # ══════════════════════════════════════════════════════════════
-# UI：真 ChatUI + Qt 事件循环 + Event 控制的 worker
+# UI：真窗口 + 界面线程循环 + Event 控制的 worker
 # ══════════════════════════════════════════════════════════════
 
-@pytest.fixture()
-def qapp(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
-
-def _pump(app, seconds):
+def _pump(seconds):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        app.processEvents()
+        loop.spin_once()
         time.sleep(0.01)
 
 
-def _wait_until(app, pred, seconds=4.0):
+def _wait_until(pred, seconds=4.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        app.processEvents()
+        loop.spin_once()
         if pred():
             return True
         time.sleep(0.01)
     return pred()
-
-
-def _destroy_ui_cleanly(ui, app):
-    import gc
-    import shiboken6
-    if not shiboken6.isValid(ui):
-        return
-    if state.ui_ref is ui:
-        state.ui_ref = None
-    ui.close()
-    app.processEvents()
-    app.processEvents()
-    ui.deleteLater()
-    gc.collect()
-    from PySide6.QtCore import QEvent
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
-    app.processEvents()
 
 
 def _type(ui, text):
@@ -476,8 +465,8 @@ def _make_saved_session(sess):
 
 
 @pytest.fixture()
-def ui(qapp, monkeypatch, isolated_memory):
-    """真实 ChatUI：模型 / MCP / 网络全部离线；toast 换成记录。"""
+def ui(monkeypatch, isolated_memory):
+    """真窗口：模型 / MCP / 网络全部离线；toast 换成记录。"""
     import socket
 
     def _forbidden(*args, **kwargs):
@@ -485,22 +474,26 @@ def ui(qapp, monkeypatch, isolated_memory):
 
     monkeypatch.setattr(socket.socket, "connect", _forbidden)
     monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import mcp_client, models, tools
-    monkeypatch.setattr(models, "_create_llm", _forbidden)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
     from src import config
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
+    with one_window() as ui:
+        ready(ui)
+        ui._RESUME_WAIT_MS = 20
+        _toasts(ui)
+        yield ui
 
-    ui = ChatUI()
-    ui._RESUME_WAIT_MS = 20
-    _toasts(ui)
-    yield ui
-    if state.ui_ref is ui:
-        state.ui_ref = None
-    _destroy_ui_cleanly(ui, qapp)
+
+def _panel(ui):
+    """网页上排队面板现在画着什么；没有是 None。"""
+    ui.chat_area._flush()
+    drawn = ui.wire.ops("queue")
+    return drawn[-1][1] if drawn else None
+
+
+def _press(ui, item_id, words):
+    """按面板上那一行写着 words 的按钮。没有这个按钮就算错。"""
+    [action] = [b["action"] for r in _panel(ui)["rows"] if r["id"] == item_id for b in r["buttons"] if b["text"] == words]
+    post(ui, t="queueAction", id=item_id, action=action)
 
 
 def _install_shaped_loop(monkeypatch, data_root, runs, outcome="completed"):
@@ -586,57 +579,57 @@ def _release_workers(shaped_runs, cleanup_workers):
 
 class TestQueueUIFlows:
 
-    def test_two_items_appended_run_in_order(self, ui, qapp, tracked_shaped_loop):
+    def test_two_items_appended_run_in_order(self, ui, tracked_shaped_loop):
         """长运行期间追加两条：按顺序各派发一次，原任务仍可见。"""
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
 
         _type(ui, "追加一")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         _type(ui, "追加二")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert [it["text"] for it in sess.input_queue["items"]] == ["追加一", "追加二"]
         assert all(it["state"] == "queued" for it in sess.input_queue["items"])
 
         tracked_shaped_loop["events"][0].set()       # 第一轮完成
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert tracked_shaped_loop["calls"][1]["session"] is sess
         assert "追加一" in "".join(_history_texts(sess))
         assert sess.input_queue["items"][0]["state"] == "admitted"
 
         tracked_shaped_loop["events"][1].set()       # 第二轮完成 → 派发"追加二"
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 3)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 3)
         assert "追加二" in "".join(_history_texts(sess))
         assert sess.input_queue["items"][1]["state"] == "admitted"
 
         tracked_shaped_loop["events"][2].set()
-        assert _wait_until(qapp, lambda: all(
+        assert _wait_until(lambda: all(
             it["state"] == "done" for it in sess.input_queue["items"]))
-        _pump(qapp, 0.3)
+        _pump(0.3)
         assert len(tracked_shaped_loop["calls"]) == 3, "恰好各派发一次"
         # 每条要求在历史里恰好出现一次（B05 来源不重复）
         for text in ("追加一", "追加二"):
             assert "".join(_history_texts(sess)).count(text) == 1
 
-    def test_edit_and_delete_change_dispatched_content(self, ui, qapp,
+    def test_edit_and_delete_change_dispatched_content(self, ui,
                                                        tracked_shaped_loop):
         """编辑/删除后实际派发内容与面板一致；重复点击不重复启动。"""
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
 
         _type(ui, "原始内容")
         ui._send_message()
         _type(ui, "要删除的")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         q = sess.input_queue
         assert len(q["items"]) == 2
 
@@ -654,30 +647,30 @@ class TestQueueUIFlows:
         ui._refresh_queue_panel()
 
         tracked_shaped_loop["events"][0].set()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         sent = "".join(_history_texts(sess))
         assert "编辑后的内容" in sent and "原始内容" not in sent
         assert "要删除的" not in sent, "删除的条目不再派发"
 
-    def test_process_now_non_head_stops_waits_others_stay_paused(self, ui, qapp,
+    def test_process_now_non_head_stops_waits_others_stay_paused(self, ui,
                                                                 tracked_shaped_loop):
         """立即处理非队首项：明确停止 → 旧 worker 真正退出前无新 worker；
         其余条目保持暂停，本轮主动停止不推进整个队列。"""
         _make_saved_session(session.get_active())
         _type(ui, "运行中的那一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
 
         for text in ("排队甲", "排队乙", "要立即的丙"):
             _type(ui, text)
             ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         q = sess.input_queue
         assert [it["text"] for it in q["items"]] == ["排队甲", "排队乙", "要立即的丙"]
 
         ui._queue_process_now(q["items"][2]["queue_item_id"])
-        _pump(qapp, 0.3)
+        _pump(0.3)
         # 旧 worker 还没退：没有新的一轮；选中条目在等待接纳（dispatching）
         assert len(tracked_shaped_loop["calls"]) == 1, "旧 worker 退出前不起新 worker"
         assert tracked_shaped_loop["threads"][0].is_alive()
@@ -686,37 +679,37 @@ class TestQueueUIFlows:
 
         tracked_shaped_loop["events"][0].set()       # 旧 worker 退出
         tracked_shaped_loop["threads"][0].join(5)
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert tracked_shaped_loop["calls"][1]["session"] is sess
         assert "要立即的丙" in "".join(_history_texts(sess))
         assert "排队甲" not in "".join(_history_texts(sess)), "其余条目保持暂停不插队"
         # 丙完成后队列仍是暂停态：不自动推进甲/乙
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.5)
+        _pump(0.5)
         assert q["paused"] is True
         assert [it["state"] for it in q["items"]] == ["queued", "queued", "done"]
         assert len(tracked_shaped_loop["calls"]) == 2
 
         # 用户明确恢复 → 队列继续按顺序处理
         ui._on_queue_resume_requested()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 3)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 3)
         assert "排队甲" in "".join(_history_texts(sess))
 
-    def test_abnormal_outcome_pauses_completed_advances(self, ui, qapp,
+    def test_abnormal_outcome_pauses_completed_advances(self, ui,
                                                         tracked_shaped_loop):
         """failed 终态暂停并显示原因；completed 且保存成功才自动推进。"""
         _make_saved_session(session.get_active())
         _type(ui, "会失败的一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "排队等下一轮")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
 
         tracked_shaped_loop["state"]["outcome"] = "failed"
         tracked_shaped_loop["events"][0].set()
-        assert _wait_until(qapp, lambda: sess.input_queue["paused"] is True)
+        assert _wait_until(lambda: sess.input_queue["paused"] is True)
         q = sess.input_queue
         assert "failed" in q["pause_reason"]
         assert len(tracked_shaped_loop["calls"]) == 1, "异常终态不推进"
@@ -725,13 +718,13 @@ class TestQueueUIFlows:
         # 用户恢复，本轮 completed → 正常推进
         tracked_shaped_loop["state"]["outcome"] = "completed"
         ui._on_queue_resume_requested()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert q["items"][0]["state"] == "admitted"
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.4)
+        _pump(0.4)
         assert q["items"][0]["state"] == "done"
 
-    def test_spawn_failure_keeps_item_and_reports(self, ui, qapp, tracked_shaped_loop,
+    def test_spawn_failure_keeps_item_and_reports(self, ui, tracked_shaped_loop,
                                                   monkeypatch):
         """线程构造失败：条目保留、状态如实、可重试。"""
         import types
@@ -744,11 +737,11 @@ class TestQueueUIFlows:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "排队的消息")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert len(sess.input_queue["items"]) == 1
 
         monkeypatch.setattr(send_mod, "threading", types.SimpleNamespace(
@@ -756,7 +749,7 @@ class TestQueueUIFlows:
             Event=threading.Event))
         _toasts(ui).clear()
         tracked_shaped_loop["events"][0].set()
-        _pump(qapp, 0.6)
+        _pump(0.6)
         q = sess.input_queue
         assert len(q["items"]) == 1, "启动失败保留原项"
         assert q["items"][0]["state"] == "queued"
@@ -765,7 +758,7 @@ class TestQueueUIFlows:
         assert any("启动失败" in t for t in _toasts(ui)), "桌面要有如实反馈"
         assert not any("排队的消息" in t for t in _history_texts(sess)), "未接纳不进历史"
 
-    def test_body_save_failure_rolls_back_enqueue(self, ui, qapp, tracked_shaped_loop,
+    def test_body_save_failure_rolls_back_enqueue(self, ui, tracked_shaped_loop,
                                                   monkeypatch):
         """正文保存失败：内存回滚（磁盘从没有过）、输入保留、如实说明。"""
         from src import memory as _memory
@@ -774,7 +767,7 @@ class TestQueueUIFlows:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
 
         def _failing_save(*, session=None):
@@ -783,13 +776,13 @@ class TestQueueUIFlows:
         monkeypatch.setattr(_memory, "save_session_report", _failing_save)
         _type(ui, "存不进去的一条")
         ok = ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert ok is None, "入队失败不继续发送路径"
         assert sess.input_queue["items"] == [], "正文失败回滚内存"
         assert ui.entry.toPlainText() == "存不进去的一条", "输入保留可重试"
         assert any("未入队" in t or "保存失败" in t for t in _toasts(ui))
 
-    def test_attachment_missing_holds_item_before_dispatch(self, ui, qapp,
+    def test_attachment_missing_holds_item_before_dispatch(self, ui,
                                                            tracked_shaped_loop,
                                                            tmp_path):
         """附件在派发前消失：条目暂停并点名，不发送残缺要求。"""
@@ -797,85 +790,85 @@ class TestQueueUIFlows:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
 
         _type(ui, "看这张图")
         ui._add_pending_image(img)
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert sess.input_queue["items"][0]["images"], "附件引用已入队"
         os.remove(img)
 
         tracked_shaped_loop["events"][0].set()
-        _pump(qapp, 0.6)
+        _pump(0.6)
         q = sess.input_queue
         assert q["items"][0]["state"] == "held", "附件缺失 → 暂停"
         assert "不存在" in (q["items"][0]["hold_reason"] or "")
         assert q["paused"] is True
         assert not any("看这张图" in t for t in _history_texts(sess)), "不发送残缺要求"
 
-    def test_attachment_changed_holds_item(self, ui, qapp, tracked_shaped_loop,
+    def test_attachment_changed_holds_item(self, ui, tracked_shaped_loop,
                                            tmp_path):
         """附件内容在派发前被换掉：暂停并点名，不拿新内容顶替发送。"""
         img = _make_image(tmp_path, "will-change.png")
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "看这张图")
         ui._add_pending_image(img)
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
 
         with open(img, "wb") as f:
             f.write(b"tampered")
         tracked_shaped_loop["events"][0].set()
-        _pump(qapp, 0.6)
+        _pump(0.6)
         q = sess.input_queue
         assert q["items"][0]["state"] == "held"
         assert "变化" in (q["items"][0]["hold_reason"] or "")
 
-    def test_project_change_holds_pending_item(self, ui, qapp, tracked_shaped_loop):
+    def test_project_change_holds_pending_item(self, ui, tracked_shaped_loop):
         """等待派发期间项目归属变了：暂停并说明，不把消息发到新项目。"""
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "属于原项目的消息")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert sess.input_queue["items"][0]["state"] == "queued"
 
         sess.project = "D:/别处/另一个项目"       # 归属迁移（同一会话对象）
         tracked_shaped_loop["events"][0].set()
-        _pump(qapp, 0.6)
+        _pump(0.6)
         q = sess.input_queue
         assert q["items"][0]["state"] == "held"
         assert "项目" in (q["items"][0]["hold_reason"] or "")
         assert not any("属于原项目的消息" in t for t in _history_texts(sess))
 
-    def test_switching_away_pauses_queue_and_cancels_dispatch(self, ui, qapp,
+    def test_switching_away_pauses_queue_and_cancels_dispatch(self, ui,
                                                               tracked_shaped_loop):
         """切会话：取消尚未接纳的派发等待、条目保留并暂停；另一会话照常运行。"""
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "切走前排队")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         # 停止（进入收尾窗口）→ 自动推进把条目送进等待
         ui._on_send_click()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert sess.input_queue["items"][0]["state"] in ("queued", "dispatching")
 
         other = session.Session()
         ui._activate_session(other)                 # 切走
-        _pump(qapp, 0.3)
+        _pump(0.3)
         q = sess.input_queue
         assert q["paused"] is True and "切换" in q["pause_reason"]
         assert all(it["state"] in ("queued", "held", "done")
@@ -884,16 +877,16 @@ class TestQueueUIFlows:
         # 另一会话照常运行
         _type(ui, "B 会话自己的消息")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert tracked_shaped_loop["calls"][1]["session"] is other
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.3)
+        _pump(0.3)
 
         tracked_shaped_loop["events"][0].set()      # A 的旧 worker 退出：不自动派发
-        _pump(qapp, 0.5)
+        _pump(0.5)
         assert not any("切走前排队" in t for t in _history_texts(sess)), "不串发"
 
-    def test_switching_away_with_nothing_left_to_send_does_not_pause(self, ui, qapp):
+    def test_switching_away_with_nothing_left_to_send_does_not_pause(self, ui):
         """切走时只剩发完的 / 正在跑的条目：不暂停（以前切回来是「已暂停 · 继续发送」，
         却没有东西可发）。还有排队的才暂停。"""
         _make_saved_session(session.get_active())
@@ -913,7 +906,7 @@ class TestQueueUIFlows:
         ui._queue_pause_for_switch(sess)
         assert q["paused"] is True and "切换" in q["pause_reason"]
 
-    def test_b05_request_sources_single_and_no_internal_mix(self, ui, qapp,
+    def test_b05_request_sources_single_and_no_internal_mix(self, ui,
                                                             tracked_shaped_loop):
         """接入 B05：派发的排队消息作为要求来源恰好一次；内部消息不混入。"""
         _make_saved_session(session.get_active())
@@ -925,10 +918,10 @@ class TestQueueUIFlows:
 
         _type(ui, "第一轮要求")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         _type(ui, "排队补充要求")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         # 入队阶段不接要求来源：第一轮的要求已在来源里，排队这条不在
         reqs = sess.current_task["request_message_ids"]
         mid = sess.input_queue["items"][0]["message_id"]
@@ -936,8 +929,8 @@ class TestQueueUIFlows:
         assert len(reqs) == 1, "第一轮的要求照常接入"
 
         tracked_shaped_loop["events"][0].set()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
-        _pump(qapp, 0.4)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
+        _pump(0.4)
         # 派发后：要求来源恰好包含排队这条（一次），自动修复/恢复类内部消息不在其中
         reqs = sess.current_task["request_message_ids"]
         mid = sess.input_queue["items"][0]["message_id"]
@@ -960,7 +953,7 @@ class TestQueueUIFlows:
 
 class TestReviewFixes:
 
-    def test_index_failure_keeps_memory_and_disk_consistent(self, ui, qapp,
+    def test_index_failure_keeps_memory_and_disk_consistent(self, ui,
                                                             tracked_shaped_loop,
                                                             monkeypatch):
         """P1 复现：正文已落盘、索引失败 → 不回滚内存（否则界面"未入队"而磁盘
@@ -969,7 +962,7 @@ class TestReviewFixes:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         sid = sess.current_session_id
 
@@ -980,7 +973,7 @@ class TestReviewFixes:
         _toasts(ui).clear()
         _type(ui, "索引会失败的一条")
         assert ui._send_message() is None
-        _pump(qapp, 0.3)
+        _pump(0.3)
 
         assert len(sess.input_queue["items"]) == 1, "正文已落盘：内存不回滚"
         assert ui.entry.toPlainText() == "", "提交完成，输入已清"
@@ -994,7 +987,7 @@ class TestReviewFixes:
         assert _memory.load_session(sid, session=disk)
         assert len(disk.input_queue["items"]) == 1, "磁盘与内存一致"
 
-    def test_settle_save_failure_blocks_auto_advance(self, ui, qapp,
+    def test_settle_save_failure_blocks_auto_advance(self, ui,
                                                      tracked_shaped_loop,
                                                      monkeypatch):
         """P1 复现：上一轮是普通发送、收尾保存失败——自动推进必须暂停，
@@ -1003,12 +996,12 @@ class TestReviewFixes:
         _make_saved_session(session.get_active())
         _type(ui, "普通发送的一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         sid = sess.current_session_id
         _type(ui, "排队等下一轮")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert len(sess.input_queue["items"]) == 1
 
         # 从此刻起正文写入全部失败（该会话的 JSON）
@@ -1021,7 +1014,7 @@ class TestReviewFixes:
 
         monkeypatch.setattr(_memory, "_atomic_write_json", _failing_write)
         tracked_shaped_loop["events"][0].set()
-        _pump(qapp, 0.6)
+        _pump(0.6)
 
         assert len(tracked_shaped_loop["calls"]) == 1, "收尾保存失败不得启动下一轮"
         assert sess.input_queue["paused"] is True, "队列暂停并说明"
@@ -1031,17 +1024,15 @@ class TestReviewFixes:
         # 保存恢复后，用户明确恢复 → 正常派发
         monkeypatch.setattr(_memory, "_atomic_write_json", real_write)
         ui._on_queue_resume_requested()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert "排队等下一轮" in "".join(_history_texts(sess))
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.3)
+        _pump(0.3)
 
-    def test_delete_held_and_discard_needs_check(self, ui, qapp, monkeypatch):
+    def test_delete_held_and_discard_needs_check(self, ui, monkeypatch):
         """P2 复现：held 的删除、needs_check 的丢弃/重新入队必须真的移除旧条目。"""
         _make_saved_session(session.get_active())
         sess = session.get_active()
-        ui.show()
-        _pump(qapp, 0.1)
 
         held = input_queue.new_queue_item("被暂停的", [])
         broken = input_queue.new_queue_item("待核对的", [])
@@ -1057,20 +1048,15 @@ class TestReviewFixes:
         assert sess.input_queue["items"][1]["state"] == "needs_check"
         ui._refresh_queue_panel()
 
-        # 删除 held 条目（真实按钮）
-        from PySide6.QtWidgets import QPushButton, QWidget
-        row = next(w for w in ui.queue_panel.findChildren(QWidget)
-                   if w.objectName() == "queue-row-" + held["queue_item_id"])
-        next(b for b in row.findChildren(QPushButton) if b.text() == "删除").click()
-        _pump(qapp, 0.2)
+        # 删除 held 条目（面板上的按钮）
+        _press(ui, held["queue_item_id"], "删除")
+        _pump(0.2)
         assert input_queue.find(sess.input_queue, held["queue_item_id"]) is None,             "held 条目必须真的被删除"
 
         # 重新入队：旧 needs_check 条目被移除，恰好一条新条目（旧按钮不再生成副本）
         old_id = broken["queue_item_id"]
-        row = next(w for w in ui.queue_panel.findChildren(QWidget)
-                   if w.objectName() == "queue-row-" + old_id)
-        next(b for b in row.findChildren(QPushButton) if b.text() == "重新入队").click()
-        _pump(qapp, 0.2)
+        _press(ui, old_id, "重新入队")
+        _pump(0.2)
         items = sess.input_queue["items"]
         assert len(items) == 1 and items[0]["state"] == "queued"
         assert items[0]["queue_item_id"] != old_id and items[0]["message_id"] != broken["message_id"]
@@ -1078,7 +1064,7 @@ class TestReviewFixes:
 
         # 丢弃：直接移除
         ui._on_queue_discard_requested(items[0]["queue_item_id"])
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert sess.input_queue["items"] == []
 
     def test_done_items_do_not_consume_capacity(self):
@@ -1122,7 +1108,7 @@ class TestReviewFixes:
 class TestReviewRound2:
 
     def test_vision_failure_recorded_as_failed_not_previous_completed(
-            self, ui, qapp, tracked_shaped_loop, monkeypatch, tmp_path):
+            self, ui, tracked_shaped_loop, monkeypatch, tmp_path):
         """P1 复现：图片识别失败后，该条目必须记录本次失败（failed），绝不能
         抄上一轮的 completed 与 run_id，更不能继续派发后续消息。"""
         img = _make_image(tmp_path, "q.png")
@@ -1137,23 +1123,23 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         prev_run_id = sess.last_run["id"]
 
         _type(ui, "看这张图")
         ui._add_pending_image(img)
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert len(sess.input_queue["items"]) == 1
 
         tracked_shaped_loop["events"][0].set()
         tracked_shaped_loop["threads"][0].join(5)
         # 派发 → 视觉 worker：消息先进历史、识别抛错 → 补 failed 记录 → finished
-        assert _wait_until(qapp, lambda: (
+        assert _wait_until(lambda: (
             sess.input_queue["items"][0]["state"] == "done"
             and sess.input_queue["items"][0]["outcome_status"] == "failed"))
-        _pump(qapp, 0.3)
+        _pump(0.3)
         q = sess.input_queue
         item = q["items"][0]
         assert item["outcome_status"] == "failed", f"实际失败要如实记录: {item}"
@@ -1167,7 +1153,7 @@ class TestReviewRound2:
         # 后续没有的东西：没有第二项可派发；若有也不会推进
         assert len(tracked_shaped_loop["calls"]) == 1
 
-    def test_recovery_rejected_round_not_credited_to_item(self, ui, qapp,
+    def test_recovery_rejected_round_not_credited_to_item(self, ui,
                                                           tracked_shaped_loop,
                                                           monkeypatch):
         """收尾身份核对：本轮被恢复检查拒绝（无运行记录）时，条目不得被安上
@@ -1176,12 +1162,12 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         prev_run_id = sess.last_run["id"]
         _type(ui, "被拒绝的一条")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
 
         calls = {"n": 0}
 
@@ -1192,16 +1178,16 @@ class TestReviewRound2:
 
         monkeypatch.setattr(_recovery, "before_run", _reject_second)
         tracked_shaped_loop["events"][0].set()
-        assert _wait_until(qapp, lambda: sess.input_queue["items"][0]["state"]
+        assert _wait_until(lambda: sess.input_queue["items"][0]["state"]
                            in ("done", "admitted"))
-        _pump(qapp, 0.3)
+        _pump(0.3)
         item = sess.input_queue["items"][0]
         assert item["outcome_status"] == "failed",             f"无运行记录的一轮不得记成 completed: {item}"
         assert item["admitted_run_id"] == "", "没有属于它的运行，run_id 留空"
         assert item["admitted_run_id"] != prev_run_id
         assert sess.input_queue["paused"] is True
 
-    def test_dispatch_prep_index_failure_aborts_launch(self, ui, qapp,
+    def test_dispatch_prep_index_failure_aborts_launch(self, ui,
                                                        tracked_shaped_loop,
                                                        monkeypatch):
         """P1 复现：派发准备的索引保存失败 → 取消派发，不启动线程
@@ -1210,11 +1196,11 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "索引会失败的一条")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
 
         def _index_boom(*a, **k):
             raise OSError("index locked")
@@ -1222,7 +1208,7 @@ class TestReviewRound2:
         monkeypatch.setattr(_memory, "_update_index", _index_boom)
         _toasts(ui).clear()
         ui._queue_process_now(sess.input_queue["items"][0]["queue_item_id"])
-        _pump(qapp, 0.4)
+        _pump(0.4)
 
         assert len(tracked_shaped_loop["calls"]) == 1, "索引失败不得启动线程"
         assert tracked_shaped_loop["threads"][0].is_alive() or True
@@ -1232,19 +1218,19 @@ class TestReviewRound2:
         assert any("派发未开始" in t for t in _toasts(ui))
 
     def test_transient_settle_save_failure_pauses_not_advances(
-            self, ui, qapp, tracked_shaped_loop, monkeypatch):
+            self, ui, tracked_shaped_loop, monkeypatch):
         """P2 复现：本轮 finalize 的正文保存失败（短暂），随后的补存成功——
         仍必须暂停，不得自动推进。"""
         from src import memory as _memory
         _make_saved_session(session.get_active())
         _type(ui, "普通发送的一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         sid = sess.current_session_id
         _type(ui, "排队等下一轮")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
 
         real_write = _memory._atomic_write_json
         failures = {"n": 1}
@@ -1257,7 +1243,7 @@ class TestReviewRound2:
 
         monkeypatch.setattr(_memory, "_atomic_write_json", _fail_once)
         tracked_shaped_loop["events"][0].set()
-        _pump(qapp, 0.6)
+        _pump(0.6)
 
         assert len(tracked_shaped_loop["calls"]) == 1, "保存失败（哪怕短暂）不得自动推进"
         assert sess.input_queue["paused"] is True
@@ -1266,11 +1252,11 @@ class TestReviewRound2:
 
         monkeypatch.setattr(_memory, "_atomic_write_json", real_write)
         ui._on_queue_resume_requested()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.3)
+        _pump(0.3)
 
-    def test_edit_dialog_holds_item_against_auto_advance(self, ui, qapp,
+    def test_edit_dialog_holds_item_against_auto_advance(self, ui,
                                                          tracked_shaped_loop,
                                                          monkeypatch):
         """P2 复现：编辑对话框打开期间上一轮结束——原文不得被自动派发；
@@ -1278,34 +1264,33 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "排队的一条")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         item = sess.input_queue["items"][0]
 
         # 对话框存根：exec 期间放行上一轮并泵事件（复现"编辑中上一轮结束"）
         def _dialog_exec_during_finish(item):
             tracked_shaped_loop["events"][0].set()
-            _wait_until(qapp, lambda: sess.input_queue.get("paused") is True
+            _wait_until(lambda: sess.input_queue.get("paused") is True
                         or sess.input_queue["items"][0]["state"] != "held")
             return "编辑后的内容"
 
-        monkeypatch.setattr(ui, "_show_queue_edit_dialog", _dialog_exec_during_finish)
-        ui._on_queue_edit_requested(item["queue_item_id"])
-        _pump(qapp, 0.4)
+        edit_with(ui, item, _dialog_exec_during_finish)
+        _pump(0.4)
 
         sent = "".join(_history_texts(sess))
         assert "排队的一条" not in sent, "编辑期间原文不得被自动派发"
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2), \
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2), \
             "确认后自动派发编辑后的内容"
         assert "编辑后的内容" in "".join(_history_texts(sess))
         assert sess.input_queue["items"][0]["state"] in ("admitted", "done")
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.4)
+        _pump(0.4)
 
-    def test_edit_keeps_failure_pause_added_during_dialog(self, ui, qapp,
+    def test_edit_keeps_failure_pause_added_during_dialog(self, ui,
                                                           tracked_shaped_loop,
                                                           monkeypatch):
         """编辑窗口打开时上一轮失败（队列被程序暂停），点确定不得解除失败暂停
@@ -1313,61 +1298,59 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "会失败的一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "编辑中的条目")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         item = sess.input_queue["items"][0]
 
         tracked_shaped_loop["state"]["outcome"] = "failed"
 
         def _dialog_during_fail(item_):
             tracked_shaped_loop["events"][0].set()
-            _wait_until(qapp, lambda: sess.input_queue["paused"] is True)
+            _wait_until(lambda: sess.input_queue["paused"] is True)
             return "编辑后的内容"
 
-        monkeypatch.setattr(ui, "_show_queue_edit_dialog", _dialog_during_fail)
-        ui._on_queue_edit_requested(item["queue_item_id"])
-        _pump(qapp, 0.4)
+        edit_with(ui, item, _dialog_during_fail)
+        _pump(0.4)
 
         assert sess.input_queue["paused"] is True, "失败暂停必须保留"
         assert "failed" in sess.input_queue["pause_reason"]
         assert sess.input_queue["items"][0]["text"] == "编辑后的内容", "编辑仍生效"
         assert len(tracked_shaped_loop["calls"]) == 1, "失败暂停下不派发"
 
-    def test_cancel_edit_resumes_auto_dispatch(self, ui, qapp, tracked_shaped_loop,
+    def test_cancel_edit_resumes_auto_dispatch(self, ui, tracked_shaped_loop,
                                                monkeypatch):
         """取消编辑也要恢复自动处理：上一轮在编辑期间正常结束，取消后条目
         （原文）应被正常派发，而不是永远待处理。"""
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "排队的一条")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         item = sess.input_queue["items"][0]
 
         def _dialog_cancel_during_finish(item_):
             tracked_shaped_loop["events"][0].set()
-            _wait_until(qapp, lambda: "正在编辑" in (
+            _wait_until(lambda: "正在编辑" in (
                 sess.input_queue.get("pause_reason") or ""))
             return None                              # 用户点了取消
 
-        monkeypatch.setattr(ui, "_show_queue_edit_dialog", _dialog_cancel_during_finish)
-        ui._on_queue_edit_requested(item["queue_item_id"])
-        _pump(qapp, 0.2)
+        edit_with(ui, item, _dialog_cancel_during_finish)
+        _pump(0.2)
         assert sess.input_queue["paused"] is False, "编辑造成的暂停随取消解除"
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2),             "取消后恢复自动派发（原文）"
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2),             "取消后恢复自动派发（原文）"
         assert "排队的一条" in "".join(_history_texts(sess))
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.4)
+        _pump(0.4)
 
     @pytest.mark.parametrize("stub_text", ["", "x" * 20_001],
                              ids=["empty", "over-limit"])
-    def test_edit_rejected_variants_still_dispatch_original(self, ui, qapp,
+    def test_edit_rejected_variants_still_dispatch_original(self, ui,
                                                             tracked_shaped_loop,
                                                             monkeypatch, stub_text):
         """复核复现（参数化，每种情形独立现场）：编辑被拒（清空内容 / 超单条
@@ -1375,34 +1358,33 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "排队的一条")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         item = sess.input_queue["items"][0]
 
         def _dialog_reject(item_):
             tracked_shaped_loop["events"][0].set()   # 上一轮在编辑期间结束
-            _wait_until(qapp, lambda: "正在编辑" in (
+            _wait_until(lambda: "正在编辑" in (
                 sess.input_queue.get("pause_reason") or ""))
             return stub_text
 
-        monkeypatch.setattr(ui, "_show_queue_edit_dialog", _dialog_reject)
-        ui._on_queue_edit_requested(item["queue_item_id"])
-        _pump(qapp, 0.4)
+        edit_with(ui, item, _dialog_reject)
+        _pump(0.4)
 
         assert sess.input_queue["paused"] is False, "编辑造成的暂停已解除"
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2), \
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2), \
             f"编辑未生效（{stub_text[:10]!r}…）也要派发原消息"
         assert "排队的一条" in "".join(_history_texts(sess))
         tracked_shaped_loop["events"][1].set()
-        assert _wait_until(qapp, lambda: sess.input_queue["items"][0]["state"] == "done")
-        _pump(qapp, 0.3)
+        assert _wait_until(lambda: sess.input_queue["items"][0]["state"] == "done")
+        _pump(0.3)
 
     @pytest.mark.parametrize("dialog_return", [None, "编辑后的内容"],
                              ids=["cancel", "confirm"])
-    def test_entry_save_failure_exits_edit_and_pauses(self, ui, qapp,
+    def test_entry_save_failure_exits_edit_and_pauses(self, ui,
                                                       tracked_shaped_loop,
                                                       monkeypatch, dialog_return):
         """P2 复现（参数化：取消/确认两条路）：进入编辑的保存失败 → 恢复可操作
@@ -1411,11 +1393,11 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "排队的一条")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         item = sess.input_queue["items"][0]
 
         real_save = memory.save_session_report
@@ -1433,14 +1415,13 @@ class TestReviewRound2:
         def _dialog_stub(item_):
             dialog_calls.append(item_)
             tracked_shaped_loop["events"][0].set()   # 若误开对话框：上一轮在此结束
-            _wait_until(qapp, lambda: "正在编辑" in (
+            _wait_until(lambda: "正在编辑" in (
                 sess.input_queue.get("pause_reason") or ""))
             return dialog_return
 
-        monkeypatch.setattr(ui, "_show_queue_edit_dialog", _dialog_stub)
         _toasts(ui).clear()
-        ui._on_queue_edit_requested(item["queue_item_id"])
-        _pump(qapp, 0.4)
+        edit_with(ui, item, _dialog_stub)
+        _pump(0.4)
 
         assert dialog_calls == [], "入口保存失败必须退出编辑，不打开对话框"
         q = sess.input_queue
@@ -1455,15 +1436,15 @@ class TestReviewRound2:
         monkeypatch.setattr(memory, "save_session_report", real_save)
         tracked_shaped_loop["events"][0].set()
         tracked_shaped_loop["threads"][0].join(5)
-        _pump(qapp, 0.3)
+        _pump(0.3)
         assert sess.input_queue["paused"] is True, "失败暂停不被自动推进绕过"
         ui._on_queue_resume_requested()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert "排队的一条" in "".join(_history_texts(sess))
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.4)
+        _pump(0.4)
 
-    def test_exit_save_failure_pauses_and_blocks_dispatch(self, ui, qapp,
+    def test_exit_save_failure_pauses_and_blocks_dispatch(self, ui,
                                                           tracked_shaped_loop,
                                                           monkeypatch):
         """P2 复现：取消编辑时恢复状态的那次保存失败 → 暂停、提示、禁止推进，
@@ -1472,11 +1453,11 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "排队的一条")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         item = sess.input_queue["items"][0]
 
         real_save = memory.save_session_report
@@ -1491,15 +1472,14 @@ class TestReviewRound2:
 
         def _dialog_cancel_activate(item_):
             tracked_shaped_loop["events"][0].set()
-            _wait_until(qapp, lambda: "正在编辑" in (
+            _wait_until(lambda: "正在编辑" in (
                 sess.input_queue.get("pause_reason") or ""))
             fail["v"] = True          # 收尾保存已成功；失败只命中退出保存
             return None               # 用户取消
 
-        monkeypatch.setattr(ui, "_show_queue_edit_dialog", _dialog_cancel_activate)
         _toasts(ui).clear()
-        ui._on_queue_edit_requested(item["queue_item_id"])
-        _pump(qapp, 0.4)
+        edit_with(ui, item, _dialog_cancel_activate)
+        _pump(0.4)
 
         q = sess.input_queue
         assert q["paused"] is True, "退出保存失败必须暂停队列"
@@ -1511,12 +1491,12 @@ class TestReviewRound2:
         # 保存恢复后，用户手动继续 → 原消息派发
         monkeypatch.setattr(memory, "save_session_report", real_save)
         ui._on_queue_resume_requested()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert "排队的一条" in "".join(_history_texts(sess))
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.4)
+        _pump(0.4)
 
-    def test_requeue_replaces_in_full_queue(self, ui, qapp, monkeypatch):
+    def test_requeue_replaces_in_full_queue(self, ui, monkeypatch):
         """P2 复现：满队列（20 条待处理）时 needs_check 的重新入队必须以替换完成；
         替换的保存失败要按原位恢复旧条目。"""
         from src import input_queue as _iq
@@ -1545,7 +1525,7 @@ class TestReviewRound2:
 
         monkeypatch.setattr(memory, "save_session_report", _maybe_failing_save)
         ui._on_queue_retry_requested(broken["queue_item_id"])
-        _pump(qapp, 0.2)
+        _pump(0.2)
         items = sess.input_queue["items"]
         assert len(items) == limits.QUEUE_MAX_ITEMS
         assert any(it["queue_item_id"] == broken["queue_item_id"] for it in items),             "保存失败恢复旧条目（原位）"
@@ -1554,7 +1534,7 @@ class TestReviewRound2:
 
         state_box["fail"] = False
         ui._on_queue_retry_requested(broken["queue_item_id"])
-        _pump(qapp, 0.2)
+        _pump(0.2)
         items = sess.input_queue["items"]
         assert len(items) == limits.QUEUE_MAX_ITEMS, "替换不增减条数"
         assert all(it["queue_item_id"] != broken["queue_item_id"]
@@ -1562,7 +1542,7 @@ class TestReviewRound2:
         assert items[-1]["state"] == "queued" and items[-1]["text"] == "第19条"
 
 
-    def test_edit_save_failure_pauses_queue(self, ui, qapp, tracked_shaped_loop,
+    def test_edit_save_failure_pauses_queue(self, ui, tracked_shaped_loop,
                                             monkeypatch):
         """P2 复现：编辑的正文保存失败 → 明确暂停队列、保留原条目，
         不得自动执行旧消息（实测 worker 1 → 2）。"""
@@ -1570,11 +1550,11 @@ class TestReviewRound2:
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         _type(ui, "排队的一条")
         ui._send_message()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         item = sess.input_queue["items"][0]
 
         real_save = memory.save_session_report
@@ -1591,15 +1571,14 @@ class TestReviewRound2:
             tracked_shaped_loop["events"][0].set()
             # 上一轮正常结束：收尾保存成功，队列因编辑 hold 暂停——
             # 失败从【返回那一刻】才激活，只命中编辑自己的保存
-            _wait_until(qapp, lambda: "正在编辑" in (
+            _wait_until(lambda: "正在编辑" in (
                 sess.input_queue.get("pause_reason") or ""))
             fail["v"] = True
             return "编辑后的内容"
 
-        monkeypatch.setattr(ui, "_show_queue_edit_dialog", _dialog_activate_and_return)
         _toasts(ui).clear()
-        ui._on_queue_edit_requested(item["queue_item_id"])
-        _pump(qapp, 0.4)
+        edit_with(ui, item, _dialog_activate_and_return)
+        _pump(0.4)
 
         q = sess.input_queue
         assert q["paused"] is True, "编辑保存失败必须暂停队列"
@@ -1612,12 +1591,12 @@ class TestReviewRound2:
         # 保存恢复后，用户手动继续 → 原消息派发
         monkeypatch.setattr(memory, "save_session_report", real_save)
         ui._on_queue_resume_requested()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert "排队的一条" in "".join(_history_texts(sess))
         tracked_shaped_loop["events"][1].set()
-        _pump(qapp, 0.4)
+        _pump(0.4)
 
-    def test_discard_and_resume_rollback_on_save_failure(self, ui, qapp, monkeypatch):
+    def test_discard_and_resume_rollback_on_save_failure(self, ui, monkeypatch):
         """P2 复现：丢弃 / 恢复的正文保存失败时，内存必须回到操作前状态。"""
         from src import memory as _memory
         from src.run_records import SaveOutcome
@@ -1633,82 +1612,69 @@ class TestReviewRound2:
                             lambda *, session=None: SaveOutcome(error=OSError("full")))
 
         ui._on_queue_discard_requested(item["queue_item_id"])
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert input_queue.find(sess.input_queue, item["queue_item_id"]) is not None, \
             "丢弃未保存：条目必须恢复"
 
         ui._on_queue_resume_requested()
-        _pump(qapp, 0.2)
+        _pump(0.2)
         assert sess.input_queue["paused"] is True, "恢复未保存：内存回到暂停态"
         assert "手动暂停" in sess.input_queue["pause_reason"], "原暂停原因保留"
 
 
 # ══════════════════════════════════════════════════════════════
-# GUI 验收：真实渲染，面板与各入口可点可用
+# 面板：发给网页的和各入口的点击都走得通
 # ══════════════════════════════════════════════════════════════
 
 class TestQueuePanelGUI:
 
-    def test_panel_renders_and_actions_work(self, ui, qapp, tracked_shaped_loop,
-                                            monkeypatch):
-        """真实渲染：排队/编辑/删除/立即处理/继续入口全部走通。"""
-
-        ui.show()                               # 离屏平台：show 之后 isVisible 才为真
-        _pump(qapp, 0.1)
+    def test_panel_renders_and_actions_work(self, ui, tracked_shaped_loop):
+        """排队/编辑/删除/立即处理/继续入口全部走通。"""
         _make_saved_session(session.get_active())
         _type(ui, "第一轮")
         ui._on_send_click()
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 1)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
         sess = session.get_active()
         for text in ("面板甲", "面板乙"):
             _type(ui, text)
             ui._send_message()
-        _pump(qapp, 0.3)
+        _pump(0.3)
 
-        # 面板可见且渲染了两行（真实控件树里找得到摘录文本）
-        assert ui.queue_panel.isVisible()
-        panel_text = "\n".join(w.text() for w in ui.queue_panel.findChildren(
-            __import__("PySide6.QtWidgets", fromlist=["QLabel"]).QLabel))
-        assert "面板甲" in panel_text and "面板乙" in panel_text
-        assert "排队 2 条" in panel_text, "头上一行说清楚排了几条"
+        # 面板露着、画了两行
+        panel = _panel(ui)
+        assert [r["body"] for r in panel["rows"]] == ["面板甲", "面板乙"]
+        assert "排队 2 条" in panel["title"], "头上一行说清楚排了几条"
 
-        # 删除"面板乙"：按行 objectName 定位到乙所在行的删除按钮
-        from PySide6.QtWidgets import QPushButton, QWidget
-        item_b = sess.input_queue["items"][1]
-        rows = [w for w in ui.queue_panel.findChildren(QWidget)
-                if w.objectName() == "queue-row-" + item_b["queue_item_id"]]
-        assert rows, "乙所在行已渲染"
-        del_btn = next(b for b in rows[0].findChildren(QPushButton) if b.text() == "删除")
-        del_btn.click()
-        _pump(qapp, 0.3)
+        # 删除"面板乙"：按乙所在那一行的删除按钮
+        _press(ui, sess.input_queue["items"][1]["queue_item_id"], "删除")
+        _pump(0.3)
         assert [it["text"] for it in sess.input_queue["items"]] == ["面板甲"]
 
-        # 编辑：点真实"编辑"按钮 → 对话框替换为可控桩 → 确认后落盘且身份不变
-        monkeypatch.setattr(ui, "_show_queue_edit_dialog",
-                            lambda item: "面板甲（已编辑）")
+        # 编辑：点"编辑"按钮 → 那一行变成编辑框 → 保存后落盘且身份不变
         item_a = sess.input_queue["items"][0]
-        row_a = [w for w in ui.queue_panel.findChildren(QWidget)
-                 if w.objectName() == "queue-row-" + item_a["queue_item_id"]]
-        edit_btn = next(b for b in row_a[0].findChildren(QPushButton) if b.text() == "编辑")
-        edit_btn.click()
-        _pump(qapp, 0.3)
+        _press(ui, item_a["queue_item_id"], "编辑")
+        [row] = _panel(ui)["rows"]
+        assert row["editing"] and row["text"] == "面板甲"
+        post(ui, t="queueSave", text="面板甲（已编辑）")
+        _pump(0.3)
         assert sess.input_queue["items"][0]["text"] == "面板甲（已编辑）"
         assert sess.input_queue["items"][0]["message_id"] == item_a["message_id"], "编辑不改身份"
 
         # 立即处理：停止当前轮、等退出后派发
         ui._on_queue_process_now_requested(sess.input_queue["items"][0]["queue_item_id"])
-        _pump(qapp, 0.3)
+        _pump(0.3)
         assert len(tracked_shaped_loop["calls"]) == 1, "旧 worker 退出前无新 worker"
         tracked_shaped_loop["events"][0].set()
         tracked_shaped_loop["threads"][0].join(5)
-        assert _wait_until(qapp, lambda: len(tracked_shaped_loop["calls"]) == 2)
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert "面板甲（已编辑）" in "".join(_history_texts(sess))
 
         # 队列处于"立即处理"暂停态：继续按钮可见且能恢复
-        assert ui.queue_panel._resume_btn.isVisible()
-        ui.queue_panel.resume_requested.emit()
-        _pump(qapp, 0.2)
+        assert _panel(ui)["paused"]
+        post(ui, t="queueResume")
+        _pump(0.2)
         assert sess.input_queue["paused"] is False
 
-    def test_panel_hidden_when_queue_empty(self, ui, qapp):
-        assert not ui.queue_panel.isVisible()
+    def test_panel_hidden_when_queue_empty(self, ui):
+        ui._refresh_queue_panel()
+        assert _panel(ui) is None

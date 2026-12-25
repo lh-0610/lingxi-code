@@ -1,9 +1,8 @@
-"""外壳（Electron）的后台里那个窗口：不继承任何 Qt 类，自己什么都不画。
+"""外壳（Electron）的后台里那个窗口：自己什么都不画。
 
-规则在 control/，窗口上和画法无关的那些方法和 Qt 版是同一份（ui/ 里的各个 mixin，画 Qt 控件的方法这里走不到），画面归网页那半
-（ui/web_*.py、ui/shell_view.py）。这里只剩四件：
+规则在 control/，各处的方法在 ui/ 里的各个 mixin，画面归网页那半（ui/web_*.py、ui/shell_view.py）。这里只剩四件：
 
-- **建起来**：网页版的侧栏、顶栏、输入区、右侧面板各接上一份。
+- **建起来**：侧栏、顶栏、输入区、右侧面板各接上一份。
 - **摆在哪**：窗口多大由外壳报来，各块的位置按 control/layout.py 算（`arrange`），告诉网页。
 - **外壳报来的话**（`heard`）：点击、换大小、选了哪些文件、窗口露没露着、要关要退。
 - **交给外壳做的事**：通知、闪任务栏、短提示、用系统的程序打开。
@@ -12,7 +11,7 @@ import json
 from types import SimpleNamespace
 
 from .. import config, loop, pdf_web
-from ..box_plain import Box, Point
+from ..box import Box, Point
 from ..browser import page, shell_engine
 from ..control import layout
 from ..control.leaving import Leaving
@@ -57,7 +56,7 @@ WINDOW_BUTTONS = 138             # 外壳右上角系统画的那三个按钮多
 
 
 class Words(Box):
-    """底下那行里的一段（项目、用量）：写着什么、露没露着。画由网页画，写字的地方和 Qt 版是同一份。"""
+    """底下那行里的一段（项目、用量）：写着什么、露没露着。画由网页画。"""
 
     def __init__(self, parent):
         self._text = self._tip = ""
@@ -180,8 +179,7 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
             self.chat_area.view.setGeometry(self.rect())
             self.arrange()
 
-    # 共用的那份里该摆一摆的地方，都是重算一遍
-    _refresh_responsive_layout = _apply_task_panel_collapse = _apply_file_panel_collapse = _position_task_panel_overlay = arrange
+    _refresh_responsive_layout = arrange
 
     def _toggle_sidebar(self):
         self._sidebar_visible = not self._sidebar_visible
@@ -215,7 +213,7 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
             view.popups.desk.files(msg["picked"], [p for p in msg["paths"] if isinstance(p, str) and p])
         elif "drop" in msg:
             if view.popups.desk.top is None:         # 弹窗开着，底下的输入框不收
-                self._accept_local_files([p for p in msg["drop"] if isinstance(p, str)])
+                self._accept_local_files([p for p in msg["drop"] if isinstance(p, str)], at_cursor=False)      # 拖进来的接在最后，不插在光标那儿
         elif "stand" in msg:
             self._window_stands(*msg["stand"])
         elif "closing" in msg:
@@ -237,6 +235,7 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
         if changed:
             self.web_composer.cards.window(shown)
             self.web_popups.window(shown)
+            self.file_panel.stack.setVisible(shown)      # 收在托盘里：文档预览不盯着文件（变了要起 Office 重转），后台任务不刷新。面板的摆法不动
             self._wire.tell(waiting=not shown and self._someone_waits())
         if came_back:
             self._notices.came_back()
@@ -261,10 +260,6 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
     def request_quit(self):
         self.leaving.want("quit")
 
-    def restart(self):
-        """重启（设置里的「立即重启」用）：还有任务在跑先问；答应了由外壳等这边收拾完再起一个新的。"""
-        self.leaving.want("restart")
-
     def close_down(self, why):
         """窗口关了、外壳没了：没点过的卡都放掉（算没同意），正在跑的都停，退出。"""
         if getattr(self, "_quitting", False):
@@ -283,7 +278,7 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
     # ── 窗口自己的事交给外壳 ──
 
     def activateWindow(self):
-        """来了要点的卡：右下角说一声就行，不跳出来打断用户，卡原样等着（用户 2026-12-24 定的，Qt 版会跳出来）。
+        """来了要点的卡：右下角说一声就行，不跳出来打断用户，卡原样等着（用户 2026-12-24 定的）。
         确认的通知关了的话没人说，还是把窗口拿出来，不然谁也不知道它在等。"""
         if not config.DESKTOP_NOTIFY_CONFIRM:
             self.emerge()
@@ -302,9 +297,6 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
         """有没有等着用户点的卡，前台的、停靠在别的会话上的都算。"""
         from .. import session as _session
         return bool(self._cards.open) or any(getattr(s, "pending_confirm", None) is not None for s in _session.live_sessions())
-
-    def _watch_front(self):
-        """在不在最前由外壳报来（_window_stands）。"""
 
     def _app_in_front(self):
         return self.presence.front
@@ -345,7 +337,7 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
         at, wide = self.footer.x(), self.footer.width()
         return Point(at + max(COLUMN_SIDE, (wide - COLUMN_MAX) // 2) + GUTTER, self.height() - 7)
 
-    # ── 底下那行：写字的地方和 Qt 版是同一份，写完交给网页画 ──
+    # ── 底下那行：写完交给网页画 ──
 
     def _tell_footer(self):
         btn, usage = self.project_btn, self.token_usage_label
@@ -366,7 +358,7 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
 
     # ── 侧栏浏览器 ──
 
-    def _make_web_file_panel(self):
+    def _make_file_panel(self):
         from ..ui.desktop import FileDialog
         panel = ShellFilePanel(self.web_panels, self._t, self.web_popups.covers, lambda text: self._show_toast(text, 3500))
         page.set_ui_hooks(files=lambda many: FileDialog.getOpenFileNames(self, "选择要上传的文件")[0] if many

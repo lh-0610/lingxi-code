@@ -1,6 +1,6 @@
-"""把 PDF 的页画成图：给模型看文档（doc_convert）、右侧预览（ui/pdf_tiles）、核对打印出来几页（pdf_web）。不碰 Qt。
+"""把 PDF 的页画成图：给模型看文档（doc_convert）、右侧预览（ui/pdf_tiles）、核对打印出来几页（pdf_web）。
 
-用 pypdfium2（PDFium，和 QtPdf、Chrome 里那个是同一个引擎）。**PDFium 不能几个线程同时用**，哪怕是两份不相干的文档：所有
+用 pypdfium2（PDFium，和 Chrome 里那个是同一个引擎）。**PDFium 不能几个线程同时用**，哪怕是两份不相干的文档：所有
 调用都在 `_lock` 里，一次只画一块。画的时候不攥着解释器锁，界面线程照跑。
 打开的要自己关（`with` 或 close）：留给垃圾回收的话会在别的线程、锁外面去关。
 """

@@ -1,7 +1,6 @@
-"""回复正文 Markdown → 语义化 HTML（网页版消息区用）。
+"""回复正文 Markdown → 语义化 HTML。
 
-和 markdown_render._md_to_html 共用同一套预处理（围栏、列表、表格、文件路径、网址），区别只在出口：
-那边要迁就 Qt 富文本，样式全部写进标签、列表摊平成段落；这边保留 <ul> / <table> / <h2>，
+预处理（围栏、列表、表格、文件路径、网址）在 markdown_render.py，这里是出口：保留 <ul> / <table> / <h2>，
 外观交给 web/src/messages/messages.css，代码块按语言着色（和文件面板同一套 tree-sitter 高亮）。
 
 产出的 HTML 仍然当作不可信内容：网页端按白名单重建一遍才放进页面（web/src/shared/html.tsx）。

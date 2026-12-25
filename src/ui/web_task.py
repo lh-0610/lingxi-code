@@ -1,20 +1,20 @@
-"""网页版任务面板在 Python 这边的一半。写什么由 control/task_view.py 算（和 Qt 版同一份），这里发给网页、把点击转回去。
+"""任务面板在 Python 这边的一半。写什么由 control/task_view.py 算，这里发给网页、把点击转回去。
 
 **点击要落在画出来的那一份上**：「撤销任务切换」、每一步、每个文件各有一个编号，只认它自己；换过会话、换过计划以后
 才到的，编号已经不在了，整个当没点。撤销还要再核对一遍切换记录：横幅刷新之前模型可能又切了一次任务。
 """
 from .. import session as _session
-from ..box import Widget, see_through
+from ..box import Box
 from ..control import panels, task_view
 from ..loop import Signal, Timer
 from .edit_limits import edit_constraints
 from .web_panels import Place
 
-_TIP_MAX = 1000          # 悬停提示最多显示这么多字（QtWebEngine 到 1024 就截了），再多不发
+_TIP_MAX = 1000          # 悬停提示最多显示这么多字，再多不发
 
 
-class WebTaskPanel(Place, Widget):
-    """接口取窗口用到的那几个 TaskPanel 方法。自己在布局里只占地方，画由网页画。"""
+class WebTaskPanel(Place, Box):
+    """自己只占地方，画由网页画。"""
 
     MIN_WIDTH, DEFAULT_WIDTH, MAX_WIDTH = panels.TASK_MIN, panels.TASK_DEFAULT, panels.TASK_MAX
 
@@ -26,7 +26,6 @@ class WebTaskPanel(Place, Widget):
         super().__init__()
         self._part, self._view = part, part.view
         part.task = self
-        see_through(self)
         self.hide()
         self.max_width_fn = self.files_provider = self.on_undo_request = None    # 窗口给
         self._sess = None

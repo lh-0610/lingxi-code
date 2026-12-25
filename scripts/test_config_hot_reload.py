@@ -4,16 +4,16 @@
 ② 模型列表就地重建，各会话的模型对回新列表；删掉的退回默认模型
 ③ 新的密钥真的进了模型客户端（以前 models 在导入期抄走了 key，改了也用旧的）
 ④ 遥控轮询换线程时，还卡在长轮询里的旧线程不再处理它拿到的消息
-⑤ 设置对话框保存当场生效，只有标题栏还要重启；手改 config.json 也生效
+⑤ 手改 config.json 也生效，界面跟着变、说一声（设置窗口保存的在 test_shell_settings.py）
 """
-import gc
 import json
 import os
 
 import pytest
-from PySide6.QtCore import QEvent
 
-from src import agent, config, config_apply, models, session, state
+from fake_shell import one_window, ready, spin
+from src import agent, config, config_apply, models, session
+from src.loop import loop
 
 
 def _deepseek_index():
@@ -192,24 +192,16 @@ def test_mcp_restart_clears_previous_round(monkeypatch):
     assert "old" not in mcp_client._server_tools and "mcp_old_t" not in mcp_client.MCP_DISPLAY_NAMES
 
 
-def test_title_bar_still_needs_restart():
-    res = config_apply.reload_and_apply({"native_title_bar": True})
-    assert res.restart_needed
-    res = config_apply.reload_and_apply({"native_title_bar": True, "deepseek_api_key": "sk-x"})
-    assert not res.restart_needed
+def test_the_setting_of_the_old_window_is_ignored():
+    """旧配置里可能还写着 native_title_bar（只管过旧界面的窗口）：不认，也不出错。"""
+    res = config_apply.reload_and_apply({"native_title_bar": True, "tavily_x": 1})
+    assert res.changed == set()
 
 
-# ── ⑤ 设置对话框 + 文件监视（真 ChatUI）──────────────────────
-
-@pytest.fixture()
-def qt_app(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
+# ── ⑤ 界面跟着变 + 文件监视（真窗口）──────────────────────
 
 @pytest.fixture()
-def ui(qt_app, monkeypatch, isolated_memory):
+def ui(monkeypatch, isolated_memory):
     import socket
 
     def _forbidden(*args, **kwargs):
@@ -217,88 +209,28 @@ def ui(qt_app, monkeypatch, isolated_memory):
 
     monkeypatch.setattr(socket.socket, "connect", _forbidden)
     monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import mcp_client, tools
-    from src.ui import ChatUI
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    window = ChatUI()
-    toasts = []
-    monkeypatch.setattr(window, "_show_toast", lambda text, duration=1500: toasts.append(text))
-    window.toasts = toasts
-    window.resize(1200, 800)
-    window.show()
-    qt_app.processEvents()
-    yield window
-    import shiboken6
-    if shiboken6.isValid(window):
-        if state.ui_ref is window:
-            state.ui_ref = None
-        window.close()
-        qt_app.processEvents()
-        window.deleteLater()
-        gc.collect()
-        qt_app.sendPostedEvents(None, QEvent.DeferredDelete)
-        qt_app.processEvents()
+    with one_window() as window:
+        ready(window)
+        window.toasts = []
+        monkeypatch.setattr(window, "_show_toast", lambda text, duration=1500: window.toasts.append(text))
+        yield window
 
 
-def _settings(monkeypatch, tmp_path, cfg):
-    from src.ui import dialogs
-    from src.ui import settings_dialog as sd
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(cfg), encoding="utf-8")
-    monkeypatch.setattr(sd, "CONFIG_PATH", str(path))
-    asked = []
-    monkeypatch.setattr(dialogs, "success", lambda *a, **k: asked.append(a[2]) or dialogs.No)
-    return sd.SettingsDialog(), path, asked
+def test_applied_changes_reach_the_buttons_and_are_said(ui):
+    """加了一个自定义模型：当前会话的模型还是原来那个（下标对回去了），按钮写的也还是它。"""
+    before = models.MODEL_LIST[session.get_active().current_model_index][0]
+    res = config_apply.reload_and_apply({"custom_models": [
+        {"name": "我的模型", "model_id": "mine", "protocol": "openai", "api_key": "sk-1", "base_url": "https://x.invalid/v1"}]})
+    assert "⚙ 我的模型" in [m[0] for m in models.MODEL_LIST]
+    assert models.MODEL_LIST[session.get_active().current_model_index][0] == before
+    ui.wire.said.clear()
+    ui._on_config_applied(res, from_settings=True)
+    ui.chat_area._flush()
+    assert ui.wire.ops("modelButton")[-1][1].startswith(before)
+    assert ui.toasts[-1] == "设置已保存，已生效"
 
 
-def test_settings_save_applies_without_restart(ui, qt_app, tmp_path, monkeypatch):
-    dlg, path, asked = _settings(monkeypatch, tmp_path, {})
-    dlg.fields["deepseek_api_key"].setText("sk-from-settings")
-    dlg.fields["agent_max_rounds"].setText("12")
-    dlg._save()
-    try:
-        assert config.DEEPSEEK_API_KEY == "sk-from-settings"
-        assert config.AGENT_MAX_ROUNDS == 12
-        assert asked == []                      # 不再弹「要重启」
-        assert dlg.applied_result.models_changed
-        assert json.loads(path.read_text(encoding="utf-8"))["deepseek_api_key"] == "sk-from-settings"
-        assert not os.path.exists(str(path) + ".tmp")
-        ui._on_config_applied(dlg.applied_result, from_settings=True)
-        assert ui.toasts[-1] == "设置已保存，已生效"
-    finally:
-        dlg.deleteLater()
-
-
-def test_settings_save_asks_restart_only_for_title_bar(ui, qt_app, tmp_path, monkeypatch):
-    dlg, _, asked = _settings(monkeypatch, tmp_path, {})
-    dlg.fields["native_title_bar"].setChecked(True)
-    dlg._save()
-    try:
-        assert len(asked) == 1 and "标题栏" in asked[0]
-    finally:
-        dlg.deleteLater()
-
-
-def test_custom_model_added_in_settings_shows_up_and_button_refreshes(ui, qt_app, tmp_path, monkeypatch):
-    dlg, _, _ = _settings(monkeypatch, tmp_path, {})
-    dlg._custom_models = [{"name": "我的模型", "model_id": "mine", "protocol": "openai",
-                           "api_key": "sk-1", "base_url": "https://x.invalid/v1"}]
-    dlg._save()
-    try:
-        names = [m[0] for m in models.MODEL_LIST]
-        assert "⚙ 我的模型" in names
-        # 当前会话的模型还是原来那个（下标对回去了），按钮写的也还是它
-        cur = models.MODEL_LIST[session.get_active().current_model_index][0]
-        ui._on_config_applied(dlg.applied_result, from_settings=True)
-        assert ui.model_btn.text().startswith(cur[:8])
-    finally:
-        dlg.deleteLater()
-
-
-def test_hand_edited_config_file_is_picked_up(ui, qt_app):
+def test_hand_edited_config_file_is_picked_up(ui):
     """手改 config.json：文件监视看到变化，等一会儿重读，改动生效并提示。"""
     import time
     from src import paths
@@ -306,10 +238,7 @@ def test_hand_edited_config_file_is_picked_up(ui, qt_app):
     try:
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"deepseek_api_key": "sk-hand-edit"}, f)
-        deadline = time.monotonic() + 5
-        while config.DEEPSEEK_API_KEY != "sk-hand-edit" and time.monotonic() < deadline:
-            qt_app.processEvents()
-            time.sleep(0.02)
+        spin(lambda: config.DEEPSEEK_API_KEY == "sk-hand-edit", what="看见 config.json 变了")
         assert config.DEEPSEEK_API_KEY == "sk-hand-edit"
         assert ui.toasts[-1] == "config.json 的改动已生效"
 
@@ -317,14 +246,10 @@ def test_hand_edited_config_file_is_picked_up(ui, qt_app):
         time.sleep(0.05)   # mtime 分辨率
         with open(path, "w", encoding="utf-8") as f:
             f.write('{"deepseek_api_key": ')
-        deadline = time.monotonic() + 5
-        while "格式不对" not in (ui.toasts[-1] if ui.toasts else "") and time.monotonic() < deadline:
-            qt_app.processEvents()
-            time.sleep(0.02)
+        spin(lambda: "格式不对" in ui.toasts[-1], what="说格式不对")
         assert "格式不对" in ui.toasts[-1]
         assert config.DEEPSEEK_API_KEY == "sk-hand-edit"
     finally:
         if os.path.exists(path):
             os.remove(path)
-        for _ in range(5):
-            qt_app.processEvents()
+        loop.spin_once()

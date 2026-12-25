@@ -259,7 +259,7 @@ class TestChecksMustCoverTheObligation:
     def test_a_relocated_obligation_is_checked_at_the_new_place(self, isolated_memory, repo,
                                                                 tmp_path):
         """搬家后义务已迁到新位置：在新位置检查放行，在别处检查不放行。"""
-        from src.ui.chat_window import ChatUI
+        from src.shell.app import ShellApp
         from src.agent_result import AgentResult
         other = _make_repo(tmp_path / "other")
         sess = _code_session(repo)
@@ -274,7 +274,7 @@ class TestChecksMustCoverTheObligation:
             session.unbind_thread()
         moved = tmp_path / "moved"
         repo.rename(moved)
-        ok, _ = ChatUI._relocate_session_project(None, sess, str(moved), confirm=lambda *a: True)
+        ok, _ = ShellApp._relocate_session_project(None, sess, str(moved), confirm=lambda *a: True)
         assert ok
         assert _same(sess.pending_verification["file_paths"]["app.py"], moved / "app.py")
         v = verification.new_verification()

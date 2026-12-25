@@ -1,13 +1,13 @@
-"""「方案好了」卡（propose_plan）：工具本身、交给模型的话、工具行摘要、Plan 放行，以及真实 Qt 卡片。"""
-import socket
+"""「方案好了」卡（propose_plan）：工具本身、交给模型的话、工具行摘要、Plan 放行，以及卡片在真窗口里的交互（按键归谁在 Cards.test.tsx）。"""
 import threading
-import time
-from unittest.mock import Mock
 
 import pytest
 
+from card_helpers import buttons, drawn, press, write
+from fake_shell import one_window, post, ready, spin
 from src import config, permission_modes as pm, session, state
 from src import tools_ask
+from src.loop import loop as thread
 from src.tools_ask import default_exec_mode, plan_result_text, plan_summary_from_result
 
 PLAN = "1. 新建 `src/ratelimit.py`\n2. 改 `src/api/login.py`"
@@ -151,69 +151,22 @@ def test_prompt_tells_plan_mode_to_propose(plan_mode):
     assert "当前是 Plan" in text and "propose_plan" in text and "提醒他切到 Act 模式" not in text
 
 
-# ── 真实 Qt 卡片 ──
-
-def _forbidden(*args, **kwargs):
-    raise AssertionError("测试里不许联网 / 调模型")
-
-
-
-def _destroy_window(w, app):
-    """真把窗口销毁：只 deleteLater + processEvents 不会执行延迟删除，窗口和它的定时器一直活着；
-    一个 worker 里跑完几十个用例就攒下几十个窗口，后面别的测试文件的事件循环被拖慢（实测：
-    test_confirmation_ownership 等确认卡等过 5 秒）。顺序同 test_sidebar_load_more._destroy_ui_cleanly。"""
-    import gc
-    import shiboken6
-    from PySide6.QtCore import QEvent
-    if not shiboken6.isValid(w):
-        return
-    if state.ui_ref is w:
-        state.ui_ref = None
-    w.close()                      # 真实 closeEvent：放掉挂着的确认 / 选择 / 方案卡
-    app.processEvents()
-    app.processEvents()
-    w.deleteLater()
-    gc.collect()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
-    app.processEvents()
-
+# ── 真窗口里的卡片 ──
 
 @pytest.fixture
 def card(monkeypatch, isolated_memory):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setattr(socket.socket, "connect", _forbidden)
-    monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import models, mcp_client, tools, agent
-    fake_llm = Mock()
-    fake_llm.bind_tools.return_value = fake_llm
-    fake_llm.invoke.side_effect = _forbidden
-    fake_llm.stream.side_effect = _forbidden
-    monkeypatch.setattr(models, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    from src.ui.chat_window import ChatUI
-    from PySide6.QtWidgets import QApplication
-    monkeypatch.setattr(agent, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(state, "llm", state.llm)
-    monkeypatch.setattr(state, "llm_with_tools", state.llm_with_tools)
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(state, "ui_ref", None)
-    ui = ChatUI()
-    ui.notified = []
-    monkeypatch.setattr(ui, "_desktop_notify", lambda s, k, d="": ui.notified.append((s, k, d)))
-    sess = session.get_active()
-    sess.agent_mode = "plan"
-    sess.permission_mode = "manual"
-    try:
-        yield ui, app, sess
-    finally:
+    with one_window() as ui:
+        ready(ui)
+        ui.notified = []
+        monkeypatch.setattr(ui, "_desktop_notify", lambda s, k, d="": ui.notified.append((s, k, d)))
+        sess = session.get_active()
+        sess.agent_mode = "plan"
+        sess.permission_mode = "manual"
+        yield ui, sess
         ui._release_pending_plan()
         sess.agent_mode = "act"
         sess.stop_flag = False
-        _destroy_window(ui, app)
 
 
 def _open(ui, sess=None, mode="manual"):
@@ -222,75 +175,61 @@ def _open(ui, sess=None, mode="manual"):
     return holder, done
 
 
-def _key(ui, key, target=None):
-    from PySide6.QtTest import QTest
-    QTest.keyClick(target or ui.plan_bar, key)
+def _pick_mode(ui, mode):
+    post(ui, t="planMode", id=ui._cards.open["plan"].id, mode=mode)
 
 
 def test_card_shows_the_plan_and_the_default_mode(card):
-    ui, app, sess = card
+    ui, sess = card
     _open(ui, mode="accept_edits")
-    assert ui.plan_bar.isVisibleTo(ui)
-    assert "src/ratelimit.py" in ui._plan_view.toPlainText() and "限流" in ui._plan_view.toPlainText()
-    assert ui._plan_mode_btns["accept_edits"].isChecked()
-    assert ui._plan_mode_desc.text() == pm.describe("accept_edits")
+    view = drawn(ui, "plan")
+    assert "src/ratelimit.py" in view["plan"] and "限流" in view["plan"]
+    assert [m["key"] for m in view["modes"] if m["on"]] == ["accept_edits"]
+    assert view["modeDesc"] == pm.describe("accept_edits")
     assert ui.notified and ui.notified[0][1] == "confirm"
 
 
 def test_enter_approves_and_switches_this_session_to_act(card):
-    from PySide6.QtCore import Qt
-    ui, app, sess = card
+    ui, sess = card
     holder, done = _open(ui)
-    ui._plan_mode_btns["auto"].click()
-    _key(ui, Qt.Key_Return)
+    _pick_mode(ui, "auto")
+    press(ui, "plan", "enter")
     assert done.is_set() and holder["decision"] == "approve" and holder["mode"] == "auto"
     assert pm.current(sess) == "auto" and sess.agent_mode == "act"
-    assert not ui.plan_bar.isVisibleTo(ui)
+    assert drawn(ui, "plan") is None
     assert sess.stop_flag is False
 
 
 def test_revise_needs_feedback_and_keeps_plan_mode(card):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    ui, app, sess = card
+    ui, sess = card
     holder, done = _open(ui)
-    assert not ui._plan_revise_btn.isEnabled()
+    assert "revise" not in buttons(ui, "plan")
+    press(ui, "plan", "revise")
     ui._resolve_plan("revise")                        # 没写意见：什么都不做
     assert not done.is_set()
-    QTest.keyClicks(ui._plan_feedback, "use env vars")
-    assert ui._plan_revise_btn.isEnabled() and "按意见改方案" in ui._plan_hint.text()
-    QTest.keyClick(ui._plan_feedback, Qt.Key_Return)   # 写了意见，Enter 就是按意见改
+    write(ui, "plan", "use env vars")
+    assert "revise" in buttons(ui, "plan") and "按意见改方案" in drawn(ui, "plan")["hint"]
+    press(ui, "plan", "enter")                        # 写了意见，Enter 就是按意见改
     assert holder == {"_session": sess, "decision": "revise", "feedback": "use env vars"}
     assert sess.agent_mode == "plan"
 
 
-def test_escape_on_the_card_cancels_and_stops_the_turn(card):
-    from PySide6.QtCore import Qt
-    ui, app, sess = card
+def test_cancelling_stops_the_turn(card):
+    ui, sess = card
     holder, done = _open(ui)
-    _key(ui, Qt.Key_Escape)
+    press(ui, "plan", "cancel")
     assert holder["decision"] == "cancel" and sess.stop_flag is True and sess.agent_mode == "plan"
 
 
-def test_escape_in_the_feedback_goes_back_to_the_card(card):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    ui, app, sess = card
-    holder, done = _open(ui)
-    QTest.keyClicks(ui._plan_feedback, "x")
-    _key(ui, Qt.Key_Escape, ui._plan_feedback)
-    assert not done.is_set() and ui._plan_feedback.text() == "x"
-
-
 def test_stop_releases_without_a_decision(card):
-    ui, app, sess = card
+    ui, sess = card
     holder, done = _open(ui)
     ui._release_pending_plan()
     assert done.is_set() and "decision" not in holder and sess.agent_mode == "plan"
 
 
 def test_new_request_releases_the_old_one(card):
-    ui, app, sess = card
+    ui, sess = card
     old_holder, old_done = _open(ui)
     new_holder, new_done = _open(ui)
     assert old_done.is_set() and "decision" not in old_holder and ui._plan_holder is new_holder
@@ -299,17 +238,17 @@ def test_new_request_releases_the_old_one(card):
 def test_background_session_parks_and_shows_when_switched_to(card):
     from langchain_core.messages import HumanMessage, SystemMessage
     from src import memory
-    ui, app, home = card
+    ui, home = card
     bg = session.Session()
     bg.agent_mode = "plan"
     bg.chat_history = [SystemMessage(content="t"), HumanMessage(content="q")]
     session.register(bg)
     memory.save_session(session=bg)
     holder, done = _open(ui, sess=bg)
-    assert bg.pending_confirm[0] == "plan" and not ui.plan_bar.isVisibleTo(ui)
+    assert bg.pending_confirm[0] == "plan" and drawn(ui, "plan") is None
     try:
         ui._switch_to_session(bg, bg.key)
-        assert ui.plan_bar.isVisibleTo(ui) and ui._plan_holder is holder
+        assert drawn(ui, "plan") and ui._plan_holder is holder
         ui._resolve_plan("approve")
         assert bg.agent_mode == "act" and home.agent_mode == "plan"     # 切的是发方案的那个会话
     finally:
@@ -319,7 +258,7 @@ def test_background_session_parks_and_shows_when_switched_to(card):
 
 def test_approval_switches_the_session_that_proposed_not_the_one_on_screen(card):
     """A 出了方案，你去看 B：卡停靠回 A，不留在 B 的界面上；回来点「按这个做」切的是 A。"""
-    ui, app, home = card
+    ui, home = card
     other = session.Session()
     other.agent_mode = "plan"
     holder, done = _open(ui, sess=home)
@@ -328,7 +267,7 @@ def test_approval_switches_the_session_that_proposed_not_the_one_on_screen(card)
     try:
         assert ui._plan_done is None and home.pending_confirm[0] == "plan" and not done.is_set()
         session.set_active(home)
-        app.processEvents()
+        thread.spin_once()
         ui._resolve_plan("approve")
         assert done.is_set() and home.agent_mode == "act" and other.agent_mode == "plan"
     finally:
@@ -337,17 +276,16 @@ def test_approval_switches_the_session_that_proposed_not_the_one_on_screen(card)
 
 
 def test_feedback_from_an_earlier_card_is_gone(card):
-    from PySide6.QtTest import QTest
-    ui, app, sess = card
+    ui, sess = card
     _open(ui)
-    QTest.keyClicks(ui._plan_feedback, "old note")
+    write(ui, "plan", "old note")
     ui._release_pending_plan()
     _open(ui)
-    assert ui._plan_feedback.text() == "" and not ui._plan_revise_btn.isEnabled()
+    assert drawn(ui, "plan")["text"] == "" and "revise" not in buttons(ui, "plan")
 
 
 def test_stopping_a_background_session_releases_its_plan(card, monkeypatch):
-    ui, app, home = card
+    ui, home = card
     bg = session.Session()
     holder, done = {"_session": bg}, threading.Event()
     bg.pending_confirm = ("plan", {"title": "t", "plan": "p", "mode": "manual"}, holder, done)
@@ -356,20 +294,8 @@ def test_stopping_a_background_session_releases_its_plan(card, monkeypatch):
     assert done.is_set() and "decision" not in holder
 
 
-def test_short_plan_box_fits_its_text(card):
-    ui, app, sess = card
-    _open(ui)
-    assert ui._plan_view.height() < ui.PLAN_VIEW_MAX
-    ui._release_pending_plan()
-    holder, done = {"_session": sess}, threading.Event()
-    ui._on_plan_request({"title": "长", "plan": "\n".join(f"{i}. 第 {i} 步" for i in range(1, 40)),
-                         "mode": "manual"}, holder, done)
-    assert ui._plan_view.height() == ui.PLAN_VIEW_MAX
-
-
 def test_worker_waits_on_the_card_end_to_end(card, monkeypatch):
-    from PySide6.QtCore import Qt
-    ui, app, sess = card
+    ui, sess = card
     monkeypatch.setattr(state, "ui_ref", ui)
     out = []
 
@@ -382,11 +308,8 @@ def test_worker_waits_on_the_card_end_to_end(card, monkeypatch):
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
-    deadline = time.monotonic() + 5
-    while not ui.plan_bar.isVisibleTo(ui):
-        app.processEvents()
-        assert time.monotonic() < deadline, "卡片没弹出来"
-    _key(ui, Qt.Key_Return)
+    spin(lambda: ui._cards.open, what="卡片弹出来")
+    press(ui, "plan", "enter")
     t.join(5)
     assert out and out[0].startswith("用户批准了方案，已切到 Act（手动）模式")
     assert sess.agent_mode == "act"

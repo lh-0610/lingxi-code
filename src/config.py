@@ -89,11 +89,9 @@ MODEL_CONTEXT_WINDOWS = _config.get("model_context_windows", {}) or {}
 AUTO_CHECK_AFTER_EDIT = _config.get("auto_check_after_edit", True)
 # 大项目里每个新任务开工前，按任务挑出相关文件、列出类 / 函数，放进系统提示词（repo_map.py）
 AUTO_TASK_MAP = bool(_config.get("auto_task_map", True))
-# true = 用系统标题栏（自绘标题栏在某台机器上有问题时的退路，设置 → 高级；重启生效）
-NATIVE_TITLE_BAR = bool(_config.get("native_title_bar", False))
 # 无项目时工具的工作目录（空 = 「文档\灵犀工作区」，见 tools_common.no_project_dir）
 DEFAULT_WORKSPACE = str(_config.get("default_workspace", "") or "")
-# 点回复里的网页链接怎么开：system = 系统浏览器（默认；侧栏浏览器播不了 H.264 视频），
+# 点回复里的网页链接怎么开：system = 系统浏览器（默认），
 # panel = 侧栏浏览器。本机地址（localhost）不看这项，总在侧栏浏览器开。设置 → 高级，立即生效
 LINK_OPEN_MODE = "panel" if _config.get("link_open_mode") == "panel" else "system"
 # 模型操作侧栏浏览器时，在网页上画「灵犀的鼠标」（指针 + 点击涟漪）。设置 → 高级，立即生效

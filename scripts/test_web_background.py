@@ -1,4 +1,4 @@
-"""网页版「后台任务」页（src/ui/web_background.py + web/src/panels/Background、output）：真主窗口、真网页。
+"""「后台任务」页（src/ui/web_background.py + web/src/panels/Background、output）：真主窗口，真页面开在 Electron 里。
 
 停命令的先后规则在 test_panel_rules.py 的 TestStopping；这里看**点击落在哪条命令上**、输出一个字不丢、刷新时翻着的和选中的不动。
 """
@@ -8,16 +8,15 @@ import threading
 import time
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
 
+from live_page import mouse, nap, region
 from src import background as bg
 from src import session
+from src.loop import loop
+from src.ui import web_popups
 from test_background_panel import Proc, manager_env, register  # noqa: F401 - 夹具
 from test_web_composer import js, press, spin, texts, ui, window  # noqa: F401 - 夹具
-from test_web_panels import click, open_files, settled, wide  # noqa: F401 - 夹具
-from test_web_shell import mouse, region
+from test_web_panels import click, geometry, open_files, settled, tuck, untuck, wide  # noqa: F401 - 夹具
 
 BACK = "lingxi:background"
 
@@ -63,11 +62,8 @@ def running(*ids):
 
 
 class TestPage:
-    def test_the_page_takes_the_place_of_the_qt_content(self, wide, page, monkeypatch):
-        x, y, w, h = region(wide, "#file .bg")
-        assert (x, y, w) == wide.file_panel.content.geometry().getRect()[:3] and page.isVisible()
-        assert wide.childAt(QPoint(x + w // 2, y + 40)) is wide.chat_area.view.focusProxy(), "点击穿过占位的，落在网页上"
-        assert y + h == wide.file_panel.content.geometry().bottom() + 1
+    def test_the_page_fills_the_hole(self, wide, page, monkeypatch):
+        assert region(wide, "#file .bg") == geometry(wide.file_panel.content) and page.isVisible()
         monkeypatch.setattr(wide.file_panel, "has_browser", lambda: True)
         wide._set_browser_expanded(True)
         wide.file_panel.show_banner("confirm", "等你")
@@ -94,7 +90,7 @@ class TestPage:
     def test_the_arrow_keys_walk_the_list(self, wide, page):
         a, b = register(command="a"), register(command="b")
         show(wide, page, b)
-        press(wide, Qt.Key.Key_Down)
+        press(wide, "ArrowDown")
         js(wide, "1")
         assert page._desk.selected == a and texts(wide, "#file .brow.on code") == ["a"]
 
@@ -132,9 +128,11 @@ class TestPage:
         assert not page._timer.isActive() and running(a) == [True]
         wide._open_background_panel()
         assert page._timer.isActive() and wide._background_panel is page
-        wide.hide()
-        assert not page._timer.isActive()
-        wide.show()
+        tuck(wide)
+        try:
+            assert not page._timer.isActive() and running(a) == [True]
+        finally:
+            untuck(wide)
         assert page._timer.isActive()
 
     def test_opening_its_local_service(self, wide, page):
@@ -228,8 +226,8 @@ class TestStopping:
         click(wide, button("停止此任务"))
         spin(lambda: not page._desk.busy, 5000)
         show(wide, page, b)
-        for key, ch in ((Qt.Key.Key_Space, " "), (Qt.Key.Key_Return, "\r")):
-            press(wide, key, ch)
+        for key in ("Space", "Enter"):
+            press(wide, key)
         js(wide, "1")
         assert running(b) == [True] and not page._desk.busy
 
@@ -267,7 +265,7 @@ class TestOutput:
                 assert out(wide) == "".join(bg.get_snapshot(a)["output_tail"]).replace("\r\n", "\n").replace("\r", "\n"), i
         assert bg.get_snapshot(a)["output_dropped_chars"] > 0 and not full, "一直是一截截添的，没有整份重发"
 
-    def test_a_progress_bar_reads_like_in_the_qt_version(self, wide, page):
+    def test_a_progress_bar_reads_line_by_line(self, wide, page):
         """单独的 \\r 当换行；\\r\\n 被切在两截里也不多出一行。"""
         a = register()
         put(a, "10%\r20%\r")
@@ -340,7 +338,7 @@ class TestOutput:
                 put(a, f"more {i}.{k} {'y' * 70}\n")
             page.refresh()
             js(wide, "1")
-            QTest.qWait(40)                              # 画出来：浏览器自己补滚动是在排版以后
+            nap(40)                                      # 画出来：浏览器自己补滚动是在排版以后
         assert was.startswith("line 4") and js(wide, top) == was
         assert out(wide).startswith("line 350 ")
 
@@ -356,21 +354,15 @@ class TestOutput:
         assert copied == [text, text] or copied[0] == text
 
     def test_the_right_button_offers_to_copy(self, wide, page, monkeypatch):
-        from test_web_sidebar import QMenu
-        import src.ui.context_menus as cm
         a = register()
         put(a, "hello\n")
         show(wide, page, a)
-        seen, copied = [], []
-
-        class Menu(QMenu):
-            def exec(self, *_a):
-                seen.extend(x.text() for x in self.actions() if x.text())
-        monkeypatch.setattr(cm, "QMenu", Menu)
-        monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: type("C", (), {"setText": copied.append})))
+        seen = []
+        monkeypatch.setattr(web_popups.WebMenu, "exec", lambda menu, *_at, **_k: seen.extend(i.text for i in menu.items if i))
         js(wide, "(getSelection().selectAllChildren(document.querySelector('#file .bout')), 1)")
-        click(wide, "document.querySelector('#file .bout')", button=Qt.MouseButton.RightButton)
-        assert [t.split("\t")[0] for t in seen] == ["复制", "引用到输入框", "全选"]
+        click(wide, "document.querySelector('#file .bout')", button="right")
+        js(wide, "1")
+        assert seen == ["复制", "引用到输入框", "全选"]
 
     @pytest.mark.parametrize("chars", [200_000])
     def test_a_lot_of_output_stays_quick(self, wide, page, chars):
@@ -395,23 +387,23 @@ def test_a_receipt_after_the_window_is_gone(monkeypatch):
     """页面随窗口销毁了、停止还没做完：回执没处可去，不报错，命令照样停。"""
     import types
 
-    import shiboken6
-
     from src.ui.web_background import WebBackground
-    app = QApplication.instance() or QApplication([])
     a, gate, crashed, real = register(), threading.Event(), [], bg.stop
     monkeypatch.setattr(threading, "excepthook", lambda args: crashed.append(args.exc_value))
     monkeypatch.setattr(bg, "stop", lambda bg_id, **k: gate.wait(5) and real(bg_id, **k))
     page = WebBackground(types.SimpleNamespace(view=types.SimpleNamespace(_send=lambda *_a: None), show=lambda *_a: None, scrolled={}))  # noqa: F811
     page.refresh()
     page._got_bgStop(page._keys[a])
-    shiboken6.delete(page)
+    said = []
+    page.refresh = lambda: said.append(1)
+    page.deleteLater()
+    loop.spin_once()
     gate.set()
     for t in threading.enumerate():
         if t.name == f"bg-stop-{a}":
             t.join(5)
-    app.processEvents()
-    assert running(a) == [False] and crashed == []
+    loop.spin_once()
+    assert running(a) == [False] and crashed == said == []
 
 
 def test_the_page_starting_over_puts_everything_back(wide, page):

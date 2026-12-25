@@ -8,13 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from src import config, memory, permission_modes as pm, session
-from src.ui.confirm_bars import ConfirmBarsMixin
+from src.ui.card_host import CardHostMixin
 
 _GIT_WRITE = "将执行 Git 写操作：git commit -m x"
 _MCP = "将调用 MCP 工具 fetch，参数:\n{}"
 
 
-class _Host(ConfirmBarsMixin):
+class _Host(CardHostMixin):
     def __init__(self):
         self.asked = []
         self.holders = []
@@ -131,7 +131,7 @@ def test_old_sessions_and_snapshots_read_as_manual():
 ])
 def test_auto_mode_still_asks_for_data_losing_git_and_rd(sess, command):
     """"自动"靠危险命令清单拦：以前清单里一条 git 都没有，git clean -fdx 会不问直接删掉没进 git 的文件。"""
-    assert ConfirmBarsMixin._is_destructive_command(command), "危险命令也不给「记住」"
+    assert pm.is_destructive_command(command), "危险命令也不给「记住」"
     assert _decide(sess, "auto", command=command) == "询问"
     assert _decide(sess, "bypass", command=command) == "放行"
 
@@ -139,7 +139,7 @@ def test_auto_mode_still_asks_for_data_losing_git_and_rd(sess, command):
 @pytest.mark.parametrize("command", ["git status", "git diff", "git checkout main", "git log -5",
                                      "git clean -n", "git push origin main"])
 def test_ordinary_git_commands_are_not_flagged(command):
-    assert not ConfirmBarsMixin._is_destructive_command(command)
+    assert not pm.is_destructive_command(command)
 
 
 def test_trusting_a_patch_never_trusts_every_later_patch(sess):

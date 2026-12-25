@@ -361,8 +361,8 @@ class TestNoProjectRealProcess:
 # ══════════════════════════════════════════════════════════════
 
 def _relocate(sess, picked, confirm=lambda *a: True):
-    from src.ui.chat_window import ChatUI
-    return ChatUI._relocate_session_project(None, sess, picked, confirm=confirm)
+    from src.shell.app import ShellApp
+    return ShellApp._relocate_session_project(None, sess, picked, confirm=confirm)
 
 
 class TestRelocatedProject:

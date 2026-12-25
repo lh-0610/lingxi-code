@@ -1,5 +1,5 @@
 /* 网页版消息区。颜色全部来自当前主题（theme.py 的 mv_* / md_* / syn_*，由 setup 写进 :root）。
-   尺寸和 Qt 版（mv_base.mv_qss / mv_turns）对齐：正文栏 820、线槽 38、正文 14px。 */
+   正文栏 820、线槽 38、正文 14px。 */
 *, ::before, ::after { box-sizing: border-box; }
 html { height: 100%; }
 body { margin: 0; height: 100vh; overflow: hidden;
@@ -18,7 +18,7 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
 .ic svg { width: 100%; height: 100%; }
 [hidden] { display: none !important; }
 
-/* 网页铺满整个窗口，对话区只占其中一块，边距由 Qt 的布局给（shell/layout.ts）。里面要按「对话区多高多宽」算的用 cqh / cqw，
+/* 网页铺满整个窗口，对话区只占其中一块，边距由 Python 给（control/layout.py → shell/layout.ts）。里面要按「对话区多高多宽」算的用 cqh / cqw，
    别用 vh / vw：那是整个窗口的。isolation：里面的 z-index 只在里面比，不然输入框会压到任务面板的浮层上面 */
 #chat { position: absolute; inset: var(--chat-top, 0) var(--chat-right, 0) var(--chat-bottom, 0) var(--chat-left, 0);
         display: flex; flex-direction: column; overflow: hidden; container-type: size; isolation: isolate; }
@@ -222,7 +222,7 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
   .tips { grid-template-columns: 140px 140px; gap: 8px; } .tip { min-height: 36px; padding: 7px 14px; }
   .tip .long { display: none; } .tip .short { display: inline; }
 }
-/* 对话内搜索那一条（外壳用），照 ui/search_overlay.py */
+/* 对话内搜索那一条 */
 #finder { position: absolute; top: 10px; right: calc(var(--chat-cover, 0px) + 20px); z-index: 5; display: flex; align-items: center; gap: 4px; max-width: calc(100% - var(--chat-cover, 0px) - 40px);
           padding: 6px 6px 6px 8px; border: 1px solid var(--mv-chip-border); border-radius: 10px; background: var(--mv-card-bg); }
 #finder input { flex: 0 1 220px; min-width: 60px; padding: 4px 8px; border: 1px solid var(--mv-card-border); border-radius: 6px; outline: 0; font: 13px/20px var(--sans); color: var(--mv-text); background: var(--mv-card-bg); }

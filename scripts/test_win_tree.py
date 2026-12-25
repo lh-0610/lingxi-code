@@ -89,7 +89,6 @@ def test_a_handle_of_another_process_touches_neither(family, other):
 EXIT = r"""
 import os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
-from src import loop_plain; loop_plain.chosen = True
 from src import win_job; assert win_job.bind()
 from src import background, shell_main, win_tree
 from types import SimpleNamespace

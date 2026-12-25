@@ -1,4 +1,4 @@
-/** 对话内搜索那一条，浮在对话区右上角（外壳用；画在 Qt 窗口里时是 ui/search_overlay.py）。字、数、跳转都在网页里，Python 只说开和收。 */
+/** 对话内搜索那一条，浮在对话区右上角。字、数、跳转都在网页里，Python 只说开和收。 */
 import { flushSync } from 'react-dom';
 import { focus as toInput, isComposing } from '../composer/editor';
 import { createStore } from '../shared/store';

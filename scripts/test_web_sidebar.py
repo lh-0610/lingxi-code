@@ -1,41 +1,23 @@
-"""网页版侧栏和顶栏（src/ui/web_sidebar.py、web_header.py + web/src/side、web/src/header）：真主窗口、真网页。
+"""侧栏和顶栏（src/ui/web_sidebar.py、web_header.py + web/src/side、web/src/header）：真主窗口，真页面开在 Electron 里。
 
 列什么、按钮什么样在 test_sidebar_view.py，换会话的先后规则在 test_session_window_rules.py；这里看画得对不对、
 点击落在谁身上。最要紧的是点击：列表刷新过、换过会话以后才到的，不能落到别的会话上。
 """
 import json
+import threading
 import time
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QInputMethodEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication, QMenu
 
+from live_page import click, ime, js, press, spin, typing
+from live_page import texts as _texts
 from src import agent, background, config, file_history, memory, projects, session, state, task_state
+from src.box import Point
+from src.loop import Timer
 from src.paths import memory_dir, memory_index
-from src.ui import dialogs
-from src.ui import titlebar as tb
-from test_web_composer import click, js, press, spin, typing, value
-from test_web_composer import texts as _texts
-from test_web_composer import window as _window
-
-LEFT, NONE = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
-K = Qt.Key
-
-
-@pytest.fixture(scope="module")
-def framed():
-    """带自绘窗口按钮的窗口：平时离屏测试不挂，这里要看顶栏给它们让的地方、哪儿能拖。"""
-    mp = pytest.MonkeyPatch()
-    mp.setattr(tb, "enabled", lambda: True)
-    yield
-    mp.undo()
-
-
-@pytest.fixture(scope="module")
-def window(framed):
-    yield from _window.__wrapped__()
+from src.ui import dialogs, web_popups
+from test_web_composer import value, window  # noqa: F401 - 夹具
 
 
 def put(*rows):
@@ -68,7 +50,7 @@ def put(*rows):
 
 
 @pytest.fixture()
-def ui(window, monkeypatch, isolated_memory):
+def ui(window, monkeypatch, isolated_memory):  # noqa: F811
     w, before = window, dict(session.sessions)
     state.ui_ref, state.current_project = w, None
     session.get_active().chat_history = [SystemMessage(content="s")]
@@ -135,21 +117,18 @@ def live(sid, **marks):
 
 @pytest.fixture()
 def menu(monkeypatch):
-    """菜单弹出来时记下里面有什么、弹在哪，再点 pick 那一项（没有就当点了别处）。"""
-    from src.ui import context_menus, header
+    """菜单弹出来时记下里面有什么、弹在哪，再点 pick 那一项（没有就当点了别处）。真弹出来的在 test_shell_popups.py、test_shell_electron.py。"""
     seen = {"pick": None, "during": lambda: None}
 
-    class Menu(QMenu):
-        def exec(self, at=None):
-            seen["items"] = [(a.text(), a.isEnabled()) for a in self.actions() if a.text()]
-            seen["at"], seen["width"] = at, self.sizeHint().width()
-            seen["during"]()
-            act = next((a for a in self.actions() if a.text() == seen["pick"] and a.isEnabled()), None)
-            if act is not None:
-                act.trigger()
-            return act
-    monkeypatch.setattr(context_menus, "QMenu", Menu)
-    monkeypatch.setattr(header, "QMenu", Menu)
+    def pick(menu, at=None, right=False):
+        seen["items"] = [(a.text, a.enabled) for a in filter(None, menu.items)]
+        seen["at"], seen["right"] = at, right
+        seen["during"]()
+        item = next((a for a in filter(None, menu.items) if a.text == seen["pick"] and a.enabled), None)
+        if item is not None and item.run is not None:
+            item.run()
+        return item
+    monkeypatch.setattr(web_popups.WebMenu, "exec", pick)
     return seen
 
 
@@ -310,8 +289,7 @@ class TestMenu:
         click_js(ui, f"{row('甲')}.querySelector('.smore')")
         assert menu["items"] == [("重命名", True), ("删除会话", True)] and menu["held"] == "甲", "弹着的时候这一行保持悬停的样子"
         right, bottom = js(ui, f"(r => [r.right, r.bottom])({row('甲')}.getBoundingClientRect())")
-        corner = ui.chat_area.view.mapFromGlobal(menu["at"] + QPoint(menu["width"], 0))
-        assert abs(corner.x() - right) <= 1 and abs(corner.y() - bottom) <= 1, "右上角贴着这一行"
+        assert menu["right"] and abs(menu["at"].x() - right) <= 1 and abs(menu["at"].y() - bottom) <= 1, "右上角贴着这一行"
         assert js(ui, "!document.querySelector('.held')")
         js(ui, f"({row('乙')}.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true}})), 1)")
         js(ui, "1")
@@ -380,7 +358,6 @@ class TestSearch:
         ui.asked = asked
         show(ui, ("2", "甲", None), ("1", "乙", None))
         js(ui, "(document.querySelector('.ssearch input').focus(), 1)")
-        ui.chat_area.view.setFocus()
         return ui
 
     def test_it_waits_until_you_stop_typing(self, box):
@@ -392,11 +369,10 @@ class TestSearch:
     def test_enter_does_not_wait(self, box, monkeypatch):
         monkeypatch.setattr(box._sidebar_search_timer, "start", lambda *a: None)
         typing(box, "abc")
-        press(box, K.Key_Return, "\r")
+        press(box, "Enter")
         spin(lambda: titles(box) == ["abc 的结果"], 3000, "回车立刻搜")
 
     def test_an_old_result_never_covers_a_newer_one(self, box, monkeypatch):
-        import threading
         gate = threading.Event()
 
         def slow(text, kind=None):
@@ -405,12 +381,12 @@ class TestSearch:
             return [{"id": "1", "title": f"{text} 的结果"}]
         monkeypatch.setattr(agent, "search_sessions", slow)
         typing(box, "ab")
-        press(box, K.Key_Return, "\r")
+        press(box, "Enter")
         js(box, "1")
         assert texts(box, ".snote") == ["搜索中…"]
         typing(box, "c")
         assert js(box, "document.querySelector('.ssearch input').value") == "abc", "后台在搜，打字不卡"
-        press(box, K.Key_Return, "\r")
+        press(box, "Enter")
         spin(lambda: titles(box) == ["abc 的结果"], 3000, "新的词")
         gate.set()
         time.sleep(0.05)
@@ -420,7 +396,7 @@ class TestSearch:
 
     def test_opening_a_result_and_clearing(self, box):
         typing(box, "x")
-        press(box, K.Key_Return, "\r")
+        press(box, "Enter")
         spin(lambda: titles(box) == ["x 的结果"], 3000, "结果")
         click(box, ".srow .sopen")
         assert session.get_active().current_session_id == "1"
@@ -431,13 +407,10 @@ class TestSearch:
     def test_words_still_being_chosen_are_not_searched(self, box, monkeypatch):
         reported = []
         monkeypatch.setattr(box.web_sidebar, "_got_searchSessions", lambda n, text, now: reported.append(text))
-        target = box.chat_area.view.focusProxy()
-        QApplication.sendEvent(target, QInputMethodEvent("deng", []))
+        ime(box, "deng")
         js(box, "1")
         assert reported == []
-        e = QInputMethodEvent("", [])
-        e.setCommitString("登")
-        QApplication.sendEvent(target, e)
+        ime(box, "", "登")
         js(box, "1")
         assert set(reported) == {"登"}
 
@@ -585,8 +558,8 @@ class TestHeader:
     def test_the_role_menu_hangs_under_its_button(self, ui, menu):
         click(ui, "#h-role")
         left, bottom = js(ui, "(r => [r.left, r.bottom])(document.getElementById('h-role').getBoundingClientRect())")
-        at = ui.chat_area.view.mapFromGlobal(menu["at"])
-        assert abs(at.x() - left) <= 1 and abs(at.y() - bottom) <= 1 and ("导入角色卡 (.md)", True) in menu["items"]
+        at = menu["at"]
+        assert not menu["right"] and abs(at.x() - left) <= 1 and abs(at.y() - bottom) <= 1 and ("导入角色卡 (.md)", True) in menu["items"]
 
     def test_panels_and_search(self, ui):
         assert header(ui)["task_panel"][1] is ui.plan_panel.isVisible()
@@ -595,8 +568,9 @@ class TestHeader:
         assert ui.plan_panel.isVisible() is not was and header(ui)["task_panel"][1] is not was
         click(ui, "#h-task_panel")
         click(ui, "#h-search")
-        assert ui._search_widget.isVisible()
-        ui._toggle_search()
+        assert js(ui, "document.activeElement.closest('#finder') !== null")
+        click(ui, "#h-search")
+        assert not js(ui, "!!document.getElementById('finder')")
 
     def test_collapsing_the_sidebar(self, ui):
         click(ui, "#h-sidebar")
@@ -617,7 +591,7 @@ class TestHeader:
                 assert (got["undo"][0], got["isolation"][0], got["role"][0]) == words, width
                 edges = js(ui, "[...document.querySelectorAll('#top button')].map(b => { const r = b.getBoundingClientRect(); return [r.left, r.right]; })")
                 assert all(a[1] <= b[0] for a, b in zip(edges, edges[1:])), edges
-                assert edges[-1][1] <= width - ui._frameless.buttons.width(), "不伸到窗口按钮底下"
+                assert edges[-1][1] <= width - ui.chat_area.buttons_width == width - 138, "不伸到窗口按钮底下"
         finally:
             ui.resize(1100, 760)
             spin(lambda: js(ui, "innerWidth") == 1100, 3000)
@@ -626,89 +600,42 @@ class TestHeader:
 # ── 拖窗口：哪儿能点、哪儿能拖 ──
 
 class TestDragging:
-    @staticmethod
-    def hit(w, x, y, maximized=False):
-        return tb.hit_test(w, QPoint(int(x), int(y)), maximized=maximized, buttons=w._frameless.buttons)
+    """外壳按网页的样式定哪儿能拖（electron/main.js 加的 -webkit-app-region）。浏览器不看谁盖着谁，按写的先后一块块算：后面的说了算。"""
 
     @staticmethod
-    def middle(w, selector):
-        return js(w, f"(r => [r.left + r.width / 2, r.top + r.height / 2])(document.querySelector({selector!r}).getBoundingClientRect())")
+    def drags(w, x, y):
+        return js(w, "[...document.querySelectorAll('*')].filter(e => getComputedStyle(e).webkitAppRegion !== 'none' && (r => r.width && "
+                     f"r.left <= {x} && {x} < r.right && r.top <= {y} && {y} < r.bottom)(e.getBoundingClientRect())).map(e => getComputedStyle(e).webkitAppRegion).at(-1) === 'drag'")
 
     def test_blank_places_drag_and_buttons_click(self, ui):
-        js(ui, "1")
-        buttons = js(ui, "[...document.querySelectorAll('#top button')].map(b => b.id)")
-        for b in buttons:
-            assert self.hit(ui, *self.middle(ui, f"#{b}")) == tb.HTCLIENT, b
-            r = js(ui, f"(r => [r.left, r.right, r.top + 1])(document.getElementById('{b}').getBoundingClientRect())")
-            assert self.hit(ui, r[0], r[2]) == tb.HTCLIENT and self.hit(ui, r[1] - 1, r[2]) == tb.HTCLIENT, "边上也算按钮"
-        left, right = (self.middle(ui, s)[0] for s in ("#h-sidebar", "#h-undo"))
-        assert self.hit(ui, (left + right) / 2, 28) == tb.HTCAPTION, "顶栏中间空着的地方"
-        assert self.hit(ui, 120, 30) == tb.HTCAPTION, "侧栏顶上的品牌区也能拖"
-        assert self.hit(ui, 400, tb.CAPTION_HEIGHT + 20) == tb.HTCLIENT
-        close, top = ui._frameless.buttons.close_btn, ui._frameless.buttons.max_btn
-        assert self.hit(ui, *close.mapTo(ui, close.rect().center()).toTuple()) == tb.HTCLIENT
-        assert self.hit(ui, *top.mapTo(ui, top.rect().center()).toTuple()) == tb.HTMAXBUTTON
-        assert self.hit(ui, 1, 300) == tb.HTLEFT and self.hit(ui, 300, 1) == tb.HTTOP
+        for sel in ("#top button", "#side button, #side input, #side .srow"):
+            for left, right, top in js(ui, f"[...document.querySelectorAll('{sel}')].map(b => b.getBoundingClientRect()).filter(r => r.width).map(r => [r.left, r.right, r.top + r.height / 2])"):
+                assert not any(self.drags(ui, x, top) for x in (left + 2, (left + right) / 2, right - 2)), (sel, left)
+        left, right = js(ui, "[document.getElementById('h-sidebar').getBoundingClientRect().right, document.getElementById('h-undo').getBoundingClientRect().left]")
+        assert self.drags(ui, (left + right) / 2, 28), "顶栏中间空着的地方"
+        assert self.drags(ui, 120, 30), "侧栏顶上的品牌区也能拖"
+        assert not self.drags(ui, 400, 76) and not self.drags(ui, 130, 400), "消息和会话列表里不能拖"
 
-    def test_the_window_buttons_stay_qt_in_the_corner_above_the_page(self, ui):
-        b = ui._frameless.buttons
-        at = b.mapTo(ui, QPoint(0, 0))
-        assert at.x() + b.width() == ui.width() and at.y() == 0 and b.isVisible()
-        assert ui.childAt(at + QPoint(b.width() - 10, 20)) is b.close_btn
+    @pytest.mark.parametrize("what", ["菜单", "弹窗"])
+    def test_with_something_open_over_it(self, ui, what):
+        """菜单开着：点哪儿都是收起它，一处都不能拖。弹窗开着：顶上空着的地方照样能挪窗口，弹窗上不行。"""
+        from src.ui import context_menus as cm
+        blank, seen = (500, 28), {}
 
-    def test_when_in_doubt_it_is_clickable(self, ui):
-        js(ui, "1")
-        blank = (sum(self.middle(ui, s)[0] for s in ("#h-sidebar", "#h-undo")) / 2, 28)
-        assert self.hit(ui, *blank) == tb.HTCAPTION
-        ui.chat_area.strip += 1                      # 刚动过这一条，网页还没重新量
-        assert self.hit(ui, *blank) == tb.HTCLIENT
-        ui.chat_area.strip -= 1
-        n, width, rects = ui.web_header._blank
-        ui.web_header._blank = (n, width - 1, rects)  # 按别的宽度量的
-        assert self.hit(ui, *blank) == tb.HTCLIENT
-        ui.web_header._blank = (n, width, rects)
-        ui.chat_area._ready = False                   # 页面正在加载
-        assert self.hit(ui, *blank) == tb.HTCLIENT
-        ui.chat_area.lost = True                      # 页面没了：上面什么都没有，窗口总得能挪走
-        assert self.hit(ui, *blank) == tb.HTCAPTION
-        ui.chat_area._ready, ui.chat_area.lost = True, False
-        assert self.hit(ui, *blank) == tb.HTCAPTION
-
-    def test_it_is_measured_again_when_things_move(self, ui, monkeypatch):
-        monkeypatch.setattr(state, "current_project", None)
-        ui._sync_header_from_session()
-        js(ui, "1")
-        n = ui.web_header._blank[0]
-        assert n == ui.chat_area.strip
-        spot = self.middle(ui, "#h-role")
-        monkeypatch.setattr(agent, "get_current_role_name", lambda: "名")
-        ui._restore_role_card_ui()                    # 字短了，左边的按钮往右挪
-        js(ui, "1")
-        assert ui.web_header._blank[0] == ui.chat_area.strip > n
-        for b in ("undo", "role", "search"):
-            assert self.hit(ui, *self.middle(ui, f"#h-{b}")) == tb.HTCLIENT
-        assert self.hit(ui, spot[0] - 60, 28) in (tb.HTCAPTION, tb.HTCLIENT)
-
-    def test_a_dialog_over_the_page_still_wins(self, ui):
-        from PySide6.QtWidgets import QWidget
-        veil = QWidget(ui)
-        veil.setProperty("lxOverlay", True)
-        veil.setGeometry(ui.rect())
-        veil.show()
-        try:
-            assert self.hit(ui, *self.middle(ui, "#h-theme")) == tb.HTCAPTION, "遮罩盖着，底下的按钮点不到"
-        finally:
-            veil.deleteLater()
-
-    def test_leaving_for_the_blank_part_clears_the_hover(self, ui):
-        """空白处归系统管，网页收不到鼠标移动；Qt 会发一个离开，按钮的底色不能卡住。"""
-        x, y = self.middle(ui, "#h-theme")
-        at = QPointF(x, y)
-        QApplication.sendEvent(ui.windowHandle(), QMouseEvent(QEvent.Type.MouseMove, at, QPointF(ui.mapToGlobal(at.toPoint())),
-                                                              Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, NONE))
-        spin(lambda: js(ui, "document.getElementById('h-theme').matches(':hover')"), 2000, "悬停")
-        QApplication.sendEvent(ui.windowHandle(), QEvent(QEvent.Type.Leave))
-        spin(lambda: not js(ui, "document.getElementById('h-theme').matches(':hover')"), 2000, "离开")
+        def look():
+            spin(lambda: js(ui, "!!document.querySelector('#popups > *')"), what="弹出来")
+            box = js(ui, "(r => [r.left + r.width / 2, r.top + 12])(document.querySelector('#popups .pcard, #popups .pmenu').getBoundingClientRect())")
+            seen.update(blank=self.drags(ui, *blank), box=self.drags(ui, *box))
+            ui.web_popups.desk.release_all()
+        assert self.drags(ui, *blank)
+        Timer.singleShot(0, look)
+        if what == "菜单":
+            menu = cm.make_menu()
+            cm.add_item(menu, "甲")
+            menu.exec(Point(450, 10))
+        else:
+            dialogs.confirm_danger(ui, "删除", "真的吗", "删除")
+        assert seen == {"blank": what == "弹窗", "box": False}
 
 
 # ── 放大浏览器：对话区盖在底下 ──
@@ -729,7 +656,6 @@ class TestHiddenChat:
 
     def test_nothing_in_it_takes_the_keyboard(self, expanded):
         """看不见的确认卡不能被盲按一下就放行，打的字也不能落进看不见的输入框。"""
-        import threading
         ui = expanded
         typing(ui, "a")
         ui._set_browser_expanded(True)
@@ -739,8 +665,8 @@ class TestHiddenChat:
         holder, done = {"_session": session.get_active(), "kind": "command", "remember_key": "git"}, threading.Event()
         ui._on_confirm_request("git status", holder, done)
         time.sleep(0.6)
-        for key, ch in ((K.Key_1, "1"), (K.Key_Return, "\r"), (K.Key_3, "3")):
-            press(ui, key, ch)
+        for key in ("1", "Enter", "3"):
+            press(ui, key)
         js(ui, "1")
         assert not done.is_set() and "allow" not in holder
         ui._set_browser_expanded(False)
@@ -753,15 +679,15 @@ class TestHiddenChat:
 
     def test_a_card_nobody_can_see_does_not_ask_for_the_keyboard(self, expanded):
         """Python 这边也不把键盘交给网页：两道都要有，网页那道没来得及生效时靠这一道。"""
-        import threading
-        ui = expanded
+        ui, asked = expanded, []
+        real = ui.chat_area._send
         ui._set_browser_expanded(True)
-        holding = ui.file_panel._panes["a.py"]          # 浮在外壳上的 Qt 内容（外壳自己在网页里）
-        holding.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        holding.setFocus()
-        assert ui.focusWidget() is holding
-        ui._on_confirm_request("git status", {"_session": session.get_active(), "kind": "command"}, threading.Event())
-        assert ui.focusWidget() is holding
+        ui.chat_area._send = lambda *op: (asked.append(op[2]) if op[0] == "waitCards" else None, real(*op))
+        try:
+            ui._on_confirm_request("git status", {"_session": session.get_active(), "kind": "command"}, threading.Event())
+        finally:
+            del ui.chat_area._send
+        assert asked == [False] and js(ui, "document.querySelector('.gate.keys') === null")
 
     def test_the_sidebar_keeps_working(self, expanded):
         ui = expanded

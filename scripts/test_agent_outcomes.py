@@ -365,7 +365,7 @@ def test_merge_cleanup_failure_invalidates_parent_validation(runtime, repo, monk
 # ── 进了历史就清 render_log（切回会话时历史画一遍、重放 log 又画一遍，同一段显示两次）──
 
 def _logging_ui():
-    """和 ChatUI 一样把渲染事件记进当前会话的 render_log（HeadlessUI 不记）。"""
+    """和窗口一样把渲染事件记进当前会话的 render_log（HeadlessUI 不记）。"""
     from src import session, subagent
 
     class UI(subagent.HeadlessUI):

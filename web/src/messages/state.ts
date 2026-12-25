@@ -249,7 +249,7 @@ export function reduce(s: State, op: PageOp, now: number): State {
       return { ...s, rounds: s.rounds.map(r => (r.items.some(c => c.id === op[1])
         ? { ...r, items: r.items.map(c => (c.kind === 'card' && c.id === op[1] ? { ...c, go: { text: op[2], enabled: op[3] } } : c)) } : r)) };
 
-    case 'setup': case 'toEnd': case 'toStep': case 'find': case 'selectBody': return s;       // 不改内容，见 app.tsx
+    case 'setup': case 'toEnd': case 'toStep': case 'selectBody': return s;       // 不改内容，见 app.tsx
     default: return op satisfies never;
   }
 }

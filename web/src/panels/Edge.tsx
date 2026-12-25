@@ -1,5 +1,5 @@
-/** 面板左边缘的拖动条。只报鼠标到哪了，多宽、停在哪由 Python 定，网页和浮在上面的 Qt 控件才摆得到一起。
-    按住以后指针归它（setPointerCapture），拖到 Qt 控件上面、窗口外面也不断。 */
+/** 面板左边缘的拖动条。只报鼠标到哪了，多宽、停在哪由 Python 定，界面页和浮在上面的网页才摆得到一起。
+    按住以后指针归它（setPointerCapture），拖到浮着的网页上面、窗口外面也不断。 */
 import { useEffect, useRef } from 'react';
 import type { PanelEvent } from '../protocol.gen';
 import { send } from '../shared/bridge';

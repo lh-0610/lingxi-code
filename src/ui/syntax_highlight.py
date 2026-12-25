@@ -1,8 +1,8 @@
 """文件面板的语法高亮：把一行行差异文本交给 tree-sitter 划出「哪一段属于哪一类」，界面只管上色。
 
 和 codeintel 的分工：语言表（_EXT_TO_LANG）、解析器缓存、定义（函数 / 类名）的识别都在
-codeintel；这里只做分类，返回**字符下标范围**，不碰 Qt、不碰主题——颜色由 file_panel 按
-当前主题取，切主题不用重新解析。
+codeintel；这里只做分类，返回**字符下标范围**，不碰主题——颜色归网页的 CSS（类别名就是
+`tok-…` 类），切主题不用重新解析。
 
 两条取类途径：
 - Python / JS / TS / TSX：用单语言包自带的 queries/highlights.scm。TS / TSX 额外叠加 JS 那份
@@ -110,11 +110,6 @@ _PUNCT_TOKENS = set("(){}[];,.:")
 # 通用遍历的分类：节点类型名里出现这些词就算（小写比较）
 _NUMBER_WORDS = ("integer", "float", "number", "numeric", "decimal", "hex", "octal", "binary")
 _STRING_WORDS = ("string", "char", "rune", "heredoc")
-
-
-def token_for(category: str) -> str:
-    """类别对应的主题 token；不认识的类别退回正文色。"""
-    return TOKEN_BY_CATEGORY.get(category, "mv_text")
 
 
 def highlight_rows(rows, path: str, max_lines: int = MAX_HIGHLIGHT_LINES,

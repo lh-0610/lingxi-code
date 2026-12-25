@@ -1,4 +1,4 @@
-"""消息区里的文字怎么拆、怎么说：去掉表情、提示的轻重、等待和恢复说明、引用、链接的悬停提示。两版界面共用，不碰 Qt。"""
+"""消息区里的文字怎么拆、怎么说：去掉表情、提示的轻重、等待和恢复说明、引用、链接的悬停提示。"""
 import re
 
 # 界面不显示 emoji（用户偏好）。✓ ✗ ✕ ☰ 这类单色文字符号不算，照常保留。
@@ -55,13 +55,13 @@ def split_recovery_text(text: str):
     return strip_leading_emoji(lines[0]).strip(), lines[1:]
 
 
-# ── 引用：拼装 / 拆开（发给模型的是 Markdown 引用，见 ui/quotes.py）──
+# ── 引用：拼装 / 拆开（发给模型的是 Markdown 引用）──
 
 MAX_QUOTES = 5
 
 
 def clean_quote(text: str) -> str:
-    # QLabel 选中的富文本里段落之间是 U+2029 / U+2028
+    # 选中的富文本里段落之间可能是 U+2029 / U+2028
     return (text or "").replace(" ", "\n").replace(" ", "\n").strip()
 
 

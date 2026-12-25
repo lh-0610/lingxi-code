@@ -1,4 +1,4 @@
-"""界面画在外壳里时，那个窗口此刻怎样：露没露着、在不在最前。由外壳报来，不碰 Qt（offscreen 的 Qt 窗口永远「露着」，不能问它）。
+"""界面画在外壳里时，那个窗口此刻怎样：露没露着、在不在最前。由外壳报来。
 
 收进托盘、最小化时页面被浏览器内核放慢，也没有人看得见，所以：
 - **藏着时等用户点的都原样等着**，既不算拒绝也绝不算同意；「多久没画好就当没人能点」的钟也停着，露出来才走。
@@ -11,8 +11,8 @@ import time
 SETTLE_S = 0.45
 
 REPORTS = frozenset((
-    "ready painted clickable scroll find composerHeight cardDrawn panelScrolled bodyScrolled docAt docWant "
-    "typed typing cardText askOther searchSessions askCommands askFiles grabEdge dragEdge dropEdge bgSplit dbgSplit "
+    "ready painted composerHeight cardDrawn panelScrolled bodyScrolled docAt docWant "
+    "typed cardText askOther searchSessions askCommands askFiles grabEdge dragEdge dropEdge bgSplit dbgSplit "
     "popupDrawn popupText fieldCopied").split())
 DECIDES = frozenset("cardPress askPick askGo askNext planMode siteAnswer siteLogin".split())
 NO = frozenset("deny cancel skip no".split())

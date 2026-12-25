@@ -21,7 +21,7 @@ export const Tick = ({ on, set, children }: { on: boolean; set: (on: boolean) =>
   <button type="button" className="bfollow" role="checkbox" aria-checked={on} onMouseDown={keepFocus} onClick={() => set(!on)}>
     <i>{on && <svg viewBox="0 0 14 14"><path d="M3.5 7.3L6 9.8 10.5 4.5" /></svg>}</i>{children}</button>);
 
-/** 点过列表以后方向键能上下选（同 Qt 版）。at：现在第几个；pick：选第几个。 */
+/** 点过列表以后方向键能上下选。at：现在第几个；pick：选第几个。 */
 export const walk = (at: number, count: number, pick: (i: number) => void) => (e: KeyboardEvent) => {
   const to = { ArrowUp: Math.max(at - 1, 0), ArrowDown: Math.min(at + 1, count - 1), Home: 0, End: count - 1 }[e.key];
   if (to === undefined || to < 0 || to >= count) return;

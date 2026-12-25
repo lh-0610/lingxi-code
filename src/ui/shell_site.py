@@ -1,6 +1,6 @@
 """外壳里一个网页标签的界面：工具条、空白页、打不开的页、网站弹的框、下载、「灵犀正在操作」（Python 这边的一半）。
 
-画在网页的 panels/Site.tsx，和 Qt 版 browser_panel.BrowserView 对着；写什么在 control/site_view.py，两版共用。这里定的：
+画在网页的 panels/Site.tsx；写什么在 control/site_view.py。这里定的：
 
 - **能不能去、信不信任、存到哪**都在这边判断。界面页只报点了什么、填了什么；地址栏填的过 `security.validate_url`。用户自己打开的
   不等于给模型放行，只有空白页里点「打开」灵犀自己起的服务才算（同后台面板）。
@@ -12,7 +12,7 @@
 import time
 
 from .. import config, pictures
-from ..box import Point, Rect, Widget
+from ..box import Box, Point, Rect
 from ..browser import page, security
 from ..browser.bridge import get_bridge
 from ..control import site_view
@@ -23,7 +23,7 @@ from .theme import color
 # 各行多高，web/src/panels/site.css 照同样的数摆（test_shell_browser_ui 量着核对）
 BAR, SAYS, SAVED, STATUS, TOOLS_HEAD = 52, 36, 40, 74, 34
 TOOLS_MIN = 140                  # 开发者工具、网页各自最少留这么高
-_LINGER_MS = 900                 # 两次动作之间的空当不收「操作中」，免得一闪一闪（同 Qt 版）
+_LINGER_MS = 900                 # 两次动作之间的空当不收「操作中」，免得一闪一闪
 _SAYS_MS, _SAVED_MS, _SERVICES_MS = 3000, 8000, 2000
 _SETTLE_S = 0.45                 # 刚露出来的框，答应的那种点击不算（网页自己先挡 0.5 秒）
 _ICON_PX = 28
@@ -50,8 +50,8 @@ class Ask:
                 "text": "" if self.kind == "auth" else self.text or "（网页没写内容）", "value": self.value, "note": note}
 
 
-class SitePane(Widget):
-    """一个网页标签。接口取 FilePanel 用到的那几个，同 browser_panel.BrowserView。自己什么都不画。"""
+class SitePane(Box):
+    """一个网页标签。接口是 FilePanel 用到的那几个。自己什么都不画。"""
 
     closed = Signal()
     tab_state_changed = Signal()
@@ -184,7 +184,7 @@ class SitePane(Widget):
     def _fail(t) -> dict:
         url = t.going or t.url
         if t.cert:
-            said = site_view.cert_failure(t.cert["url"], t.cert["desc"], security.is_localhost(t.cert["url"]), True)
+            said = site_view.cert_failure(t.cert["url"], t.cert["desc"], security.is_localhost(t.cert["url"]))
             acts = [("proceed", "仍然访问（只这次）")] * said["through"] + [("leave", "返回")]
         elif t.crashed:
             said = {"title": "这个网页崩溃了", "body": "它自己停了，灵犀和别的网页不受影响。重新加载一般就好。", "code": t.failed}
@@ -352,7 +352,7 @@ class SitePane(Widget):
 
     def more(self, x, y):
         from . import context_menus as cm
-        url, menu = self.page_url(), cm.make_menu(self._panel._view)
+        url, menu = self.page_url(), cm.make_menu()
         self._address_items(menu, url, "复制网址")
         menu.addSeparator()
         cm.add_item(menu, "清掉浏览器数据…", self._clear)
@@ -381,7 +381,7 @@ class SitePane(Widget):
         spot = self._panel.site_spot()
         if t is None or spot is None or spot["tab"] != self.tab_id:
             return
-        engine, menu, host = get_bridge(), cm.make_menu(self._panel._view), cm._host()
+        engine, menu, host = get_bridge(), cm.make_menu(), cm._host()
         link, text, can = str(at.get("link") or ""), str(at.get("text") or ""), at.get("can") or {}
 
         def act(what, **more):

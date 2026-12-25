@@ -10,8 +10,7 @@
   修改：替换文字（保留原有格式）、在某段前后插入、删段、末尾追加。
 - PPT：python-pptx。Markdown 按单独一行的 --- 分页，每页第一个标题当页标题，引用块当演讲者备注；
   修改：替换文字、加页、删页、重写某页、挪页。
-- PDF：Qt 的 QTextDocument + QPdfWriter（不加依赖）。要有 QGuiApplication（调用方保证）；
-  后台线程里可以生成（实测）。PDF 不支持修改，重新生成。
+- PDF 不在这里（pdf_web.py 用浏览器排版），也不支持修改，重新生成。
 
 公式在这里只写不算：openpyxl 不写结果，连没碰过的公式格原来存着的结果也会丢（审查 D2），所以保存时标上「打开时
 全部重算」。结果由 sheet_values 在写盘前补上（要装了 Excel 或 LibreOffice）。
@@ -1502,70 +1501,8 @@ def edit_pptx(data: bytes, changes, resolve_image) -> tuple:
 
 
 # ══════════════════════════════════════
-# PDF（Qt：调用方保证已有 QGuiApplication）
+# PDF
 # ══════════════════════════════════════
-
-_PDF_CSS = (
-    "h1 { font-size: 20pt; margin-top: 6px; margin-bottom: 10px; }"
-    "h2 { font-size: 16pt; margin-top: 14px; margin-bottom: 8px; }"
-    "h3 { font-size: 13pt; margin-top: 12px; margin-bottom: 6px; }"
-    "p, li { line-height: 150%; }"
-    "pre { font-family: Consolas, monospace; font-size: 9pt; background-color: #f3f3f3; }"
-    "code { font-family: Consolas, monospace; background-color: #f3f3f3; }"
-    "blockquote { color: #555555; margin-left: 16px; }"
-    "th { background-color: #f2f2f2; font-weight: bold; }"
-)
-
-
-def build_pdf(md: str, resolve_image) -> tuple:
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMarginsF, QSizeF
-    from PySide6.QtGui import (QFont, QGuiApplication, QImageReader, QPageLayout, QPageSize,
-                               QPdfWriter, QTextDocument)
-    from PySide6.QtCore import QUrl
-    if QGuiApplication.instance() is None:
-        raise DocError("没有图形环境，生成不了 PDF")
-    from PySide6.QtGui import QFontDatabase
-    if not QFontDatabase.families():
-        # offscreen 平台不指字体目录就一个字体都没有：照样能出 PDF，但一个字都没有（实测），不能当成功
-        raise DocError("Qt 找不到任何字体，生成的 PDF 会是空白的。无界面（offscreen）运行时要设环境变量 "
-                       "QT_QPA_FONTDIR 指向字体目录（如 C:\\Windows\\Fonts）")
-    if not (md or "").strip():
-        raise DocError("content 是空的")
-    warnings_out = []
-    # --- 单独一行分页：先按分页切开、各段转 HTML，中间放分页标记（Markdown 的 <hr> 不当分页）
-    html_parts = [md_to_html(chunk) for chunk in split_slides(md)]
-    html = '<div style="page-break-before: always"></div>'.join(html_parts)
-    # border-collapse：Qt 默认把 border="1" 画成内外两道的立体框，合成一道细线
-    html = html.replace("<table>", '<table border="1" cellspacing="0" cellpadding="5" width="100%" '
-                                   'style="border-collapse: collapse; border-style: solid; border-color: #999999;">')
-    page_text_w = 680                                  # A4、96 dpi、边距 18mm 时正文约 680 像素宽
-
-    def fix_img(m):
-        src = m.group(1)
-        path = resolve_image(src)
-        if not (path and os.path.isfile(path)):
-            warnings_out.append(f"图片 {src} 找不到")
-            return f"[图：{src}]"
-        size = QImageReader(path).size()
-        attrs = f' width="{page_text_w}"' if size.isValid() and size.width() > page_text_w else ""
-        return f'<img src="{QUrl.fromLocalFile(path).toString()}"{attrs} />'
-    html = re.sub(r'<img[^>]*?src="([^"]*)"[^>]*?/?>', fix_img, html)
-    doc = QTextDocument()
-    doc.setDefaultFont(QFont("Microsoft YaHei", 10))
-    doc.setDefaultStyleSheet(_PDF_CSS)
-    doc.setHtml(html)
-    data = QByteArray()
-    device = QBuffer(data)
-    device.open(QIODevice.OpenModeFlag.WriteOnly)
-    writer = QPdfWriter(device)
-    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-    writer.setPageMargins(QMarginsF(18, 18, 18, 18), QPageLayout.Unit.Millimeter)
-    writer.setResolution(96)
-    doc.setPageSize(QSizeF(writer.width(), writer.height()))
-    doc.print_(writer)
-    device.close()
-    del writer
-    return bytes(data), [f"共 {doc.pageCount()} 页"] + warnings_out
 
 
 # ══════════════════════════════════════

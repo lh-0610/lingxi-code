@@ -1,4 +1,4 @@
-/* 顶栏。尺寸和 Qt 版（ui/header.py、theme.py 的 #header 段）对齐。最右边让出 Qt 的窗口按钮。 */
+/* 顶栏。最右边让出系统的三个窗口按钮。 */
 #top { position: absolute; z-index: 1; left: var(--side-width, 260px); right: 0; top: 0; height: 56px; container-type: inline-size;
        overflow: hidden; background: var(--header-bg); border-bottom: 1px solid var(--header-border); user-select: none; }
 #top .bar { display: flex; align-items: center; gap: 6px; height: 55px; padding: 0 calc(var(--window-buttons, 0px) + 14px) 0 12px; }

@@ -242,12 +242,12 @@ def test_deny_wins_over_bypass_mode_and_over_other_hooks(proj, monkeypatch):
 
 
 class _Host:
-    """真实的确认卡判定（ConfirmBarsMixin.confirm_command）：要弹卡时记下「问了」并按 answer 回答。"""
+    """真实的确认卡判定（CardHostMixin.confirm_command）：要弹卡时记下「问了」并按 answer 回答。"""
 
     def __new__(cls, answer=False):
-        from src.ui.confirm_bars import ConfirmBarsMixin
+        from src.ui.card_host import CardHostMixin
 
-        class Host(ConfirmBarsMixin):
+        class Host(CardHostMixin):
             pass
         host = Host()
         host.asked = []

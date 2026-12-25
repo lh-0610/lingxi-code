@@ -18,6 +18,8 @@ import copy
 import json
 import threading
 import time
+from types import SimpleNamespace
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -405,56 +407,45 @@ def test_prompt_cache_prefix_stability(clean_session):
     assert prompt1 == prompt2
 
 
-# ── 链路 9：界面展示与控件单元测试 ──
+# ── 链路 9：任务面板写什么、固定限制的字数 ──
 
-def test_task_panel_and_dialog_ui(clean_session, monkeypatch):
-    """无头测试 TaskPanel 与 EditConstraintsDialog。"""
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    from src.ui.task_panel import TaskPanel, EditConstraintsDialog
-
-    _app = QApplication.instance() or QApplication([])
-    assert _app is not None
-
+def test_task_panel_and_limits(clean_session):
+    """任务面板发给网页的内容，和编辑固定限制的表单。"""
+    from src.control.pinned_limits import LimitsForm
+    from src.ui.web_task import WebTaskPanel
+    said = {}
+    panel = WebTaskPanel(SimpleNamespace(view=None, show=lambda op, *what: said.update({op: what})))
     sess = clean_session
-
-    def theme_fn(k: str) -> str:
-        return "#3b82f6" if "bg" in k else "#1e293b"
-
-    panel = TaskPanel(None, theme_lookup=theme_fn)
 
     # 1. 普通问答无任务无计划：面板在（显示与否由用户开关决定），内容是空状态说明
     panel.render_session(sess)
-    assert not panel.empty_box.isHidden() and panel.sec1_frame.isHidden()
-    assert "还没有任务" in panel.empty_title.text()
+    assert said["taskPanel"][1] is None
 
     # 2. 建立任务后：空状态让位给三段式
     tools.update_plan.func("[x] 第一步\n[~] 第二步\n[ ] 第三步")
     sess.current_task["pinned_constraints"] = ["必须兼容 Windows"]
     panel.render_session(sess)
-    assert panel.empty_box.isHidden() and not panel.sec1_frame.isHidden()
-    assert "1/3 完成" in panel.plan_count.text()
-    assert "必须兼容 Windows" in panel.constraints_label.text()
-    assert panel.switch_banner.isHidden()      # 面板本身是否显示由 ChatUI 决定，这里看横幅自己的显隐
+    view = said["taskPanel"][1]
+    assert view["progress"] == "1/3 完成" and view["limits"] == ["必须兼容 Windows"]
+    assert view["switched"] == "" and view["undo"] == ""
 
     # 3. 切换新任务：显示可撤销横幅
     tools.update_plan.func("[ ] 新任务步骤", explanation="换做另外一件事", new_task=True)
     panel.render_session(sess)
-    assert not panel.switch_banner.isHidden()
-    assert "换做另外一件事" in panel.banner_text.text()
+    view = said["taskPanel"][1]
+    assert "换做另外一件事" in view["switched"]
 
-    # 4. 点击撤销按钮触发回调
+    # 4. 点击撤销按钮触发回调；编号对不上的不算
     undo_called = []
     panel.on_undo_request = lambda: undo_called.append(True)
-    panel.undo_btn.click()
+    panel._got_taskUndo("undo99")
+    assert undo_called == []
+    panel._got_taskUndo(view["undo"])
     assert undo_called == [True]
 
-    # 5. 编辑限制对话框与字数限制
-    dialog = EditConstraintsDialog(None, sess)
-    dialog.editor.setPlainText("合规限制1\n合规限制2")
-    assert dialog.save_btn.isEnabled() is True
-
-    # 超限测试
-    dialog.editor.setPlainText("A" * 1005)
-    assert dialog.save_btn.isEnabled() is False
-    assert "1000" in dialog.char_count_label.text()
+    # 5. 编辑限制与字数限制：超了点不了保存，硬存也不收
+    form = LimitsForm(sess)
+    assert form.count("合规限制1\n合规限制2")[1] is False
+    said_under, over = form.count("A" * 1005)
+    assert over is True and "1000" in said_under
+    assert form.save("A" * 1005) and sess.current_task["pinned_constraints"] == []

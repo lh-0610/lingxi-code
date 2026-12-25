@@ -4,7 +4,7 @@
 生成的文件用 openpyxl / python-docx / python-pptx / pypdf 读回核对，不只看工具返回的字。
 要钉住的：
 - 内容写对：公式、日期、表头样式、列宽、数字格式、合并、图表；Word 的标题 / 列表 / 表格 / 代码 /
-  图片 / 链接 / 分页；PPT 的封面、内容页、表格页、备注；PDF 的分页、中文、图片；
+  图片 / 链接 / 分页；PPT 的封面、内容页、表格页、备注（PDF 的内容在 test_shell_print.py，外壳排的）；
 - 修改只动该动的：替换文字保留原格式、插入位置正确、删页加页后包里没有重名部件（python-pptx
   只编号一次，删过页再加页会重名、互相覆盖——实测踩过）；
 - Excel 修改前核对 openpyxl 会不会丢东西（实测会丢图片、文本框、迷你图），会丢就不写；
@@ -24,12 +24,6 @@ from src import file_history as fh
 from test_b11a_file_history import (  # noqa: F401  夹具按名字导入才会生效
     _FakeUI, _drive, _memory_write_guard, _no_real_models, bound_session, workspace,
 )
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _qt():
-    from PySide6.QtWidgets import QApplication
-    yield QApplication.instance() or QApplication([])
 
 
 @pytest.fixture()
@@ -553,70 +547,6 @@ class TestPptx:
 
 
 # ══════════════════════════════════════
-# PDF
-# ══════════════════════════════════════
-
-def _run_pdf_script(code: str, *, platform: str = "windows", fonts: bool = True) -> str:
-    """PDF 依赖进程里那个 QGuiApplication 的平台和字体：同一个 xdist 进程里前面的测试文件可能已经建了
-    offscreen 的（还不一定指了字体目录），所以内容类用例放进干净的子进程跑，平台和字体都由用例指定。"""
-    import sys
-    env = {k: v for k, v in os.environ.items() if k not in ("QT_QPA_PLATFORM", "QT_QPA_FONTDIR")}
-    env["QT_QPA_PLATFORM"] = platform
-    if fonts and platform == "offscreen":
-        env["QT_QPA_FONTDIR"] = os.path.join(os.environ.get("WINDIR", r"C:\\Windows"), "Fonts")
-    env["PYTHONIOENCODING"] = "utf-8"
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    prelude = ("import sys, io, threading\nsys.path.insert(0, '.')\n"
-               "from PySide6.QtGui import QGuiApplication\napp = QGuiApplication([])\n"
-               "from src import doc_writers as W\n")
-    done = subprocess.run([sys.executable, "-c", prelude + code], cwd=root, env=env, capture_output=True,
-                          text=True, encoding="utf-8", timeout=120, stdin=subprocess.DEVNULL)
-    assert done.returncode == 0, done.stderr[-2000:]
-    return done.stdout
-
-
-class TestPdf:
-    def test_pages_text_table_and_image(self, workspace, picture):
-        out = _run_pdf_script(
-            "import pypdf\n"
-            f"data, info = W.build_pdf('# 报告 Report\\n\\n中文正文 body\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |\\n\\n---\\n\\n"
-            f"## 第二页\\n\\n![图](pic.png)\\n', lambda s: {str(workspace)!r} + '/' + s)\n"
-            "r = pypdf.PdfReader(io.BytesIO(data))\n"
-            "print(len(r.pages), info[0], sum(len(p.images) for p in r.pages))\n"
-            "print(r.pages[0].extract_text().replace('\\n', ' '))\n")
-        head, text = out.splitlines()[0], out.splitlines()[1]
-        assert head == "2 共 2 页 1", out
-        assert "Report" in text and "body" in text and "报告" in text and "中文正文" in text, text
-
-    def test_can_be_built_on_a_worker_thread(self):
-        out = _run_pdf_script(
-            "res = {}\n"
-            "t = threading.Thread(target=lambda: res.setdefault('r', W.build_pdf('# 线程里 thread', lambda s: None)))\n"
-            "t.start(); t.join()\nprint(res['r'][0][:5])\n")
-        assert "%PDF" in out, out
-
-    def test_no_fonts_is_refused_not_a_blank_pdf(self):
-        """offscreen 不指字体目录：Qt 一个字体都没有，照样能出 PDF 但一个字没有（实测）。要明确拒绝。"""
-        out = _run_pdf_script(
-            "try:\n    W.build_pdf('# x', lambda s: None)\n    print('生成了')\n"
-            "except W.DocError as e:\n    print('拒绝', e)\n", platform="offscreen", fonts=False)
-        assert out.startswith("拒绝") and "QT_QPA_FONTDIR" in out, out
-
-    def test_offscreen_with_font_dir_has_text(self):
-        """命令行无界面运行（headless）建 offscreen 的 QApplication 时会指字体目录：有字。
-        残留（已记在 core.md）：「文」这类和康熙部首共用字形的字，复制出来是部首，NFKC 归一化后一致。"""
-        import unicodedata
-        out = _run_pdf_script(
-            "import pypdf\ndata, _ = W.build_pdf('# 报告 Report 中文', lambda s: None)\n"
-            "print(pypdf.PdfReader(io.BytesIO(data)).pages[0].extract_text())\n", platform="offscreen")
-        assert "Report" in out and "中文" in unicodedata.normalize("NFKC", out), out
-
-    def test_empty_content_is_refused(self):
-        with pytest.raises(W.DocError, match="空|图形环境|字体"):
-            W.build_pdf("  ", lambda s: None)
-
-
-# ══════════════════════════════════════
 # 工具：走真实入口
 # ══════════════════════════════════════
 
@@ -662,15 +592,21 @@ class TestTools:
         assert (workspace / "rich.xlsx").read_bytes() == before
 
     @pytest.mark.parametrize("ext", [".docx", ".pptx", ".pdf"])
-    def test_write_document_each_format(self, bound_session, workspace, picture, ext):
-        from PySide6.QtGui import QFontDatabase
+    def test_write_document_each_format(self, bound_session, workspace, picture, monkeypatch, ext):
+        import pypdf
+
+        from src import pdf_web
+        made, sent = io.BytesIO(), []
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(595, 842)
+        writer.write(made)
+        monkeypatch.setattr(pdf_web, "outside", lambda html, *_a: sent.append(html) or {"pdf": made.getvalue(), "pages": 1, "blocked": []})       # 排版的是外壳
         out, _ = _drive("write_document", {"path": f"r{ext}", "content": PPT_MD})
-        if ext == ".pdf" and not QFontDatabase.families() and not out.startswith("已生成"):
-            # 浏览器排版用不了、退回简易排版，而这个 xdist 进程前面的测试建了没指字体目录的 offscreen 应用：
-            # 必须明确拒绝、不写空白 PDF（浏览器排版自己找字体，不受影响）
-            assert "找不到任何字体" in out and not (workspace / "r.pdf").exists(), out
-            return
-        assert out.startswith("已生成") and (workspace / f"r{ext}").stat().st_size > 1000, out
+        assert out.startswith("已生成"), out
+        if ext == ".pdf":
+            assert (workspace / "r.pdf").read_bytes() == made.getvalue() and picture.as_uri() in sent[0]
+        else:
+            assert (workspace / f"r{ext}").stat().st_size > 1000 and sent == [], out
         assert "找不到" not in out, "相对路径的图片按项目根找到了"
 
     def test_edit_document_docx_and_pptx(self, bound_session, workspace, picture):

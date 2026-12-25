@@ -13,8 +13,9 @@
 - streaming  全流式调用（_stream_with_tools）+ 工具执行
 - agent      主循环 agent_loop + switch_model + 启动初始化
 - tools      LangChain 工具集合（read_file / edit_file / run_command 等）
-- floating   系统托盘（关窗后维持后台 + 双击唤起）
-- ui         PySide6 桌面界面（包：chat_window / theme / widgets / settings_dialog / helpers / prefs）
+- control    界面的规则：能不能发、要不要排队、卡上写什么（不碰怎么画）
+- shell      窗口在 Python 这边的样子（app.ShellApp）；真窗口在 electron/，界面页在 web/
+- ui         窗口的各部分，和网页来回的消息（web_protocol）
 """
 
 __version__ = "1.0.0"

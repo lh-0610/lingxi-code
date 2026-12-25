@@ -1,6 +1,6 @@
 """右侧面板的规则（src/control/ 的 panels、task_view、background_view），不开窗口。
 
-两版界面画的都是这里算出来的。真窗口上的样子见 test_panel_window_rules.py（Qt 版）和 test_web_panels.py（网页版）。
+网页画的就是这里算出来的。接在窗口上的规则见 test_panel_window_rules.py，真画出来的样子见 test_web_panels.py。
 """
 import threading
 

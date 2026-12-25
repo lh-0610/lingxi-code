@@ -1,19 +1,13 @@
 """文件面板的语法高亮：分类是否分开、diff 行底色是否保住、认不出语言 / 大文件是否安静退回。
 
-纯解析部分直接测 syntax_highlight（不建窗口）；和面板有关的用 offscreen 的 QPlainTextEdit
-验证真正写进文档的字符格式。界面里不上 emoji。
+纯解析部分直接测 syntax_highlight（不建窗口）；和面板有关的看发给网页的那份（每段什么底色、哪几个字上什么色），
+网页真画成什么颜色在 test_web_files.py。
 """
 import pytest
 
 from src.ui import syntax_highlight
 from src.ui.theme import THEMES
-
-
-@pytest.fixture()
-def qapp(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
+from test_shell_view import ui, window  # noqa: F401 - 夹具
 
 
 def _kind_at(spans, index, text, needle):
@@ -194,171 +188,82 @@ def test_highlight_uses_theme_colors_not_hardcoded_values():
         assert token.startswith("syn_")
 
 
-# ── 面板里真正写进去的字符格式 ────────────────────────────────
+# ── 面板里：发给网页的那份 ──────────────────────────────────
 
-def _panel(theme="light"):
-    from src.ui.file_panel import FilePanel
-    return FilePanel(None, theme_lookup=lambda k: THEMES[theme][k])
-
-
-def _block_colors(view, block):
-    from PySide6.QtGui import QTextCursor
-    cursor = QTextCursor(view.document())
-    colors = []
-    for i in range(max(0, block.length() - 1)):
-        # charFormat() 给的是光标【前】一个字符的格式，所以位置要 +1 才能拿到第 i 个字符的
-        cursor.setPosition(block.position() + i + 1)
-        colors.append(cursor.charFormat().foreground().color().name())
-    return colors
+@pytest.fixture()
+def panel(ui, monkeypatch):  # noqa: F811
+    """文件面板，外加 .parsed：解析过哪几份。"""
+    real, panel = syntax_highlight.highlight_rows, ui.file_panel
+    panel.parsed = []
+    monkeypatch.setattr(syntax_highlight, "highlight_rows", lambda rows, path, **k: (panel.parsed.append(path), real(rows, path, **k))[1])
+    yield panel
+    panel.close_all()
 
 
-def _code_colors(view, block):
-    """只取正文那一段的颜色：前面的行号列固定是 mv_muted2，别混进断言里。"""
-    colors = _block_colors(view, block)
-    text = block.text()
-    start = text.find("│ ")
-    return colors[(start + 2):] if start >= 0 else colors
-
-
-def _blocks(view):
-    out, block = [], view.document().begin()
-    while block.isValid():
-        out.append(block)
-        block = block.next()
+def _runs(ui):  # noqa: F811
+    """最后一次发给网页的差异：[(底色, 字色, 文字, {上了色的字: 类别})]，一种行一段。"""
+    ui.chat_area._flush()
+    out = []
+    for run in ui.wire.ops("diff")[-1][2]["runs"]:
+        at, marks = 0, {}
+        for skip, size, category in run["marks"]:
+            at += skip
+            marks[run["text"][at:at + size]] = category
+            at += size
+        out.append((run["ground"], run["color"], run["text"], marks))
     return out
 
 
-@pytest.fixture()
-def panels():
-    made = []
-
-    def _make(theme="light"):
-        panel = _panel(theme)
-        made.append(panel)
-        return panel
-
-    yield _make
-    from PySide6.QtCore import QEvent
-    for panel in made:
-        panel.close()
-        panel.deleteLater()
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance()
-    if app is not None:
-        app.sendPostedEvents(None, QEvent.DeferredDelete)
-        app.processEvents()
-
-
-def test_panel_paints_syntax_colors_on_top_of_the_diff_tint(qapp, panels):
-    panel = panels()
-    rows = [
+def test_syntax_colors_sit_on_top_of_the_diff_tint(ui, panel):  # noqa: F811
+    panel.open_file("a.py", [
         (None, "hunk", "@@ -1,2 +1,3 @@"),
-        (1, "ctx", ' import os'),
+        (None, "del", '-old = "gone"'),
         (2, "add", '+def greet(x: int = 3):'),
         (3, "add", '+    return "hi"'),
-    ]
-    panel.open_file("a.py", rows)
-    view = panel._panes["a.py"]
-    blocks = _blocks(view)
-
-    add_block = blocks[2]
-    colors = _block_colors(view, add_block)
-    assert THEMES["light"]["syn_keyword"] in colors, "def 上关键字色"
-    assert THEMES["light"]["syn_string"] not in colors  # 这一行没有字符串
-    assert THEMES["light"]["mv_ok"] in colors, "没被语法覆盖的部分仍是新增绿"
-
-    tint = add_block.blockFormat().background().color().name()
-    assert tint != THEMES["light"]["mv_view_bg"], "新增行整行的淡绿底要保留（不是靠文字色）"
-
-    string_block = blocks[3]
-    assert THEMES["light"]["syn_string"] in _block_colors(view, string_block)
+    ])
+    hunk, gone, added = _runs(ui)
+    assert hunk[3] == {}, "段落头不是代码"
+    assert gone[:2] == ("mv_bad", "mv_bad") and gone[3]['"gone"'] == "string", "删除行的淡红底留着，字照样上色"
+    assert added[:2] == ("mv_ok", "mv_ok"), "没被语法覆盖的部分仍是新增绿"
+    assert added[3]["def"] == added[3]["return"] == "keyword" and added[3]['"hi"'] == "string"
 
 
-def test_deleted_rows_keep_their_red_tint_under_syntax_colors(qapp, panels):
-    panel = panels()
-    rows = [
-        (None, "hunk", "@@ -1,1 +1,1 @@"),
-        (None, "del", '-old = "gone"'),
-        (1, "add", '+old = "new"'),
-    ]
-    panel.open_file("a.py", rows)
-    view = panel._panes["a.py"]
-    del_block = _blocks(view)[1]
-    assert THEMES["light"]["syn_string"] in _block_colors(view, del_block)
-    assert del_block.blockFormat().background().color().name() != THEMES["light"]["mv_view_bg"], \
-        "删除行整行的淡红底保留"
-
-
-def test_panel_falls_back_to_row_colors_without_a_grammar(qapp, panels, monkeypatch):
+def test_panel_falls_back_to_row_colors_without_a_grammar(ui, panel, monkeypatch):  # noqa: F811
     monkeypatch.setattr("src.codeintel.parser_for_path", lambda path: (None, None))
-    panel = panels()
     panel.open_file("a.py", [(1, "add", "+x = 1"), (None, "del", "-y = 2")])
-    view = panel._panes["a.py"]
-    blocks = _blocks(view)
-    assert THEMES["light"]["mv_ok"] in _block_colors(view, blocks[0])
-    assert THEMES["light"]["mv_bad"] in _block_colors(view, blocks[1])
+    assert _runs(ui) == [("mv_ok", "mv_ok", "+x = 1\n", {}), ("mv_bad", "mv_bad", "-y = 2\n", {})]
 
 
-def test_theme_switch_recolors_without_reparsing(qapp, panels, monkeypatch):
-    panel = panels()
+def test_theme_switch_recolors_without_reparsing(ui, panel):  # noqa: F811
     panel.open_file("a.py", [(1, "ctx", "def f(): pass")])
-    view = panel._panes["a.py"]
-    assert THEMES["light"]["syn_keyword"] in _block_colors(view, _blocks(view)[0])
-
-    calls = []
-    original = syntax_highlight.highlight_rows
-
-    def _counting(rows, path, *args, **kwargs):
-        calls.append(path)
-        return original(rows, path, *args, **kwargs)
-
-    monkeypatch.setattr(syntax_highlight, "highlight_rows", _counting)
-    panel.theme_lookup = lambda k: THEMES["dark"][k]
-    panel.apply_theme()
-    assert THEMES["dark"]["syn_keyword"] in _block_colors(view, _blocks(view)[0]), \
-        "切主题：语法色跟着换"
-    assert calls == [], "内容没变，切主题不该再解析一遍"
+    assert panel.parsed == ["a.py"]
+    was = ui.theme
+    try:
+        for _ in range(2):
+            ui._toggle_theme()
+            ui.chat_area._flush()
+            css = ui.wire.ops("setup")[-1][1]["css"]
+            assert css["tok-keyword"] == THEMES[ui.theme]["syn_keyword"], "切主题：语法色跟着换"
+    finally:
+        assert ui.theme == was
+    assert panel.parsed == ["a.py"], "内容没变，切主题不该再解析一遍"
 
 
-def test_reopening_the_same_file_reparses_after_content_changes(qapp, panels, monkeypatch):
-    panel = panels()
+def test_reopening_the_same_file_reparses_after_content_changes(ui, panel):  # noqa: F811
     panel.open_file("a.py", [(1, "ctx", "x = 1")])
-    calls = []
-    original = syntax_highlight.highlight_rows
-
-    def _counting(rows, path, *args, **kwargs):
-        calls.append(list(rows))
-        return original(rows, path, *args, **kwargs)
-
-    monkeypatch.setattr(syntax_highlight, "highlight_rows", _counting)
     panel.open_file("a.py", [(1, "ctx", 'x = "two"')])
-    assert len(calls) == 1, "内容换了要重新解析"
-    view = panel._panes["a.py"]
-    assert THEMES["light"]["syn_string"] in _block_colors(view, _blocks(view)[0])
+    assert panel.parsed == ["a.py"] * 2, "内容换了要重新解析"
+    assert _runs(ui)[0][3]['"two"'] == "string"
 
 
-def test_closing_a_tab_drops_its_highlight_cache(qapp, panels):
-    panel = panels()
+def test_closing_a_tab_drops_its_highlight_cache(ui, panel):  # noqa: F811
     panel.open_file("a.py", [(1, "ctx", "x = 1")])
     assert "a.py" in panel._spans
     panel.close_file("a.py")
     assert "a.py" not in panel._spans, "关掉标签别留着解析结果"
 
 
-def test_big_file_in_the_panel_stays_plain_and_fast(qapp, panels):
-    panel = panels()
-    rows = [(i, "ctx", f"x_{i} = {i}  # 注释") for i in range(1, 4000)]
-    panel.open_file("a.py", rows)
-    view = panel._panes["a.py"]
-    assert "x_3999" in view.toPlainText()
-    colors = set(_code_colors(view, _blocks(view)[0]))
-    assert colors == {THEMES["light"]["mv_text"]}, "超过上限不高亮，正文色就好"
-
-
-def test_panel_text_has_no_emoji(qapp, panels):
-    panel = panels()
-    panel.open_file("a.py", [(1, "ctx", "def f(): pass")])
-    panel.open_file("b.java", [(1, "ctx", "class B {}")])
-    text = "".join(view.toPlainText() for view in panel._panes.values())
-    text += panel.path_label.text() + panel.hint_label.text()
-    assert not [ch for ch in text if ord(ch) > 0x1F000], "界面里不用 emoji"
+def test_big_file_in_the_panel_stays_plain(ui, panel):  # noqa: F811
+    panel.open_file("a.py", [(i, "ctx", f"x_{i} = {i}  # 注释") for i in range(1, 4000)])
+    (ground, color, text, marks), = _runs(ui)
+    assert (ground, color, marks) == ("", "mv_text", {}) and "x_3999" in text, "超过上限不高亮，正文色就好"

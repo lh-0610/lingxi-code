@@ -1,55 +1,38 @@
-"""B10b：真实 Qt 入口、队列回执与真实子进程，禁止调用模型/CLI。"""
+"""B10b：「后台任务」页在 Python 这边的一半（ui/web_background.py）配真实子进程，禁止调用模型/CLI。网页画成什么样在 test_web_background.py。"""
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from src import background as bg, session, state
+from src.loop import Timer, loop
 
 
-@pytest.fixture
-def qapp(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    from PySide6.QtGui import QFont, QFontDatabase
-    app = QApplication.instance() or QApplication([])
-    original_font = QFont(app.font())
-    if not getattr(app, "_b10b_fonts_loaded", False):
-        for name in ("msyh.ttc", "consola.ttf"):
-            path = Path("C:/Windows/Fonts") / name
-            if path.exists():
-                QFontDatabase.addApplicationFont(str(path))
-        app._b10b_fonts_loaded = True
-    font = QFont("Microsoft YaHei")
-    font.setPixelSize(14)
-    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-    app.setFont(font)
-    yield app
-    app.setFont(original_font)
-
-
-def wait(app, predicate, timeout=5):
+def wait(predicate, timeout=5):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        app.processEvents()
+        loop.spin_once()
         if predicate():
             return
         time.sleep(.01)
     assert predicate(), "未达到预期状态"
 
 
-def dispose(widget, app):
-    from PySide6.QtCore import QEvent
-    import shiboken6
-    if shiboken6.isValid(widget):
-        widget.close()
-        widget.deleteLater()
-        app.sendPostedEvents(None, QEvent.DeferredDelete)
-        app.processEvents()
+class Page:
+    """网页那头：记着现在画着什么，输出照发来的一截截拼。"""
+
+    def __init__(self):
+        self.view, self.scrolled, self.drawn, self.output = SimpleNamespace(_send=self._send), {}, {}, ""
+
+    def show(self, op, what):
+        self.drawn[op] = what
+
+    def _send(self, op, cut, text):
+        assert op == "bgOutput"
+        self.output = text if cut < 0 else self.output[cut:] + text
 
 
 @pytest.fixture(autouse=True)
@@ -101,14 +84,26 @@ def manager_env(project_dir, isolated_memory, monkeypatch):
 
 
 @pytest.fixture
-def panel(qapp):
-    from src.ui.background_panel import BackgroundPanel
-    from src.ui.theme import THEMES
-    widget = BackgroundPanel(THEMES["light"].__getitem__)
+def panel():
+    from src.ui.web_background import WebBackground
+    page = Page()
+    widget = WebBackground(page)
+    widget.page = page
     widget.show()
-    qapp.processEvents()
     yield widget
-    dispose(widget, qapp)
+    widget.hide()
+    widget.deleteLater()
+    loop.spin_once()
+
+
+def detail(panel) -> dict:
+    """网页上「详情」那一半此刻画着什么。"""
+    return panel.page.drawn["bgDetail"]
+
+
+def click_stop(panel):
+    """点画着的那个停止按钮。灰着的在网页里点不动，这里照样报上来：后台自己也要拦得住。"""
+    panel._got_bgStop(detail(panel)["key"])
 
 
 class Proc:
@@ -135,15 +130,12 @@ def register(proc=None, sess=None, command="fixture"):
 
 
 def select(panel, bg_id):
-    from PySide6.QtCore import Qt
+    """在列表里点中这一条，返回它那一行画着什么。"""
     panel.refresh()
-    for index in range(panel.tree.topLevelItemCount()):
-        item = panel.tree.topLevelItem(index)
-        if item.data(0, Qt.UserRole) == bg_id:
-            panel.tree.setCurrentItem(item)
-            assert panel._selected_id == bg_id
-            return item
-    pytest.fail(f"列表中没有 {bg_id}")
+    [row] = [r for r in panel._desk.rows() if r["id"] == bg_id]
+    panel._got_bgPick(panel._keys[bg_id])
+    assert panel._desk.selected == bg_id and detail(panel)["key"] == panel._keys[bg_id]
+    return row
 
 
 def spawn(script, sess):
@@ -165,13 +157,13 @@ def spawn(script, sess):
     ({"running": False, "exit_code": -9, "end_kind": "stopped"}, "停止请求后"),
 ])
 def test_states_never_claim_task_verified(fields, label):
-    from src.ui.background_panel import process_status
+    from src.control.background_view import process_status
     text, _ = process_status(fields)
     assert label in text
     assert "验证通过" not in text and "任务完成" not in text
 
 
-def test_two_real_commands_stop_only_selected(panel, qapp):
+def test_two_real_commands_stop_only_selected(panel):
     first = session.get_active()
     first.current_session_id = "session-A"
     first.active_run_id = "run-A"
@@ -180,21 +172,21 @@ def test_two_real_commands_stop_only_selected(panel, qapp):
     a, pa = spawn("import time; print('output-A', flush=True); time.sleep(30)", first)
     b, pb = spawn("import time; print('output-B', flush=True); time.sleep(30)", second)
     try:
-        wait(qapp, lambda: "output-A" in "".join(bg.get_snapshot(a)["output_tail"]))
-        wait(qapp, lambda: "output-B" in "".join(bg.get_snapshot(b)["output_tail"]))
+        wait(lambda: "output-A" in "".join(bg.get_snapshot(a)["output_tail"]))
+        wait(lambda: "output-B" in "".join(bg.get_snapshot(b)["output_tail"]))
         item = select(panel, a)
-        assert "session-A" in item.text(2)
-        assert item.text(4) == "—"
-        assert "run-A" in panel.metadata.toPlainText()
-        assert panel.output.toPlainText().strip() == "output-A"
+        assert "session-A" in item["source"]
+        assert item["code"] == "—"
+        assert "run-A" in detail(panel)["info"]
+        assert panel.page.output.strip() == "output-A"
         session.set_active(second)
-        panel.stop_btn.click()
-        wait(qapp, lambda: not panel._busy)
+        click_stop(panel)
+        wait(lambda: not panel._desk.busy)
         assert pa.poll() is not None and pb.poll() is None
-        assert "已确认主进程退出" in panel.stop_note.text()
+        assert "已确认主进程退出" in detail(panel)["feedback"]
         select(panel, b)
-        assert panel.output.toPlainText().strip() == "output-B"
-        assert "session-B" in panel.metadata.toPlainText()
+        assert panel.page.output.strip() == "output-B"
+        assert "session-B" in detail(panel)["info"]
     finally:
         bg.stop(a, wait_timeout=3)
         bg.stop(b, wait_timeout=3)
@@ -202,18 +194,18 @@ def test_two_real_commands_stop_only_selected(panel, qapp):
         pb.wait(timeout=5)
 
 
-def test_real_nonzero_exit_and_timer_refresh(panel, qapp):
+def test_real_nonzero_exit_and_timer_refresh(panel):
     bg_id, proc = spawn("import sys; print('failed-output'); sys.exit(7)", session.get_active())
     proc.wait(timeout=5)
-    wait(qapp, lambda: bg_id in panel._snapshots and panel._snapshots[bg_id]["output_complete"])
+    wait(lambda: bg_id in panel._desk.snapshots and panel._desk.snapshots[bg_id]["output_complete"])
     item = select(panel, bg_id)
-    assert item.text(4) == "7"
-    assert "异常退出" in panel.detail_title.text()
-    assert "failed-output" in panel.output.toPlainText()
-    assert not panel.stop_btn.isEnabled()
+    assert item["code"] == "7"
+    assert "异常退出" in detail(panel)["title"]
+    assert "failed-output" in panel.page.output
+    assert not detail(panel)["can_stop"]
 
 
-def test_stopping_is_async_duplicate_safe_and_late_reply_stays_with_id(panel, qapp, monkeypatch):
+def test_stopping_is_async_duplicate_safe_and_late_reply_stays_with_id(panel, monkeypatch):
     a, b = register(), register(command="other")
     select(panel, a)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -232,54 +224,53 @@ def test_stopping_is_async_duplicate_safe_and_late_reply_stays_with_id(panel, qa
     monkeypatch.setattr(bg, "stop", delayed)
     main_thread = threading.get_ident()
     try:
-        panel.stop_btn.click()
+        click_stop(panel)
         assert entered.wait(2)
-        assert not panel.stop_btn.isEnabled()
-        panel._stop_selected()  # 即使程序直接重复触发也不启动第二条线程。
+        assert not detail(panel)["can_stop"]
+        click_stop(panel)  # 即使程序直接重复触发也不启动第二条线程。
         select(panel, b)
-        from PySide6.QtCore import QTimer
         responsive = []
-        QTimer.singleShot(0, panel, lambda: responsive.append(True))
-        wait(qapp, lambda: responsive)
+        Timer.singleShot(0, panel, lambda: responsive.append(True))
+        wait(lambda: responsive)
         assert calls == [a] and threads[0] != main_thread
-        assert "已确认主进程退出" not in panel.stop_note.text()
+        assert "已确认主进程退出" not in detail(panel)["feedback"]
         release.set()
         assert finished.wait(3)
-        # 回执是队列 Signal，不由工作线程直接改控件。
-        assert a in panel._busy
-        wait(qapp, lambda: a not in panel._busy)
-        assert panel._selected_id == b and panel.stop_btn.isEnabled()
-        assert "已确认主进程退出" not in panel.stop_note.text()
+        # 回执排队回到界面线程，不由工作线程直接改。
+        assert a in panel._desk.busy
+        wait(lambda: a not in panel._desk.busy)
+        assert panel._desk.selected == b and detail(panel)["can_stop"]
+        assert "已确认主进程退出" not in detail(panel)["feedback"]
         select(panel, a)
-        assert "已确认主进程退出" in panel.stop_note.text()
+        assert "已确认主进程退出" in detail(panel)["feedback"]
     finally:
         release.set()
-        wait(qapp, lambda: not panel._busy)
+        wait(lambda: not panel._desk.busy)
 
 
-def test_stop_failure_keeps_record_and_can_retry(panel, qapp, monkeypatch):
+def test_stop_failure_keeps_record_and_can_retry(panel, monkeypatch):
     bg_id = register()
     select(panel, bg_id)
     monkeypatch.setattr(bg, "_kill_proc_tree", lambda *a, **k:
                         {"request_sent": False, "error": "permission denied"})
-    panel.stop_btn.click()
-    wait(qapp, lambda: not panel._busy)
+    click_stop(panel)
+    wait(lambda: not panel._desk.busy)
     assert bg.get_snapshot(bg_id)["running"] is True
-    assert "尚未确认" in panel.stop_note.text()
-    assert "permission denied" in panel.output_note.toPlainText()
-    assert panel.stop_btn.text() == "重试停止" and panel.stop_btn.isEnabled()
+    assert "尚未确认" in detail(panel)["feedback"]
+    assert "permission denied" in detail(panel)["note"]
+    assert detail(panel)["stop"] == "重试停止" and detail(panel)["can_stop"]
 
     def accepted(proc, **kwargs):
         proc.kill()
         return {"request_sent": True, "tree_error": "descendants not verified"}
 
     monkeypatch.setattr(bg, "_kill_proc_tree", accepted)
-    panel.stop_btn.click()
-    wait(qapp, lambda: not panel._busy)
+    click_stop(panel)
+    wait(lambda: not panel._desk.busy)
     assert bg.get_snapshot(bg_id)["stop_attempts"] == 2
-    assert "已确认主进程退出" in panel.stop_note.text()
-    assert "descendants not verified" in panel.output_note.toPlainText()
-    assert not panel.stop_btn.isEnabled()
+    assert "已确认主进程退出" in detail(panel)["feedback"]
+    assert "descendants not verified" in detail(panel)["note"]
+    assert not detail(panel)["can_stop"]
 
 
 def test_exit_before_click_does_not_dispatch_stop(panel, monkeypatch):
@@ -289,9 +280,9 @@ def test_exit_before_click_does_not_dispatch_stop(panel, monkeypatch):
     proc.code = 0
     calls = []
     monkeypatch.setattr(bg, "stop", lambda *a, **k: calls.append(a))
-    panel.stop_btn.click()
-    assert not calls and not panel._busy
-    assert "正常退出" in panel.detail_title.text()
+    click_stop(panel)
+    assert not calls and not panel._desk.busy
+    assert "正常退出" in detail(panel)["title"]
 
 
 def test_frozen_sources_and_current_scope_do_not_change_session_binding(panel):
@@ -302,24 +293,24 @@ def test_frozen_sources_and_current_scope_do_not_change_session_binding(panel):
     b.current_session_id, b.is_subagent = "child-B", True
     b_id = register(sess=b)
     select(panel, b_id)
-    assert "子 Agent" in panel.metadata.toPlainText()
-    assert "frozen-cwd" in panel.metadata.toPlainText()
+    assert "子 Agent" in detail(panel)["info"]
+    assert "frozen-cwd" in detail(panel)["info"]
     assert session.get_bound() is None
     session.set_active(b)
     state.current_project = "other-project"
     panel.refresh()
-    assert "frozen-project" in panel.metadata.toPlainText()
+    assert "frozen-project" in detail(panel)["info"]
     assert session.get_active() is b and session.get_bound() is None
-    panel.scope_combo.setCurrentIndex(1)
-    assert set(panel._snapshots) == {b_id}
+    panel._got_bgScope(True)
+    assert set(panel._desk.snapshots) == {b_id}
     session.set_active(a)
     panel.refresh()
-    assert set(panel._snapshots) == {a_id}
-    assert not panel.stop_btn.isEnabled()  # 原选择 B 不会自动指向 A。
-    assert "不在当前列表" in panel.detail_title.text()
-    panel.scope_combo.setCurrentIndex(0)
-    assert set(panel._snapshots) == {a_id, b_id}
-    assert "child-B" in panel.metadata.toPlainText()
+    assert set(panel._desk.snapshots) == {a_id}
+    assert not detail(panel)["can_stop"]  # 原选择 B 不会自动指向 A。
+    assert "不在当前列表" in detail(panel)["title"]
+    panel._got_bgScope(False)
+    assert set(panel._desk.snapshots) == {a_id, b_id}
+    assert "child-B" in detail(panel)["info"]
 
 
 def test_output_tail_plaintext_loss_and_read_error(panel, monkeypatch):
@@ -331,8 +322,8 @@ def test_output_tail_plaintext_loss_and_read_error(panel, monkeypatch):
         bg._append_output_locked(task, "<script>raw-output</script>\n")
         task.read_error = "broken pipe"
     select(panel, bg_id)
-    assert panel.output.toPlainText() == "<script>raw-output</script>\n"
-    notes = panel.output_note.toPlainText()
+    assert panel.page.output == "<script>raw-output</script>\n"
+    notes = detail(panel)["note"]
     assert "100" in notes and "无法补读" in notes and "broken pipe" in notes
     assert "读取失败" in notes and "未捕获到输出" not in notes
 
@@ -342,91 +333,44 @@ def test_output_incomplete_distinct_from_no_output(panel):
     with bg._LOCK:
         bg._tasks[bg_id].reader_done.clear()
     select(panel, bg_id)
-    assert "仍在读取" in panel.output_note.toPlainText()
+    assert "仍在读取" in detail(panel)["note"]
     with bg._LOCK:
         bg._tasks[bg_id].reader_done.set()
     panel.refresh()
-    assert "未捕获到输出" in panel.output_note.toPlainText()
+    assert "未捕获到输出" in detail(panel)["note"]
 
 
-def test_reading_scrollback_does_not_jump_to_end(panel, qapp):
-    from PySide6.QtWidgets import QAbstractSlider
-    bg_id = register()
-    with bg._LOCK:
-        bg._append_output_locked(bg._tasks[bg_id], "\n".join(f"line {i}" for i in range(200)))
-    select(panel, bg_id)
-    qapp.processEvents()
-    bar = panel.output.verticalScrollBar()
-    assert bar.maximum() > 10
-    assert bar.value() == bar.maximum(), "跟随时选中就在最新一行"
-    bar.setSliderPosition(10)
-    bar.triggerAction(QAbstractSlider.SliderMove)   # 用户拖动滚动条（程序改位置不算用户在看旧输出）
-    assert not panel.follow_box.isChecked()
-    with bg._LOCK:
-        bg._append_output_locked(bg._tasks[bg_id], "\nnext-line")
-    panel.refresh()
-    assert bar.value() == 10
-    bar.setSliderPosition(bar.maximum())
-    bar.triggerAction(QAbstractSlider.SliderMove)
-    assert panel.follow_box.isChecked(), "翻回底部就恢复跟随"
-
-
-def test_follow_stays_at_the_end_after_stop(panel, qapp):
-    """停止后详情里多出一行回执、输出框变矮：跟随时仍要停在最新一行。
-    原来滚动位置会跳回开头，看到的是旧输出。"""
-    proc = Proc()
-    bg_id = register(proc)
-    select(panel, bg_id)
-    for i in range(12):
-        with bg._LOCK:
-            bg._append_output_locked(bg._tasks[bg_id], f"dev server alive {i}\n")
-        panel.refresh()
-        qapp.processEvents()
-    bar = panel.output.verticalScrollBar()
-    assert bar.maximum() > 0 and bar.value() == bar.maximum()
-    # 文字也要真的滚过去：只动滚动条、文字停在开头的话，看到的仍是旧输出
-    assert panel.output.firstVisibleBlock().blockNumber() == bar.value()
-    with bg._LOCK:
-        bg._tasks[bg_id].stop_requested = True
-    proc.code = 1
-    panel._feedback[bg_id] = "已确认主进程退出。"
-    panel.refresh()
-    for _ in range(10):
-        qapp.processEvents()
-    assert panel.follow_box.isChecked()
-    assert bar.value() == bar.maximum(), "停止后还停在最新一行"
-    assert panel.output.firstVisibleBlock().blockNumber() == bar.value()
-
-
-def test_source_shows_session_title_and_exited_task_does_not_offer_retry(panel, qapp):
+def test_source_shows_session_title_and_exited_task_does_not_offer_retry(panel):
     a = session.get_active()
     a.current_session_id, a.current_session_title = "20261028_173054_014446", "跑一下构建"
     bg_id = register(Proc(0), sess=a)
     select(panel, bg_id)
     panel.refresh()
-    row = panel.tree.topLevelItem(0)
-    assert "跑一下构建" in row.text(2) and "20261028" not in row.text(2)
-    assert "20261028_173054_014446" in panel.metadata.toPlainText(), "id 留在任务信息里方便排查"
+    [row] = panel._desk.rows()
+    assert "跑一下构建" in row["source"] and "20261028" not in row["source"]
+    assert "20261028_173054_014446" in detail(panel)["info"], "id 留在任务信息里方便排查"
     with bg._LOCK:
         bg._tasks[bg_id].stop_requested = True
     panel.refresh()
     assert bg.get_snapshot(bg_id)["running"] is False
-    assert panel.stop_btn.text() == "停止此任务" and not panel.stop_btn.isEnabled()
+    assert detail(panel)["stop"] == "停止此任务" and not detail(panel)["can_stop"]
 
 
 def test_evicted_selection_never_controls_another_record(panel, monkeypatch):
     monkeypatch.setattr(bg.limits, "BG_MAX_RETAINED_EXITED", 1)
     a_id = register(Proc(0))
     select(panel, a_id)
+    key = detail(panel)["key"]
     b_id = register(Proc(0), command="second")
     panel.refresh()
-    assert set(panel._snapshots) == {b_id}
-    assert panel._selected_id == a_id
-    assert not panel.stop_btn.isEnabled()
-    assert "不能据此判断" in panel.output_note.toPlainText()
+    assert set(panel._desk.snapshots) == {b_id}
+    assert panel._desk.selected == a_id
+    assert not detail(panel)["can_stop"]
+    assert "不能据此判断" in detail(panel)["note"]
     calls = []
     monkeypatch.setattr(bg, "stop", lambda *a, **k: calls.append(a))
-    panel._stop_selected()
+    click_stop(panel)
+    panel._got_bgStop(key)                               # 记录清掉以前画的那个按钮，晚到的一下
     assert not calls
 
 
@@ -440,13 +384,13 @@ def test_refresh_failure_shows_stale_data_and_disables_control(panel, monkeypatc
 
     monkeypatch.setattr(bg, "list_snapshots", fail)
     panel.refresh()
-    assert "旧数据" in panel.list_note.text()
-    assert not panel.stop_btn.isEnabled()
-    panel._stop_selected()
-    assert not panel._busy
+    assert panel.page.drawn["bgPage"]["stale"] and "旧数据" in panel.page.drawn["bgPage"]["note"]
+    assert not detail(panel)["can_stop"]
+    click_stop(panel)
+    assert not panel._desk.busy
     monkeypatch.setattr(bg, "list_snapshots", original)
     panel.refresh()
-    assert panel.stop_btn.isEnabled()
+    assert detail(panel)["can_stop"]
 
 
 def test_click_snapshot_failure_dispatches_nothing(panel, monkeypatch):
@@ -459,83 +403,27 @@ def test_click_snapshot_failure_dispatches_nothing(panel, monkeypatch):
 
     monkeypatch.setattr(bg, "get_snapshot", fail)
     monkeypatch.setattr(bg, "stop", lambda *a, **k: calls.append(a))
-    panel.stop_btn.click()
-    assert not calls and not panel._busy
-    assert "未请求停止" in panel.stop_note.text()
+    click_stop(panel)
+    assert not calls and not panel._desk.busy
+    assert "未请求停止" in detail(panel)["feedback"]
 
 
-def test_unknown_process_and_failed_stop_remain_unknown(panel, qapp, monkeypatch):
+def test_unknown_process_and_failed_stop_remain_unknown(panel, monkeypatch):
     class Unknown(Proc):
         def poll(self):
             raise OSError("lost process status")
 
     bg_id = register(Unknown())
     item = select(panel, bg_id)
-    assert item.text(4) == "—" and "状态未知" in item.text(1)
+    assert item["code"] == "—" and "状态未知" in item["status"]
     calls = []
     monkeypatch.setattr(bg, "_kill_proc_tree", lambda *a, **k: calls.append(a))
-    panel.stop_btn.click()
-    wait(qapp, lambda: not panel._busy)
+    click_stop(panel)
+    wait(lambda: not panel._desk.busy)
     assert not calls
-    assert "状态未知" in panel.detail_title.text()
-    assert "尚未确认" in panel.stop_note.text()
-    assert "lost process status" in panel.output_note.toPlainText()
-
-
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_narrow_dock_keeps_command_readable_and_diagnostics_scrollable(panel, qapp, theme):
-    from src.ui.theme import THEMES
-    panel._color = THEMES[theme].__getitem__
-    panel.apply_theme()
-    bg_id = register()
-    with bg._LOCK:
-        bg._tasks[bg_id].read_error = "long diagnostic " * 100
-    select(panel, bg_id)
-    panel.resize(600, 520)
-    qapp.processEvents()
-    # 停靠栏布局：命令列吃掉剩余宽度、不横向滚动；来源 / 退出码列收起，放进悬停提示
-    assert panel.tree.columnWidth(0) >= 220
-    assert panel.tree.horizontalScrollBar().maximum() == 0
-    assert panel.tree.isHeaderHidden()
-    assert panel.tree.isColumnHidden(2) and panel.tree.isColumnHidden(4)
-    item = panel.tree.currentItem()
-    assert "来源：" in item.toolTip(0) and "退出码：" in item.toolTip(0)
-    assert panel.output_note.height() <= 85
-    assert panel.output_note.verticalScrollBar().maximum() > 0
-    assert panel.output.height() >= 90
-    assert panel.output.viewport().height() >= 60
-    assert panel.output.parentWidget().rect().contains(panel.output.geometry())
-
-
-def test_expanded_details_and_stop_feedback_keep_output_inside_its_containers(panel, qapp):
-    bg_id = register()
-    with bg._LOCK:
-        task = bg._tasks[bg_id]
-        task.read_error = "long diagnostic " * 100
-        bg._append_output_locked(task, "\n".join(f"output line {i}" for i in range(30)))
-    select(panel, bg_id)
-    panel.resize(600, 560)
-    panel.info_btn.click()
-    panel._feedback[bg_id] = "停止尚未确认：" + "long error " * 8
-    panel._render_selected()
-
-    def visible_output():
-        from PySide6.QtCore import QPoint, QRect
-        parent = panel.output.parentWidget()
-        while parent is not None:
-            # 检查输出本身在各层祖先里的可见范围；容器的边框或留白不代表输出。
-            bounds = QRect(panel.output.mapTo(parent, QPoint()), panel.output.size())
-            if not parent.rect().contains(bounds):
-                return False
-            if parent is panel:
-                break
-            parent = parent.parentWidget()
-        return panel.output.viewport().height() >= 60
-
-    wait(qapp, visible_output)
-    assert panel.metadata.isVisible() and panel.stop_note.isVisible()
-    assert panel.output.height() >= 90
-    assert panel.output.verticalScrollBar().maximum() > 0
+    assert "状态未知" in detail(panel)["title"]
+    assert "尚未确认" in detail(panel)["feedback"]
+    assert "lost process status" in detail(panel)["note"]
 
 
 def test_stop_thread_start_failure_reported(panel, monkeypatch):
@@ -543,24 +431,23 @@ def test_stop_thread_start_failure_reported(panel, monkeypatch):
     select(panel, bg_id)
     monkeypatch.setattr(threading.Thread, "start", lambda *a:
                         (_ for _ in ()).throw(RuntimeError("thread unavailable")))
-    panel.stop_btn.click()
-    assert not panel._busy
-    assert "无法启动停止线程" in panel.stop_note.text()
-    assert bg.get_snapshot(bg_id)["running"] is True and panel.stop_btn.isEnabled()
+    click_stop(panel)
+    assert not panel._desk.busy
+    assert "无法启动停止线程" in detail(panel)["feedback"]
+    assert bg.get_snapshot(bg_id)["running"] is True and detail(panel)["can_stop"]
 
 
-def test_hide_close_and_reopen_only_change_refresh(panel, qapp):
+def test_hide_close_and_reopen_only_change_refresh(panel):
     bg_id = register()
     select(panel, bg_id)
     assert panel._timer.isActive()
-    panel.close()
+    panel.hide()
     assert not panel._timer.isActive() and bg.get_snapshot(bg_id)["running"] is True
     panel.show()
-    qapp.processEvents()
-    assert panel._timer.isActive() and panel._selected_id == bg_id
+    assert panel._timer.isActive() and panel._desk.selected == bg_id
 
 
-def test_destroyed_panel_tolerates_late_stop_receipt(panel, qapp, monkeypatch):
+def test_destroyed_panel_tolerates_late_stop_receipt(panel, monkeypatch):
     bg_id = register()
     select(panel, bg_id)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -577,47 +464,39 @@ def test_destroyed_panel_tolerates_late_stop_receipt(panel, qapp, monkeypatch):
 
     monkeypatch.setattr(bg, "stop", delayed)
     try:
-        panel.stop_btn.click()
+        click_stop(panel)
         assert entered.wait(2)
-        dispose(panel, qapp)
+        panel.deleteLater()
+        loop.spin_once()
+        drawn = dict(panel.page.drawn)
         release.set()
         assert finished.wait(3)
-        wait(qapp, lambda: not any(t.name == f"bg-stop-{bg_id}" for t in threading.enumerate()))
-        assert not errors
+        wait(lambda: not any(t.name == f"bg-stop-{bg_id}" for t in threading.enumerate()))
+        loop.spin_once()
+        assert not errors and panel.page.drawn == drawn, "回执没处可去：不报错，也不去画"
         assert bg.get_snapshot(bg_id)["running"] is False
     finally:
         release.set()
 
 
-def test_real_sidebar_entry_reuses_panel_and_hides_with_main_window(qapp, monkeypatch):
-    from src import tools
-    from src.ui.chat_window import ChatUI
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    ui = ChatUI()
-    try:
+def test_sidebar_entry_reuses_the_page_and_stops_looking_with_the_window(monkeypatch):
+    from fake_shell import one_window, post, ready
+    from src.ui.file_panel import BACKGROUND_KEY
+    with one_window() as ui:
+        ready(ui)
         ui.resize(1400, 860)          # 停靠栏要放得下（窗口太窄时面板先收起，拉宽才显示）
-        ui.show()
-        qapp.processEvents()
-        ui.background_btn.click()
+        post(ui, t="openBackground")
         widget = ui._background_panel
-        # 停靠在对话区右边的「后台」标签，不是独立窗口
-        from src.ui.file_panel import BACKGROUND_KEY
-        assert widget.isVisible() and not widget.isWindow() and widget._timer.isActive()
+        # 停靠在对话区右边的「后台」标签
+        assert widget.isVisible() and widget._timer.isActive()
         assert ui.file_panel.is_tab_current(BACKGROUND_KEY)
-        ui.background_btn.click()
+        post(ui, t="openBackground")
         assert ui._background_panel is widget
         ui.hide()
         assert not widget.isVisible() and not widget._timer.isActive()
         ui.show()
-        ui.background_btn.click()
-        assert widget.isVisible()
-        ui.theme = "dark"
-        ui._apply_theme()
-        assert ui._t("win_bg") in widget.styleSheet()
-    finally:
-        state.ui_ref = None
-        dispose(ui, qapp)
+        post(ui, t="openBackground")
+        assert widget.isVisible() and widget._timer.isActive()
 
 
 def test_new_process_has_no_old_pid_control(panel):
@@ -659,20 +538,20 @@ class TestDevServerUrl:
         assert bg.dev_server_url({"output_tail": ["http://[::1]:9000/"]}) == "http://[::1]:9000"
 
 
-def test_open_browser_button_disabled_without_url(panel, qapp):
+def test_open_browser_button_disabled_without_url(panel):
     bg_id, proc = spawn("import time; print('plain output', flush=True); time.sleep(30)",
                         session.get_active())
     try:
-        wait(qapp, lambda: "plain output" in "".join(bg.get_snapshot(bg_id)["output_tail"]))
+        wait(lambda: "plain output" in "".join(bg.get_snapshot(bg_id)["output_tail"]))
         select(panel, bg_id)
-        assert not panel.open_browser_btn.isEnabled()
-        assert "未从任务输出识别到" in panel.open_browser_btn.toolTip()
+        assert not detail(panel)["can_open"]
+        assert "未从任务输出识别到" in detail(panel)["open_tip"]
     finally:
         proc.kill()
         proc.wait(timeout=5)
 
 
-def test_open_browser_button_passes_url_and_task_session(panel, qapp):
+def test_open_browser_button_passes_url_and_task_session(panel):
     """真实任务输出里的 dev server 地址 → 按钮启用 → 点击把 (url, 任务所属会话) 交给宿主。"""
     sess = session.get_active()
     called = []
@@ -681,26 +560,26 @@ def test_open_browser_button_passes_url_and_task_session(panel, qapp):
         "import time; print('dev server at http://localhost:5173/', flush=True); time.sleep(30)",
         sess)
     try:
-        wait(qapp, lambda: "localhost:5173" in "".join(bg.get_snapshot(bg_id)["output_tail"]))
+        wait(lambda: "localhost:5173" in "".join(bg.get_snapshot(bg_id)["output_tail"]))
         select(panel, bg_id)
-        assert panel.open_browser_btn.isEnabled()
-        assert panel._dev_url == "http://localhost:5173"
-        panel.open_browser_btn.click()
+        assert detail(panel)["can_open"]
+        assert "http://localhost:5173（" in detail(panel)["open_tip"]
+        panel._got_bgOpen(detail(panel)["key"])
         assert called == [("http://localhost:5173", sess)]
     finally:
         proc.kill()
         proc.wait(timeout=5)
 
 
-def test_open_browser_button_disabled_without_host_callback(panel, qapp):
+def test_open_browser_button_disabled_without_host_callback(panel):
     panel.open_browser_fn = None
     bg_id, proc = spawn(
         "import time; print('http://localhost:5173', flush=True); time.sleep(30)",
         session.get_active())
     try:
-        wait(qapp, lambda: "localhost:5173" in "".join(bg.get_snapshot(bg_id)["output_tail"]))
+        wait(lambda: "localhost:5173" in "".join(bg.get_snapshot(bg_id)["output_tail"]))
         select(panel, bg_id)
-        assert not panel.open_browser_btn.isEnabled(), "没有宿主入口时不该给点"
+        assert not detail(panel)["can_open"], "没有宿主入口时不该给点"
     finally:
         proc.kill()
         proc.wait(timeout=5)
@@ -750,15 +629,3 @@ def test_command_env_sets_pythonunbuffered(monkeypatch):
     assert env.get("PYTHONUNBUFFERED") == "1"
     monkeypatch.setenv("PYTHONUNBUFFERED", "0")
     assert tools._command_env().get("PYTHONUNBUFFERED") == "0", "用户自己设过就不覆盖"
-
-
-def test_list_corners_stay_rounded(panel, qapp):
-    """滚动区的视口是方的：贴着圆角边框画会把四个角盖掉（用户实测缺角）。
-    视口得往里收几像素，让圆角弧线露出来。"""
-    register()
-    panel.refresh()
-    qapp.processEvents()
-    vp = panel.tree.viewport().geometry()
-    tree = panel.tree.rect()
-    assert vp.left() >= 3 and vp.top() >= 3
-    assert tree.right() - vp.right() >= 3 and tree.bottom() - vp.bottom() >= 3

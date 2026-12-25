@@ -7,18 +7,16 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..")]
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 
 def main(data):
     import win32clipboard as wc
     import win32service
 
-    from PySide6.QtWidgets import QApplication
     assert "WinSta0" not in str(win32service.GetUserObjectInformation(win32service.GetProcessWindowStation(), 2)), "这是用户的剪贴板，不许跑"
-    app = QApplication(["x", "-platform", "offscreen"])
     from shell_browser_host import Host
     from src.browser import page
+    from src.loop import loop
     from test_shell_browser import Handler, serve
 
     def put(text):
@@ -94,7 +92,7 @@ def main(data):
     t = threading.Thread(target=check, daemon=True)
     t.start()
     while t.is_alive():
-        app.processEvents()
+        loop.spin_once()
         time.sleep(0.005)
     host.end()
     print("OK" if box.get("ok") else "不对")

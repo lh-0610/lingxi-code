@@ -8,11 +8,11 @@ import type { FoundRow, SessionGroup, SessionRow, SideList } from '../protocol.g
 
 const keepFocus = (e: MouseEvent) => e.preventDefault();
 
-/** 正弹着菜单的那一行：菜单是 Qt 的、鼠标在它上面，这一行要一直保持悬停的样子，「⋯」不消失。 */
+/** 正弹着菜单的那一行：鼠标在菜单上面，这一行要一直保持悬停的样子，「⋯」不消失。 */
 const held = createStore({ key: '' });
 export const letGo = () => held.set({ key: '' });
 
-/** 菜单的右上角贴着这一行的右下角（同 Qt 版）。 */
+/** 菜单的右上角贴着这一行的右下角。 */
 function openMenu(e: MouseEvent, t: 'sessionMenu' | 'groupMenu', key: string) {
   e.preventDefault();
   e.stopPropagation();

@@ -2,15 +2,14 @@
 
 两条路进来：
 - 设置对话框保存：对话框自己调 config_apply.reload_and_apply，结果交给 _on_config_applied
-- 手改 config.json：看到文件变了（Qt 版用 QFileSystemWatcher，外壳里没有 Qt，隔一秒看一眼修改时间），等 400ms
-  （编辑器保存常常连写几次）再重读
+- 手改 config.json：隔一秒看一眼修改时间，变了就等 400ms（编辑器保存常常连写几次）再重读
 
 两条路会撞在一起（对话框保存也会触发文件监视），重读时比较的是**值有没有变**，所以第二次是空操作。
 """
 import os
 
 from .. import config_apply
-from ..loop import PLAIN, Timer
+from ..loop import Timer
 from ..paths import CONFIG_PATH, logger
 
 _DEBOUNCE_MS = 400
@@ -23,20 +22,9 @@ class ConfigWatchMixin:
         self._config_debounce = Timer(self, singleShot=True, interval=_DEBOUNCE_MS)
         self._config_debounce.timeout.connect(self._reload_config_from_disk)
         self._config_mtime = self._config_file_mtime()
-        if PLAIN:
-            self._config_watcher = Timer(self, interval=_LOOK_MS)
-            self._config_watcher.timeout.connect(self._look_at_config)
-            self._config_watcher.start()
-            return
-        from PySide6.QtCore import QFileSystemWatcher
-        self._config_watcher = QFileSystemWatcher(self)
-        # 文件和所在目录都看：「写临时文件再替换」的保存方式会让原文件从监视里掉出去，
-        # 目录变化那一下再把它加回来
-        paths = [p for p in (CONFIG_PATH, os.path.dirname(CONFIG_PATH)) if os.path.exists(p)]
-        if paths:
-            self._config_watcher.addPaths(paths)
-        self._config_watcher.fileChanged.connect(self._on_config_file_event)
-        self._config_watcher.directoryChanged.connect(self._on_config_file_event)
+        self._config_watcher = Timer(self, interval=_LOOK_MS)
+        self._config_watcher.timeout.connect(self._look_at_config)
+        self._config_watcher.start()
 
     @staticmethod
     def _config_file_mtime():
@@ -45,13 +33,7 @@ class ConfigWatchMixin:
         except OSError:
             return None
 
-    def _on_config_file_event(self, _path=""):
-        if CONFIG_PATH not in self._config_watcher.files() and os.path.exists(CONFIG_PATH):
-            self._config_watcher.addPath(CONFIG_PATH)
-        self._look_at_config()
-
     def _look_at_config(self):
-        # 目录里别的文件（会话、日志……）变了也会来这里：只有 config.json 本身变了才重读
         mtime = self._config_file_mtime()
         if mtime == self._config_mtime:
             return
@@ -93,8 +75,6 @@ class ConfigWatchMixin:
             return
         if from_settings:
             msg = "设置已保存，已生效" if res.changed else "设置已保存"
-        elif res.restart_needed:
-            msg = "config.json 的改动已生效；标题栏的改动要重启才生效"
         else:
             msg = "config.json 的改动已生效"
         if res.mcp_restarting:

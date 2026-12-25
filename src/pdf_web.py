@@ -1,28 +1,19 @@
-"""PDF 用浏览器排版：Markdown → HTML + CSS → Qt WebEngine（Chromium）打印成 PDF。
+"""PDF 用浏览器排版：Markdown → HTML + CSS → 外壳的内核（Chromium，electron/print.js）打印成 PDF。
 
-旧办法是 QTextDocument（doc_writers.build_pdf）：只认一小部分 CSS，排不出像样的版面，模型也控制不了样式。
-这里用灵犀本来就带的 Chromium 内核排版，完整 CSS 都能用：默认一套文档样式，模型可以再给 CSS
+完整 CSS 都能用：默认一套文档样式，模型可以再给 CSS
 （配合 Markdown 里直接写的 HTML 标签做版式），`@page` 的 size / margin 交给打印参数（Chromium 打印时
 不认 CSS 里的页边距，实测按打印参数走）。
 
 安全：页面里不跑 JS，除了本地文件和 data: 什么都不加载（网络图片、字体、样式一律拦下并在结果里说明）。
 
-线程：WebEngine 只能在主线程用。工具在 worker 线程里调 build_pdf → 信号交给主线程的 _Printer →
-worker 分片等结果（每 0.3 秒看一次停止标志，超时就放弃）。主线程自己调（测试）时开一个局部事件循环等。
-浏览器排版用不了（没装 WebEngine、主线程没在跑事件循环、打印失败）就退回 QTextDocument，结果里说一句。
-
-界面画在 Electron 外壳里时不走 Qt：交给外壳的内核排（`outside`，见 shell_print.py、electron/print.js），规矩一样。
+工具在 worker 线程里调 build_pdf，等外壳排好（能停、超时就放弃）。窗口里由窗口的外壳排（`outside`，shell_print.py）；命令行 -p、
+评测没有窗口，用到才起一个不露面的 Electron（electron_app.py）。
 """
 from __future__ import annotations
 
 import os
 import re
-import shutil
-import tempfile
-import threading
-import time
 
-from . import pdf_pages
 from .paths import logger
 
 TIMEOUT_S = 60
@@ -151,172 +142,31 @@ def build_html(md: str, resolve_image, css: str, base_dir: str, warnings_out: li
             f"</head><body>{body}</body></html>")
 
 
-# ── 主线程打印器 ──────────────────────────────────────
-
-_printer = None
-_printer_lock = threading.Lock()
-
-
-def _make_printer():
-    from PySide6.QtCore import QObject, QTimer, QUrl, Signal
-    from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineSettings,
-                                         QWebEngineUrlRequestInterceptor)
-
-    class _LocalOnly(QWebEngineUrlRequestInterceptor):
-        """只放行本地文件和 data:。拦下的记下来告诉调用方（在 WebEngine 的 IO 线程里调）。"""
-
-        def __init__(self, parent=None):
-            super().__init__(parent)
-            self.blocked = []
-
-        def interceptRequest(self, info):
-            url = info.requestUrl()
-            if url.scheme() not in ("file", "data"):
-                self.blocked.append(url.toString()[:120])
-                info.block(True)
-
-    class _Printer(QObject):
-        request = Signal(object)
-
-        def __init__(self):
-            super().__init__()
-            self._profile = None
-            self._interceptor = None
-            self.request.connect(self._handle)
-
-        def _ensure_profile(self):
-            if self._profile is None:
-                self._profile = QWebEngineProfile(self)          # 不带名字 = 不落盘（off-the-record）
-                self._interceptor = _LocalOnly(self)
-                self._profile.setUrlRequestInterceptor(self._interceptor)
-            return self._profile
-
-        def _handle(self, req):
-            tmpdir = None
-            try:
-                profile = self._ensure_profile()
-                self._interceptor.blocked = []
-                tmpdir = tempfile.mkdtemp(prefix="lingxi_pdf_")
-                html_path = os.path.join(tmpdir, "doc.html")
-                with open(html_path, "w", encoding="utf-8") as f:
-                    f.write(req["html"])
-                page = QWebEnginePage(profile, self)
-                s = page.settings()
-                s.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, False)
-                # 网络请求交给拦截器拦（拦下的能记下来告诉模型）；这里关掉的话请求在渲染进程里就没了，没法说明
-                s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
-                s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
-            except Exception as e:
-                self._finish(req, None, tmpdir, error=f"{type(e).__name__}: {e}")
-                return
-            timer = QTimer(page)
-            timer.setSingleShot(True)
-            timer.timeout.connect(lambda: self._finish(req, page, tmpdir, error="排版超时"))
-            timer.start(int(req["timeout"] * 1000))
-
-            def printed(data):
-                self._finish(req, page, tmpdir, data=bytes(data))
-
-            def loaded(ok):
-                if req.get("done"):
-                    return
-                if not ok:
-                    self._finish(req, page, tmpdir, error="页面加载失败")
-                    return
-                try:
-                    page.printToPdf(printed, req["layout"])
-                except Exception as e:
-                    self._finish(req, page, tmpdir, error=f"{type(e).__name__}: {e}")
-
-            page.loadFinished.connect(loaded)
-            page.load(QUrl.fromLocalFile(html_path))
-
-        def _finish(self, req, page, tmpdir, data=None, error=""):
-            if req.get("done"):
-                return
-            req["done"] = True
-            result = {"blocked": list(self._interceptor.blocked) if self._interceptor else []}
-            if error or not data:
-                result["error"] = error or "打印出来是空的"
-            else:
-                result["pdf"] = data
-                result["pages"] = pdf_pages.page_count(data)
-            req["holder"]["result"] = result
-            req["ev"].set()
-            if page is not None:
-                page.deleteLater()
-            if tmpdir:
-                shutil.rmtree(tmpdir, ignore_errors=True)
-
-    return _Printer()
-
-
-def _get_printer(app):
-    global _printer
-    with _printer_lock:
-        if _printer is None:
-            p = _make_printer()
-            p.moveToThread(app.thread())
-            _printer = p
-        return _printer
-
-
-def _layout(setup):
-    from PySide6.QtCore import QMarginsF
-    from PySide6.QtGui import QPageLayout, QPageSize
-    size = getattr(QPageSize.PageSizeId, setup["size"])
-    top, right, bottom, left = setup["margins_mm"]
-    orient = QPageLayout.Orientation.Landscape if setup["landscape"] else QPageLayout.Orientation.Portrait
-    return QPageLayout(QPageSize(size), orient, QMarginsF(left, top, right, bottom), QPageLayout.Unit.Millimeter)
+# ── 交给外壳排 ──────────────────────────────────────
 
 
 class _Stopped(Exception):
     pass
 
 
-# 界面画在外壳里时由它给（shell_print.ShellPrinter）：outside(html, setup, 秒, 停了没有) → 同 render 的返回，停了是 None
+# 窗口建的时候装上（shell_print.ShellPrinter）：outside(html, setup, 秒, 停了没有) → 同 render 的返回，停了是 None
 outside = None
 
 
 def render(html: str, setup: dict, timeout: float = TIMEOUT_S) -> dict:
-    """在主线程把 HTML 打印成 PDF。返回 {"pdf", "pages", "blocked"} 或 {"error", "blocked"}。"""
-    from . import state
-    if outside is not None:
-        got = outside(html, setup | {"paper_mm": _PAPER_MM[setup["size"]]}, timeout, lambda: state.stop_flag)
-        if got is None:
-            raise _Stopped()
-        return got
-    from PySide6.QtCore import QCoreApplication, QEventLoop
-    app = QCoreApplication.instance()
-    if app is None or not hasattr(app, "thread"):
-        return {"error": "没有 Qt 应用", "blocked": []}
-    import PySide6.QtWebEngineCore  # noqa: F401  没装 WebEngine 就在这里报 ImportError
-    printer = _get_printer(app)
-    holder, ev = {}, threading.Event()
-    req = {"html": html, "layout": _layout(setup), "timeout": timeout, "holder": holder, "ev": ev}
-    if threading.current_thread() is threading.main_thread():
-        loop = QEventLoop()
-        printer.request.emit(req)               # 同线程：直接调到 _handle
-        deadline = time.time() + timeout + 5
-        while not ev.is_set() and time.time() < deadline:
-            loop.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 100)
-    else:
-        printer.request.emit(req)               # 跨线程：排队到主线程
-        deadline = time.time() + timeout + 5
-        while not ev.wait(0.3):
-            if state.stop_flag:
-                raise _Stopped()
-            if time.time() > deadline:
-                break
-    return holder.get("result") or {"error": "主线程没有回应（事件循环没在跑？）", "blocked": []}
+    """把 HTML 打印成 PDF。返回 {"pdf", "pages", "blocked"} 或 {"error", "blocked"}。"""
+    from . import electron_app, state
+    got = (outside or electron_app.printer)(html, setup | {"paper_mm": _PAPER_MM[setup["size"]]}, timeout, lambda: state.stop_flag)
+    if got is None:
+        raise _Stopped()
+    return got
 
 
 # ── 对外入口 ──────────────────────────────────────────
 
 def build_pdf(md: str, resolve_image, css: str = "", base_dir: str = "") -> tuple:
-    """Markdown（+ 可选 CSS）→ PDF 字节。返回 (bytes, 说明行)。浏览器排版用不了时退回 QTextDocument。"""
+    """Markdown（+ 可选 CSS）→ PDF 字节。返回 (bytes, 说明行)。"""
     from .doc_writers import DocError
-    from .doc_writers import build_pdf as build_pdf_plain
     if not (md or "").strip():
         raise DocError("content 是空的")
     warnings_out = []
@@ -326,10 +176,8 @@ def build_pdf(md: str, resolve_image, css: str = "", base_dir: str = "") -> tupl
         result = render(html, page_setup(DEFAULT_CSS + "\n" + (css or "")))
     except _Stopped:
         raise DocError("已停止：用户停止了生成") from None
-    except ImportError as e:
-        result, reason = {}, f"没装 Qt WebEngine（{e}）"
     except Exception as e:
-        logger.warning(f"浏览器排版 PDF 失败，退回简易排版: {type(e).__name__}: {e}")
+        logger.warning(f"PDF 没排成: {type(e).__name__}: {e}")
         result, reason = {}, f"{type(e).__name__}: {e}"
     if result.get("pdf"):
         notes = [f"共 {result.get('pages') or '?'} 页"]
@@ -338,10 +186,4 @@ def build_pdf(md: str, resolve_image, css: str = "", base_dir: str = "") -> tupl
             notes.append(f"网络资源不加载，这些没有用上：{', '.join(blocked[:5])}"
                          + ("…" if len(blocked) > 5 else "") + "（图片先存到本地再引用）")
         return result["pdf"], notes + warnings_out
-    reason = reason or result.get("error", "未知原因")
-    if outside is not None:
-        raise DocError(f"PDF 没排成：{reason}")          # 外壳里的 Qt 一个字体都没有，简易排版也做不了
-    logger.info(f"PDF 退回简易排版：{reason}")
-    data, notes = build_pdf_plain(md, resolve_image)
-    extra = ["浏览器排版用不了（" + reason + "），用了简易排版：CSS 和 HTML 版式没有生效"]
-    return data, notes + extra
+    raise DocError(f"PDF 没排成：{reason or result.get('error', '未知原因')}")

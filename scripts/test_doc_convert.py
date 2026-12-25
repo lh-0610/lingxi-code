@@ -3,6 +3,7 @@
 选哪家排版、缓存、页码、渲染、给模型的说法。真 Office 在 test_office_real.py；LibreOffice 那条用真的跑，没装就跳过。
 """
 import base64
+import io
 import json
 import os
 import shutil
@@ -40,16 +41,15 @@ def make_docx(path, md=REPORT):
 
 
 def make_pdf(path, pages=3):
-    from PySide6.QtGui import QPainter, QPdfWriter
-    from PySide6.QtWidgets import QApplication
-    QApplication.instance() or QApplication([])
-    writer = QPdfWriter(str(path))
-    painter = QPainter(writer)
-    for i in range(pages):
-        if i:
-            writer.newPage()
-        painter.fillRect(500, 500, 2000, 2000, 0xFF000000)
-    painter.end()
+    """每页一个黑块，别处什么都没画（底色是看的人垫的）。"""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, NameObject
+    writer = PdfWriter()
+    for _ in range(pages):
+        page, drawn = writer.add_blank_page(595.32, 841.92), DecodedStreamObject()
+        drawn.set_data(b"0 g 30 690 120 120 re f")
+        page[NameObject("/Contents")] = writer._add_object(drawn)
+    writer.write(str(path))
     return str(path)
 
 
@@ -93,16 +93,16 @@ def test_parse_pages_rejects(text):
 # ── 渲染 ──
 
 def test_render_pages_in_a_worker_thread(tmp_path):
-    from PySide6.QtGui import QColor, QImage
+    from PIL import Image
     pdf, got = make_pdf(tmp_path / "a.pdf"), []
     t = threading.Thread(target=lambda: got.append(C.render_pages(pdf, [2, 9])))
     t.start()
     t.join(20)
     (total, shots), = got
     assert total == 3 and [p for p, _, _ in shots] == [2], "超出范围的页码跳过"
-    image = QImage.fromData(shots[0][2])
-    assert max(image.width(), image.height()) == C.LONG_EDGE
-    assert QColor(image.pixel(2, 2)) == QColor("white"), "没画底色的地方要垫白，不能是透明 / 黑"
+    image = Image.open(io.BytesIO(shots[0][2]))
+    assert max(image.size) == C.LONG_EDGE
+    assert image.convert("RGBA").getpixel((2, 2)) == (255, 255, 255, 255), "没画底色的地方要垫白，不能是透明 / 黑"
 
 
 def test_render_reports_broken_and_locked_pdf(tmp_path):
@@ -580,12 +580,10 @@ def test_failing_to_start_word_falls_back(hidden_word, opened, monkeypatch):
 
 @pytest.mark.parametrize("apart", [True, False])
 def test_open_button_uses_the_default_program_unless_opened_apart(monkeypatch, apart):
-    from PySide6.QtGui import QDesktopServices
-
-    from src.ui import helpers
+    from src.ui import helpers, shell_files
     used = []
     monkeypatch.setattr(office_host, "open_apart", lambda path: apart)
-    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: used.append(url.toLocalFile()))
+    monkeypatch.setattr(shell_files, "opener", used.append)
     helpers.open_with_default_app("D:/a.docx")
     assert used == ([] if apart else ["D:/a.docx"])
 

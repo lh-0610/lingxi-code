@@ -1,8 +1,8 @@
-"""对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话。不依赖 Qt。
+"""对话的控制逻辑：能不能发、要不要排队、什么时候派发、结果归哪个会话。
 
 界面实现 `ui_port.ControlUI`，建一个 `ChatControl(ui)`，再把用户的操作和 worker 推来的事件转给它。
-规则只在这里写一份：Qt 窗口和以后的网页界面用的是同一套。说明见 docs/architecture/core.md
-「控制逻辑」一节；这里的文件不许 import PySide6 或 src.ui（scripts/test_chat_control.py 守着）。
+规则只在这里写一份。说明见 docs/architecture/core.md
+「控制逻辑」一节；这里的文件不许 import src.ui（scripts/test_chat_control.py 守着）。
 """
 from .admission import AdmissionControl
 from .cards import CardDesk

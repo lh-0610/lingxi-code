@@ -1,19 +1,12 @@
 """PDF 用浏览器排版（src/pdf_web.py）。
 
-纯逻辑（@page 解析、拼 HTML、退回简易排版）在本进程测；真打印放进干净的子进程：要一个建之前就设好
-共享 OpenGL 上下文的 QApplication，再像界面 / 命令行模式那样由工具线程调、主线程跑事件循环。
-生成的 PDF 用 pypdf 读回核对，不只看返回的字。
+这里测不起 Electron 的那半：@page 解析、拼 HTML、没排成时怎么说。真打印在 test_shell_print.py（窗口的外壳）和
+test_headless_electron.py（命令行用的那个）。
 """
-import os
-import subprocess
-import sys
-
 import pytest
 
 from src import pdf_web
 from src.doc_writers import DocError
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class TestPageSetup:
@@ -67,98 +60,38 @@ class TestBuildHtml:
         assert warnings == [], "网络图片的说明由工具的图片解析器给（不下载），这里不重复"
 
 
-class TestFallback:
+class TestNotes:
+    def test_blocked_network_files_are_named(self, monkeypatch):
+        """拦下的网络资源说得出是哪几个，太多只列前五个。"""
+        urls = [f"https://example.com/{i}.png" for i in range(6)]
+        monkeypatch.setattr(pdf_web, "render", lambda html, setup: {"pdf": b"%PDF", "pages": 2, "blocked": urls})
+        data, notes = pdf_web.build_pdf("# x", lambda s: None)
+        assert data == b"%PDF" and notes[0] == "共 2 页"
+        assert "网络资源不加载" in notes[1] and urls[4] in notes[1] and urls[5] not in notes[1] and "…" in notes[1]
+
+
+class TestFailure:
     def test_empty_content_is_refused(self):
         with pytest.raises(DocError, match="空"):
             pdf_web.build_pdf("  ", lambda s: None)
 
-    def test_render_failure_falls_back_to_plain_engine(self, monkeypatch):
-        from src import doc_writers
-
+    def test_a_crash_while_printing_is_an_error(self, monkeypatch):
+        """没排成就说没排成、说为什么，不做出一份别的样子的顶上。"""
         def boom(*a, **k):
             raise RuntimeError("内核起不来")
         monkeypatch.setattr(pdf_web, "render", boom)
-        monkeypatch.setattr(doc_writers, "build_pdf", lambda md, r: (b"%PDF-plain", ["共 1 页"]))
-        data, notes = pdf_web.build_pdf("# x", lambda s: None, "h1{}")
-        assert data == b"%PDF-plain"
-        assert notes[0] == "共 1 页" and "简易排版" in notes[1] and "内核起不来" in notes[1]
+        with pytest.raises(DocError, match="没排成.*内核起不来"):
+            pdf_web.build_pdf("# x", lambda s: None, "h1{}")
 
-    def test_render_error_result_falls_back_too(self, monkeypatch):
-        from src import doc_writers
+    def test_an_error_result_says_why(self, monkeypatch):
         monkeypatch.setattr(pdf_web, "render", lambda html, setup: {"error": "排版超时", "blocked": []})
-        monkeypatch.setattr(doc_writers, "build_pdf", lambda md, r: (b"%PDF-plain", ["共 1 页"]))
-        _, notes = pdf_web.build_pdf("# x", lambda s: None)
-        assert "排版超时" in notes[1]
+        with pytest.raises(DocError, match="没排成.*排版超时"):
+            pdf_web.build_pdf("# x", lambda s: None)
 
-    def test_stop_is_not_a_fallback(self, monkeypatch):
+    def test_stop_says_stopped(self, monkeypatch):
         def stopped(*a, **k):
             raise pdf_web._Stopped()
         monkeypatch.setattr(pdf_web, "render", stopped)
         with pytest.raises(DocError, match="已停止"):
             pdf_web.build_pdf("# x", lambda s: None)
 
-
-def _run(code: str) -> str:
-    """干净的子进程：先设共享 OpenGL 上下文再建 QApplication（同 main.py / headless），
-    工具线程调 build_pdf、主线程跑事件循环（同界面和命令行模式）。"""
-    env = {k: v for k, v in os.environ.items() if k not in ("QT_QPA_PLATFORM", "QT_QPA_FONTDIR")}
-    env.update(QT_QPA_PLATFORM="offscreen", QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu", PYTHONIOENCODING="utf-8")
-    prelude = (
-        "import sys, io, threading\nsys.path.insert(0, '.')\n"
-        "from PySide6.QtCore import QCoreApplication, Qt, QEventLoop\n"
-        "from PySide6.QtWidgets import QApplication\n"
-        "QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)\n"
-        "app = QApplication([])\n"
-        "from src import pdf_web\nimport pypdf\n"
-        "def build(*a, **k):\n"
-        "    res = {}\n"
-        "    t = threading.Thread(target=lambda: res.setdefault('r', pdf_web.build_pdf(*a, **k)))\n"
-        "    t.start()\n"
-        "    while t.is_alive():\n"
-        "        app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)\n"
-        "    return res['r']\n")
-    done = subprocess.run([sys.executable, "-c", prelude + code], cwd=ROOT, env=env, capture_output=True,
-                          text=True, encoding="utf-8", timeout=180, stdin=subprocess.DEVNULL)
-    assert done.returncode == 0, done.stderr[-2000:]
-    return done.stdout
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="和界面一样只在 Windows 上跑")
-class TestRealPrint:
-    def test_text_pages_image_and_no_script(self, tmp_path):
-        from PIL import Image
-        Image.new("RGB", (1600, 500), "#3a7bd5").save(tmp_path / "pic.png")
-        md = ("# 报告 Report\n\n中文正文 body\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
-              "<script>document.body.insertAdjacentHTML('beforeend', '<p>JS-RAN</p>')</script>\n\n"
-              "---\n\n## 第二页\n\n![图](pic.png)\n")
-        out = _run(
-            f"data, notes = build({md!r}, lambda s: {str(tmp_path)!r} + '/' + s, base_dir={str(tmp_path)!r})\n"
-            "r = pypdf.PdfReader(io.BytesIO(data))\n"
-            "text = ' '.join(p.extract_text() for p in r.pages).replace('\\n', ' ')\n"
-            "print(len(r.pages), notes, sum(len(p.images) for p in r.pages))\n"
-            "print(text)\n")
-        head, text = out.splitlines()[0], out.splitlines()[1]
-        assert head == "2 ['共 2 页'] 1", out
-        assert "Report" in text and "body" in text and "中文正文" in text, text
-        assert "JS-RAN" not in text, "页面里的脚本不该跑"
-
-    def test_css_sets_paper_and_network_is_blocked(self):
-        css = "@page { size: A4 landscape; margin: 0 } body { background: url(https://example.com/bg.png) }"
-        out = _run(
-            f"data, notes = build('# 横向 wide', lambda s: None, {css!r})\n"
-            "box = pypdf.PdfReader(io.BytesIO(data)).pages[0].mediabox\n"
-            "print(round(float(box.width)), round(float(box.height)))\nprint(notes)\n")
-        size, notes = out.splitlines()[0], out.splitlines()[1]
-        assert size == "842 595", out
-        assert "网络资源不加载" in notes and "example.com/bg.png" in notes, notes
-
-    def test_css_margin_is_applied(self):
-        """Chromium 打印时不认 CSS 里的页边距（纸张大小认），要靠解析 @page 交给打印参数：
-        同样的长内容，页边距 60mm 一定比 5mm 排出更多页。"""
-        md = "\\n\\n".join(f"第 {i} 段：一段足够长的正文，用来把页面排满。" * 3 for i in range(60))
-        out = _run(
-            f"_, a = build({md!r}, lambda s: None, '@page {{ margin: 5mm }}')\n"
-            f"_, b = build({md!r}, lambda s: None, '@page {{ margin: 60mm }}')\n"
-            "print(a[0], b[0])\n")
-        small, big = (int(x.strip("共页 ")) for x in out.split("页")[:2])
-        assert big > small, out

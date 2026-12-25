@@ -12,7 +12,7 @@ import uuid
 from collections import deque
 from typing import Any, Optional
 
-# headless 部署（服务器版，没有 PySide6）只用数据层，没人听，不发信号
+# 没有界面线程时只用数据层，没人听，不发信号
 try:
     from .loop import Object as _Base, Signal as _Signal
 except ImportError:

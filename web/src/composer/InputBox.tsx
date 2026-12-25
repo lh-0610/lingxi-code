@@ -46,7 +46,7 @@ export function InputBox({ placeholder }: { placeholder: string }) {
     if (e.key === 'Enter' && e.location !== 3 && !e.shiftKey) {      // 小键盘的 Enter 照旧是换行
       e.preventDefault();
       editor.tell({ t: 'enter' });
-    } else if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey) {      // 打进一个制表符，焦点不跳走（同 Qt 版）
+    } else if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey) {      // 打进一个制表符，焦点不跳走
       e.preventDefault();
       editor.insert('\t', false, false);
     }

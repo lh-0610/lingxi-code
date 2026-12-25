@@ -2,7 +2,7 @@
     可搜的块带类名 f；命中在收着的地方时，从里往外一层层打开（各组件用 useDisclosure 登记）。 */
 import { flushSync } from 'react-dom';
 import { disclosures } from '../shared/ui';
-import { box, hold } from './scroll';
+import { box, glide, hold } from './scroll';
 
 /** 工具的参数和脚本点开才建：里面有要找的字的，搜之前先建出来（保持收着）。 */
 export interface Lazy { has(needle: string): boolean; build(): void }
@@ -71,8 +71,7 @@ export function toStep(n: number, title: string) {
   const step = all.findLast(e => e.dataset.title === title) ?? all.at(-1);
   if (!step) return;
   reveal(step);
-  hold();
-  box.scrollTo({ top: box.scrollTop + step.getBoundingClientRect().top - box.getBoundingClientRect().top - 24, behavior: 'smooth' });
+  glide(box.scrollTop + step.getBoundingClientRect().top - box.getBoundingClientRect().top - 24);
   step.classList.add('flash');
   setTimeout(() => step.classList.remove('flash'), 1400);
 }

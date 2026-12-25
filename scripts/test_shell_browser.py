@@ -1,8 +1,7 @@
 """外壳里的侧栏浏览器：引擎（electron/browser*.js）和它的规矩，跑在只有浏览器的小外壳里（shell_browser_host.py）。
 
-工具各自的行为由旧用例换个桥照跑（test_shell_browser_bridge.py、test_shell_browser_gate.py），这里是旧用例没有的：网站碰不到
-我们、只认自己问的、协议和权限、新窗口、停下和迟到的回话、登录数据、和 Qt 版不同的地方。真外壳里画在哪、键盘归谁在
-test_shell_browser_ui.py。页面都是本机的，不连外网。没有 electron.exe 就跳过（不起外壳的几条照跑）。
+工具各自的行为在 test_browser_bridge.py、test_browser_gate_real.py，这里是引擎自己的：网站碰不到我们、只认自己问的、
+协议和权限、新窗口、停下和迟到的回话、登录数据、藏着时照样干活。真外壳里画在哪、键盘归谁在 test_shell_browser_ui.py。页面都是本机的，不连外网。没有 electron.exe 就跳过（不起外壳的几条照跑）。
 """
 import http.server
 import json
@@ -16,20 +15,20 @@ import threading
 import time
 
 import pytest
-from PySide6.QtWidgets import QApplication
 
 import shell_browser_host
-import test_browser_bridge as old
+import test_browser_bridge as tools_pages
 from src import session, state
 from src.browser import bridge, page, security, shell_engine, shell_keys
+from src.loop import loop as thread
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 FORM = "/form.html"
-real = pytest.mark.skipif(sys.platform != "win32" or not shell_browser_host.EXE, reason="没有 electron.exe")
+real = pytest.mark.skipif(not shell_browser_host.EXE, reason="没有 electron.exe")
 
 
-class Handler(old._Handler):
-    """旧用例那套测试页，加几样这里要的。"""
+class Handler(tools_pages._Handler):
+    """test_browser_bridge.py 那套测试页，加几样这里要的。"""
 
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -55,13 +54,6 @@ class Handler(old._Handler):
         self.wfile.write(body)
 
 
-@pytest.fixture(scope="module")
-def app():
-    a = QApplication.instance() or QApplication(["x", "-platform", "offscreen"])
-    assert a.platformName() == "offscreen"
-    return a
-
-
 def serve():
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     s.daemon_threads = True
@@ -70,7 +62,7 @@ def serve():
 
 
 @pytest.fixture(scope="module")
-def base(app):
+def base():
     a, b = serve(), serve()
     Handler.cross_base = f"http://localhost:{b.server_port}"       # 名字不同才算两个网站，各在各的进程里；只差端口的不算
     yield f"http://127.0.0.1:{a.server_port}"
@@ -79,17 +71,14 @@ def base(app):
 
 
 @pytest.fixture(scope="module")
-def host(app, tmp_path_factory):
-    h = shell_browser_host.Host(tmp_path_factory.mktemp("host"))
-    yield h
-    h.end()
+def host(tmp_path_factory):
+    yield from shell_browser_host.start(tmp_path_factory.mktemp("host"))
 
 
 @pytest.fixture
 def web(host, monkeypatch):
     """干净的浏览器：之前的标签都关了，没有人在操作。"""
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
-    shell_browser_host.pretend_qt(monkeypatch, host)
     bridge.use(host.engine)                      # 中间别的用例可能换过
     page.use_engine(host.engine)
     state.stop_flag = False
@@ -115,7 +104,7 @@ def write(web, base, html):
 def until(look, secs=5, what=""):
     end = time.monotonic() + secs
     while time.monotonic() < end:
-        QApplication.processEvents()
+        thread.spin_once()
         if got := look():
             return got
         time.sleep(0.02)
@@ -124,8 +113,7 @@ def until(look, secs=5, what=""):
 
 def show(web, w=900, h=700):
     """当作面板开着。"""
-    web.engine.place({"tab": page.current_tab_id(), "box": [0, 0, w, h], "page": [0, 0, w, h]})
-    web.run("await browser.tab.painted(); browser.push()")
+    web.show(w, h)
 
 
 def by_user(web, x, y):
@@ -254,7 +242,7 @@ def elsewhere(script, *args, clipboard=False):
 
 @real
 def test_scripts_cannot_replace_the_users_clipboard(tmp_path):
-    """网站的「复制」按钮、自己塞东西、冒充按键、navigator.clipboard：都改不了用户的剪贴板（和 Qt 版一样）；用户按 Ctrl+C 照常。
+    """网站的「复制」按钮、自己塞东西、冒充按键、navigator.clipboard：都改不了用户的剪贴板；用户按 Ctrl+C 照常。
     在另一个窗口站里真的写、真的读，碰不到用户的。"""
     elsewhere("shell_browser_clipboard.py", tmp_path, clipboard=True)
 
@@ -408,7 +396,7 @@ class Outside:
 
 
 @pytest.fixture
-def outside(app):
+def outside():
     o = Outside()
     yield o
     shell_engine.uninstall()
@@ -491,7 +479,7 @@ def test_what_the_model_brought_up_is_never_answered_yes(outside, monkeypatch, k
     monkeypatch.setattr(page, "model_acting", lambda: True)
     page.drain_model_events()
     outside.engine.hear({"ask": 7, "kind": kind, "url": "http://127.0.0.1/", "text": "网页写的"})
-    QApplication.processEvents()
+    thread.spin_once()
     assert outside.said == [{"answer": 7, "value": None}] and asked == []
     assert [e[0] for e in page.drain_model_events()] == ["file_chooser" if kind == "files" else kind]
 
@@ -501,7 +489,6 @@ def test_a_broken_dialog_still_answers(outside, monkeypatch):
     def boom(*_a):
         raise RuntimeError("坏了")
     monkeypatch.setattr(page, "_ui_hooks", {"js_dialog": boom})
-    monkeypatch.setattr(sys, "excepthook", lambda *a: None)
     outside.engine.hear({"ask": 1, "kind": "confirm", "url": "http://127.0.0.1/", "text": "x"})
     until(lambda: outside.said, what="回话")
     assert outside.said == [{"answer": 1, "value": None}]
@@ -516,30 +503,37 @@ def test_the_shell_never_decides_whether_to_ask():
 # ── 动作一个不缺 ──
 
 def test_every_action_is_there():
-    """bridge.py 有的动作这边都有，名字一样；标签上限两边写的是同一个数。"""
-    with open(os.path.join(ROOT, "src", "browser", "bridge.py"), encoding="utf-8") as f:
-        ours = set(re.findall(r'op == "(\w+)"', f.read())) - {"cancel"}
+    """工具会叫的动作外壳都有；标签上限两边写的是同一个数。"""
+    ours = set()
+    for name in ("tools_browser.py", os.path.join("browser", "shell_engine.py")):
+        with open(os.path.join(ROOT, "src", name), encoding="utf-8") as f:
+            source = f.read()
+        ours |= set(re.findall(r'(?:_bridge_call|\.call)\(\s*"(\w+)"', source)) | set(re.findall(r'"op": "(\w+)"', source))
     with open(os.path.join(ROOT, "electron", "browser.js"), encoding="utf-8") as f:
         source = f.read()
     theirs = set(re.findall(r"^  (?:async )?(\w+)\([^)]*\) \{", source.split("const OPS = {", 1)[1], re.M))
-    assert ours <= theirs and len(ours) == 25, ours ^ theirs
+    assert ours <= theirs and len(ours) == 25, (ours - theirs, len(ours))
     assert f"const MAX_TABS = {page.MAX_TABS};" in source
 
 
-NAMES = ("Escape esc Enter return Tab Space spacebar Backspace Delete del Insert Home End PageUp PageDown ArrowUp up down left right F1 F12 F13 F0 a A 5 é 中 + - Control+a "
-         "ctrl+Shift+T Shift+a Alt+F4 Meta+x cmd+c Control+Enter Control++ Shift++ Control+ hello x+y 空+a").split(" ") + ["", " ", "Control + a"]
+# 写法 → 网页看到的 (key, 修饰键, 打出来的字)；None 是认不出
+KEYS = {
+    "Escape": ("Escape", "", ""), "esc": ("Escape", "", ""), "Enter": ("Enter", "", "\r"), "return": ("Enter", "", "\r"), "Tab": ("Tab", "", ""),
+    "Space": (" ", "", " "), "spacebar": (" ", "", " "), "Backspace": ("Backspace", "", ""), "Delete": ("Delete", "", ""), "del": ("Delete", "", ""),
+    "Insert": ("Insert", "", ""), "Home": ("Home", "", ""), "End": ("End", "", ""), "PageUp": ("PageUp", "", ""), "PageDown": ("PageDown", "", ""),
+    "ArrowUp": ("ArrowUp", "", ""), "up": ("ArrowUp", "", ""), "down": ("ArrowDown", "", ""), "left": ("ArrowLeft", "", ""), "right": ("ArrowRight", "", ""),
+    "F1": ("F1", "", ""), "F12": ("F12", "", ""), "F13": None, "F0": None,
+    "a": ("a", "", "a"), "A": ("A", "", "A"), "5": ("5", "", "5"), "é": ("é", "", "é"), "中": ("中", "", "中"), "+": ("+", "", "+"), "-": ("-", "", "-"),
+    "Control+a": ("a", "Control", ""), "Control + a": ("a", "Control", ""), "ctrl+Shift+T": ("T", "Control Shift", ""), "Shift+a": ("A", "Shift", "A"),
+    "Alt+F4": ("F4", "Alt", ""), "Meta+x": ("x", "Meta", ""), "cmd+c": ("c", "Meta", ""), "Control+Enter": ("Enter", "Control", ""),
+    "Control++": None, "Shift++": None, "Control+": None, "hello": None, "x+y": None, "空+a": None, "": None, " ": None,
+}
 
 
-@pytest.mark.parametrize("name", NAMES)
-def test_the_same_key_names_as_the_qt_side(name):
-    from PySide6.QtCore import Qt
-    qt, ours = page.parse_key(name), shell_keys.parse(name)
-    assert (qt is None) == (ours is None), (qt, ours)
-    if ours:
-        mods = {n for n, m in (("Control", Qt.ControlModifier), ("Shift", Qt.ShiftModifier), ("Alt", Qt.AltModifier), ("Meta", Qt.MetaModifier)) if qt[1] & m}
-        assert set(ours["mods"]) == mods
-        if len(ours["key"]) == 1 and ours["key"] != " ":
-            assert ours["text"] == qt[2], "打出来的字一样"
+@pytest.mark.parametrize("name", KEYS)
+def test_key_names(name):
+    got = shell_keys.parse(name)
+    assert (got and (got["key"], " ".join(got["mods"]), got["text"])) == KEYS[name]
 
 
 @real
@@ -558,7 +552,7 @@ def test_keys_look_like_a_real_keyboard(web, base):
 
 @real
 def test_dragging_things_the_browser_itself_drags(web, base):
-    """网页自己的拖放（draggable）：Qt 版发的事件它常不理。这边替它走完，而且不交给系统去拖（那是跟着用户真鼠标走的）。"""
+    """网页自己的拖放（draggable）：发过去的鼠标事件它不理。替它走完，而且不交给系统去拖（那是跟着用户真鼠标走的）。"""
     write(web, base, """<div id=a draggable=true style='position:absolute;left:10px;top:10px;width:80px;height:40px;background:#acf'>拖我</div>
         <div id=b style='position:absolute;left:300px;top:200px;width:200px;height:150px;background:#eee'>放这</div>
         <script>a.ondragstart = e => e.dataTransfer.setData('text', '货'); b.ondragover = e => e.preventDefault(); b.ondrop = e => { e.preventDefault(); b.textContent = '收到 ' + e.dataTransfer.getData('text') }</script>""")
@@ -570,7 +564,7 @@ def test_dragging_things_the_browser_itself_drags(web, base):
 
 @real
 def test_cross_site_frames(web, base):
-    """子框架是另一个网站（另一个进程）：结构、真点击、打字、大小、上传都到得了。旧用例的「跨源」只差端口，其实在同一个进程里。"""
+    """子框架是另一个网站（另一个进程）：结构、真点击、打字、大小、上传都到得了。test_browser_bridge.py 的「跨源」只差端口，其实在同一个进程里。"""
     write(web, base, f"<iframe src='{Handler.cross_base}/page?{'%3Cbutton id=b onclick=%22document.title=%27%E7%82%B9%E4%BA%86%27+event.isTrusted%22%3E%E7%82%B9%3C/button%3E%3Cinput id=f type=file%3E'}'"
                      " style='position:absolute;left:50px;top:60px;width:420px;height:200px;border:0'></iframe>")
     show(web)
@@ -614,7 +608,7 @@ def test_zoom_is_only_this_tab(web, base):
 # ── 不报假的变化 ──
 
 @pytest.fixture
-def tools(web, base, monkeypatch):
+def trusted(base, monkeypatch):
     """真的工具函数，本机来源信任过、确认一律答应。"""
     from src import permission_modes as pm
     from src import tools_browser as tb
@@ -629,10 +623,15 @@ def tools(web, base, monkeypatch):
     sess.browser_origin_allowlist.update(allowed)
 
 
+@pytest.fixture
+def tools(web, trusted):
+    return trusted
+
+
 @real
 @pytest.mark.parametrize("name", ["底部按钮", "埋点按钮", "焦点按钮", "过渡焦点按钮"])
 def test_what_we_did_ourselves_is_not_reported_as_a_change(web, base, tools, name):
-    """按钮点了什么都不变：滚到它、聚焦它带出来的动画和焦点框不能算成点击的效果。旧用例先等过、网页先有了焦点，碰不到这两样：
+    """按钮点了什么都不变：滚到它、聚焦它带出来的动画和焦点框不能算成点击的效果。test_browser_bridge.py 先等过、网页先有了焦点，碰不到这两样：
     这里打开以后马上点，键盘在别处（真用的时候就是这样）。"""
     for n in range(3):
         tools.browser_open.func(f"{base}/visual.html?{n}")
@@ -652,7 +651,7 @@ def test_the_same_inside_a_cross_site_frame(web, base, tools):
     assert "样式都没有变化" in out, out
 
 
-# ── 和 Qt 版不同的 ──
+# ── 藏着时照样干活、键盘归谁 ──
 
 @real
 def test_hidden_pages_wake_up_only_while_working(web, base):
@@ -738,7 +737,7 @@ def test_the_window_comes_back_while_the_page_is_at_work(web, base):
 
 @real
 def test_the_users_keyboard_stays_where_it_is(web, base):
-    """灵犀点网页、往网页里按键，键盘一直没进过网页（Qt 版要先拿走再还回去）；网页自己照样以为有焦点。打开网页也不拿。"""
+    """灵犀点网页、往网页里按键，键盘一直没进过网页；网页自己照样以为有焦点。打开网页也不拿。"""
     web.run("focus.length = 0")
     write(web, base, "<input id=i>")
     show(web)
@@ -760,10 +759,8 @@ def test_a_page_cut_off_by_the_task_panel_is_not_laid_out_again(web, base):
 
 
 @real
-def test_h264_plays_without_the_transcoder(web, base, monkeypatch):
-    """不经过 browser/media.py：地址没被改道，解码的就是原来那个 mp4。"""
-    from src.browser import media
-    monkeypatch.setattr(media, "MediaHandler", None, raising=False)
+def test_h264_plays(web, base):
+    """网页小游戏实测：mp4 广告一直「暂时没接通」，模型对着它反复点播放。内核自己就能放，不转码。"""
     go(web, base + "/video.html")
     show(web)                                    # 藏着的网页，内核不自动开始放
     got = until(lambda: (lambda v: v if v and v["t"] > 0.3 else None)(web.page_js(
@@ -1160,7 +1157,7 @@ def test_a_page_that_crashed_or_hangs_can_be_left(web, base):
 
 
 @real
-def test_high_dpi_shots_are_in_page_pixels(app, base, tmp_path):
+def test_high_dpi_shots_are_in_page_pixels(base, tmp_path):
     """屏幕缩放 150%：坐标换得回来，整页截图按页面像素交出去、每段不超过说好的大小。"""
     host = shell_browser_host.Host(tmp_path, scale=1.5)
     try:
@@ -1179,10 +1176,26 @@ def test_high_dpi_shots_are_in_page_pixels(app, base, tmp_path):
         host.end()
 
 
+@real
+def test_clicks_inside_a_frame_land_on_a_scaled_display(base, tmp_path, trusted):
+    """屏幕缩放 150%（用户实测过全部失效）：子框架的位置算得出，里面的真实点击点得中，不退回脚本点击。"""
+    host = shell_browser_host.Host(tmp_path, scale=1.5)
+    try:
+        trusted.browser_open.func(base + "/game.html")
+        host.show(800, 600)
+        assert host.page_js("devicePixelRatio") == 1.5 and trusted._frame_offset("f.0") is not None
+        snap = trusted.browser_snapshot.func(frame="f.0", mode="all")
+        out = trusted.browser_click.func(re.search(r'"关闭广告"[^\n]*\[ref=(e\d+)\]', snap)[1], frame="f.0")
+        assert "脚本点击" not in out and "没确认" not in out, out
+        assert "pointer" in trusted.browser_read_text.func(frame="f.0")
+    finally:
+        host.end()
+
+
 # ── 登录数据 ──
 
 @real
-def test_logins_survive_closing_and_restarting(app, base, tmp_path):
+def test_logins_survive_closing_and_restarting(base, tmp_path):
     """登录过：刷新、关掉浏览器再开、整个退出再起都还在；界面页那边看不见；清掉以后才没有。"""
     host = shell_browser_host.Host(tmp_path)
     who = lambda h: (go(h, base + "/whoami"), h.page_js("document.body.innerText"))[1]       # noqa: E731
@@ -1223,7 +1236,7 @@ def test_closing_does_not_claim_the_login_is_gone(web, base):
 
 
 @real
-def test_it_goes_away_with_the_backend(app, base, tmp_path):
+def test_it_goes_away_with_the_backend(base, tmp_path):
     """后台没了：网页收掉、登录数据写完、进程退干净。刚登录就退也不丢。"""
     host = shell_browser_host.Host(tmp_path)
     go(host, base + "/setcookie")

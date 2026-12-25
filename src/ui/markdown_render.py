@@ -1,22 +1,16 @@
-"""Markdown 渲染 + 思考块管理（mixin for ChatUI）。
+"""Markdown 的预处理（围栏、列表、表格、文件路径、网址），和窗口里管回复渲染的那几个方法。
 
-从 chat_window.py 抽出来的 AI 输出渲染相关方法：
-
-- `render_final_markdown`：agent 线程入口（通过 Signal 走主线程）
-- `_render_markdown`：UI 线程槽，把流式纯文本替换成 Markdown HTML
-- `_md_to_html`：核心转换，主题色全部 inline 进 HTML（QTextBrowser 不吃 <style>）；
-  行内代码里的项目文件路径在这一步换成可点链接
+- `render_final_markdown`：agent 线程入口（通过 Signal 走界面线程）
+- `_render_markdown`：界面线程这边，把流式纯文本换成排好版的
+- `_md_to_html`：核心转换，出口在 web_markdown.to_html（只出语义化 HTML，颜色、字体归网页的 CSS）
 - `_remove_thinking` / `_update_thinking`：思考指示器原地替换
 
-依赖宿主提供：self.bridge / self.chat_area / self._t /
-self._inline_svg_img / self._svg_icon /
-self._msg_buffers / self._code_blocks
+依赖窗口提供：self.bridge / self.chat_area / self._msg_buffers
 """
 import os
 import re
 from contextlib import contextmanager
 
-from .fonts import MONO_CSS, UI_CSS
 
 _BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _BOLD_OPEN = "\x01B\x02"     # 控制字符做占位，不会和正常文本冲突
@@ -82,8 +76,7 @@ _CODE_MARK = re.compile(r"\x01C(\d+)\x02")    # 行内代码的占位：\x01C<�
 _LIST_ITEM = re.compile(r"^ {0,3}(?:[-+]|\d{1,3}[.)])\s+\S")
 
 # ── 行内代码里的项目文件路径 → 可点链接 ──────────────────────────
-# 自定义 scheme：正文里点了它由 MessageView 转给 ChatUI，在右边文件面板里打开。
-# 不用 http 之类的真协议——QLabel 打开外部链接会把浏览器拽起来。
+# 自定义 scheme：正文里点了它由消息区转给窗口，在右边文件面板里打开。
 _FILE_LINK_PREFIX = "lingxi-file:"
 # `src/ui/task_panel.py` / `src/ui/task_panel.py:835` / `src/ui/task_panel.py:835-860`（只取起始行）
 _FILE_LINK_TEXT = re.compile(r"^(?P<path>.+?)(?::(?P<line>\d+)(?:-\d+)?)?$")
@@ -93,7 +86,7 @@ _PATH_PART = re.compile(r"[\w.\-]+")
 _LINK_TAIL = re.compile(r"^(?P<path>.+?):(?P<line>\d+)$")
 
 # ── 正文里的 localhost 地址 → 可点链接（复审 12：行内代码 + 裸文本）──────
-# 点了由 ChatUI._on_file_link_clicked 在浏览器面板打开（§7.4）。路径字符限 ASCII，
+# 点了由窗口的 _on_file_link_clicked 在浏览器面板打开（§7.4）。路径字符限 ASCII，
 # 避免把紧跟的中文标点/文字吞进 URL。
 _LOCALHOST_URL = re.compile(
     r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:/[A-Za-z0-9_./\-?=&%#]*)?",
@@ -128,12 +121,16 @@ def _code_span_url(text: str) -> str:
     return ""
 
 
+def _inside_link(parts: list, i: int) -> bool:
+    """第 i 段行内代码本来就在链接文字里（[`x.com`](https://x.com/zh)）：不再包一层，不然方括号和网址会原样露出来。"""
+    return bool(re.search(r"\[[^\[\]]*$", parts[i - 1]) and re.match(r"[^\[\]]*\]\(", parts[i + 1]))
+
+
 def _linkify_localhost(md_text: str) -> str:
     """把行内代码里整段是网址的（localhost、公网完整网址、带常见后缀的域名）、以及裸文本里的
     localhost URL 换成 markdown 链接。名字沿用最早只认 localhost 时的叫法。
 
-    代码块不动。行内代码已经在链接文字里的（模型写的 [`x.com`](https://x.com/zh)）这里会再包一层，
-    Markdown 不认链接里套链接，渲染出来仍是外面那一个（有测试守着）。链接文字保留原样（行内代码仍带反引号）。
+    代码块、已经在链接文字里的行内代码不动。链接文字保留原样（行内代码仍带反引号）。
     """
     if not md_text:
         return md_text
@@ -141,7 +138,7 @@ def _linkify_localhost(md_text: str) -> str:
     for i in range(len(parts)):
         seg = parts[i]
         if i % 2 == 1:
-            if seg.startswith(("```", "~~~")):
+            if seg.startswith(("```", "~~~")) or _inside_link(parts, i):
                 continue
             href = _code_span_url(_code_inner(seg))
             if href:
@@ -233,26 +230,6 @@ def short_url(url: str, limit: int = _SHORT_URL_MAX) -> str:
     if len(s) > limit:
         s = s[:limit - 1].rstrip("/-_.?&=") + "…"
     return s
-
-
-def _style_web_link(href: str, inner: str, accent: str, line: str) -> str:
-    """一个网页链接的最终样子：标题（模型写的链接文字；就是网址本身时换成简短显示）+ 箭头。"""
-    import html as _html
-    from ..browser import security
-    text = _html.unescape(re.sub(r"<[^>]+>", "", inner)).strip()
-    raw = _html.unescape(href)
-    is_bare = text in (raw, raw.rstrip("/"), raw.split("://", 1)[-1],
-                       raw.split("://", 1)[-1].rstrip("/"))
-    if is_bare and "<code" not in inner:
-        label = _html.escape(short_url(href))
-    else:
-        # 模型写成行内代码的网址（`http://localhost:5173/`）保留代码样式（复审 12）；
-        # 行内代码自带颜色，会盖过链接的强调色：一起改成强调色
-        label = re.sub(r'(<code style="[^"]*?)color:[^;"]*', rf"\1color:{accent}", inner)
-    arrow = "▸" if security.is_localhost(raw) else "↗"
-    return (f'<a href="{href}" style="color:{accent};text-decoration:underline;'
-            f'text-decoration-color:{line};">{label}'
-            f'<span style="font-size:11px;text-decoration:none;">&#8201;{arrow}</span></a>')
 
 
 def file_link_href(rel_path: str, line: int = 0) -> str:
@@ -389,8 +366,8 @@ def _linkify_file_paths(md_text: str, root: str) -> str:
     real_root = ""
     for i in range(1, len(parts), 2):
         span = parts[i]
-        if span.startswith(("```", "~~~")):
-            continue                        # 代码块里的路径不处理
+        if span.startswith(("```", "~~~")) or _inside_link(parts, i):
+            continue                        # 代码块里的、已经是链接文字的不处理
         if not real_root:
             real_root = _real_root(root)
             if not real_root:
@@ -425,48 +402,6 @@ def _protect_literal_asterisks(md_text):
         seg = seg.replace("*", r"\*").replace(_BOLD_OPEN, "**").replace(_BOLD_CLOSE, "**")
         chunks[i] = _CODE_MARK.sub(lambda m: codes[int(m.group(1))], seg)
     return "".join(chunks)
-
-
-_LIST_TAG = re.compile(r"<(/?)(ul|ol|li)\b[^>]*>")
-
-
-def _flatten_lists(html, marker_color=""):
-    """把 <ul>/<ol>/<li> 换成两列无框表格：左列是 "•" 或 "1."，右列是内容（悬挂缩进）。
-
-    QLabel 自带的列表缩进不好看；以前摊平成「• 文字」的段落，一项折行后第二行顶到符号
-    底下，和文字对不齐（设计稿「消息流整理」④）。表格的右列整列缩进，折行自然对齐。
-    嵌套列表落在外层那项的右列里，再往里缩一层。更早时直接删标签，符号和序号都没了。
-    """
-    # 松散列表（项之间有空行）的 <li> 里还会套一层 <p>：拆掉，不然符号单独占一行
-    html = re.sub(r"<li>\s*<p>", "<li>", html)
-    html = re.sub(r"</p>\s*</li>", "</li>", html)
-    color = f"color:{marker_color};" if marker_color else ""
-    out, pos, stack = [], 0, []      # stack 里每层是 [列表类型, 已有几项]
-    for m in _LIST_TAG.finditer(html):
-        out.append(html[pos:m.start()])
-        pos = m.end()
-        closing, tag = m.group(1) == "/", m.group(2)
-        if tag in ("ul", "ol"):
-            if closing:
-                if stack:
-                    stack.pop()
-                out.append("</table>")
-            else:
-                # 外层列表上方留 6：Qt 里列表前那段的下边距和它的上边距取大的那个，不相加
-                gap = "2px 0 0 0" if stack else "6px 0 8px 0"
-                out.append(f'<table cellspacing="0" cellpadding="0" style="margin:{gap};">')
-                stack.append([tag, 0])
-        elif closing:
-            out.append("</td></tr>")
-        else:
-            kind, n = stack[-1] if stack else ("ul", 0)
-            if stack:
-                stack[-1][1] += 1
-            marker, width = (f"{n + 1}.", 22) if kind == "ol" else ("•", 16)
-            out.append(f'<tr><td width="{width}" valign="top" style="{color}padding:0 0 3px 0;">'
-                       f'{marker}</td><td valign="top" style="padding:0 0 3px 0;">')
-    out.append(html[pos:])
-    return "".join(out)
 
 
 def _blank_line_before_lists(md_text):
@@ -599,8 +534,7 @@ _md = None       # 配好的 Markdown 实例：markdown 库首次渲染时才导
 def _markdown(md_text: str) -> str:
     """Markdown → HTML。代码以外的原始 HTML 一律当文字显示。
 
-    直通的话 Qt 富文本会照着去读文件：<IMG SRC="file:///…">、background 属性一渲染就打开那个路径，
-    不用点；<title> / <script> 里的字则整段消失。图片也不画：写成「图片：说明」，网址的能点开。"""
+    直通的话 <title> / <script> 里的字整段消失，图片、样式还能往外连（网页那边按白名单再挡一道）。图片也不画：写成「图片：说明」，网址的能点开。"""
     global _md
     if _md is None:
         _md = _build_markdown()
@@ -693,158 +627,8 @@ class MarkdownRenderMixin:
         self.bridge.render_md.emit(md_text)
 
     def _md_to_html(self, md_text):
-        """Markdown 转带内联样式的 HTML（QTextBrowser 不支持 <style> 标签）"""
-        if getattr(getattr(self, "chat_area", None), "semantic_html", False):
-            from .web_markdown import to_html        # 网页版消息区：语义化 HTML，样式在 CSS 里
-            return to_html(md_text)
-        import re as _re
-
-        # 注意：不要做 `md_text.replace('\n\n', '\n&nbsp;\n')` 这种"保留空行"的 hack——
-        # 它会删掉所有空行，而 markdown 靠空行分隔块（表格靠空行结束、标题/列表靠空行分隔）。
-        # 空行没了，整篇会被当成一个块：表格后面的标题 / 列表会被表格扩展整行吞成单元格。
-        # 段落间距交给下面的 <p style="margin:6px 0"> 处理即可。
-
-        blocks = []
-        md_text = _stash_fences(_CTRL.sub("", md_text or ""), blocks)
-        md_text = _stash_costly(md_text, blocks)
-        md_text = _blank_line_before_lists(md_text)
-        md_text = _blank_line_before_tables(md_text)
-        md_text = _protect_literal_asterisks(md_text)
-        # 行内代码里的项目文件路径 → 可点链接（代码块里的不处理，只认真实存在的文件）
-        md_text = _linkify_file_paths(md_text, _link_root())
-        # 行内代码/裸文本里的 localhost 地址 → 可点链接（点了在浏览器面板打开）
-        md_text = _linkify_localhost(md_text)
-
-        html = _markdown(md_text)
-
-        # 正文里光秃秃的网址变成链接（以前只认 localhost，公网地址点不了）；代码里的不动
-        html = _autolink_bare_urls(html)
-        # 列表摊平成段落（QLabel 自带的列表缩进不好看），但要留下项目符号 / 序号
-        html = _flatten_lists(html, self._t("mv_muted"))
-        # 去掉 <em>/<i> 斜体标签，避免动作描述*...* 与正常对话字体不一样
-        html = _re.sub(r'</?(?:em|i)>', '', html)
-        # 代码块放回来（上面几步都不该碰代码里的字）
-        html = _BLOCK_MARK.sub(lambda m: blocks[int(m.group(1))], html)
-        # 段落只留下边距：上下各 6 时，段落、标题、列表挨在一起的空隙忽大忽小
-        html = html.replace('<p>', '<p style="margin:0 0 8px 0;">')
-        # 代码块：markdown 输出的是 <pre><code class="language-python">，带 class 的标签下面按 '<code>'
-        # 精确替换匹配不到，Qt 就给它用默认的 Courier New（又细又宽，括号前后像多了空格）。
-        # 先把块里的 code 换成只带字体的样式；剩下不带属性的 <code> 才是行内代码。
-        html = _re.sub(r'<pre><code[^>]*>',
-                       f'<pre><code style="font-family:{MONO_CSS};font-size:13px;">', html)
-        # 行内代码：正文色 + 很浅的底（路径、编号多的回答不再像一排按钮）
-        html = html.replace(
-            '<code>',
-            f'<code style="background:{self._t("md_code_bg")};color:{self._t("md_code_text")};'
-            f'padding:0 4px;font-family:{MONO_CSS};font-size:13px;border-radius:3px;">'
-        )
-        pre_border = self._t("md_pre_border_left")
-        pre_border_css = (
-            f'border-left:2px solid {pre_border};' if pre_border != "transparent" else ''
-        )
-        html = html.replace(
-            '<pre>',
-            f'<pre style="background:{self._t("md_pre_bg")};color:{self._t("md_pre_text")};'
-            f'padding:14px 16px;font-family:{MONO_CSS};font-size:13px;'
-            f'white-space:pre-wrap;{pre_border_css}border-radius:6px;">'
-        )
-
-        # ---- #5 Code block copy buttons ----
-        copy_bg = self._t("md_copy_btn_bg")
-        copy_text = self._t("md_copy_btn_text")
-        copy_border = self._t("md_copy_btn_border")
-        copy_border_css = (
-            f'border:1px solid {copy_border};' if copy_border != "transparent" else 'border:none;'
-        )
-        def _add_copy_btn(match):
-            block = match.group(0)
-            code_match = _re.search(r'<code[^>]*>(.*?)</code>', block, _re.DOTALL)
-            raw_code = code_match.group(1) if code_match else block
-            # 一次反转义（以前先换 &amp; 再换 &lt;：代码里本来写着 &lt;div&gt; 的被还原成 <div>）
-            import html as _html
-            raw_code = _html.unescape(raw_code).replace("\xa0", " ")
-            idx = len(self._code_blocks)
-            self._code_blocks[str(idx)] = raw_code
-            copy_icon = self._inline_svg_img("copy_lucide.svg", copy_text, 14, "Copy")
-            return (
-                f'<div style="position:relative;">'
-                f'<a href="action:copy_code:{idx}" '
-                f'style="position:absolute;top:4px;right:4px;z-index:1;'
-                f'background:{copy_bg};color:{copy_text};font-size:13px;padding:3px 8px;'
-                f'{copy_border_css}border-radius:6px;text-decoration:none;" title="复制代码">{copy_icon}</a>'
-                f'{block}</div>'
-            )
-        html = _re.sub(r'<pre[^>]*>.*?</pre>', _add_copy_btn, html, flags=_re.DOTALL)
-
-        # 正文里的文件链接（markdown 渲染时由 _linkify_file_paths 生成）：去掉默认下划线，
-        # 用强调色——和普通行内代码一个颜色的话，看不出哪些能点。里面那层 <code> 自带
-        # color，会盖过 <a> 的颜色，所以连它一起改
-        accent = self._t("mv_indigo")
-        html = _re.sub(
-            r'<a href="(lingxi-file:[^"]*)">(<code style="[^"]*?)color:[^;"]*',
-            lambda m: (
-                f'<a href="{m.group(1)}" title="在右侧文件面板里打开" '
-                f'style="color:{accent};text-decoration:none;">{m.group(2)}color:{accent}'
-            ),
-            html,
-        )
-        # 网页链接（设计稿「消息区：回复里的链接」）：强调色 + 浅一档的下划线 + 箭头。
-        # 公网 ↗（点了按设置用系统浏览器 / 侧栏浏览器开），本机 ▸（总在侧栏浏览器开）。
-        # 光秃秃的网址显示成「域名/路径前段…」，不再是一整串。Qt 富文本画不了虚线下划线
-        # （text-underline-style 不认，实测），用 text-decoration-color 把下划线调浅
-        line = self._t("mv_panel_accent")
-        html = _re.sub(
-            r'<a href="(https?://[^"]*)"[^>]*>(.*?)</a>',
-            lambda m: _style_web_link(m.group(1), m.group(2), accent, line),
-            html, flags=_re.DOTALL,
-        )
-        # 其余链接（mailto 之类）：强调色、不加下划线——Qt 默认的纯蓝下划线在深色底上几乎看不清
-        html = _re.sub(
-            r'<a href="((?!lingxi-file:|action:|https?://)[^"]*)">',
-            lambda m: f'<a href="{m.group(1)}" style="color:{accent};text-decoration:none;">',
-            html,
-        )
-
-        html = html.replace(
-            '<table>',
-            f'<table style="border-collapse:collapse;margin:8px 0;border:1px solid {self._t("md_table_border")};"'
-            f' cellpadding="6" cellspacing="0">'
-        )
-        html = html.replace(
-            '<th>',
-            f'<th style="background:{self._t("md_th_bg")};color:{self._t("md_th_text")};'
-            f'padding:6px 12px;border:1px solid {self._t("md_table_border")};font-weight:600;">'
-        )
-        html = html.replace(
-            '<td>',
-            f'<td style="padding:6px 12px;border:1px solid {self._t("md_table_border")};'
-            f'color:{self._t("md_td_text")};">'
-        )
-        bq_bg = self._t("md_blockquote_bg")
-        bq_bg_css = f'background:{bq_bg};' if bq_bg != "transparent" else ''
-        html = html.replace(
-            '<blockquote>',
-            f'<blockquote style="border-left:3px solid {self._t("md_blockquote_border")};margin:6px 0;'
-            f'padding:4px 14px;color:{self._t("md_blockquote_text")};{bq_bg_css}">'
-        )
-        # 标题：和上一段拉开、和下面的内容贴近；字号压到正文附近。换成带样式的段落——
-        # Qt 给 <hN> 套自己的字号级别（h1 是 xx-large），style 里写的 font-size 盖不过它
-        for i, size in enumerate((18, 16, 15, 14, 14, 14), start=1):
-            html = _re.sub(
-                rf'<h{i}(?:\s[^>]*)?>(.*?)</h{i}>',
-                lambda m, s=size: (
-                    f'<p style="margin:18px 0 6px 0;font-size:{s}px;font-weight:600;'
-                    f'color:{self._t("md_h_color")};">{m.group(1)}</p>'),
-                html, flags=_re.DOTALL,
-            )
-        # 回复以标题开头：上方已经有模型那行的间距，不再多空 18
-        html = _re.sub(r'^\s*<p style="margin:18px 0 6px 0;', '<p style="margin:0 0 6px 0;', html)
-
-        return (
-            f'<div style="color:{self._t("md_text")};font-size:14px;'
-            f'font-family:{UI_CSS};line-height:1.7;">'
-            f'{html}</div>'
-        )
+        from .web_markdown import to_html
+        return to_html(md_text)
 
     def _render_markdown(self, md_text):
         """用 Markdown 渲染结果替换纯文本 AI 回复（MessageView：定格当前正文块为富文本）"""

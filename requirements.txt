@@ -10,9 +10,6 @@ langchain-openai>=0.2
 langchain-anthropic>=0.3
 langchain-google-genai>=2.0
 
-# GUI
-PySide6>=6.7
-
 # Markdown 渲染 + HTTP + 图片处理（图片输入/视觉用）
 markdown>=3.5
 requests>=2.31
@@ -48,7 +45,7 @@ pypdf>=6.0
 
 # ═══════════════════════════════════════════════════════
 # 办公文档：read_file 读 Excel；write_excel / edit_excel 生成和修改 Excel（openpyxl）
-# write_document / edit_document 生成和修改 Word、PPT（python-docx / python-pptx；PDF 用 Qt，不加依赖）
+# write_document / edit_document 生成和修改 Word、PPT（python-docx / python-pptx；PDF 由界面的浏览器内核排，不加依赖）
 # read_file 读 Word / PPT 用标准库，不需要这两个
 # ═══════════════════════════════════════════════════════
 openpyxl>=3.1
@@ -66,12 +63,6 @@ pywin32>=306; sys_platform == "win32"
 # 不装则退回简单的去标签，正文和站点杂项混在一起
 # ═══════════════════════════════════════════════════════
 beautifulsoup4>=4.12
-
-# ═══════════════════════════════════════════════════════
-# 可选：侧栏浏览器放 H.264 / AAC 视频（自带的 QtWebEngine 不带专有编解码器）
-# 装了就把网页里直接给文件的 mp4 等转成 WebM 再放（自带 ffmpeg）；不装则这类视频放不了
-# ═══════════════════════════════════════════════════════
-imageio-ffmpeg>=0.6
 
 # ═══════════════════════════════════════════════════════
 # 可选：MCP（Model Context Protocol）远程工具

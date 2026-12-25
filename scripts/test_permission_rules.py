@@ -4,7 +4,8 @@
 - 存储层（permission_rules）：落盘 / 去重 / 范围 / 规范化 / 损坏与瞬时错误的失败方向
 - 确认层（confirm_command / confirm_edit）：新会话照样放行；危险命令、脚本改文件、
   Git 写、派子 Agent、"(patch)" 一律仍然问
-- 界面层（设置 → 权限）：列得出、撤销后落盘规则和会话内存白名单一起清掉
+- 真窗口的卡上点「允许并记住」
+设置 → 权限（列得出、撤销后落盘规则和会话内存白名单一起清掉）在 test_settings_form.py、test_shell_settings.py。
 """
 import builtins
 import json
@@ -12,11 +13,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from card_helpers import ask_in_worker, buttons, drawn, press
+from fake_shell import one_window, ready, spin
 from src import config, permission_modes as pm, permission_rules as rules, session
-from src.ui.confirm_bars import ConfirmBarsMixin
+from src.ui.card_host import CardHostMixin
 
 
-class _Host(ConfirmBarsMixin):
+class _Host(CardHostMixin):
     """假宿主：要弹卡时记下"问了"并直接拒绝，不卡住等人点（同 test_permission_modes）。"""
 
     def __init__(self):
@@ -258,135 +261,34 @@ def test_bypass_mode_still_allows_everything(sess):
     assert _asked_edit("(patch)")
 
 
-# ── 界面层：设置 → 权限 ───────────────────────────────────────────
-
-@pytest.fixture
-def settings_dialog(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    from src.ui.settings_dialog import SettingsDialog
-    dlg = SettingsDialog()
-    yield dlg
-    dlg.deleteLater()
-    app.processEvents()
-
-
-def _revoke_buttons(dlg):
-    from PySide6.QtWidgets import QPushButton
-    return [b for b in dlg._rules_container.findChildren(QPushButton) if b.text() == "撤销"]
-
-
-def test_rules_tab_lists_rules_and_revokes_one(settings_dialog, sess):
-    from PySide6.QtWidgets import QLabel
-    session.set_active(sess)      # 撤销要能清到当前打开的会话（未存盘的新会话就是 active）
-    rules.add_rule(rules.KIND_COMMAND, "git", None)
-    rules.add_rule(rules.KIND_EDIT_PATH, "C:/proj/a.py", None)
-    sess.command_prefix_allowlist.add("git")
-    sess.edit_path_allowlist.add("C:/proj/a.py")
-    settings_dialog._refresh_rules_ui()
-
-    buttons = _revoke_buttons(settings_dialog)
-    assert len(buttons) == 2, "两条规则各有一个撤销按钮"
-    labels = [w.text() for w in settings_dialog._rules_container.findChildren(QLabel)]
-    assert "git" in labels and "全局" in labels
-
-    buttons[0].click()
-    from PySide6.QtCore import QEvent
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance()
-    app.processEvents()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)   # 行控件走 deleteLater，同项目其它 UI 测试
-    remaining = rules.list_rules()
-    assert len(remaining) == 1
-    # 撤销立即生效：落盘规则和本次运行中会话的内存白名单一起清掉
-    gone = "git" if remaining[0]["kind"] == rules.KIND_EDIT_PATH else "C:/proj/a.py"
-    if gone == "git":
-        assert "git" not in sess.command_prefix_allowlist
-        assert not rules.allows_command("git", None)
-    else:
-        assert not sess.edit_path_allowlist
-        assert not rules.allows_edit("C:/proj/a.py", None)
-    assert len(_revoke_buttons(settings_dialog)) == 1, "列表跟着刷新"
-
-
-def test_rules_tab_empty_state(settings_dialog):
-    settings_dialog._refresh_rules_ui()
-    assert _revoke_buttons(settings_dialog) == []
-    from PySide6.QtWidgets import QLabel
-    texts = [w.text() for w in settings_dialog._rules_container.findChildren(QLabel)]
-    assert any("还没有记住任何权限" in t for t in texts)
-
-
 # ── 端到端：真实卡片上点「允许并记住」─────────────────────────────
 
 @pytest.fixture
 def real_ui(monkeypatch, isolated_memory):
-    """真 ChatUI（offscreen），模型和网络一律禁掉——只测确认这条路径。"""
+    """真窗口（外壳那头是假的），模型和网络一律禁掉——只测确认这条路径。"""
     import socket
-    from unittest.mock import Mock
 
     def _forbidden(*a, **k):
         raise AssertionError("确认测试里不许访问模型 / 网络")
 
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr(socket.socket, "connect", _forbidden)
     monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import agent, mcp_client, models, state, tools
-    fake = Mock()
-    fake.bind_tools.return_value = fake
-    fake.invoke.side_effect = _forbidden
-    fake.stream.side_effect = _forbidden
-    monkeypatch.setattr(models, "_create_llm", lambda *a: fake)
-    monkeypatch.setattr(agent, "_create_llm", lambda *a: fake)
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
-    from src.ui.chat_window import ChatUI
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(state, "ui_ref", None)
-    ui = ChatUI()
-    try:
-        yield ui, app
-    finally:
+    with one_window() as ui:
+        ready(ui)
+        yield ui
         ui._release_pending_confirm()
         ui._release_pending_edit()
-        ui.hide()
-        ui.deleteLater()
-        app.processEvents()
 
 
 def test_clicking_remember_persists_and_spares_the_next_session(real_ui, isolated_memory):
-    import threading
-    import time
-
-    from src import paths
-
-    ui, app = real_ui
+    ui = real_ui
     sess = session.get_active()
     pm.apply(sess, "manual")
-    out = []
-
-    def worker():
-        paths.set_data_dir(str(isolated_memory.parent))
-        session.bind_thread(sess)
-        try:
-            out.append(ui.confirm_command("git status"))
-        finally:
-            session.unbind_thread()
-            paths.set_data_dir(None)
-
-    t = threading.Thread(target=worker, daemon=True)
-    t.start()
-    deadline = time.monotonic() + 5
-    while ui._command_confirm_result_holder is None:
-        app.processEvents()
-        assert time.monotonic() < deadline, "确认卡没弹出来"
-    assert ui._cmd_remember_btn.isVisible(), "普通命令要给「允许并记住」"
-    ui._cmd_remember_btn.click()
+    t, out = ask_in_worker(ui, sess, str(isolated_memory.parent), lambda: ui.confirm_command("git status"))
+    spin(lambda: ui._command_confirm_result_holder is not None, what="确认卡弹出来")
+    assert "remember" in buttons(ui, "command"), "普通命令要给「允许并记住」"
+    press(ui, "command", "remember")
     t.join(5)
     assert not t.is_alive()
     assert out and out[0][0] is True
@@ -397,36 +299,16 @@ def test_clicking_remember_persists_and_spares_the_next_session(real_ui, isolate
     session.set_active(fresh)
     allowed, _ = ui.confirm_command("git log --oneline")
     assert allowed and ui._command_confirm_result_holder is None
-    assert not ui.command_confirm_bar.isVisible()
+    assert drawn(ui, "command") is None
 
 
 def test_dangerous_command_card_has_no_remember_button(real_ui, isolated_memory):
-    import threading
-    import time
-
-    from src import paths
-
-    ui, app = real_ui
+    ui = real_ui
     sess = session.get_active()
     pm.apply(sess, "manual")
-    out = []
-
-    def worker():
-        paths.set_data_dir(str(isolated_memory.parent))
-        session.bind_thread(sess)
-        try:
-            out.append(ui.confirm_command("rm -rf build"))
-        finally:
-            session.unbind_thread()
-            paths.set_data_dir(None)
-
-    t = threading.Thread(target=worker, daemon=True)
-    t.start()
-    deadline = time.monotonic() + 5
-    while ui._command_confirm_result_holder is None:
-        app.processEvents()
-        assert time.monotonic() < deadline
-    assert not ui._cmd_remember_btn.isVisible(), "危险命令不给记住，落盘规则也就无从产生"
-    ui._cmd_deny_btn.click()
+    t, out = ask_in_worker(ui, sess, str(isolated_memory.parent), lambda: ui.confirm_command("rm -rf build"))
+    spin(lambda: ui._command_confirm_result_holder is not None, what="确认卡弹出来")
+    assert "remember" not in buttons(ui, "command"), "危险命令不给记住，落盘规则也就无从产生"
+    press(ui, "command", "deny")
     t.join(5)
-    assert rules.list_rules() == []
+    assert not t.is_alive() and out == [(False, "")] and rules.list_rules() == []

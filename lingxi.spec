@@ -86,21 +86,19 @@ except Exception:
     _ts_datas = []
 
 
-# installer/build_shell.py 打外壳用的后台时设：入口换成 src/shell_main，不带 Qt（外壳的后台里没有它，见 src/shell/no_qt.py）
-_SHELL = os.environ.get('LINGXI_PACK') == 'shell'
-
+# 只打后台（入口 src/shell_main）；外壳和它拼在一起由 installer/build_shell.py 做
 a = Analysis(
-    ['installer/shell_backend.py' if _SHELL else 'main.py'],
-    pathex=[os.path.abspath('.')] if _SHELL else [],
+    ['installer/shell_backend.py'],
+    pathex=[os.path.abspath('.')],
     binaries=[],
     datas=[
         ('icon.ico', '.'),                  # 应用图标
-        ('icons', 'icons'),                 # SVG 按钮图标（顶栏/设置/搜索等，走 BASE_DIR/_MEIPASS 读）
+        ('icons', 'icons'),                 # SVG 按钮图标（走 BASE_DIR/_MEIPASS 读）
         ('roles', 'roles'),                 # 默认角色卡目录
         ('config.example.json', '.'),       # 配置模板，首次启动时复制成 config.json
         # src 下的非 py 资源：代码里按文件路径读，静态分析带不上（漏了 tree.js 安装版的侧栏浏览器起不来）
         ('src/browser/tree.js', 'src/browser'),
-        ('src/ui/web/messages.css', 'src/ui/web'),   # 网页版消息区（scripts/web_build.py 的产物）
+        ('src/ui/web/messages.css', 'src/ui/web'),   # 界面页（scripts/web_build.py 的产物）
         ('src/ui/web/messages.js', 'src/ui/web'),
         ('src/ui/web/page.html', 'src/ui/web'),
     ] + _ruff_datas + _mcp_datas + _jedi_datas + _ts_datas + _chroma_datas,
@@ -138,7 +136,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['PySide6', 'shiboken6', 'imageio_ffmpeg'] if _SHELL else [],
+    excludes=['PySide6', 'shiboken6', 'imageio_ffmpeg'],      # 机器上碰巧装着也不带进去
     noarchive=False,
     optimize=0,
 )

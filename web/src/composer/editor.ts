@@ -7,7 +7,6 @@ import { asBlock, replaced } from './draft';
 
 const LONG = 20_000;                    // 超过这么长就不一字一报：停一下再报，点发送之类的动作前先补报
 const LONG_WAIT_MS = 150;
-const TYPING_EVERY_MS = 300;
 const RECENT_MS = 2000;
 
 let field: HTMLTextAreaElement | null = null;
@@ -15,7 +14,6 @@ let version = 0;                        // 第几版草稿：Python 每改一次
 let told = '';
 let composing = false;
 let late: ReturnType<typeof setTimeout> | undefined;
-let typedAt = -Infinity;                // 上次告诉 Python 正在按键
 let keyAt = -Infinity;                  // 上次按键
 let onEdit: (text: string, caret: number) => void = () => {};
 let onReplaced: () => void = () => {};
@@ -62,11 +60,7 @@ export function compose(on: boolean) {
 export const isComposing = (e: { isComposing: boolean; keyCode: number }) => composing || e.isComposing || e.keyCode === 229;
 
 export function typing() {
-  const now = performance.now();
-  keyAt = now;
-  if (now - typedAt < TYPING_EVERY_MS) return;
-  typedAt = now;
-  send({ t: 'typing' });
+  keyAt = performance.now();
 }
 
 /** 键盘在侧栏浏览器的网页里（外壳说的）：一样算正忙着打字，新来的卡不接快捷键。 */
@@ -93,7 +87,7 @@ export function rightClick(e: MouseEvent<HTMLTextAreaElement | HTMLInputElement>
   tell({ t: 'inputMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), selected: el.type !== 'password' && el.selectionStart !== el.selectionEnd, empty: !el.value, undo: can('undo'), redo: can('redo') });
 }
 
-/** 右键菜单里选的那一项，对刚才点了右键的那个框做（外壳用；画在 Qt 里时交给浏览器自己的命令）。 */
+/** 右键菜单里选的那一项，对刚才点了右键的那个框做。 */
 export function fieldDo(what: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'selectAll', text: string) {
   const el = clicked;
   if (!el?.isConnected) return;

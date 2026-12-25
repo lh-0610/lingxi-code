@@ -14,9 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from card_helpers import buttons, drawn, press
+from fake_shell import one_window, ready
 from src import file_history as fh
 from src import memory, permission_rules as rules, session, state
-from src.ui.confirm_bars import ConfirmBarsMixin
+from src.ui.card_host import CardHostMixin
 
 
 @pytest.fixture(autouse=True)
@@ -45,41 +47,21 @@ def workspace(tmp_path, isolated_memory):
 
 @pytest.fixture()
 def real_ui(monkeypatch, isolated_memory):
-    """真 ChatUI（offscreen），模型和网络一律禁掉——只测确认卡这条路径。"""
+    """真窗口（外壳那头是假的），模型和网络一律禁掉——只测确认卡这条路径。"""
     import socket
-    from unittest.mock import Mock
 
     def _forbidden(*a, **k):
         raise AssertionError("确认测试里不许访问模型 / 网络")
 
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr(socket.socket, "connect", _forbidden)
     monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import agent, config, mcp_client, models, tools
-    fake = Mock()
-    fake.bind_tools.return_value = fake
-    fake.invoke.side_effect = _forbidden
-    fake.stream.side_effect = _forbidden
-    monkeypatch.setattr(models, "_create_llm", lambda *a: fake)
-    monkeypatch.setattr(agent, "_create_llm", lambda *a: fake)
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
+    from src import config
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
-    from src.ui.chat_window import ChatUI
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(state, "ui_ref", None)
-    ui = ChatUI()
-    try:
-        yield ui, app
-    finally:
+    with one_window() as ui:
+        ready(ui)
+        yield ui
         ui._release_pending_confirm()
         ui._release_pending_edit()
-        ui.hide()
-        ui.deleteLater()
-        app.processEvents()
 
 
 class _CardUI:
@@ -693,7 +675,7 @@ def test_remote_remember_cannot_trust_a_delete(bound, workspace, monkeypatch):
     assert not bound.edit_path_allowlist
 
 
-class _AskHost(ConfirmBarsMixin):
+class _AskHost(CardHostMixin):
     """真 mixin + 假 signal：要弹卡时记下"问了"并当场拒绝，不卡住等人点。"""
 
     def __init__(self):
@@ -711,7 +693,7 @@ class _AskHost(ConfirmBarsMixin):
                                       edit_confirm_request=_Signal())
 
 
-class _RemoteHost(ConfirmBarsMixin):
+class _RemoteHost(CardHostMixin):
     """只走手机确认、不弹 PC 卡的宿主。"""
 
     class _Sig:
@@ -722,22 +704,19 @@ class _RemoteHost(ConfirmBarsMixin):
 
 
 def test_delete_card_hides_remember_and_says_it_deletes(real_ui, workspace):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    ui, app = real_ui
+    ui = real_ui
     sess = session.get_active()
     sess.project = str(workspace)
     session.bind_thread(sess)
     result, done = {"_session": sess, "_op": "delete"}, threading.Event()
     ui._on_edit_confirm_request(str(workspace / "a.txt"), "--- a/a.txt\n+++ /dev/null\n-x\n",
                                 result, done)
-    app.processEvents()
-    assert ui._edit_confirm_title.text() == "确认删除文件"
-    assert ui._edit_confirm_badge.text() == "会删文件"
-    assert not ui._edit_trust_btn.isVisible()
-    QTest.keyClick(ui.edit_confirm_bar, Qt.Key_3)     # 卡上没有第 3 项：按了不算数
+    card = drawn(ui, "edit")
+    assert card["title"] == "确认删除文件" and card["badge"] == "会删文件"
+    assert set(buttons(ui, "edit")) == {"allow", "deny"}
+    press(ui, "edit", "remember")                     # 卡上没有这一项：硬报一个也不算数
     assert not done.is_set()
-    QTest.keyClick(ui.edit_confirm_bar, Qt.Key_1)
+    press(ui, "edit", "allow")
     assert done.is_set() and result["allow"] is True
     assert rules.list_rules() == [] and not sess.edit_path_allowlist
     session.unbind_thread()

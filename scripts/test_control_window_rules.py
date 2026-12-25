@@ -4,24 +4,15 @@
 主要路径已有的测试不在这里重复，见 test_b09_exit_barrier.py、test_b09b_input_queue.py、
 test_b04_recovery.py、test_result_card.py；不起窗口的在 test_chat_control.py。
 """
-import gc
 import os
 import threading
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
-from PySide6.QtCore import QEvent
 
+from fake_shell import one_window, ready
 from src import agent, session, state
 from src.agent_result import AgentResult
-from src.ui.chat_window import ChatUI
-
-
-@pytest.fixture()
-def qapp(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
 
 
 @pytest.fixture()
@@ -34,18 +25,9 @@ def pushed(monkeypatch):
 
 
 @pytest.fixture()
-def ui(qapp, monkeypatch, isolated_memory, pushed):
-    """真实 ChatUI，模型 / MCP 全部离线；提示换成记录，worker 换成卡在闸上的假循环。"""
-    from src import config, mcp_client, models, tools
-
-    def _forbidden(*a, **k):
-        raise AssertionError("测试不许调用真实模型")
-
-    monkeypatch.setattr(models, "_create_llm", _forbidden)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
+def ui(monkeypatch, isolated_memory, pushed):
+    """真窗口（外壳那头是假的），模型 / MCP 全部离线；提示换成记录，worker 换成卡在闸上的假循环。"""
+    from src import config
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
     gate, runs = threading.Event(), []
 
@@ -55,22 +37,15 @@ def ui(qapp, monkeypatch, isolated_memory, pushed):
         return AgentResult("completed")
 
     monkeypatch.setattr(agent, "agent_loop", _loop)
-    w = ChatUI()
-    w.toasts, w.runs, w.gate = [], runs, gate
-    w._show_toast = lambda text, duration=1500: w.toasts.append(str(text))
-    yield w
-    gate.set()
-    for sess in {id(s): s for s in runs}.values():
-        if sess.last_worker is not None:
-            sess.last_worker.join(5)
-    if state.ui_ref is w:
-        state.ui_ref = None
-    w.close()
-    qapp.processEvents()
-    w.deleteLater()
-    gc.collect()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
-    qapp.processEvents()
+    with one_window() as w:
+        ready(w)
+        w.toasts, w.runs, w.gate = [], runs, gate
+        w._show_toast = lambda text, duration=1500: w.toasts.append(str(text))
+        yield w
+        gate.set()
+        for sess in {id(s): s for s in runs}.values():
+            if sess.last_worker is not None:
+                sess.last_worker.join(5)
 
 
 def _type(ui, text):
@@ -264,8 +239,7 @@ class TestAfterSending:
         ui._on_send_click()
         assert session.get_active().is_generating
         assert ui.entry.toPlainText() == "" and ui._pending_images == []
-        assert ui.send_btn.property("state") == "stop"
-        assert ui.send_btn.toolTip() == "停止（Esc）"
+        assert ui.web_composer._shown["sendButton"][1:] == ("stop", "停止（Esc）")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -342,14 +316,14 @@ class TestRelocateFromTheCard:
 
     @pytest.fixture()
     def relocate(self, ui, monkeypatch, tmp_path):
-        from PySide6.QtWidgets import QFileDialog
         from src import workspace_anchor
         from src.ui import dialogs
+        from src.ui.desktop import FileDialog
         sess = session.get_active()
         sess.last_run = {"id": "r1", "workspace": None}
         box = {"picked": str(tmp_path), "same": (True, ""), "answer": dialogs.Yes,
                "asked": [], "warned": [], "continued": []}
-        monkeypatch.setattr(QFileDialog, "getExistingDirectory",
+        monkeypatch.setattr(FileDialog, "getExistingDirectory",
                             staticmethod(lambda *a: box["picked"]))
         monkeypatch.setattr(workspace_anchor, "same_repository", lambda anchor, path: box["same"])
         monkeypatch.setattr(dialogs, "question",

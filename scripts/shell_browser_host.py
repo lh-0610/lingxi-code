@@ -1,6 +1,7 @@
-"""测试用：起一个只有侧栏浏览器的小外壳（shell_browser_host/main.js），把灵犀的浏览器换成 Electron 这一套。
+"""测试用：起一个只有侧栏浏览器的小外壳（shell_browser_host/main.js）。
 
-窗口在所有屏幕外面、不要焦点、静音。工具、桥、页面状态都是真的，只是没有灵犀的界面。
+窗口在所有屏幕外面、不要焦点、静音。工具、桥、页面状态都是真的，只是没有灵犀的界面：面板开没开、多大由 Host.show / hide 说。
+各文件的 host 夹具写 `yield from shell_browser_host.start(目录)`，没有 Electron 就跳过。
 """
 import json
 import os
@@ -8,13 +9,13 @@ import subprocess
 import sys
 import threading
 
-from PySide6.QtCore import QSize
+import pytest
 
 import run_shell
 from src.browser import page, shell_engine
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXE = run_shell.electron()
+EXE = run_shell.electron() if sys.platform == "win32" else ""
 
 
 class Host:
@@ -74,6 +75,22 @@ class Host:
         """在当前网页自己的环境里跑（和网站的脚本一样）。"""
         return self.run(f"return browser.tab.web.executeJavaScript({json.dumps(code)}, false)")
 
+    # ── 当作面板 ──
+
+    def show(self, w=640, h=480):
+        """面板开着、网页那块这么大；画出来了才回来。"""
+        self.engine.place({"tab": page.current_tab_id(), "box": [0, 0, w, h], "page": [0, 0, w, h]})
+        self.run("browser.push(); await browser.tab.painted(); browser.push()")
+
+    def hide(self):
+        """面板收着。"""
+        self.engine.place(None)
+        self.run("browser.push()")
+
+    def where(self):
+        """网页这会儿摆在哪：[在灵犀的窗口里没有, 宽, 高, 露没露着]。"""
+        return self.run("const { width, height } = browser.tab.view.getBounds(); return [browser.tab.in === win, width, height, browser.tab.box.getVisible()]")
+
     def end(self):
         try:
             self.p.stdin.close()
@@ -84,101 +101,10 @@ class Host:
         shell_engine.uninstall()
 
 
-class _Window:
-    """view.window()、view.parentWidget()：旧用例拿它最小化窗口、核对网页没被挪走。"""
-
-    def __init__(self, host):
-        self._host = host
-
-    def showMinimized(self):
-        self._host.run("win.minimize(); browser.push(); return 1")
-
-    def showNormal(self):
-        self._host.run("win.restore(); browser.push(); return 1")
-
-
-class PanelView(shell_engine._View):
-    """旧用例拿 view 当 Qt 控件用：显示、藏起来、改大小。这里换成说给外壳听「网页露在哪」。"""
-
-    host = None
-
-    def __init__(self):
-        self._size, self._placed, self._window = (640, 480), False, _Window(self.host)
-
-    def _place(self):
-        b = page._browser
-        self._placed = True
-        self.host.engine.place({"tab": b.current_id, "box": [0, 0, *self._size], "page": [0, 0, *self._size]})
-        self.host.run("browser.push(); return 1")
-
-    def resize(self, w, h):
-        self._size = (w, h)
-        if self._placed:
-            self._place()
-
-    def show(self):
-        self._place()
-        self.host.run("const t = browser.tab; await t.painted()")
-
-    def hide(self):
-        self._placed = False
-        self.host.engine.place(None)
-        self.host.run("browser.push(); return 1")
-
-    def isHidden(self):
-        return not self._placed
-
-    def activateWindow(self):
-        pass
-
-    setFocus = activateWindow
-
-    def window(self):
-        return self._window
-
-    parentWidget = window
-
-    def size(self):
-        return QSize(*self._size)
-
-    def width(self):
-        return self._size[0]
-
-    def height(self):
-        return self._size[1]
-
-
-class PanelPage:
-    """旧用例拿 page 当用户在面板里的操作用：点停止、点链接、要离开。"""
-
-    host = None
-
-    class WebAction:
-        Stop = "stop"
-
-    def triggerAction(self, _stop):
-        self.host.run("browser.tab.web.stop(); return 1")
-
-    def load(self, qurl):
-        self.host.run(f"browser.tab.web.loadURL({json.dumps(qurl.toString())}).catch(() => {{}}); return 1")
-
-    def allow_leave(self):
-        self.host.run("browser.tab.leaving(); return 1")
-
-    @property
-    def lx_loading(self):
-        return page._browser.current.loading
-
-
-def pretend_qt(monkeypatch, host):
-    """旧用例直接碰的那几个 Qt 名字，换成这边的意思。"""
-    monkeypatch.setattr(PanelView, "host", host)
-    monkeypatch.setattr(PanelPage, "host", host)
-    monkeypatch.setattr(shell_engine, "_View", PanelView)
-    monkeypatch.setattr(shell_engine.ShellBrowser, "page", property(lambda _self: PanelPage()), raising=False)
-    monkeypatch.setattr(shell_engine.ShellBrowser, "console_sink", property(lambda _self: host.run("return browser.tab.sink")), raising=False)
-    monkeypatch.setattr(shell_engine.ShellBridge, "_open_started",
-                        property(lambda _self: page._browser is not None and page._browser.current.loading, lambda *_a: None), raising=False)
-    monkeypatch.setattr(shell_engine.ShellBridge, "_pending", property(lambda self: list(self._waiting), lambda *_a: None), raising=False)
-    for name in ("_open_started", "_pending"):
-        host.engine.__dict__.pop(name, None)     # 建的时候写在对象自己身上的，会挡住上面这两个
+def start(folder, **kw):
+    """给夹具用：`yield from start(目录)`。"""
+    if not EXE:
+        pytest.skip("没有 electron.exe")
+    h = Host(folder, **kw)
+    yield h
+    h.end()

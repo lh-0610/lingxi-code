@@ -1,6 +1,6 @@
 """外壳里的侧栏浏览器在后台这一半：网页露在哪、什么时候让开、键盘归谁。真窗口、假的外壳那头，不起 Electron。
 
-在没有 Qt 的进程里跑（conftest.NO_QT_FILES）。真起外壳的在 test_shell_browser_ui.py，标签自己的界面（工具条、提示页、网站弹的框……）
+真起外壳的在 test_shell_browser_ui.py，标签自己的界面（工具条、提示页、网站弹的框……）
 在 test_shell_site.py。
 """
 import pytest
@@ -8,7 +8,7 @@ import pytest
 from src.box import Point
 from src.browser import page
 from src.loop import Timer
-from src.loop_plain import loop as thread
+from src.loop import loop as thread
 from src.ui.desktop import FileDialog
 from src.ui.shell_site import BAR, STATUS
 from test_shell_view import spin, ui, window  # noqa: F401 - 夹具
@@ -126,7 +126,7 @@ def test_a_menu_far_away_leaves_the_page_alone(browsing):
 
     def at(x, y):
         """在窗口的 (x, y) 弹一个三项的菜单，说开着的时候网页让开了没有。"""
-        menu, seen = cm.make_menu(w), []
+        menu, seen = cm.make_menu(), []
         for name in ("甲", "乙", "丙"):
             cm.add_item(menu, name)
         Timer.singleShot(0, lambda: (seen.append(out(w)), w.web_popups.desk.release_all()))

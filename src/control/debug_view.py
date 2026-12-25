@@ -1,4 +1,4 @@
-"""调试面板写什么：列表里的一行、选中那次调用的详情。数据是 debug_log 记下来的，全是模型、工具、网页来的字，只当文字给。不碰 Qt。"""
+"""调试面板写什么：列表里的一行、选中那次调用的详情。数据是 debug_log 记下来的，全是模型、工具、网页来的字，只当文字给。"""
 import json
 
 from ..content_blocks import block_text, block_thinking, is_text_block, is_think_block

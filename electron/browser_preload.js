@@ -29,7 +29,7 @@ ipcRenderer.on('lx-ask', async (_event, id, how, what) => {
   ipcRenderer.send('lx-answer', id, text ?? 'null');
 });
 
-// 网站的脚本自己往剪贴板写（点了什么就把用户剪贴板里的换掉）：不给，和 Qt 版一样。用户自己按 Ctrl+C 照常。
+// 网站的脚本自己往剪贴板写（点了什么就把用户剪贴板里的换掉）：不给。用户自己按 Ctrl+C 照常。
 if (apart) addEventListener('keydown', e => { if (e.isTrusted && ((e.ctrlKey && e.key.toLowerCase() === 'v') || (e.shiftKey && e.key === 'Insert'))) e.preventDefault(); }, true);
 else addEventListener('keydown', e => { if (e.isTrusted && (e.ctrlKey || e.shiftKey) && ['c', 'x', 'insert', 'delete'].includes(e.key.toLowerCase())) copying = e.timeStamp; }, true);
 for (const kind of ['copy', 'cut']) {

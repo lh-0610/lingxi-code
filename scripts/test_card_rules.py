@@ -1,7 +1,7 @@
 """等用户点的卡的规则（src/control/cards.py 等）：不起窗口，用假界面走。
 
 谁能放行、能不能记住、记到哪里、卡归哪个会话、什么时候算拒绝，还有「网页报回来的点击算不算数」。
-真窗口里的见 test_card_window_rules.py（Qt 卡）、test_web_cards.py（网页卡）。
+真窗口里的见 test_card_window_rules.py，网页画成什么样、键盘归谁见 test_web_cards.py。
 """
 import threading
 

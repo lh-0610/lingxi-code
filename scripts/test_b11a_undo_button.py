@@ -1,4 +1,4 @@
-"""B11a 撤销按钮：真实 ChatUI + Qt 事件循环 + 可控假 worker。
+"""B11a 撤销按钮：真窗口（外壳那头是假的）+ 真的界面线程循环 + 可控假 worker。
 
 回答四个问题：
 1. **worker 真正退出前不撤销**——is_generating 被停止立刻置 False、旧线程还在收尾时，
@@ -11,16 +11,15 @@
 
 全程不碰真实模型 / Claude CLI / 网络（主动阻断夹具）。
 """
-import gc
 import os
 import threading
 import time
 
 import pytest
-from PySide6.QtCore import QEvent
 
+from fake_shell import one_window, ready
 from src import agent, file_history as fh, memory, session, state
-from src.ui.chat_window import ChatUI
+from src.loop import loop
 
 
 # ══════════════════════════════════════════════════════════════
@@ -58,17 +57,10 @@ def _memory_write_guard(monkeypatch, isolated_memory):
     assert not bad, f"chat_memory 写入越界 {len(bad)} 次: {sorted(set(bad))[:3]}"
 
 
-@pytest.fixture()
-def qapp(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
-
-def _wait_until(app, pred, seconds=5.0):
+def _wait_until(pred, seconds=5.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        app.processEvents()
+        loop.spin_once()
         if pred():
             return True
         time.sleep(0.01)
@@ -76,7 +68,7 @@ def _wait_until(app, pred, seconds=5.0):
 
 
 @pytest.fixture()
-def ui(qapp, monkeypatch, isolated_memory):
+def ui(monkeypatch, isolated_memory):
     import socket
 
     def _forbidden(*args, **kwargs):
@@ -84,38 +76,13 @@ def ui(qapp, monkeypatch, isolated_memory):
 
     monkeypatch.setattr(socket.socket, "connect", _forbidden)
     monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import mcp_client, models, tools
-
-    monkeypatch.setattr(models, "_create_llm", _forbidden)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
     from src import config
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
-
-    ui = ChatUI()
-    ui._RESUME_WAIT_MS = 10         # 实例属性遮蔽类属性：等待提速，超时语义不变
-    ui._RESUME_WAIT_LIMIT = 40
-    yield ui
-    if state.ui_ref is ui:
-        state.ui_ref = None
-    _destroy_ui_cleanly(ui, qapp)
-
-
-def _destroy_ui_cleanly(ui, app):
-    import shiboken6
-    if not shiboken6.isValid(ui):
-        return
-    if state.ui_ref is ui:
-        state.ui_ref = None
-    ui.close()
-    app.processEvents()
-    app.processEvents()
-    ui.deleteLater()
-    gc.collect()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
-    app.processEvents()
+    with one_window() as ui:
+        ready(ui)
+        ui._RESUME_WAIT_MS = 10         # 实例属性遮蔽类属性：等待提速，超时语义不变
+        ui._RESUME_WAIT_LIMIT = 40
+        yield ui
 
 
 def _toasts(ui):
@@ -139,7 +106,7 @@ def _setup_session_with_record(ui, workspace, *, name="button.txt",
                                pre="v1\n", written="v2\n"):
     """真实路径造一条可撤销记录：保存会话 → 绑定 → _execute_tool 写文件。
 
-    ChatUI 构造时把 state.ui_ref 指到了自己，写文件的 diff 确认卡会阻塞等点击；
+    窗口构造时把 state.ui_ref 指到了自己，写文件的 diff 确认卡会阻塞等点击；
     造数期间临时置空 ui_ref 让写入自动放行（CLI/无 UI 的既有语义），随后还原。"""
     from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -190,8 +157,7 @@ class TestUndoButtonBarrier:
             ui._on_undo_click()
             assert sess.resume_pending is True      # 等待期间占住屏障
             # 条件等待：固定泵送对 40×10ms 的 tick 余量不足，负载高会翻车
-            assert _wait_until(qapp_instance(),
-                               lambda: any("撤销已取消" in t for t in toasts), 5.0)
+            assert _wait_until(lambda: any("撤销已取消" in t for t in toasts), 5.0)
             assert "撤销已取消" in "\n".join(toasts)
             assert sess.resume_pending is False     # 取消后释放
             target = workspace / "button.txt"
@@ -211,8 +177,7 @@ class TestUndoButtonBarrier:
             ui._on_undo_click()
             assert sess.resume_pending is True
             release.set()                        # 旧 worker 真正退出
-            assert _wait_until(qapp_instance(),
-                               lambda: target.read_text(encoding="utf-8") == "v1\n")
+            assert _wait_until(lambda: target.read_text(encoding="utf-8") == "v1\n")
             assert sess.resume_pending is False
             record, _ = fh._load_record(cand["checkpoint_id"])
             assert record["phase"] == fh.PHASE_UNDONE
@@ -236,8 +201,7 @@ class TestUndoButtonBarrier:
         finally:
             release.set()
             worker.join(5)
-            assert _wait_until(qapp_instance(),
-                               lambda: sess.resume_pending is False)
+            assert _wait_until(lambda: sess.resume_pending is False)
             # 屏障释放后恢复接纳（这里只验证闸门状态，不真起 worker）
             assert ui._gate_new_run_request(sess, "send", text="x") == "start"
 
@@ -250,8 +214,7 @@ class TestUndoButtonBarrier:
             assert sess.resume_pending is True
             other = session.Session()
             session.set_active(other)            # 等待期间切走会话
-            assert _wait_until(qapp_instance(),
-                               lambda: any("已切换到其它会话" in t for t in toasts), 5.0)
+            assert _wait_until(lambda: any("已切换到其它会话" in t for t in toasts), 5.0)
             assert "已切换到其它会话" in "\n".join(toasts)
             assert sess.resume_pending is False
             target = workspace / "button.txt"
@@ -261,6 +224,11 @@ class TestUndoButtonBarrier:
         finally:
             release.set()
             worker.join(5)
+
+
+def _undo_enabled(ui):
+    """顶栏上的「撤销」点不点得了。"""
+    return ui.web_header._buttons["undo"].enabled
 
 
 class TestUndoButtonQueries:
@@ -296,12 +264,12 @@ class TestUndoButtonQueries:
         sess.chat_history = [SystemMessage(content="sys"), HumanMessage(content="hi")]
         memory.save_session(session=sess)
         ui._style_undo_btn()
-        assert ui.undo_btn.isEnabled() is False
+        assert _undo_enabled(ui) is False
 
     def test_button_enabled_after_recorded_write(self, ui, workspace):
         _setup_session_with_record(ui, workspace)
         ui._style_undo_btn()
-        assert ui.undo_btn.isEnabled() is True
+        assert _undo_enabled(ui) is True
 
     def test_pending_send_request_blocks_undo(self, ui, workspace):
         sess, _cand = _setup_session_with_record(ui, workspace)
@@ -325,9 +293,9 @@ class TestUndoResultReporting:
         def _boom(*a, **k):
             raise OSError("save failed (simulated)")
 
-        monkeypatch.setattr(_memory, "save_session_report", _boom)
-        ui._on_undo_click()
-        monkeypatch.undo()
+        with monkeypatch.context() as m:
+            m.setattr(_memory, "save_session_report", _boom)
+            ui._on_undo_click()
         joined = "\n".join(toasts)
         assert "已撤销" in joined                       # 恢复成功
         assert "保存失败" in joined                     # 保存失败单独说
@@ -344,9 +312,9 @@ class TestUndoResultReporting:
         sess, _cand = _setup_session_with_record(ui, workspace)
         toasts = _toasts(ui)
 
-        monkeypatch.setattr(fh, "_read_bytes_now", lambda path: (None, "injected"))
-        ui._on_undo_click()
-        monkeypatch.undo()
+        with monkeypatch.context() as m:
+            m.setattr(fh, "_read_bytes_now", lambda path: (None, "injected"))
+            ui._on_undo_click()
 
         joined = "\n".join(toasts)
         assert "已撤销" in joined                       # 不是"撤销未执行"
@@ -356,8 +324,3 @@ class TestUndoResultReporting:
         assert "button.txt" in (sess.pending_verification or {}).get("files", [])
         assert sess.verification["tests_passed"] is None
         assert sess.resume_pending is False
-
-
-def qapp_instance():
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance()

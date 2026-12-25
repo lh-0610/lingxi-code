@@ -1,6 +1,6 @@
 """ask_user：要用户拍板时弹一张选择卡（设计稿「消息区 · 灵犀问你」）；propose_plan：Plan 模式下交方案请用户批。
 
-工具在 worker 线程里调 `state.ui_ref.ask_user(questions)`，界面（ui/ask_card.py）弹卡、等用户选完
+工具在 worker 线程里调 `state.ui_ref.ask_user(questions)`，界面（control/cards.py）弹卡、等用户选完
 把答案写回再唤醒 worker——和确认卡同一个模式。遥控会话（网页 / 手机）、子 Agent、没有界面时
 不弹卡：告诉模型把选项写进回复。
 

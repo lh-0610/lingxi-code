@@ -1,31 +1,32 @@
-"""网页版的文件差异和文档预览（src/ui/web_bodies.py、web_docs.py、pdf_tiles.py + web/src/panels）：真主窗口、真网页，
-鼠标键盘事件发给整个窗口。转换一律是假的（复制一份现成 PDF），不启动 Office。
+"""文件差异和文档预览（src/ui/web_bodies.py、web_docs.py、pdf_tiles.py + web/src/panels）：真主窗口，真页面开在 Electron 里，
+真鼠标真键盘。转换一律是假的（复制一份现成 PDF），不启动 Office。
 
 什么时候转、停在哪一页、每行什么颜色在 test_pane_rules.py；这里看网页画得对不对、点击落在谁身上、键盘归谁。
 """
 import base64
+import io
 import os
+import subprocess
+import sys
 import threading
 import time
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QImage, QMouseEvent, QWheelEvent
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PIL import Image
 
+import live_page
+from live_page import middle, mouse, nap, region
 from src import doc_convert as C
 from src import pdf_pages, session
-from src.ui import doc_jobs, pdf_tiles, web_docs
+from src.ui import doc_jobs, pdf_tiles, web_docs, web_popups
+from src.ui.shell_clipboard import board
 from test_doc_convert import make_pdf
 from test_web_cards import idle
 from test_web_composer import ime, js, press, spin, texts, typing, ui, value, window  # noqa: F401 - 夹具
-from test_web_panels import click, open_files, settled, tab, tabs, tool, wide  # noqa: F401 - 夹具
-from test_web_shell import middle, mouse, region
+from test_web_panels import click, geometry, let_go, settled, tab, tabs, tuck, untuck, wide  # noqa: F401 - 夹具
 
-K = Qt.Key
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOW = "#file .fbody:not([hidden]) "
-CTRL = Qt.KeyboardModifier.ControlModifier
 
 
 def code(w):
@@ -39,7 +40,7 @@ def scroll(w, selector=".diff"):
 
 def scroll_to(w, top, selector=".diff"):
     js(w, f"(document.querySelector({NOW + selector!r}).scrollTop = {top}, 1)")
-    QTest.qWait(60)
+    nap(60)
     js(w, "1")
 
 
@@ -63,38 +64,34 @@ def restart(w):
 
 def drag(w, start, end, *, drop=True):
     """按住左键从 start 拖到 end。"""
-    def send(kind, p, button, held):
-        at = QPointF(*p)
-        QApplication.sendEvent(w.windowHandle(), QMouseEvent(kind, at, QPointF(w.mapToGlobal(at.toPoint())), button, held, Qt.KeyboardModifier.NoModifier))
-    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
-    send(QEvent.Type.MouseMove, start, none, none)
-    send(QEvent.Type.MouseButtonPress, start, left, left)
+    mouse(w, *start, kinds=("down",))
     for i in range(1, 9):
-        send(QEvent.Type.MouseMove, [a + (b - a) * i / 8 for a, b in zip(start, end)], none, left)
-        QTest.qWait(10)
+        x, y = (a + (b - a) * i / 8 for a, b in zip(start, end))
+        w.live.act({"mouse": {"do": "move", "x": x, "y": y, "button": "left", "buttons": 1}})
+        nap(10)
     if drop:
-        send(QEvent.Type.MouseButtonRelease, end, left, none)
+        let_go(w, *end)
     taken(w)
 
 
 def taken(w):
     """松手以后，网页等浏览器定完选择才接手（panels/held.ts）。"""
     js(w, "1")
-    QTest.qWait(40)
+    nap(40)
     js(w, "1")
 
 
-def copied(w):
-    """按 Ctrl+C 会放进剪贴板的字（不真动剪贴板）。"""
+def copied(w, at="getSelection().anchorNode.parentElement"):
+    """按 Ctrl+C 会放进剪贴板的字。只发「要复制」这个事件：真按下去会写进用户的剪贴板。"""
     return js(w, "(() => { const e = new ClipboardEvent('copy', {bubbles: true, cancelable: true, clipboardData: new DataTransfer()});"
-                 "getSelection().anchorNode.parentElement.dispatchEvent(e); return e.defaultPrevented ? e.clipboardData.getData('text/plain') : null })()")
+                 f"{at}.dispatchEvent(e); return e.defaultPrevented ? e.clipboardData.getData('text/plain') : null }})()")
 
 
 class TestDiff:
     def test_it_fills_the_hole_and_says_what_python_says(self, wide):
         rows = [(None, "hunk", "@@ -1,2 +1,3 @@"), (1, "ctx", " a = '甲'"), (None, "del", "-b"), (2, "add", "+b = '😀' + c")]
         show(wide, rows, "a.py")
-        assert region(wide, NOW.strip()) == list(wide.file_panel.content.geometry().getRect()), "正好占满外壳留出来的那块"
+        assert region(wide, NOW.strip()) == geometry(wide.file_panel.content), "正好占满留出来的那块"
         assert code(wide) == "".join(f"{t}\n" for _n, _k, t in rows)
         assert texts(wide, NOW + ".dno") == ["    │ \n  1 │ \n    │ \n  2 │ \n"]
         want = {"@@": ("--mv-indigo", True), " a": ("--mv-text", False), "-b": ("--mv-bad", True), "+b": ("--mv-ok", True)}
@@ -194,8 +191,8 @@ class TestDiff:
         left, top, *_ = region(wide, NOW + ".diff")
         was = js(wide, "[innerWidth, devicePixelRatio]")
         for x, y in ((left + 50, top + 50), (left + 50, top - 30), *(middle(wide, s) for s in ("#side", "#top", "#col", "#input"))):
-            wheel(wide, x, y, 120, CTRL)
-            assert js(wide, "[innerWidth, devicePixelRatio]") == was, (x, y)
+            wheel(wide, x, y, -120, "Control")
+            assert js(wide, "[innerWidth, devicePixelRatio]") == was and js(wide, "visualViewport.scale") == 1, (x, y)
 
     def test_a_new_theme_is_not_sent_again(self, wide, monkeypatch):
         show(wide, many(5))
@@ -242,17 +239,14 @@ class TestSelecting:
         left, top, width, height = region(wide, NOW + ".diff")
         was = scroll(wide)[0]
         edge = top + height + 6 if ahead else top - 30
-        x = left + (90 if ahead else 120)                # 合成的事件时间戳都是 0，两条测试按在同一处会被算成双击
+        x = left + 90
         drag(wide, (x, top + height // 2), (x, edge), drop=False)
         spin(lambda: abs(scroll(wide)[0] - was) > 300, 5000, "停在外面不动也接着滚")
         held = scroll(wide)[0]
-        at = QPointF(x, edge)
-        QApplication.sendEvent(wide.windowHandle(), QMouseEvent(QEvent.Type.MouseButtonRelease, at, QPointF(wide.mapToGlobal(at.toPoint())), Qt.MouseButton.LeftButton,
-                                                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
-        js(wide, "1")
+        let_go(wide, x, edge)
         assert (held > was) == ahead
         stopped = scroll(wide)[0]
-        QTest.qWait(200)
+        nap(200)
         assert scroll(wide)[0] == stopped, "松手就停"
         lines = copied(wide).split("\n")
         assert len(lines) > 30 and all(f"第 {1000 + (i if ahead else -i)} 行" in lines for i in (2, 15))
@@ -260,8 +254,8 @@ class TestSelecting:
     def test_a_double_click_takes_a_word(self, wide):
         show(wide, [(1, "ctx", "alpha beta gamma")])
         x, y = self.line(wide, 1, 60)
-        for _ in range(2):
-            mouse(wide, x + 40, y)
+        for n in (1, 2):
+            mouse(wide, x + 40, y, count=n)
             taken(wide)
         assert copied(wide).strip() == "beta"
 
@@ -270,10 +264,7 @@ class TestSelecting:
         at = [self.line(wide, n, 200) for n in (4, 6)]
         mouse(wide, *at[0])
         taken(wide)
-        for kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
-            p, down = QPointF(*at[1]), kind == QEvent.Type.MouseButtonPress
-            QApplication.sendEvent(wide.windowHandle(), QMouseEvent(kind, p, QPointF(wide.mapToGlobal(p.toPoint())), Qt.MouseButton.LeftButton,
-                                                                    Qt.MouseButton.LeftButton if down else Qt.MouseButton.NoButton, Qt.KeyboardModifier.ShiftModifier))
+        mouse(wide, *at[1], mods="Shift")
         taken(wide)
         assert copied(wide) == "\n第 5 行\n第 6 行"
 
@@ -286,13 +277,23 @@ class TestSelecting:
         assert copied(wide) is None and js(wide, "document.activeElement.id") == "input"
 
     def test_picked_words_look_picked(self, wide):
-        """键盘走了，选中的样子是自己画的：底色一样，行号不上色；对话里搜索也不会把它清掉。"""
+        """键盘走了，选中的样子是自己画的：底色一样，行号不上色。"""
         show(wide, many(120))
         drag(wide, self.line(wide, 12, 50), self.line(wide, 13, 200))
         look = "(s => { const e = document.querySelector(s), p = document.createElement('i'); p.style.background = 'var(--input-sel-bg)'; document.body.append(p);" \
                "const want = getComputedStyle(p).backgroundColor; p.remove(); return getComputedStyle(e, '::highlight(picked)').backgroundColor === want; })"
         assert js(wide, f"{look}({NOW + '.dblock > div:not(.dno)'!r})") is True and js(wide, f"{look}({NOW + '.dno'!r})") is False
-        assert js(wide, "CSS.highlights.has('picked')") is True         # js 自己就先搜了一次
+        assert js(wide, "CSS.highlights.has('picked')") is True
+
+    def test_searching_the_chat_leaves_it_alone(self, wide):
+        """对话里搜索也用高亮画：清自己那份的时候，不能把正文里选中的一起清掉。"""
+        show(wide, many(20))
+        drag(wide, self.line(wide, 2, 50), self.line(wide, 3, 200))
+        wide._toggle_search()
+        js(wide, "1")
+        press(wide, "Enter")
+        wide._toggle_search()
+        assert js(wide, "CSS.highlights.has('picked')") is True and copied(wide) == "第 2 行\n第 3 行"
 
     def test_a_selection_survives_other_tabs(self, wide):
         show(wide, many(30))
@@ -303,30 +304,22 @@ class TestSelecting:
         assert was == "第 2 行\n第 3 行" and copied(wide) == was
 
     def test_the_right_button(self, wide, monkeypatch):
-        import src.ui.context_menus as cm
-        items, clip, quoted = {}, [], []
-        real = cm.add_item
-        monkeypatch.setattr(cm, "add_item", lambda menu, text, slot=None, **k: items.update({text: (slot, k.get("enabled", True))}) or real(menu, text, slot, **k))
-
-        class Menu(cm.QMenu):
-            def exec(self, *_a):
-                pass
-        monkeypatch.setattr(cm, "QMenu", Menu)
-        monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: type("C", (), {"setText": clip.append, "text": lambda s: ""})()))
+        items, quoted = {}, []
+        monkeypatch.setattr(web_popups.WebMenu, "exec", lambda menu, *_at, **_k: items.update({i.text: i for i in menu.items if i}))
         monkeypatch.setattr(wide, "context_menu_quote", quoted.append)
         show(wide, many(300))
         at = self.line(wide, 3)
-        mouse(wide, *at, button=Qt.MouseButton.RightButton)
+        mouse(wide, *at, button="right")
         js(wide, "1")
-        assert items["复制"][1] is False and "引用到输入框" not in items
-        items["全选"][0]()
+        assert items["复制"].enabled is False and "引用到输入框" not in items
+        items["全选"].run()
         js(wide, "1")
         items.clear()
-        mouse(wide, *at, button=Qt.MouseButton.RightButton)
+        mouse(wide, *at, button="right")
         js(wide, "1")
-        items["复制"][0]()
-        items["引用到输入框"][0]()
-        assert clip == quoted == ["".join(f"第 {i} 行\n" for i in range(1, 301))]
+        items["复制"].run()
+        items["引用到输入框"].run()
+        assert [board.text()] == quoted == ["".join(f"第 {i} 行\n" for i in range(1, 301))]
 
 
 class TestKeyboard:
@@ -350,7 +343,7 @@ class TestKeyboard:
         show(wide, many(50))
         drag(wide, self.line(wide, 2, 50), self.line(wide, 3, 200))
         assert js(wide, "document.activeElement.id") == "input" and copied(wide) == "第 2 行\n第 3 行"
-        press(wide, K.Key_A, "a", CTRL)
+        press(wide, "Control+a")
         js(wide, "1")
         assert copied(wide) == "".join(f"第 {i} 行\n" for i in range(1, 51)), "全选只选正文"
         typing(wide, "x")
@@ -358,34 +351,25 @@ class TestKeyboard:
 
     def test_the_input_method_is_ready_before_the_first_letter(self, wide):
         """选了字，键盘也在输入框里：输入法只在能打字的地方才开。等按下第一个字母再切过去就晚了，那个字母直接成了英文。"""
-        def ready():
-            return wide.chat_area.view.focusProxy().inputMethodQuery(Qt.InputMethodQuery.ImEnabled)
         show(wide, many(50))
         js(wide, "(document.activeElement.blur(), 1)")
-        spin(lambda: ready() is False, 3000, "不在能打字的地方时是关的，不然这条测不出什么")
+        assert js(wide, "document.activeElement === document.body")
         drag(wide, self.line(wide, 14, 50), self.line(wide, 15, 200))
-        spin(ready, 3000, "输入法开着")
+        assert js(wide, "document.activeElement.id") == "input"
         assert copied(wide) == "第 14 行\n第 15 行"
         ime(wide, "ni")
         ime(wide, commit="你")
         js(wide, "1")
         assert value(wide) == "你" and copied(wide) is None, "又打字了，就不选了"
 
-    def test_the_real_ctrl_c(self, wide):
-        """键盘在输入框里、输入框什么都没选，浏览器也照样把 Ctrl+C 交给网页。"""
-        if QApplication.platformName() != "offscreen":
-            pytest.skip("别动真的剪贴板")
-        clip = QApplication.clipboard()
-        clip.setText("原来的")
+    def test_ctrl_c_in_the_box_takes_the_picked_words(self, wide):
+        """键盘在输入框里、输入框什么都没选：Ctrl+C（事件落在输入框上）复制的是正文里选中的；又打了字就不是了。"""
         show(wide, many(50))
         drag(wide, self.line(wide, 5, 50), self.line(wide, 6, 200))
-        press(wide, K.Key_C, "\x03", CTRL)
-        spin(lambda: clip.text() == "第 5 行\n第 6 行", 3000, "复制到选中的字")
+        assert js(wide, "document.activeElement.id") == "input"
+        assert copied(wide, "document.activeElement") == "第 5 行\n第 6 行"
         typing(wide, "x")
-        clip.setText("原来的")
-        press(wide, K.Key_C, "\x03", CTRL)
-        js(wide, "1")
-        assert clip.text() == "原来的"
+        assert copied(wide, "document.activeElement") is None
 
     def test_pages_never_take_it(self, wide, papers):
         typing(wide, "a")
@@ -403,17 +387,17 @@ class TestKeyboard:
         if how == "点了一下":
             mouse(wide, *at)
         elif how == "滚了一下":
-            wheel(wide, *at, -120)
+            wheel(wide, *at, 120)
         else:
             drag(wide, at, self.line(wide, 7, 200))
         done, holder = threading.Event(), {"_session": session.get_active(), "kind": "command"}
         wide._on_confirm_request("git status", holder, done)
         try:
             spin(lambda: js(wide, "document.querySelectorAll('.gate').length") == 1, 3000)
-            QTest.qWait(700)
+            nap(700)
             assert js(wide, "document.hasFocus()") is True, "键盘得真的到得了网页，这条才算数"
-            for key, ch in ((K.Key_Return, "\r"), (K.Key_1, "1"), (K.Key_Return, "\r")):
-                press(wide, key, ch)
+            for key in ("Enter", "1", "Enter"):
+                press(wide, key)
                 js(wide, "1")
             assert not done.is_set() and "allow" not in holder
             click(wide, "document.querySelector('.gate .cbtn')")
@@ -439,11 +423,10 @@ class TestKeyboard:
 
 # ── 文档预览 ──
 
-def wheel(w, x, y, dy, mods=Qt.KeyboardModifier.NoModifier):
-    at = QPointF(x, y)
-    QApplication.sendEvent(w.windowHandle(), QWheelEvent(at, QPointF(w.mapToGlobal(at.toPoint())), QPoint(), QPoint(0, dy), Qt.MouseButton.NoButton, mods,
-                                                         Qt.ScrollPhase.NoScrollPhase, False))
-    QTest.qWait(120)
+def wheel(w, x, y, dy, mods=""):
+    """正的往下滚。"""
+    live_page.wheel(w, x, y, dy, mods=mods)
+    nap(120)
     js(w, "1")
 
 
@@ -525,7 +508,7 @@ class TestPages:
         spin(lambda: doc._pdf is not None, 10000)
         papers.ready()
         assert papers.bar() == {".dcount": "1 / 5 页", ".dzoom": "适合宽度", ".dnote": "由 Word 排版", ".dsay p": ""}
-        assert region(wide, NOW.strip()) == list(wide.file_panel.content.geometry().getRect())
+        assert region(wide, NOW.strip()) == geometry(wide.file_panel.content)
 
     def test_every_pixel_is_what_the_pdf_has(self, wide, papers):
         """图和屏幕像素一比一，拼起来和整页画出来的一样，白底。"""
@@ -533,16 +516,16 @@ class TestPages:
         for _ in range(4):
             press_tool(wide, "放大")
         spin(lambda: js(wide, f"document.querySelectorAll({NOW + '.dtile'!r}).length") >= 1 and not doc._pdf._asked, 8000)
-        QTest.qWait(200)
+        nap(200)
         tiles = js(wide, f"[...document.querySelectorAll({NOW + '.dtile'!r})].map(e => [e.src, e.naturalWidth, e.getBoundingClientRect().width * devicePixelRatio, e.style.left, e.style.top,"
                          "e.parentElement.getBoundingClientRect().width * devicePixelRatio, e.parentElement.getBoundingClientRect().height * devicePixelRatio])")
         ratio = js(wide, "devicePixelRatio")
         for src, natural, shown, left, top, w, h in tiles:
             assert abs(natural - shown) < 0.02
-            image = QImage.fromData(base64.b64decode(src.split(",", 1)[1])).convertToFormat(QImage.Format.Format_RGB32)
-            whole = QImage.fromData(pdf_pages.pack(doc._pdf._pdf.draw(1, round(w), round(h)))[1]).convertToFormat(QImage.Format.Format_RGB32)
+            image = Image.open(io.BytesIO(base64.b64decode(src.split(",", 1)[1]))).convert("RGB")
+            whole = Image.open(io.BytesIO(pdf_pages.pack(doc._pdf._pdf.draw(1, round(w), round(h)))[1])).convert("RGB")
             x, y = round(float(left[:-2]) * ratio), round(float(top[:-2]) * ratio)
-            assert whole.copy(x, y, image.width(), image.height()) == image
+            assert whole.crop((x, y, x + image.width, y + image.height)).tobytes() == image.tobytes()
         assert len(tiles) >= 1
 
     def test_turning_pages(self, wide, papers):
@@ -550,7 +533,7 @@ class TestPages:
         press_tool(wide, "下一页")
         press_tool(wide, "下一页")
         assert papers.bar()[".dcount"] == "3 / 5 页" and abs(page_place(wide)[1]) < 0.02, "翻到就是那一页的开头"
-        QTest.qWait(300)
+        nap(300)
         js(wide, "1")
         assert papers.bar()[".dcount"] == "3 / 5 页", "滚过去以后不变成别的页"
         for _ in range(5):
@@ -563,8 +546,8 @@ class TestPages:
     def test_scrolling_tells_the_page(self, wide, papers):
         papers.open("a.docx")
         x, y, w, h = region(wide, NOW + ".dsheets")
-        for _ in range(8):
-            wheel(wide, x + 50, y + 50, -120)
+        for _ in range(5):
+            wheel(wide, x + 50, y + 50, 120)
         spin(lambda: papers.bar()[".dcount"] == "2 / 5 页", 3000)
         scroll_to(wide, 10 ** 6, ".dsheets")
         spin(lambda: papers.bar()[".dcount"] == "5 / 5 页", 3000)
@@ -582,8 +565,8 @@ class TestPages:
         press_tool(wide, "点一下回到适合宽度")
         assert page_place(wide)[2] == fit and papers.bar()[".dzoom"] == "适合宽度"
         x, y, w, h = region(wide, NOW + ".dsheets")
-        wheel(wide, x + 100, y + 200, 120, CTRL)
-        assert papers.bar()[".dzoom"] == f"{round(scale * 125)}%" and js(wide, "[visualViewport.scale, innerWidth]") == [1, wide.centralWidget().width()], "只放大文档，不放大整个界面"
+        wheel(wide, x + 100, y + 200, -120, "Control")
+        assert papers.bar()[".dzoom"] == f"{round(scale * 125)}%" and js(wide, "[visualViewport.scale, innerWidth]") == [1, wide.width()], "只放大文档，不放大整个界面"
         for _ in range(12):
             doc.scale(1, 1.0)
         js(wide, "1")
@@ -596,19 +579,19 @@ class TestPages:
         at = (x + 120, y + 300)
         where = f"((x, y) => {{ for (const p of document.querySelectorAll({NOW + '.dpage'!r})) {{ const r = p.getBoundingClientRect(); if (r.top <= y && r.bottom > y) return [(x - r.left) / r.width, (y - r.top) / r.height]; }} }})({at[0]}, {at[1]})"
         was = js(wide, where)
-        wheel(wide, *at, 120, CTRL)
-        wheel(wide, *at, 120, CTRL)
+        wheel(wide, *at, -120, "Control")
+        wheel(wide, *at, -120, "Control")
         assert js(wide, where) == pytest.approx(was, abs=0.01)
 
     def test_dragging_the_panel_keeps_the_place(self, wide, papers):
         papers.open("a.docx")
         scroll_to(wide, 900, ".dsheets")
-        QTest.qWait(300)
+        nap(300)
         was = page_place(wide)
         wide._file_panel_wanted_width = 620
-        wide._apply_file_panel_collapse()
+        wide.arrange()
         settled(wide)
-        QTest.qWait(150)
+        nap(150)
         now = page_place(wide)
         assert now[2] > was[2] + 100 and now[1] == pytest.approx(was[1], abs=0.01)
         assert js(wide, f"(b => b.scrollWidth <= b.clientWidth + 1)(document.querySelector({NOW + '.dsheets'!r}))"), "适合宽度时没有横着的滚动条"
@@ -655,7 +638,7 @@ class TestUpdating:
         doc = papers.open("a.docx")
         press_tool(wide, "放大")
         scroll_to(wide, 1500, ".dsheets")
-        QTest.qWait(300)
+        nap(300)
         was, n = page_place(wide), doc.n
         assert was[1] > 0
         papers.hold()
@@ -676,7 +659,7 @@ class TestUpdating:
         doc._desk.refresh()
         spin(lambda: doc.n == 2, 5000)
         spin(lambda: js(wide, f"document.querySelectorAll({NOW + '.dpage:first-child .dtile'!r}).length") == 1 and not doc._pdf._asked, 5000)
-        QTest.qWait(200)
+        nap(200)
         assert js(wide, "(watch.disconnect(), blank)") == 0
 
     def test_fewer_pages_goes_to_the_last(self, wide, papers):
@@ -732,22 +715,29 @@ class TestUpdating:
         show(wide, many(3), "b.txt")
         assert not doc._poll.isActive()
         papers.write("a.docx", "盖着的时候改的")
-        QTest.qWait(300)
+        nap(300)
         assert len(papers.seen) == 1
         click(wide, tab("a.docx"))
         spin(lambda: doc.n == 2, 5000)
-        wide.hide()
-        assert not doc._poll.isActive()
-        wide.show()
-        QTest.qWait(50)
-        assert doc._poll.isActive()
+        tuck(wide)                                       # 收在托盘里也不看：变了要起 Office 重转
+        try:
+            assert not doc._poll.isActive()
+            papers.write("a.docx", "收着的时候改的，长一点")
+            nap(300)
+            assert len(papers.seen) == 2
+        finally:
+            untuck(wide)
+        spin(lambda: doc.n == 3 and doc._poll.isActive(), 5000, "露出来就看一眼")
 
     def test_closing_while_converting(self, wide, papers):
         papers.hold()
         doc = papers.open("a.docx", wait=False)
         spin(lambda: papers.seen, 5000)
         done = []
-        watch = doc_jobs.relay().done.connect(lambda *a: done.append(a))
+
+        def watch(*a):
+            done.append(a)
+        doc_jobs.relay().done.connect(watch)
         wide.file_panel.close_file("a.docx")
         papers.release()
         spin(lambda: done, 5000)
@@ -773,7 +763,7 @@ class TestUpdating:
         doc = papers.open("a.docx")
         press_tool(wide, "放大")
         scroll_to(wide, 1500, ".dsheets")
-        QTest.qWait(300)
+        nap(300)
         js(wide, "1")
         was, bar = page_place(wide), papers.bar()
         restart(wide)
@@ -839,7 +829,7 @@ class TestSaying:
     def test_narrow_puts_the_arrows_away(self, wide, papers):
         papers.open("a.docx")
         wide._file_panel_wanted_width = 330
-        wide._apply_file_panel_collapse()
+        wide.arrange()
         settled(wide)
         tips = js(wide, f"[...document.querySelectorAll({NOW + '.dbar button'!r})].map(b => b.title)")
         assert "下一页" not in tips and "放大" in tips and "在文件夹中显示" in tips
@@ -857,29 +847,26 @@ class TestSaying:
 
 
 class TestOneReader:
-    """画 PDF 只走 pdf_pages.py（PDFium）；还认得 QtPdf 的只剩 Qt 版的预览，跟着 Qt 版一起删。"""
+    """画 PDF 只走 pdf_pages.py（PDFium）。"""
 
-    def test_nothing_else_on_this_path_knows_qtpdf(self):
+    def test_nobody_else_knows_pdfium(self):
+        """PDFium 不能几个线程同时用，锁在 pdf_pages.py 里：别处直接用就绕过去了。"""
         import ast
         from pathlib import Path
         root, found = Path(web_docs.__file__).parents[1], set()
         for path in root.rglob("*.py"):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 names = [node.module or ""] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names] if isinstance(node, ast.Import) else []
-                if any(n.startswith("PySide6.QtPdf") for n in names):
+                if any(n.startswith("pypdfium2") for n in names):
                     found.add(path.relative_to(root).as_posix())
-        assert found == {"ui/doc_preview.py"}
+        assert found == {"pdf_pages.py"}
 
-    def test_the_web_version_does_not_load_the_qt_viewer(self):
-        """看代码、看文档都不把 QPdfView 那一套拉进来；没看文档时连 QtPdf 都不加载。"""
-        import subprocess
-        import sys
+    def test_it_is_only_loaded_when_there_is_something_to_draw(self):
+        """只看代码、只打开面板的时候，PDF 那一套不加载。"""
         code = ("import sys\nfrom src.ui import side_panels, web_bodies, web_panels\nfrom src.control import doc_view\ndoc_view.is_previewable('a.docx')\n"
-                "first = [m for m in sys.modules if m.startswith('PySide6.QtPdf')]\nfrom src.ui import web_docs\n"
-                "print(first, sorted(m for m in sys.modules if m.startswith('PySide6.QtPdf')), 'src.ui.doc_preview' in sys.modules)")
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        done = subprocess.run([sys.executable, "-c", code], cwd=root, env=os.environ | {"QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": root}, timeout=60, stdin=subprocess.DEVNULL, capture_output=True)
-        assert done.stdout.decode().splitlines()[-1] == "[] [] False", done.stderr[-500:]
+                "print('src.ui.web_docs' in sys.modules, [m for m in sys.modules if m.startswith('pypdfium2')])")
+        done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=os.environ | {"PYTHONPATH": ROOT}, timeout=60, stdin=subprocess.DEVNULL, capture_output=True)
+        assert done.stdout.decode().splitlines()[-1:] == ["False []"], done.stderr[-500:]
 
     def test_only_plain_data_comes_out(self, wide, tmp_path):
         with open(make_pdf(tmp_path / "a.pdf", pages=2), "rb") as f:
@@ -912,14 +899,13 @@ class TestLeaving:
 
     def test_quitting_while_drawing_ends_cleanly(self, tmp_path):
         """真起一个进程，正画着的时候退出：以前段错误，还拖八秒。"""
-        import subprocess
-        import sys
         sample = make_pdf(tmp_path / "a.pdf", pages=8)
-        code = ("import sys\nfrom PySide6.QtWidgets import QApplication\nfrom PySide6.QtCore import QTimer\napp = QApplication([])\n"
-                "from src.ui.pdf_tiles import PdfTiles\npdf = PdfTiles(open(sys.argv[1], 'rb').read())\n"
+        code = ("import sys, time\nfrom src import loop\n"
+                "from src.ui import pdf_tiles\npdf, got = pdf_tiles.PdfTiles(open(sys.argv[1], 'rb').read()), []\npdf.made.connect(lambda *a: got.append(a))\n"
                 "pdf.want([{'page': p, 'wide': 6000, 'high': 8490, 'col': c, 'row': r} for p in range(1, 9) for c in range(5) for r in range(5)])\n"
-                "QTimer.singleShot(60, app.quit)\nsys.exit(app.exec())")
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        done = subprocess.run([sys.executable, "-c", code, sample], cwd=root, env=os.environ | {"QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": root}, timeout=60,
+                "loop.Timer.singleShot(60, loop.quit_app)\nt0 = time.monotonic()\ncode = loop.loop.run()\n"
+                "assert len(got) < 200 and not pdf_tiles._jobs\nprint(time.monotonic() - t0)\nsys.exit(code)")
+        done = subprocess.run([sys.executable, "-c", code, sample], cwd=ROOT, env=os.environ | {"PYTHONPATH": ROOT}, timeout=60,
                               stdin=subprocess.DEVNULL, capture_output=True)
         assert done.returncode == 0, done.stderr[-800:]
+        assert float(done.stdout.split()[-1]) < 5, "只算退出那一下，不算导入"

@@ -1,6 +1,6 @@
 """待启动请求的准入（B09a 统一退出屏障）：窗口上的入口，规则在 src/control/admission.py。
 
-ChatUI mixin。顶栏、侧栏、时间轴等都从这里问「能不能开新一轮」。
+窗口（shell/app.ShellApp）的 mixin。顶栏、侧栏、时间轴等都从这里问「能不能开新一轮」。
 """
 from ..control import ChatControl
 from .control_host import control_of

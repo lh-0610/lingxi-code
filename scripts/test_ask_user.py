@@ -1,11 +1,10 @@
-"""ask_user 选择卡：整理问题、交给模型的文字、工具行摘要、没界面时的退路，以及真实 Qt 卡片的交互。"""
-import socket
+"""ask_user 选择卡：整理问题、交给模型的文字、工具行摘要、没界面时的退路，以及卡片在真窗口里的交互（按键归谁在 Cards.test.tsx）。"""
 import threading
-import time
-from unittest.mock import Mock
 
 import pytest
 
+from card_helpers import drawn, press
+from fake_shell import one_window, post, ready, spin
 from src import config, session, state
 from src import tools_ask
 from src.tools_ask import normalize, answer_text, summary, result_text, summary_from_result
@@ -189,62 +188,15 @@ def test_asking_is_allowed_in_plan_mode_and_has_no_side_effects():
     assert "ask_user" in run_records.SIDE_EFFECT_FREE_TOOLS
 
 
-# ── 真实 Qt 卡片 ──
-
-def _forbidden(*args, **kwargs):
-    raise AssertionError("测试里不许联网 / 调模型")
-
-
-
-def _destroy_window(w, app):
-    """真把窗口销毁：只 deleteLater + processEvents 不会执行延迟删除，窗口和它的定时器一直活着；
-    一个 worker 里跑完几十个用例就攒下几十个窗口，后面别的测试文件的事件循环被拖慢（实测：
-    test_confirmation_ownership 等确认卡等过 5 秒）。顺序同 test_sidebar_load_more._destroy_ui_cleanly。"""
-    import gc
-    import shiboken6
-    from PySide6.QtCore import QEvent
-    if not shiboken6.isValid(w):
-        return
-    if state.ui_ref is w:
-        state.ui_ref = None
-    w.close()                      # 真实 closeEvent：放掉挂着的确认 / 选择 / 方案卡
-    app.processEvents()
-    app.processEvents()
-    w.deleteLater()
-    gc.collect()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
-    app.processEvents()
-
+# ── 真窗口里的卡片 ──
 
 @pytest.fixture
-def card(monkeypatch, isolated_memory):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setattr(socket.socket, "connect", _forbidden)
-    monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import models, mcp_client, tools, agent
-    fake_llm = Mock()
-    fake_llm.bind_tools.return_value = fake_llm
-    fake_llm.invoke.side_effect = _forbidden
-    fake_llm.stream.side_effect = _forbidden
-    monkeypatch.setattr(models, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    from src.ui.chat_window import ChatUI
-    from PySide6.QtWidgets import QApplication
-    monkeypatch.setattr(agent, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(state, "llm", state.llm)
-    monkeypatch.setattr(state, "llm_with_tools", state.llm_with_tools)
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
+def ui(monkeypatch, isolated_memory):
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(state, "ui_ref", None)
-    ui = ChatUI()
-    try:
-        yield ui, app
-    finally:
-        ui._release_pending_ask()
-        _destroy_window(ui, app)
+    with one_window() as w:
+        ready(w)
+        yield w
+        w._release_pending_ask()
 
 
 def _open(ui, *questions):
@@ -255,151 +207,126 @@ def _open(ui, *questions):
     return holder, done
 
 
-# QTest.keyClicks 遇到中文字符会让 PySide6 直接崩掉（进程退出码 0xC0000409），键入一律用英文
-
-def _key(ui, key, target=None):
-    from PySide6.QtTest import QTest
-    QTest.keyClick(target or ui.ask_user_bar, key)
+def _form(ui):
+    return ui._cards.open["ask"].form
 
 
-def test_enter_accepts_the_preselected_recommendation(card):
-    from PySide6.QtCore import Qt
-    ui, _ = card
+def _say(ui, event, **more):
+    """网页在这张提问卡上做的一件事（选、写「其他」、切题、下一题），都带着它画的是第几题。"""
+    form = _form(ui)
+    post(ui, t=event, id=ui._cards.open["ask"].id, **({"rev": form.rev} if event == "askOther" else {"q": form.idx}), **more)
+
+
+def _on(ui):
+    """网页上选中的是哪几项。"""
+    return [o["on"] for o in drawn(ui, "ask")["ask"]["options"]]
+
+
+def test_enter_accepts_the_preselected_recommendation(ui):
     holder, done = _open(ui, _q())
-    assert ui.ask_user_bar.isVisibleTo(ui) and [r.on for r in ui._ask_option_rows] == [True, False, False]
-    _key(ui, Qt.Key_Return)
+    assert _on(ui) == [True, False, False]
+    _say(ui, "askNext")
     assert done.is_set() and holder["answers"] == [{"picked": ["携程"], "other": ""}]
-    assert not ui.ask_user_bar.isVisibleTo(ui)
+    assert drawn(ui, "ask") is None
 
 
-def test_number_keys_pick_and_clicking_a_row_picks_too(card):
-    from PySide6.QtCore import Qt
-    ui, _ = card
+def test_picking_another_option(ui):
     holder, _done = _open(ui, _q())
-    _key(ui, Qt.Key_3)
-    assert [r.on for r in ui._ask_option_rows] == [False, False, True]
-    ui._ask_option_rows[1].clicked.emit()
-    _key(ui, Qt.Key_Return)
+    _say(ui, "askPick", k=2)
+    assert _on(ui) == [False, False, True]
+    _say(ui, "askPick", k=1)
+    _say(ui, "askNext")
     assert holder["answers"] == [{"picked": ["航司官网"], "other": ""}]
 
 
-def test_writing_other_replaces_the_pick_and_clearing_it_brings_it_back(card):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    ui, _ = card
+def test_writing_other_replaces_the_pick_and_clearing_it_brings_it_back(ui):
     holder, _done = _open(ui, _q())
-    _key(ui, Qt.Key_4)                                    # 最后一个数字进「其他」
-    edit = ui._ask_other_row.input
-    assert ui.focusWidget() is edit
-    QTest.keyClicks(edit, "feizhu")
-    assert [r.on for r in ui._ask_option_rows] == [False, False, False]
-    edit.selectAll()
-    QTest.keyClick(edit, Qt.Key_Backspace)
-    assert [r.on for r in ui._ask_option_rows] == [True, False, False]
-    QTest.keyClicks(edit, "feizhu")
-    QTest.keyClick(edit, Qt.Key_Return)                   # 输入框里 Enter 也是提交
-    assert holder["answers"] == [{"picked": [], "other": "feizhu"}]
+    _say(ui, "askOther", text="飞猪")
+    assert _on(ui) == [False, False, False]
+    _say(ui, "askOther", text="")
+    assert _on(ui) == [True, False, False]
+    _say(ui, "askOther", text="飞猪")
+    _say(ui, "askNext")
+    assert holder["answers"] == [{"picked": [], "other": "飞猪"}]
 
 
-def test_picking_an_option_after_writing_other_drops_the_text(card):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    ui, _ = card
+def test_picking_an_option_after_writing_other_drops_the_text(ui):
     holder, _done = _open(ui, _q())
-    QTest.keyClicks(ui._ask_other_row.input, "feizhu")
-    _key(ui, Qt.Key_2)
-    assert ui._ask_other_row.input.text() == ""
-    _key(ui, Qt.Key_Return)
+    _say(ui, "askOther", text="飞猪")
+    _say(ui, "askPick", k=1)
+    assert drawn(ui, "ask")["ask"]["other"] == ""
+    _say(ui, "askNext")
     assert holder["answers"] == [{"picked": ["航司官网"], "other": ""}]
 
 
-def test_escape_in_other_goes_back_to_the_card_without_skipping(card):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    ui, _ = card
-    _holder, done = _open(ui, _q())
-    QTest.keyClicks(ui._ask_other_row.input, "feizhu")
-    _key(ui, Qt.Key_Escape, ui._ask_other_row.input)
-    assert not done.is_set() and ui._ask_other_row.input.text() == "feizhu"
-
-
-def test_multi_select_toggles_and_keeps_other_as_an_extra(card):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    ui, _ = card
+def test_multi_select_toggles_and_keeps_other_as_an_extra(ui):
     holder, _done = _open(ui, _q(multi=True, options=[{"label": "users", "recommended": True},
                                                       {"label": "orders"}, {"label": "audit_log"}]))
-    _key(ui, Qt.Key_2)
-    _key(ui, Qt.Key_3)
-    _key(ui, Qt.Key_3)                                    # 再按一次取消
-    QTest.keyClicks(ui._ask_other_row.input, "add index")
-    assert [r.on for r in ui._ask_option_rows] == [True, True, False]
-    _key(ui, Qt.Key_Return)
-    assert holder["answers"] == [{"picked": ["users", "orders"], "other": "add index"}]
+    _say(ui, "askPick", k=1)
+    _say(ui, "askPick", k=2)
+    _say(ui, "askPick", k=2)                              # 再按一次取消
+    _say(ui, "askOther", text="加索引")
+    assert _on(ui) == [True, True, False]
+    _say(ui, "askNext")
+    assert holder["answers"] == [{"picked": ["users", "orders"], "other": "加索引"}]
 
 
-def test_several_questions_walk_forward_and_warn_once_about_unanswered(card):
-    from PySide6.QtCore import Qt
-    ui, _ = card
+def _buttons(ui):
+    return {b["key"]: b["text"] for b in drawn(ui, "ask")["buttons"]}
+
+
+def test_several_questions_walk_forward_and_warn_once_about_unanswered(ui):
     holder, done = _open(ui, _q(), _q(question="几个人？", header="人数",
                                       options=[{"label": "一个"}, {"label": "两个"}]))
-    assert ui._ask_badge.text() == "1 / 2" and ui._ask_primary_btn.text() == "下一题"
-    _key(ui, Qt.Key_Return)
-    assert ui._ask_idx == 1 and ui._ask_primary_btn.text() == "提交"
-    _key(ui, Qt.Key_Left)
-    assert ui._ask_idx == 0
-    _key(ui, Qt.Key_Right)
-    _key(ui, Qt.Key_Return)                               # 第 2 题没答：提醒，不提交
-    assert not done.is_set() and ui._ask_hint.property("warn") is True
-    _key(ui, Qt.Key_Return)
+    assert drawn(ui, "ask")["badge"] == "1 / 2" and _buttons(ui)["next"] == "下一题"
+    _say(ui, "askNext")
+    assert _form(ui).idx == 1 and _buttons(ui)["next"] == "提交"
+    _say(ui, "askGo", to=0)
+    assert _form(ui).idx == 0
+    _say(ui, "askGo", to=1)
+    _say(ui, "askNext")                                   # 第 2 题没答：提醒，不提交
+    assert not done.is_set() and drawn(ui, "ask")["warn"] is True
+    _say(ui, "askNext")
     assert holder["answers"] == [{"picked": ["携程"], "other": ""}, None]
 
 
-def test_unanswered_reminder_jumps_back_to_the_missing_question(card):
-    from PySide6.QtCore import Qt
-    ui, _ = card
+def test_unanswered_reminder_jumps_back_to_the_missing_question(ui):
     _holder, done = _open(ui, _q(question="几个人？", header="人数", options=[{"label": "一个"}, {"label": "两个"}]),
                           _q())
-    _key(ui, Qt.Key_Return)
-    _key(ui, Qt.Key_Return)
-    assert not done.is_set() and ui._ask_idx == 0
+    _say(ui, "askNext")
+    _say(ui, "askNext")
+    assert not done.is_set() and _form(ui).idx == 0
 
 
-def test_escape_skips_every_question(card):
-    from PySide6.QtCore import Qt
-    ui, _ = card
+def test_skipping_skips_every_question(ui):
     holder, done = _open(ui, _q(), _q(question="几个人？", header="人数"))
-    _key(ui, Qt.Key_Escape)
+    press(ui, "ask", "skip")
     assert done.is_set() and holder["answers"] == [None, None]
 
 
-def test_stop_releases_the_worker_without_an_answer(card):
-    ui, _ = card
+def test_stop_releases_the_worker_without_an_answer(ui):
     holder, done = _open(ui, _q())
     ui._release_pending_ask()
-    assert done.is_set() and "answers" not in holder and not ui.ask_user_bar.isVisibleTo(ui)
+    assert done.is_set() and "answers" not in holder and drawn(ui, "ask") is None
 
 
-def test_a_new_request_releases_the_old_one(card):
-    ui, _ = card
+def test_a_new_request_releases_the_old_one(ui):
     old_holder, old_done = _open(ui, _q())
     new_holder, new_done = _open(ui, _q(question="几个人？", header="人数"))
     assert old_done.is_set() and "answers" not in old_holder
     assert not new_done.is_set() and ui._ask_holder is new_holder
 
 
-def test_background_session_parks_its_question_until_you_switch_to_it(card):
-    ui, _ = card
+def test_background_session_parks_its_question_until_you_switch_to_it(ui):
     bg = session.Session()
     qs, _ = normalize([_q()])
     holder, done = {"_session": bg}, threading.Event()
     ui._on_ask_user_request(qs, holder, done)
     assert bg.pending_confirm == ("ask", qs, holder, done)
-    assert not ui.ask_user_bar.isVisibleTo(ui)
+    assert drawn(ui, "ask") is None
 
 
-def test_stopping_a_background_session_releases_its_parked_question(card, monkeypatch):
-    ui, _ = card
+def test_stopping_a_background_session_releases_its_parked_question(ui, monkeypatch):
     bg = session.Session()
     qs, _ = normalize([_q()])
     holder, done = {"_session": bg}, threading.Event()
@@ -409,28 +336,22 @@ def test_stopping_a_background_session_releases_its_parked_question(card, monkey
     assert done.is_set() and bg.pending_confirm is None and "answers" not in holder
 
 
-def test_worker_waits_on_the_card_end_to_end(card, monkeypatch):
-    from PySide6.QtCore import Qt
-    ui, app = card
+def test_worker_waits_on_the_card_end_to_end(ui, monkeypatch):
     monkeypatch.setattr(state, "ui_ref", ui)
     out = []
     worker = threading.Thread(target=lambda: out.append(tools_ask.ask_user.invoke({"questions": [_q()]})),
                               daemon=True)
     worker.start()
-    deadline = time.monotonic() + 5
-    while not ui.ask_user_bar.isVisibleTo(ui):
-        app.processEvents()
-        assert time.monotonic() < deadline, "卡片没弹出来"
-    _key(ui, Qt.Key_2)
-    _key(ui, Qt.Key_Return)
+    spin(lambda: ui._cards.open, what="卡片弹出来")
+    _say(ui, "askPick", k=1)
+    _say(ui, "askNext")
     worker.join(5)
     assert out == ["用户的回答：\n- 去哪个平台下单？ → 航司官网"]
 
 
-def test_switching_to_a_background_session_shows_its_parked_question(card):
+def test_switching_to_a_background_session_shows_its_parked_question(ui):
     from langchain_core.messages import HumanMessage, SystemMessage
     from src import memory
-    ui, _ = card
     home = session.get_active()
     bg = session.Session()
     bg.chat_history = [SystemMessage(content="test"), HumanMessage(content="question")]
@@ -443,16 +364,15 @@ def test_switching_to_a_background_session_shows_its_parked_question(card):
     try:
         ui._switch_to_session(bg, bg.key)
         assert bg.pending_confirm is None
-        assert ui.ask_user_bar.isVisibleTo(ui) and ui._ask_holder is holder
+        assert drawn(ui, "ask") and ui._ask_holder is holder
     finally:
         ui._release_pending_ask()
         session.set_active(home)
         session.drop(bg.key)
 
 
-def test_history_redraw_shows_the_answer_on_the_tool_row(card, monkeypatch):
+def test_history_redraw_shows_the_answer_on_the_tool_row(ui, monkeypatch):
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-    ui, _ = card
     args = {"questions": [_q()]}
     qs, _ = normalize(args["questions"])
     answer = result_text(qs, [{"picked": ["携程"], "other": ""}])

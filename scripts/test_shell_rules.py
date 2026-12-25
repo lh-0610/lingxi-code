@@ -1,6 +1,6 @@
-"""外壳日常几样的规则（src/control/notices.py、leaving.py、presence.py，electron/place.js）：不碰 Qt，不起 Electron 窗口。
+"""外壳日常几样的规则（src/control/notices.py、leaving.py、presence.py，electron/place.js）：不起 Electron 窗口。
 
-接在窗口上的样子在 test_shell_tray.py，真 Electron 的在 test_shell_daily.py。Qt 版怎么弹在 test_desktop_notify.py、test_close_to_tray.py。
+接在窗口上的样子在 test_shell_tray.py，真 Electron 的在 test_shell_daily.py。窗口接上去的样子另见 test_desktop_notify.py、test_close_to_tray.py。
 """
 import json
 import os

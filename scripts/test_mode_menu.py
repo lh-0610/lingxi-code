@@ -1,128 +1,89 @@
-"""输入框底栏的模式按钮和菜单（原来顶栏的「计划 / 执行」）。
+"""输入框底栏的模式按钮和菜单：五种模式、当前的打勾、跳过权限确认先问而且从不记住。
 
-Qt 部分 offscreen；菜单的 exec 换成只记录、不阻塞，模型 / MCP / 网络离线。
+真窗口、假外壳；真点、真按数字键在 test_web_composer.py。
 """
-import gc
-
 import pytest
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtTest import QTest
 
-from src import agent, permission_modes as pm, session, state
-from src.ui import ChatUI
-from src.ui.layouts import layout_widgets
+from src import permission_modes as pm
+from src import session
+from test_model_menu import _button, _checked, _open, _press
+from test_shell_view import post, ui, window  # noqa: F401 - 夹具
 
-
-@pytest.fixture()
-def qapp(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
-
-def _pump(app, n=6):
-    for _ in range(n):
-        app.processEvents()
+# 用例参数与导入同名是 pytest 夹具的正常写法
+# ruff: noqa: F811
 
 
 @pytest.fixture()
-def ui(qapp, monkeypatch, isolated_memory):
-    def _forbidden(*args, **kwargs):
-        raise AssertionError("no network in mode menu tests")
-
-    from src import mcp_client, models, tools
-    monkeypatch.setattr(models, "_create_llm", _forbidden)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    window = ChatUI()
-    window.resize(1440, 900)
-    window.show()
-    _pump(qapp)
-    yield window
-    import shiboken6
-    if shiboken6.isValid(window):
-        if state.ui_ref is window:
-            state.ui_ref = None
-        window.close()
-        qapp.processEvents()
-        window.deleteLater()
-        gc.collect()
-        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
-        qapp.processEvents()
+def w(ui):
+    pm.apply(session.get_active(), "manual")
+    ui._refresh_mode_btn()
+    yield ui
+    pm.apply(session.get_active(), "manual")
+    ui._refresh_mode_btn()
 
 
-@pytest.fixture()
-def opened(monkeypatch):
-    """打开的菜单：exec 不阻塞，只把菜单留下来给用例看。"""
-    from src.ui.widgets import NumberedMenu
-    menus = []
-    monkeypatch.setattr(NumberedMenu, "exec", lambda self, *a, **k: menus.append(self))
-    return menus
+def _mode(w):
+    return _button(w, "modeButton")
 
 
-def _items(menu):
-    from src.ui.widgets import DescribedMenuItem
-    return [a.defaultWidget() for a in menu.numbered
-            if isinstance(a.defaultWidget(), DescribedMenuItem)]
-
-
-def test_mode_button_sits_left_of_send_and_header_has_no_plan_act(ui):
-    bottom = ui._composer_bottom
-    widgets = layout_widgets(bottom)
-    assert widgets.index(ui.mode_btn) == widgets.index(ui.send_btn) - 1
-    assert not hasattr(ui, "plan_btn") and not hasattr(ui, "mode_seg")
-    assert ui.mode_btn.text() == "手动"
-
-
-def test_menu_lists_five_modes_with_numbers_and_a_check(ui, qapp, opened):
+def test_menu_lists_five_modes_with_numbers_and_a_check(w):
+    assert _mode(w) == "手动"
     pm.apply(session.get_active(), "auto")
-    ui._show_mode_menu()
-    menu = opened[-1]
-    from PySide6.QtWidgets import QLabel
-    rows = _items(menu)
-    titles = [r.findChild(QLabel, "itemTitle").text() for r in rows]
-    assert titles == ["自动", "手动", "接受编辑", "计划", "跳过权限确认"]
-    assert [r.findChild(QLabel, "itemTrailing").text() for r in rows] == ["1", "2", "3", "4", "5"]
-    checked = [r.findChild(QLabel, "itemTitle").text() for r in rows if r.findChild(QLabel, "itemCheck")]
-    assert checked == ["自动"]
+    items = _open(w, "mode")
+    assert [(i["title"], i["number"]) for i in items] == [("自动", 1), ("手动", 2), ("接受编辑", 3), ("计划", 4), ("跳过权限确认", 5)]
+    assert _checked(items) == ["自动"]
 
 
-def test_number_key_picks_a_mode(ui, qapp, opened):
-    ui._show_mode_menu()
-    QTest.keyClick(opened[-1], Qt.Key_3)
-    _pump(qapp)
+def test_number_key_picks_a_mode(w):
+    _press(w, _open(w, "mode"), 3)
     assert pm.current(session.get_active()) == "accept_edits"
-    assert ui.mode_btn.text() == "接受编辑"
+    assert _mode(w) == "接受编辑"
 
 
-def test_plan_is_still_plan_mode(ui):
-    ui._choose_mode("plan")
-    assert session.get_active().agent_mode == "plan" and ui.mode_btn.text() == "计划"
-    ui._choose_mode("manual")
+def test_plan_is_still_plan_mode(w):
+    w._choose_mode("plan")
+    assert session.get_active().agent_mode == "plan" and _mode(w) == "计划"
+    w._choose_mode("manual")
     assert session.get_active().agent_mode == "act"
 
 
-def test_bypass_asks_first_and_is_never_remembered(ui, monkeypatch):
-    from src.ui.prefs import _load_ui_prefs
-    ui._choose_mode("auto")
-    monkeypatch.setattr(ChatUI, "_confirm_bypass_mode", lambda self: False)
-    ui._choose_mode("bypass")
+def test_bypass_asks_first_and_is_never_remembered(w, monkeypatch):
+    from src.prefs import _load_ui_prefs, inherited_permission_mode
+    w._choose_mode("auto")
+    monkeypatch.setattr(w, "_confirm_bypass_mode", lambda: False, raising=False)
+    _press(w, _open(w, "mode"), 5)
     assert pm.current(session.get_active()) == "auto", "取消就不切"
 
-    monkeypatch.setattr(ChatUI, "_confirm_bypass_mode", lambda self: True)
-    ui._choose_mode("bypass")
-    assert pm.current(session.get_active()) == "bypass" and ui.mode_btn.text() == "跳过权限确认"
+    monkeypatch.setattr(w, "_confirm_bypass_mode", lambda: True, raising=False)
+    _press(w, _open(w, "mode"), 5)
+    assert pm.current(session.get_active()) == "bypass" and _mode(w) == "跳过权限确认"
+    w.chat_area._flush()
+    assert w.wire.ops("modeButton")[-1][3] is True, "警示色：一眼看得出现在什么都不问"
     assert _load_ui_prefs().get("permission_mode") == "auto", "默认还是上次的非跳过模式"
-    from src.ui.prefs import inherited_permission_mode
     assert inherited_permission_mode(session.get_active()) == "auto", "新会话不继承跳过"
 
 
-def test_button_follows_the_active_session(ui):
+def test_the_question_before_bypass_defaults_to_no(w):
+    """真的弹出来问：回车等于取消（点「仍要切换」才切在 test_shell_popups.py）。"""
+    from src.loop import Timer
+    w._choose_mode("manual")
+    seen = []
+
+    def answer():
+        popup = w.web_popups.desk.top
+        seen.append((popup.view["title"], popup.view["focus"]))
+        post(w, t="popupEnter", id=popup.id, on=popup.view["focus"], text="")
+        w.web_popups.desk.release_all()
+    Timer.singleShot(0, answer)
+    w._choose_mode("bypass")
+    assert seen and seen[0][0] == "跳过权限确认？"
+    assert pm.current(session.get_active()) == "manual"
+
+
+def test_button_follows_the_active_session(w):
     other = session.Session()
     pm.apply(other, "accept_edits")
     session.register(other)
     session.set_active(other)
-    ui._sync_header_from_session()
-    assert ui.mode_btn.text() == "接受编辑"
+    w._sync_header_from_session()
+    assert _mode(w) == "接受编辑"

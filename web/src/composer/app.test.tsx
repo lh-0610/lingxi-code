@@ -7,7 +7,7 @@ vi.mock('../shared/bridge', () => ({ send: (e: ComposerEvent) => told.push(e) })
 let apply: (...batch: ComposerOp[]) => void;
 const at = document.createElement('div');
 const $ = <T extends Element = HTMLElement>(s: string) => at.querySelector<T & HTMLElement>(s)!;
-const last = () => told.filter(e => e.t !== 'typing' && e.t !== 'composerHeight').at(-1);
+const last = () => told.filter(e => e.t !== 'composerHeight').at(-1);
 beforeAll(async () => {
   document.body.append(at);
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -56,7 +56,7 @@ it('选字中途点发送键：没选定的拼音不当正文报上去', () => {
   apply(['sendButton', 'enabled', '发送']);
   told.length = 0;
   fireEvent.click($('#send'));
-  expect(told.filter(e => e.t !== 'typing')).toEqual([{ t: 'sendClick' }]);
+  expect(told).toEqual([{ t: 'sendClick' }]);
   fireEvent.compositionEnd($('#input'));
 });
 

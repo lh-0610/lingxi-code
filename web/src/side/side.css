@@ -1,4 +1,4 @@
-/* 侧栏。尺寸和 Qt 版（ui/sidebar.py、rag_sidebar.py、theme.py 的侧栏段）对齐，颜色是 theme.py 的 sb_* / kb_*。
+/* 侧栏。颜色是 theme.py 的 sb_* / kb_*。
    规则一律带 #side 前缀：几份样式拼在一起，短名字会和消息区、输入区撞。 */
 #side { position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: var(--side-width, 260px); display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 0;
         overflow: hidden; font-size: 13px; line-height: 20px; color: var(--sb-row-text); background: var(--sidebar-bg); user-select: none; }

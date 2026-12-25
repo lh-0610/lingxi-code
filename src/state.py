@@ -35,7 +35,7 @@ llm_with_tools = None
 # 由侧边栏项目切换器修改，会话列表按这个 filter
 current_project = None
 
-# 主 ChatUI 实例引用。tools.py 在 worker 线程里执行命令时，需要通过它弹
+# 主窗口（shell/app.ShellApp）的引用。tools.py 在 worker 线程里执行命令时，需要通过它弹
 # 确认框（必须走 UI 主线程）。None 表示没有界面（测试 / 无界面运行）。
 ui_ref = None
 

@@ -352,10 +352,10 @@ function open() {
   web.on('will-redirect', e => e.preventDefault());
   web.on('will-attach-webview', e => e.preventDefault());
   web.setWindowOpenHandler(() => ({ action: 'deny' }));
-  // about:blank 不问 will-navigate 就跳过去了（实测，Qt 那边也这样）：当页面没了处理，重新加载、重画
+  // about:blank 不问 will-navigate 就跳过去了（实测）：当页面没了处理，重新加载、重画
   web.on('did-navigate', (_event, url) => { if (url !== address()) lost('页面被换掉了'); });
   web.on('did-finish-load', () => mark('loaded'));
-  // 空白处拖窗口：能点的都不算。改写在这里，不改网页的样式——Qt 那版不认这个。弹窗开着时顶上空白处照样能拖；
+  // 空白处拖窗口：能点的都不算。写在这里，不写进网页的样式。弹窗开着时顶上空白处照样能拖；
   // 菜单开着时哪儿都不能拖，点一下是收起它
   web.on('dom-ready', () => web.insertCSS(`
     #top, #side { -webkit-app-region: drag } #top :is(button, a, input, [role]), #side > :not(.brand), #file, #task, #popups .pscrim > *, #popups .pback { -webkit-app-region: no-drag }`));
@@ -404,5 +404,7 @@ app.whenReady().then(() => {
   open();
   start();
   // 只给自动检查用（scripts/run_shell.py --drive）：从标准输入听命令
-  if (opts.drive) require('./drive')({ win, site, marks, DO, picks, mark, out, leave, wantOut, shows, stand, opts, front: on => { pretend = on; stand(); }, backend: () => backend, page: () => page });
+  if (!opts.drive) return;
+  const remote = require('./drive')({ win, site, marks, DO, picks, mark, out, leave, wantOut, shows, stand, opts, front: on => { pretend = on; stand(); }, backend: () => backend, page: () => page });
+  HEARD.drive = async words => backend.tell({ driven: await remote(words) });      // 和别的话同一条管道：先后不乱
 });

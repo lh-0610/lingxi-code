@@ -94,7 +94,7 @@
 #foot span { flex: none; color: var(--footer); }
 #popups .ptick { display: flex; align-items: center; gap: 8px; width: fit-content; margin-top: 14px; font-size: 12.5px; line-height: 18px; color: var(--text-dim); cursor: pointer; } #popups .lead .ptick { margin-left: 48px; } #popups .ptick input { margin: 0; width: 15px; height: 15px; accent-color: var(--mv-indigo); cursor: pointer; }
 
-/* 表单：设置窗口和三个编辑框。尺寸、颜色照 ui/settings_dialog.py、hook_dialog.py */
+/* 表单：设置窗口和三个编辑框。*/
 #popups .pscrim:has(.fsheet) ~ .pscrim:not(.pscrim ~ .pscrim ~ .pscrim) { background: var(--dlg-scrim); }      /* 叠在设置上：两个框一样大、按钮挨着按钮，得再暗一层 */
 #popups .fsheet { user-select: none; color-scheme: var(--scheme); } #popups .fsheet.small { width: min(560px, calc(100vw - 64px)); height: auto; max-height: calc(100vh - 64px); }
 #popups .fsheet.settings { width: min(800px, calc(100vw - 64px)); height: min(620px, calc(100vh - 64px)); overflow: hidden; }

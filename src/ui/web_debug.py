@@ -3,12 +3,12 @@
 记录由 debug_log 留着（最近 50 次，关程序就没了）；看不见时只记不发。完整记录可能有几 MB，点开才发。
 """
 from .. import debug_log
-from ..box import Widget
+from ..box import Box
 from ..control import debug_view
 from .desktop import clipboard
 
 
-class WebDebug(Widget):
+class WebDebug(Box):
     """文件面板的一个标签：自己什么都不画，跟着标签露出来、藏起来（同 WebBackground）。"""
 
     def __init__(self, part):

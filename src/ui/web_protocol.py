@@ -6,14 +6,14 @@
 - `PageOps`：Python → 网页的操作。方法名是操作名，参数就是发过去的参数；一批操作是
   `[["user"], ["userText", [], [[0, "你好"]]], …]`，网页按顺序做。
 - `HostEvents`：网页 → Python 的事件，发成 `{"t": 方法名, 参数名: 值, …}`，有默认值的参数可以不带。
-- `ShellOps` / `ShellEvents`：整个窗口的摆法（哪块区域在哪），由主窗口的 Qt 布局算（web_message_view.py）；
+- `ShellOps`：整个窗口的摆法（哪块区域在哪），由 control/layout.py 算（web_message_view.py）；
 - `SideOps` / `SideEvents`：侧栏（web_sidebar.py）；`HeaderOps` / `HeaderEvents`：顶栏（web_header.py）；
   `PanelOps` / `PanelEvents`：右侧面板（web_panels.py）；
 - `ComposerOps` / `ComposerEvents`：同样两种，管的是同一页下面的输入区（web_composer.py）；
   `CardOps` / `CardEvents`：输入框上方等用户点的卡（web_cards.py）；
 - `OuterOps` / `OuterEvents`：界面画在外壳里时才用的弹窗、菜单和底下那一行（web_popups.py）。都走同一条通道，名字不能重。
 
-这几个类只当类型说明用，不实例化。本模块不 import Qt。
+这几个类只当类型说明用，不实例化。
 """
 from typing import Literal, NotRequired, TypedDict
 
@@ -124,7 +124,6 @@ class PageOps:
     def clear(): ...
     def toEnd(): "滚到底并恢复贴底跟随"
     def toStep(n: int, title: str): ...
-    def find(text: str, back: bool): "对话内搜索；空串是清掉。每次都回一个 find 事件（空串除外）"
     def selectBody(id: str): ...
     def welcome(view: Welcome): "没有消息时画空白页；clear 或来了消息就没了"
     # 用户消息
@@ -169,7 +168,6 @@ class PageOps:
 class HostEvents:
     def ready(): ...
     def painted(seq: int, width: int, height: int): "窗口这么大、按第 seq 次说的摆法，画面画出来了"
-    def scroll(v: int, max: int): ...
     def link(href: str): ...
     def file(path: str): ...
     def image(key: str): ...
@@ -179,7 +177,6 @@ class HostEvents:
     def doc(key: str, action: Literal["view", "open", "reveal"]): ...
     def copy(text: str, what: str = ""): ...
     def quote(text: str): ...
-    def find(n: int, total: int): ...
     def menu(x: int, y: int, text: str = "", href: str = "", label: str = "", body: str = ""): ...
     def suggest(index: int): "点了空白页的第几条建议"
     def openSettings(): ...
@@ -210,15 +207,10 @@ class TaskPlace(TypedDict):
 
 
 class ShellOps:
-    def layout(n: int, chat: Edges, shown: bool, side: int, buttons: int, seq: int, file: FilePlace | None, task: TaskPlace | None):
+    def layout(chat: Edges, shown: bool, side: int, buttons: int, seq: int, file: FilePlace | None, task: TaskPlace | None):
         """chat：对话区（消息和输入区）摆在哪，其余地方是侧栏、顶栏、右侧面板。shown：露着；放大浏览器时
-        整块盖在底下，里面的东西不许收键盘。side：侧栏多宽，0 收着。buttons：右上角的窗口按钮（Qt 的）占多宽。
-        n：第几次动最上面那一条，clickable 报回来的带着它。seq：第几次说摆法，painted 报回来的带着它。"""
-
-
-class ShellEvents:
-    def clickable(n: int, width: int, rects: list[tuple[int, int, int, int]]):
-        """窗口最上面那一条里能点的地方（左, 上, 右, 下），其余能拖着窗口走。按第 n 次的摆法、窗口宽 width 时量的。"""
+        整块盖在底下，里面的东西不许收键盘。side：侧栏多宽，0 收着。buttons：右上角的窗口按钮占多宽。
+        seq：第几次说摆法，painted 报回来的带着它。"""
 
 
 # ── 侧栏 ──
@@ -321,8 +313,8 @@ class HeaderButton(TypedDict):
 
 
 class HeaderOps:
-    def header(n: int, scene: int, buttons: list[HeaderButton]):
-        """scene：第几次换会话，点击带着它回来——别让迟到的「撤销」落到刚换过来的会话上。n 同 layout 的。"""
+    def header(scene: int, buttons: list[HeaderButton]):
+        """scene：第几次换会话，点击带着它回来——别让迟到的「撤销」落到刚换过来的会话上。"""
 
 
 class HeaderEvents:
@@ -331,7 +323,7 @@ class HeaderEvents:
 
 # ── 右侧面板 ──
 #
-# 文件面板的外壳（标签条、提示条、路径、左边缘的拖动条）、文件差异、文档预览和「后台任务」页归网页画；调试也是；浏览器还是 Qt 控件，
+# 文件面板的外壳（标签条、提示条、路径、左边缘的拖动条）、文件差异、文档预览和「后台任务」页归网页画；调试也是；浏览器的网页由外壳画，
 # 浮在外壳留出来的那块上面。任务面板整个归网页画。
 #
 # 每个标签、步骤、文件、命令、「撤销任务切换」各有一个编号，由 Python 发、只认它自己；路径、网址、停的是哪条命令由
@@ -360,7 +352,7 @@ class FileShell(TypedDict):
     said: str
     path: str                                # 空：看的不是文件，没有路径和说明这两行
     hint: str
-    body: Literal["", "background", "debug", "diff", "doc", "site"]     # 内容也归网页画的是哪种；空：Qt 控件浮在上面
+    body: Literal["", "background", "debug", "diff", "doc", "site"]     # 内容也归网页画的是哪种；空：没有
     at: str                                  # 看的是哪一份差异 / 文档
 
 
@@ -797,7 +789,6 @@ class ComposerOps:
 
 class ComposerEvents:
     def typed(n: int, text: str): "输入框里的字变了（输入法选字期间不报，选定了才报）"
-    def typing(): "正在按键：模型点网页时要把键盘焦点还回来"
     def enter(): ...
     def sendClick(): ...
     def paste(): "要粘贴：剪贴板由 Python 读"
@@ -906,7 +897,7 @@ class CardOps:
 
 
 class CardEvents:
-    def cardDrawn(id: str): "这张卡画出来了。等不到它，Python 就改用 Qt 卡"
+    def cardDrawn(id: str): "这张卡画出来了。等不到它就当没人能点，按没同意放掉"
     def cardPress(id: str, action: CardAction): "点了按钮或按了对应的键；enter：方案卡上的 Enter，是哪一项由 Python 定"
     def cardText(id: str, text: str): "意见框里的字变了（选字期间不报）"
     def planMode(id: str, mode: str): ...

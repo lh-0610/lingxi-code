@@ -2,22 +2,17 @@
 
 规则从 src/ui/ 的 mixin 搬到 src/control/cards.py 之前先写下来（2026-12-23），搬完一条断言都没改。已有的不重复：
 归属和手机见 test_confirmation_ownership.py、test_review_ui_flow.py，提问 / 方案 / 信任卡各见 test_ask_user.py、
-test_plan_approve.py、test_hooks.py；不起窗口的在 test_card_rules.py，网页版的在 test_web_cards.py。
+test_plan_approve.py、test_hooks.py；不起窗口的在 test_card_rules.py，页面没了、断线的在 test_shell_view.py，
+键盘、打字时弹出来的在 test_web_cards.py 和 web/src/composer/Cards.test.tsx。
 """
 import threading
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
 
-from card_helpers import BARS, HOOKS, KINDS, PLAN, QUESTIONS, ask_in_worker, assert_let_go, show  # noqa: F401 - 别的用例从这里拿
-from src import permission_modes as pm, permission_rules, session, state, telegram_poll
+from card_helpers import HOOKS, KINDS, PLAN, QUESTIONS, ask_in_worker, assert_let_go, body, buttons, drawn, press, show, write  # noqa: F401 - 别的用例从这里拿
+from src import loop, permission_modes as pm, permission_rules, session, state, telegram_poll
 from test_confirmation_ownership import confirmation_ui  # noqa: F401 - 夹具
 from test_review_ui_flow import phone  # noqa: F401 - 夹具
-
-
-def bar(ui, kind):
-    return getattr(ui, BARS[kind])
 
 
 @pytest.fixture
@@ -39,7 +34,7 @@ def test_a_new_request_from_the_same_session_lets_the_old_card_go(one, kind):
     new, new_done = show(ui, kind, a)
     assert_let_go(kind, old, old_done)
     assert not a.stop_flag, "被取代不是用户按了拒绝，这一轮不停"
-    assert not new_done.is_set() and bar(ui, kind).isVisibleTo(ui)
+    assert not new_done.is_set() and drawn(ui, kind)["id"] == ui._cards.open[kind].id
     getattr(ui, {"command": "_release_pending_confirm", "edit": "_release_pending_edit", "ask": "_release_pending_ask",
                  "plan": "_release_pending_plan", "hooks_trust": "_release_pending_hook_trust"}[kind])()
     assert_let_go(kind, new, new_done)
@@ -56,14 +51,20 @@ def test_stopping_and_leaving_let_every_card_go(one, monkeypatch, kind, how):
         a.last_worker.start()
         ui._force_stop_generation()
         gate.set()
-    elif how == "close":
-        ui.close()
     else:
-        monkeypatch.setattr(ui, "_running_work_summary", lambda: "")
-        monkeypatch.setattr("PySide6.QtWidgets.QApplication.quit", lambda *a: None)
-        ui.request_quit()
+        gone = []
+        monkeypatch.setattr(loop, "quit_app", lambda *a: gone.append(1))
+        monkeypatch.setattr(ui.leaving, "_busy", lambda: "")       # 别的用例留下的会话不算
+        if how == "close":                           # 记住了「点 × 就退出」
+            ui._remember_close("quit")
+            ui.heard('{"closing": true}')
+        else:
+            ui.heard('{"out": "quit"}')
+        assert ui.wire.told("out") == ["go"] and not done.is_set(), "先答应走，外壳说真退了才放"
+        ui.heard('{"quit": true}')
+        assert gone
     assert_let_go(kind, holder, done)
-    assert not bar(ui, kind).isVisibleTo(ui)
+    assert drawn(ui, kind) is None
     assert not a.command_prefix_allowlist and not a.edit_path_allowlist and permission_rules.list_rules() == []
 
 
@@ -86,14 +87,13 @@ def test_deleting_the_session_lets_its_card_go(confirmation_ui, kind, front):
 # ── 拒绝和意见 ──
 
 @pytest.mark.parametrize("kind", ["command", "edit"])
-def test_escape_in_the_comment_box_refuses_with_the_comment(one, kind):
-    """意见框里：数字是打字，Esc 是带着写了的话拒绝（写了意见就不停这一轮）。"""
+def test_refusing_with_a_comment_goes_on(one, kind):
+    """带着写了的话拒绝：不停这一轮。（意见框里数字是打字、Enter 和 Esc 都是带着意见拒绝，在 Cards.test.tsx。）"""
     ui, a = one
     holder, done = show(ui, kind, a)
-    box = getattr(ui, f"{kind}_confirm_feedback")
-    QTest.keyClicks(box, "try 1")
-    assert not done.is_set() and box.text() == "try 1"
-    QTest.keyClick(box, Qt.Key_Escape)
+    write(ui, kind, "try 1")
+    assert not done.is_set() and ui._cards.open[kind].form.feedback == "try 1"
+    press(ui, kind, "deny")
     assert done.is_set() and holder["allow"] is False and holder["feedback"] == "try 1" and not a.stop_flag
 
 
@@ -102,12 +102,12 @@ def test_half_written_comment_on_an_edit_card_comes_back(confirmation_ui):
     a, b = new_session(), new_session()
     session.set_active(a)
     holder, done = show(ui, "edit", a)
-    ui.edit_confirm_feedback.setText("别动第一行")
+    write(ui, "edit", "别动第一行")
     session.set_active(b)
-    assert not done.is_set() and a.pending_confirm is not None and not ui.edit_confirm_bar.isVisibleTo(ui)
+    assert not done.is_set() and a.pending_confirm is not None and drawn(ui, "edit") is None
     session.set_active(a)
     pump(lambda: ui._edit_confirm_done_event is not None)
-    assert ui.edit_confirm_feedback.text() == "别动第一行"
+    assert drawn(ui, "edit")["text"] == "别动第一行"
     ui._resolve_edit_confirm(True)
     assert holder["allow"] is True and holder["feedback"] == "别动第一行"
 
@@ -129,18 +129,17 @@ def test_half_written_comment_on_an_edit_card_comes_back(confirmation_ui):
     pytest.param(lambda ui: ui.confirm_edit("C:/x/a.docx", "+a", "outside"), id="项目外写入"),
 ])
 def test_cards_that_must_not_be_remembered(confirmation_ui, isolated_memory, call):
-    """从真正的判定走到卡上：没有第 3 项，按 3 不算数，之后按 1 只放行这一次。"""
+    """从真正的判定走到卡上：没有「记住」，网页硬报一个也不算数，之后点「允许」只放行这一次。"""
     ui, new_session, _start, pump = confirmation_ui
     a = new_session()
     session.set_active(a)
     t, out = ask_in_worker(ui, a, str(isolated_memory.parent), lambda: call(ui))
     pump(lambda: bool(ui._open_cards()))
     kind = ui._open_cards()[0][0]
-    button = ui._cmd_remember_btn if kind == "command" else ui._edit_trust_btn
-    assert not button.isVisible()
-    QTest.keyClick(bar(ui, kind), Qt.Key_3)
-    assert t.is_alive() and out == [] and bar(ui, kind).isVisible()
-    QTest.keyClick(bar(ui, kind), Qt.Key_1)
+    assert set(buttons(ui, kind)) == {"allow", "deny"}
+    press(ui, kind, "remember")
+    assert t.is_alive() and out == [] and drawn(ui, kind)
+    press(ui, kind, "allow")
     t.join(5)
     assert out == [(True, "")] and permission_rules.list_rules() == []
     assert not (a.command_prefix_allowlist or a.edit_path_allowlist or a.browser_origin_allowlist or a.browser_open_allowlist)
@@ -158,10 +157,9 @@ def test_a_rule_belongs_to_the_project_of_the_session_that_asked(one, tmp_path, 
     holder, done = {"_session": a, "remember_key": "git"}, threading.Event()
     if kind == "command":
         ui._on_confirm_request(target, holder, done)
-        ui._cmd_remember_btn.click()
     else:
         ui._on_edit_confirm_request(target, "-a\n+b", holder, done)
-        ui._edit_trust_btn.click()
+    press(ui, kind, "remember")
     assert done.is_set() and holder["allow"] is True
     if kind == "command":
         assert permission_rules.allows_command("git", str(mine)) and not permission_rules.allows_command("git", str(other))
@@ -177,7 +175,7 @@ def test_a_tap_on_the_phone_after_the_computer_decided_changes_nothing(confirmat
     session.set_active(a)
     t, out = start(a, "command", "git status")
     pump(lambda: ui._command_confirm_done_event is not None and bool(phone["pushed"]))
-    ui._cmd_deny_btn.click()
+    press(ui, "command", "deny")
     t.join(5)
     assert out == [(False, "")]
     phone["tap"]("git status", "r")
@@ -197,22 +195,5 @@ def test_a_message_from_the_last_run_cannot_approve_a_new_command(confirmation_u
     for stale in (number, "0" * 12 + number, ""):
         telegram_poll._handle_callback_query({"id": "cb", "from": {"id": 42}, "data": f"c:{stale}:a", "message": {}})
     assert t.is_alive() and out == []
-    ui._cmd_deny_btn.click()
+    press(ui, "command", "deny")
     t.join(5)
-
-
-# ── 焦点 ──
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_a_qt_card_takes_the_keyboard_even_while_you_are_typing(one, kind):
-    """Qt 版的现状：不管你在不在打字，弹卡就把焦点抢过去——正打着的 1 会变成「允许」。
-    网页版不这样做（见 web-ui.md「确认类卡片」）。"""
-    ui, a = one
-    ui.show()
-    ui.entry.setFocus()
-    ui.entry.setPlainText("half a sentence")
-    holder, done = show(ui, kind, a)
-    assert ui.focusWidget() is bar(ui, kind) and not done.is_set()
-    if kind == "command":
-        QTest.keyClick(ui.focusWidget(), Qt.Key_1)
-        assert holder["allow"] is True

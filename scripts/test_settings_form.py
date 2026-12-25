@@ -97,7 +97,6 @@ EACH = {
     "desktop_notify_confirm": (False, False, ("DESKTOP_NOTIFY_CONFIRM", False)),
     "desktop_notify_done": (False, False, ("DESKTOP_NOTIFY_DONE", False)),
     "desktop_notify_content": (True, True, ("DESKTOP_NOTIFY_CONTENT", True)),
-    "native_title_bar": (True, True, ("NATIVE_TITLE_BAR", True)),
     "mcp_enabled": (False, False, ("MCP_ENABLED", False)),
 }
 
@@ -139,7 +138,6 @@ def test_changing_one_item_changes_that_one_and_nothing_else(path, quiet_apply, 
     assert getattr(config, constant) != now, "要真能看出变没变"
     result = sf.apply_now(written)
     assert getattr(config, constant) == now and constant in result.changed
-    assert result.restart_needed is (key == "native_title_bar")
     assert ("_restart_telegram" in quiet_apply) is (key in ("notify.telegram_bot_token", "notify.telegram_chat_id", "remote_control.enabled"))
     assert ("_restart_mcp_bg" in quiet_apply) is (key == "mcp_enabled")
 
@@ -153,7 +151,6 @@ def test_what_is_shown_is_what_is_there_now(path):
     assert shown["remote_control.mode"]["value"] == "safe_readonly" and shown["web_search_provider"]["value"] == "auto"
     assert shown["desktop_notify_done"]["on"] is True and shown["web_search_deep"]["on"] is False
     assert shown["deepseek_models"]["value"].splitlines() == config.DEEPSEEK_MODELS, "没写进文件的显示程序里的默认值"
-    assert "不归它管" in shown["native_title_bar"]["note"]
 
 
 def test_a_string_false_is_shown_as_off(path):

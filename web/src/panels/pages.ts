@@ -6,7 +6,7 @@
 import type { DocSheets, DocTile, PanelEvent } from '../protocol.gen';
 
 export const TILE = 1024;               // 同 pdf_tiles.TILE
-const EDGE = 6, GAP = 3, POINT = 96 / 72;                  // 四周、两页之间留多少；一个点是几个像素（同 Qt 版）
+const EDGE = 6, GAP = 3, POINT = 96 / 72;                  // 四周、两页之间留多少；一个点是几个像素
 const SETTLED_MS = 200;
 
 export interface Placed { x: number; y: number; w: number; h: number }
@@ -34,7 +34,7 @@ export function pageOn(pages: Placed[], y: number): number {
   return low;
 }
 
-/** 正看着第几页（从 1 数）：看从上往下四成处那条线，和 Qt 版一样；滚到头就是第一页 / 最后一页——几页一起露着时光看那条线，
+/** 正看着第几页（从 1 数）：看从上往下四成处那条线；滚到头就是第一页 / 最后一页——几页一起露着时光看那条线，
     头尾两页永远轮不到。 */
 export function current(pages: Placed[], top: number, height: number, high: number): number {
   if (top <= 1) return 1;

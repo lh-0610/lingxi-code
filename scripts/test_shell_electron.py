@@ -240,11 +240,9 @@ def test_menus_and_dialogs_really_work(shell, tmp_path):
 
 def test_search_and_the_large_picture(shell):
     """真页面、真键盘鼠标：Ctrl+F 搜、F3 跳、Esc 只收搜索；点缩略图看大图，大图盖着时底下按不到。"""
-    from PySide6.QtGui import QColor, QImage
+    from PIL import Image
     s = shell
-    picture = QImage(3000, 1500, QImage.Format.Format_RGB32)
-    picture.fill(QColor("#336699"))
-    assert picture.save(os.path.join(s.work, "shot.png"))
+    Image.new("RGB", (3000, 1500), "#336699").save(os.path.join(s.work, "shot.png"))
     idle = "!document.querySelector('#send').classList.contains('stop')"
     bar, count = "document.querySelector('#finder')", "document.querySelector('#finder span').innerText"
 

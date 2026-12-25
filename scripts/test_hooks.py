@@ -1,21 +1,21 @@
 """钩子：配置读写、匹配、脚本约定（退出码 / 超时 / 环境变量 / 标准输入）、四个接入点
-（改完文件后、执行命令前、说完成之前、发消息前）、项目钩子的信任、落盘，以及真实 Qt 界面。
+（改完文件后、执行命令前、说完成之前、发消息前）、项目钩子的信任、落盘，以及真窗口发给网页的那些。
 
 钩子都用真的子进程跑（python -c），不打桩：要验证的正是「脚本真的跑了、退出码真的被认对了」。
 """
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
+from card_helpers import ask_in_worker, body, drawn, press
+from fake_shell import one_window, ready, spin
 from src import config, hooks, session, state
 
 
@@ -726,62 +726,19 @@ def test_finish_check_that_never_passes_through_the_real_loop(proj, isolated_mem
     assert isinstance(final, AIMessage) and final.additional_kwargs["lingxi_hooks"][0]["failed"]
 
 
-# ── 真实 Qt 界面 ──
-
-def _forbidden(*args, **kwargs):
-    raise AssertionError("测试里不许联网 / 调模型")
-
-
-def _destroy_window(w, app):
-    import gc
-    import shiboken6
-    from PySide6.QtCore import QEvent
-    if not shiboken6.isValid(w):
-        return
-    if state.ui_ref is w:
-        state.ui_ref = None
-    w.close()
-    app.processEvents()
-    app.processEvents()
-    w.deleteLater()
-    gc.collect()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
-    app.processEvents()
-
+# ── 真窗口（外壳那头是假的）：发给网页的是什么、点了怎样 ──
 
 @pytest.fixture
 def window(monkeypatch, isolated_memory):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setattr(socket.socket, "connect", _forbidden)
-    monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import models, mcp_client, tools, agent
-    fake_llm = Mock()
-    fake_llm.bind_tools.return_value = fake_llm
-    fake_llm.invoke.side_effect = _forbidden
-    fake_llm.stream.side_effect = _forbidden
-    monkeypatch.setattr(models, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    from src.ui.chat_window import ChatUI
-    from PySide6.QtWidgets import QApplication
-    monkeypatch.setattr(agent, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(state, "llm", state.llm)
-    monkeypatch.setattr(state, "llm_with_tools", state.llm_with_tools)
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
     monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(state, "ui_ref", None)
-    ui = ChatUI()
-    ui.notified = []
-    monkeypatch.setattr(ui, "_desktop_notify", lambda s, k, d="": ui.notified.append((s, k, d)))
-    sess = session.get_active()
-    try:
-        yield ui, app, sess
-    finally:
+    with one_window() as ui:
+        ready(ui)
+        ui.notified = []
+        monkeypatch.setattr(ui, "_desktop_notify", lambda s, k, d="": ui.notified.append((s, k, d)))
+        sess = session.get_active()
+        yield ui, sess
         ui._release_pending_hook_trust()
         sess.stop_flag = False
-        _destroy_window(ui, app)
 
 
 def _view(**kw):
@@ -790,121 +747,114 @@ def _view(**kw):
     return {**base, **kw}
 
 
-def _rows(ui):
-    from src.ui.message_view import HookRow
-    return ui.chat_area.findChildren(HookRow)
+def _ops(ui, name):
+    ui.chat_area._flush()
+    return ui.wire.ops(name)
+
+
+def _tool(ui, name, target):
+    """开始一次工具调用，返回它那一行的编号。"""
+    ui._append_html(f"\n{name}", "tool_tag")
+    ui._append_html(f"  {target}\n", "tool_detail")
+    return _ops(ui, "tool")[-1][1]
+
+
+def _hook(ui, **kw):
+    """来一条钩子的结果，返回 (挂在哪次工具调用下面，空是单独一行, 画成什么样)。"""
+    ui._append_html(json.dumps(_view(**kw)), "hook_row")
+    return tuple(_ops(ui, "hook")[-1][1:])
+
+
+def _tool_status(ui, key):
+    """工具行最后标的是什么。"""
+    marks = [patch for _op, k, patch in _ops(ui, "toolSet") if k == key and "status" in patch]
+    return (marks[-1]["tone"], marks[-1]["status"]) if marks else ("", "")
 
 
 def test_hook_row_hangs_under_its_tool_row(window):
-    from src.ui.message_view import ToolCallCard
-    ui, app, sess = window
+    """没出事的收着、点开看输出，拦下的默认展开：在 web/src/messages/hooks.test.tsx。"""
+    ui, sess = window
     ui._append_html("灵犀\n", "ai_label")
-    ui._append_html("\n✏️ 编辑", "tool_tag")
-    ui._append_html("  a.py\n", "tool_detail")
-    ui._append_html(json.dumps(_view(out="1 file reformatted")), "hook_row")
-    card = ui.chat_area.findChildren(ToolCallCard)[-1]
-    (row,) = card.hook_rows()
-    assert row.status_label.text() == "✓ 0.3s" and not row.is_open()
-    row.head.clicked.emit()
-    assert row.is_open() and row._out.toPlainText() == "1 file reformatted"
+    key = _tool(ui, "✏️ 编辑", "a.py")
+    under, row = _hook(ui, out="1 file reformatted")
+    assert under == key
+    assert row["status"] == "✓ 0.3s" and row["out"] == "1 file reformatted" and row["failed"] is False
 
 
-def test_blocked_command_marks_its_row_and_opens_the_reason(window):
-    from src.ui.message_view import ToolCallCard
-    ui, app, sess = window
+def test_blocked_command_marks_its_row_and_gives_the_reason(window):
+    ui, sess = window
     ui._append_html("灵犀\n", "ai_label")
-    ui._append_html("\n⌘ 执行命令", "tool_tag")
-    ui._append_html("  pip install redis\n", "tool_detail")
-    ui._append_html(json.dumps(_view(event="before_command", name="禁止全局安装", outcome="block", code=2,
-                                     status="拦下 · 退出码 2", failed=True, out="请在 .venv 里装")), "hook_row")
-    card = ui.chat_area.findChildren(ToolCallCard)[-1]
-    (row,) = card.hook_rows()
-    assert card.tone == "bad" and card.status_text == "被钩子拦下"
-    assert row.kind_label.text() == "钩子拦下" and row.is_open() and "请在 .venv 里装" in row._out.toPlainText()
-    assert row.property("failed") == "true"
+    key = _tool(ui, "⌘ 执行命令", "pip install redis")
+    under, row = _hook(ui, event="before_command", name="禁止全局安装", outcome="block", code=2,
+                       status="拦下 · 退出码 2", failed=True, out="请在 .venv 里装")
+    assert under == key and _tool_status(ui, key) == ("bad", "被钩子拦下")
+    assert row["head"] == "钩子拦下" and row["failed"] is True and "请在 .venv 里装" in row["out"]
 
 
 def test_pre_tool_use_rows_hang_under_the_tool_and_mark_a_deny(window):
     """调用工具前 / 后的钩子行挂在工具行下面；PreToolUse 拦下时工具行标「被钩子拦下」。"""
-    from src.ui.message_view import ToolCallCard
-    ui, app, sess = window
+    ui, sess = window
     ui._append_html("灵犀\n", "ai_label")
-    ui._append_html("\n✏️ 写入", "tool_tag")
-    ui._append_html("  config.json\n", "tool_detail")
-    ui._append_html(json.dumps(_view(event="PreToolUse", name="保护密钥", outcome="block", code=2,
-                                     status="拦下 · 退出码 2", note="不让调用", failed=True,
-                                     out="不许改 config.json")), "hook_row")
-    card = ui.chat_area.findChildren(ToolCallCard)[-1]
-    (row,) = card.hook_rows()
-    assert card.tone == "bad" and card.status_text == "被钩子拦下"
-    assert row.kind_label.text() == "钩子拦下" and row.is_open()
-    ui._append_html("\n✏️ 写入", "tool_tag")
-    ui._append_html("  a.py\n", "tool_detail")
-    ui._append_html(json.dumps(_view(event="PostToolUse", name="lint", outcome="block", code=2,
-                                     status="有反馈 · 退出码 2", note="已告诉灵犀", failed=True,
-                                     out="E501")), "hook_row")
-    card = ui.chat_area.findChildren(ToolCallCard)[-1]
-    (row,) = card.hook_rows()
-    assert row.kind_label.text() == "调用工具后的钩子" and card.status_text != "被钩子拦下"
+    key = _tool(ui, "✏️ 写入", "config.json")
+    under, row = _hook(ui, event="PreToolUse", name="保护密钥", outcome="block", code=2,
+                       status="拦下 · 退出码 2", note="不让调用", failed=True, out="不许改 config.json")
+    assert under == key and _tool_status(ui, key) == ("bad", "被钩子拦下")
+    assert row["head"] == "钩子拦下" and row["failed"] is True
+    key = _tool(ui, "✏️ 写入", "a.py")
+    under, row = _hook(ui, event="PostToolUse", name="lint", outcome="block", code=2,
+                       status="有反馈 · 退出码 2", note="已告诉灵犀", failed=True, out="E501")
+    assert under == key
+    assert row["head"] == "调用工具后的钩子" and _tool_status(ui, key)[1] != "被钩子拦下"
 
 
 def test_new_event_rows_that_are_not_about_a_tool_stand_alone(window):
-    from src.ui.message_view import ToolCallCard
-    ui, app, sess = window
+    ui, sess = window
     ui._append_html("灵犀\n", "ai_label")
-    ui._append_html(json.dumps(_view(event="Stop", name="还有待办", outcome="block", code=2,
-                                     status="要求接着做 · 退出码 2", failed=True, out="TODO")), "hook_row")
-    (row,) = _rows(ui)
-    assert not isinstance(row.parentWidget(), ToolCallCard)
-    assert row.kind_label.text() == "回答结束前的钩子"
+    under, row = _hook(ui, event="Stop", name="还有待办", outcome="block", code=2,
+                       status="要求接着做 · 退出码 2", failed=True, out="TODO")
+    assert under == "" and row["head"] == "回答结束前的钩子"
 
 
 def test_confirm_cards_show_a_hook_rewrite(window):
     """参数被调用工具前的钩子改写过：命令卡和改文件的 diff 卡顶上都标「参数已被钩子改写」、列改动前后。"""
-    import threading
-    ui, app, sess = window
+    ui, sess = window
     note = "参数已被钩子「改写器」改写（模型给的是改写前的，确认的是改写后的）\n改写前：{\"command\": \"echo hi\"}\n改写后：{\"command\": \"rm -rf build\"}"
     holder, done = {"_session": sess, "kind": "command", "destructive": True, "rewrite": note}, threading.Event()
     ui._on_confirm_request("rm -rf build", holder, done)
-    text = ui.command_confirm_text.toPlainText()
-    assert "参数已被钩子「改写器」改写" in text and "echo hi" in text and "rm -rf build" in text
+    assert drawn(ui, "command")["rewrite"] == note and body(ui, "command") == "rm -rf build"
     ui._resolve_command_confirm(False)
     assert done.is_set() and holder["allow"] is False
     holder, done = {"_session": sess, "_op": "edit", "rewrite": note}, threading.Event()
     ui._on_edit_confirm_request("a.py", "--- a\n+++ b\n+x", holder, done)
-    assert "参数已被钩子「改写器」改写" in ui.edit_confirm_diff.toPlainText()
+    assert drawn(ui, "edit")["rewrite"] == note
     ui._resolve_edit_confirm(False)
     holder, done = {"_session": sess, "kind": "command", "rewrite": ""}, threading.Event()
     ui._on_confirm_request("echo hi", holder, done)
-    assert "钩子" not in ui.command_confirm_text.toPlainText()
+    assert drawn(ui, "command")["rewrite"] == "" and "钩子" not in body(ui, "command")
     ui._resolve_command_confirm(False)
 
 
 def test_finish_check_is_its_own_row(window):
-    from src.ui.message_view import ToolCallCard
-    ui, app, sess = window
+    ui, sess = window
     ui._append_html("灵犀\n", "ai_label")
-    ui._append_html(json.dumps(_view(event="before_finish", name="跑测试", cmd="pytest -q", outcome="block",
-                                     code=1, status="✗ 没通过 · 退出码 1", failed=True,
-                                     note="交给灵犀接着修（第 1 / 2 次）", out="2 failed")), "hook_row")
-    (row,) = _rows(ui)
-    assert not isinstance(row.parentWidget(), ToolCallCard)
-    assert row.kind_label.text() == "完成前检查"
-    assert row.status_label.text() == "✗ 没通过 · 退出码 1 → 交给灵犀接着修（第 1 / 2 次）"
+    under, row = _hook(ui, event="before_finish", name="跑测试", cmd="pytest -q", outcome="block",
+                       code=1, status="✗ 没通过 · 退出码 1", failed=True,
+                       note="交给灵犀接着修（第 1 / 2 次）", out="2 failed")
+    assert under == "" and row["head"] == "完成前检查"
+    assert row["status"] == "✗ 没通过 · 退出码 1 → 交给灵犀接着修（第 1 / 2 次）"
 
 
 def test_bad_hook_row_message_is_ignored(window):
-    ui, app, sess = window
+    ui, sess = window
     ui._append_html("灵犀\n", "ai_label")
     ui._append_html("{not json", "hook_row")
     ui._append_html(json.dumps({"event": "whatever"}), "hook_row")
-    assert _rows(ui) == []
+    assert _ops(ui, "hook") == []
 
 
 def test_history_redraw_draws_the_hook_rows(window):
     from src import task_state
-    from src.ui.message_view import ToolCallCard
-    ui, app, sess = window
+    ui, sess = window
     edit_row = _view()
     finish_row = _view(event="before_finish", name="跑测试", outcome="block", failed=True, status="✗")
     gate = task_state.tag_internal_message(HumanMessage(content="[完成前检查没通过]"), kind="hook")
@@ -916,12 +866,12 @@ def test_history_redraw_draws_the_hook_rows(window):
         gate,
         AIMessage(content="好了"),
     ]
+    ui.wire.said.clear()
     ui._redraw_chat()
-    rows = _rows(ui)
-    assert [r.view["event"] for r in rows] == ["after_edit", "before_finish"]
-    assert isinstance(rows[0].parentWidget(), ToolCallCard)
-    assert "[完成前检查没通过]" not in "".join(w.text() for w in ui.chat_area.findChildren(
-        __import__("PySide6.QtWidgets", fromlist=["QLabel"]).QLabel))
+    (_op, under, edited), (_op2, alone, finished) = _ops(ui, "hook")
+    assert under == _ops(ui, "tool")[-1][1] and edited["name"] == "格式化"
+    assert alone == "" and finished["head"] == "完成前检查"
+    assert "[完成前检查没通过]" not in json.dumps(ui.wire.said, ensure_ascii=False)
 
 
 def _payload(n=3):
@@ -930,39 +880,25 @@ def _payload(n=3):
                       for i in range(n)]}
 
 
-def test_trust_card_from_a_worker_end_to_end(window, monkeypatch):
-    ui, app, sess = window
-    out = []
-
-    def worker():
-        session.bind_thread(sess)
-        try:
-            out.append(ui.confirm_hooks_trust(_payload()))
-        finally:
-            session.unbind_thread()
-
-    t = threading.Thread(target=worker, daemon=True)
-    t.start()
-    deadline = time.monotonic() + 5
-    while not ui.hook_trust_bar.isVisibleTo(ui):
-        app.processEvents()
-        assert time.monotonic() < deadline, "信任卡没弹出来"
-    assert ui._hook_trust_title.text() == "这个项目带了 3 个钩子，要运行吗？"
+def test_trust_card_from_a_worker_end_to_end(window, isolated_memory):
+    ui, sess = window
+    t, out = ask_in_worker(ui, sess, str(isolated_memory.parent), lambda: ui.confirm_hooks_trust(_payload()))
+    spin(lambda: ui._cards.open, what="信任卡弹出来")
+    assert drawn(ui, "hooks_trust")["title"] == "这个项目带了 3 个钩子，要运行吗？"
     assert ui.notified and ui.notified[-1][1] == "confirm"
-    ui._hook_trust_ok_btn.click()
+    press(ui, "hooks_trust", "trust")
     t.join(5)
-    assert out == ["trust"] and not ui.hook_trust_bar.isVisibleTo(ui)
+    assert out == ["trust"] and drawn(ui, "hooks_trust") is None
 
 
-def test_trust_card_escape_skips_and_stop_releases(window):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    ui, app, sess = window
+def test_trust_card_skips_and_stop_releases(window):
+    """回车、空格、数字键都不算信任，只有 Esc 是「这次不运行」：按键在 Cards.test.tsx；网页硬报一个「回车」也不算。"""
+    ui, sess = window
     holder, done = {"_session": sess}, threading.Event()
     ui._on_hooks_trust_request(_payload(), holder, done)
-    QTest.keyClick(ui.hook_trust_bar, Qt.Key_Return)                 # Enter 不信任
+    press(ui, "hooks_trust", "enter")
     assert not done.is_set()
-    QTest.keyClick(ui.hook_trust_bar, Qt.Key_Escape)
+    press(ui, "hooks_trust", "skip")
     assert done.is_set() and holder["decision"] == "skip"
     holder, done = {"_session": sess}, threading.Event()
     ui._on_hooks_trust_request(_payload(), holder, done)
@@ -971,26 +907,25 @@ def test_trust_card_escape_skips_and_stop_releases(window):
 
 
 def test_trust_card_lists_at_most_eight(window):
-    from PySide6.QtWidgets import QLabel
-    ui, app, sess = window
+    ui, sess = window
     ui._on_hooks_trust_request(_payload(11), {"_session": sess}, threading.Event())
-    texts = [w.text() for w in ui._hook_trust_list.findChildren(QLabel)]
-    assert sum(t.startswith("cmd ") for t in texts) == 8 and any("还有 3 个" in t for t in texts)
+    card = drawn(ui, "hooks_trust")
+    assert [r["run"] for r in card["rows"]] == [f"cmd {i}" for i in range(8)] and "还有 3 个" in card["more"]
 
 
 def test_background_session_parks_the_trust_card(window):
     from src import memory
-    ui, app, home = window
+    ui, home = window
     bg = session.Session()
     bg.chat_history = [SystemMessage(content="t"), HumanMessage(content="q")]
     session.register(bg)
     memory.save_session(session=bg)
     holder, done = {"_session": bg}, threading.Event()
     ui._on_hooks_trust_request(_payload(), holder, done)
-    assert bg.pending_confirm[0] == "hooks_trust" and not ui.hook_trust_bar.isVisibleTo(ui)
+    assert bg.pending_confirm[0] == "hooks_trust" and drawn(ui, "hooks_trust") is None
     try:
         ui._switch_to_session(bg, bg.key)
-        assert ui.hook_trust_bar.isVisibleTo(ui)
+        assert drawn(ui, "hooks_trust")
         ui._resolve_hook_trust("trust")
         assert holder["decision"] == "trust"
     finally:
@@ -998,64 +933,29 @@ def test_background_session_parks_the_trust_card(window):
         session.drop(bg.key)
 
 
-def test_settings_tab_lists_toggles_and_saves(window, monkeypatch, tmp_path):
-    from PySide6.QtWidgets import QCheckBox, QLabel
-    from src.ui.settings_dialog import SettingsDialog
-    from src.ui import hook_dialog
-    ui, app, sess = window
+def test_settings_list_says_when_they_run_and_how_it_went(isolated_memory):
+    """设置 → 钩子。开关、新建、改、删从窗口点到底的在 test_shell_settings.py，各项填得对不对在 test_settings_form.py。"""
+    from src.control import settings_lists as lists
     mine({"before_command": [{"name": "禁止全局安装", "match": "pip install*", "run": "python x.py"}],
           "after_turn": [{"name": "通知", "run": "notify", "enabled": False}]})
     hooks._last_runs[hooks.all_hooks(None)[0][0].key()] = (
         hooks.HookRun(event="before_command", name="禁止全局安装", command="python x.py", scope="mine",
                       outcome=hooks.BLOCK, code=2), time.time() - 300)
-    dlg = SettingsDialog(ui)
-    try:
-        labels = [w.text() for w in dlg._hooks_container.findChildren(QLabel)]
-        assert "执行命令前　before_command" in labels and "一轮结束后　after_turn" in labels
-        assert "拦下 · 退出码 2 · 5 分钟前" in labels and "没运行过" in labels
-        boxes = dlg._hooks_container.findChildren(QCheckBox)
-        assert [b.isChecked() for b in boxes] == [True, False]
-        boxes[1].setChecked(True)
-        assert all(h.enabled for h in hooks.all_hooks(None)[0])
-        # 新建对话框：真的建出来、填好、保存
-        made = hook_dialog.HookDialog(dlg, project=None)
-        made.event_box.setCurrentIndex(hooks.EVENTS.index(hooks.AFTER_EDIT))
-        assert made.match_edit.isEnabled()
-        made.event_box.setCurrentIndex(hooks.EVENTS.index(hooks.BEFORE_FINISH))
-        assert not made.match_edit.isEnabled()
-        assert not made.scope_project.isEnabled() and made.scope_mine.isChecked()
-        made.run_edit.setText("pytest -q")
-        made.timeout_edit.setText("0")
-        made._save()
-        assert "1 到 1800" in made.error.text()
-        made.timeout_edit.setText("300")
-        made._save()
-        assert made.result() == hook_dialog.dialogs.QDialog.Accepted
-        added = [h for h in hooks.all_hooks(None)[0] if h.event == hooks.BEFORE_FINISH]
-        assert added and added[0].run == "pytest -q" and added[0].timeout == 300
-        made.deleteLater()
-        # 新时机：调用工具前有工具名匹配、能设出错时拦下；会话开始时按来源匹配、拦不了（出错时那一栏灰掉）
-        made = hook_dialog.HookDialog(dlg, project=None)
-        made.event_box.setCurrentIndex(hooks.EVENTS.index(hooks.PRE_TOOL_USE))
-        assert made.event_box.currentText() == "调用工具前　PreToolUse"
-        assert made.match_edit.isEnabled() and made.err_block.isEnabled()
-        assert "mcp__" in made.match_label.text() and "deny" in made.event_note.text()
-        made.match_edit.setText("Bash | mcp__github__.*")
-        made.run_edit.setText("python guard.py")
-        made.err_block.setChecked(True)
-        made._save()
-        pre = [h for h in hooks.all_hooks(None)[0] if h.event == hooks.PRE_TOOL_USE]
-        assert pre and pre[0].match == ("Bash", "mcp__github__.*") and pre[0].on_error == hooks.ON_ERROR_BLOCK
-        made.deleteLater()
-        made = hook_dialog.HookDialog(dlg, project=None, editing=pre[0])
-        assert made.err_block.isChecked()
-        made.event_box.setCurrentIndex(hooks.EVENTS.index(hooks.SESSION_START))
-        assert made.match_edit.isEnabled() and not made.err_block.isEnabled()
-        made._save()
-        moved = [h for h in hooks.all_hooks(None)[0] if h.event == hooks.SESSION_START]
-        assert moved and moved[0].on_error == hooks.ON_ERROR_ALLOW          # 拦不了的时机不存 on_error
-        assert not [h for h in hooks.all_hooks(None)[0] if h.event == hooks.PRE_TOOL_USE]
-        made.deleteLater()
-    finally:
-        dlg.deleteLater()
-        app.processEvents()
+    groups = lists.view("hooks", lambda hook: hook.label)["groups"]
+    assert [g["title"] for g in groups] == ["执行命令前　before_command", "一轮结束后　after_turn"]
+    rows = [r for g in groups for r in g["rows"]]
+    assert [r["state"] for r in rows] == ["拦下 · 退出码 2 · 5 分钟前", "没运行过"]
+    assert [r["on"] for r in rows] == [True, False]
+
+
+def test_moving_a_guard_to_an_event_that_cannot_block_forgets_on_error(isolated_memory):
+    """调用工具前能按工具名匹配、能设出错时拦下；挪到会话开始时（拦不了）就不存 on_error。"""
+    from src.control import edit_forms
+    values = {"event": hooks.PRE_TOOL_USE, "match": "Bash | mcp__github__.*", "name": "", "run": "python guard.py",
+              "timeout": "300", "on_error": hooks.ON_ERROR_BLOCK, "scope": "mine"}
+    edit_forms.save_hook(values, None, None)
+    (pre,) = hooks.all_hooks(None)[0]
+    assert pre.match == ("Bash", "mcp__github__.*") and pre.on_error == hooks.ON_ERROR_BLOCK and pre.timeout == 300
+    edit_forms.save_hook({**values, "event": hooks.SESSION_START}, None, pre)
+    (moved,) = hooks.all_hooks(None)[0]
+    assert moved.event == hooks.SESSION_START and moved.on_error == hooks.ON_ERROR_ALLOW

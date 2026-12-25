@@ -1,4 +1,4 @@
-/* 右侧面板。尺寸和 Qt 版（ui/file_panel.py）对齐；外壳几行的高矮 Python 也要用（web_panels.py 的 _TABS 那几个数），改一边两边都要改。
+/* 右侧面板。外壳几行的高矮 Python 也要用（web_panels.py 的 _TABS 那几个数），改一边两边都要改。
    规则一律带 #file / #task 前缀：几份样式拼在一起，短名字会和别处撞。 */
 #file { position: absolute; z-index: 1; inset: var(--chat-top, 56px) var(--file-right, 0) 0 var(--file-left, 0); padding: 4px 12px 0 13px;
         display: flex; flex-direction: column; overflow: hidden; background: var(--sidebar-bg); user-select: none; }
@@ -32,7 +32,7 @@
 #file .fhint { height: 18px; padding-top: 2px; font-size: 12px; line-height: 16px; color: var(--mv-text-sec); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #file .mhead, #task .mhead { min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; } #file .mtail, #task .mtail { flex: none; max-width: 100%; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 
-/* ── 任务面板（尺寸同 ui/task_panel.py）。停靠时在自己的一栏里，窗口放不下时盖在对话区和文件面板上（.over） ── */
+/* ── 任务面板。停靠时在自己的一栏里，窗口放不下时盖在对话区和文件面板上（.over） ── */
 #task { position: absolute; z-index: 2; inset: var(--chat-top, 56px) 0 0 var(--task-left, 100%); display: flex; flex-direction: column; gap: 8px; padding: 16px 18px 16px 19px;
         font-size: 12px; line-height: 16px; color: var(--text); background: var(--sidebar-bg); user-select: none; }
 #task::before { content: ""; position: absolute; inset: 0 auto 0 0; border-left: 1px solid var(--sidebar-border); } #task.over::before { border-left: 2px solid var(--mv-chip-border); }
@@ -62,7 +62,7 @@
 #task .tmore { align-self: flex-start; padding: 2px 4px; color: var(--mv-indigo); }
 #task .tproof { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; margin: -3px 0; } #task .tproof code { min-width: 0; font: 12px/16px var(--mono); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } #task .tproof span { flex: none; }
 
-/* ── 「后台任务」页（尺寸同 ui/background_panel.py） ── */
+/* ── 「后台任务」页 ── */
 #file .bg { flex: 1; min-height: 0; margin-bottom: 8px; display: flex; flex-direction: column; padding: 4px 0; overflow: hidden auto; font-size: 13px; line-height: 18px; color: var(--text); }
 #file .bg > * { flex: none; }
 #file .btools { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 12px; }
@@ -98,7 +98,7 @@
 #file .bout::-webkit-scrollbar-corner { background: transparent; }
 #file .bfoot { margin-top: 12px; font-size: 12px; line-height: 16px; color: var(--text-dim); }
 
-/* ── 「调试」标签（尺寸同 ui/debug_inspector.py） ── */
+/* ── 「调试」标签 ── */
 #file .dbg { overflow: hidden; } #file .gtools { flex-wrap: wrap; align-items: center; } #file .gtools > span { flex: 1; min-width: 160px; font-size: 12px; color: var(--mv-text-sec); }
 #file .dbg .brow { height: 34px; font-size: 12px; } #file .dbg .brow span { overflow: hidden; text-overflow: ellipsis; white-space: pre; } #file .dbg .brow.on { color: var(--mv-indigo); } #file .dbg .brow.bad { color: var(--mv-bad); }
 #file .gdetail { flex: 1 1 0; min-height: 0; padding: 10px; overflow: hidden scroll; outline: 0; border: 1px solid var(--mv-card-border); border-radius: 6px; font-size: 12px; line-height: 18px; color: var(--mv-text); background: var(--mv-view-bg); }
@@ -122,7 +122,7 @@
 #file .diff::highlight(picked) { color: var(--input-sel-text); background: var(--input-sel-bg); } #file .dno::highlight(picked) { color: var(--mv-muted2); background: transparent; }
 #file .diff::-webkit-scrollbar-corner, #file .dsheets::-webkit-scrollbar-corner { background: transparent; }
 
-/* ── 文档预览（尺寸同 ui/doc_preview.py） ── */
+/* ── 文档预览 ── */
 #file .dbar { flex: none; display: flex; align-items: center; gap: 2px; height: 28px; margin-top: 2px; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--mv-text-sec); }
 #file .dseg { padding: 4px 9px; border-radius: 6px; } #file .dseg[aria-pressed=true] { font-weight: 600; color: var(--mv-indigo); background: var(--mv-indigo-soft); }
 #file .dzoom { padding: 4px; border-radius: 6px; } #file .dtool { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; }

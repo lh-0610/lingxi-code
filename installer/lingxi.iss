@@ -1,4 +1,4 @@
-﻿; 灵犀Code 安装程序（Inno Setup 6）。先用 PyInstaller 打出 dist\灵犀Code\，再编译这个脚本：
+﻿; 灵犀Code 安装程序（Inno Setup 6）。先拼出 dist\灵犀Code\（installer\build_shell.py），再编译这个脚本：
 ;   python installer\build.py                    两步一起做，版本号取 src\__init__.py
 ;   ISCC /DAppVersion=1.0.0 installer\lingxi.iss  只做安装程序
 ;
@@ -44,8 +44,11 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
-; 覆盖升级前先清掉旧的 _internal：新版本去掉的依赖不会留下来和新文件混用
+; 覆盖升级前先清掉程序自己的文件夹：新版本去掉的东西不会留下来和新文件混用。_internal 是以前 Qt 版的
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\backend"
+Type: filesandordirs; Name: "{app}\resources"
+Type: filesandordirs; Name: "{app}\locales"
 
 [Files]
 Source: "..\dist\{#AppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

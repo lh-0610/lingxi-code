@@ -1,5 +1,5 @@
-"""网页版文件面板里归网页画的正文，在 Python 这边的一半：文件差异，和差异、文档预览（web_docs.py）共用的那部分。
-每行什么颜色、停在哪一行在 control/diff_view.py（和 Qt 版同一份），这里发给网页、把点击转回去。
+"""文件面板里的正文，在 Python 这边的一半：文件差异，和差异、文档预览（web_docs.py）共用的那部分。
+每行什么颜色、停在哪一行在 control/diff_view.py，这里发给网页、把点击转回去。
 
 - 每开一次是一个新编号（`key`），关掉以后才到的点击找不到人、不算；文档重新转过，`n` 换一个，按旧的那份点的翻页、缩放也不算。
 - 网页只报编号，路径由这里拿自己存的。
@@ -7,7 +7,7 @@
 """
 from itertools import count
 
-from ..box import Widget
+from ..box import Box
 from ..control import diff_view
 from .web_background import _lines, _units
 
@@ -46,7 +46,7 @@ def diff_of(rows, spans, line=0) -> dict:
     return {"runs": runs, "gutter": width + 3 if width else 0, "row": stop}
 
 
-class WebBody(Widget):
+class WebBody(Box):
     """文件面板的一个标签，内容归网页画。"""
 
     kind = ""

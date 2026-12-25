@@ -1,6 +1,6 @@
 """运行结果卡（B06）与「继续任务」（B04）在窗口上的入口，规则在 src/control/results.py。
 
-ChatUI mixin。画卡、对话框在 control_host.QtControlUI。
+窗口（shell/app.ShellApp）的 mixin。画卡、对话框在 control_host.WindowUI。
 """
 from ..control import ChatControl, results
 from .control_host import control_of

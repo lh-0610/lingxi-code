@@ -386,7 +386,7 @@ const OWN = new Set(['close', 'tab_close', 'clear']);       // 关掉标签的�
 const unseen = what => ({ ok: false, error: `浏览器面板没显示，${what}` });
 const list = browser => ({ ok: true, tabs: [...browser.tabs.values()].map(t => ({ id: t.id, url: t.url(), title: t.web.getTitle(), loading: t.loading, opener: t.opener })), current: browser.current });
 
-/** 每个动作一个函数，名字和 bridge.py 的一样；this 是 Browser。 */
+/** 每个动作一个函数，名字和 shell_engine.py 送来的一样；this 是 Browser。 */
 const OPS = {
   open({ url }, job) {
     if (!topOk(url)) return { ok: false, error: '只能打开 http / https 的网址' };
@@ -398,7 +398,7 @@ const OPS = {
     const given = ['snapshot', 'find', 'describeAt'].includes(method) ? { ...args, __seed: this.seed } : args ?? {}, tab = this.tab;
     const got = await tab.lx(method, given, frame);
     // 滚到元素、聚焦带出来的动画（「滚到可见才淡入」这种）要画过一帧才开始。工具接着就要记「动作前的样子」，不等的话会把它算成
-    // 点击的效果，报出假的变化。Qt 版一问一答慢，恰好躲过去了
+    // 点击的效果，报出假的变化。
     if (method === 'watchPrepare' && this.lit()) await Promise.race([tab.ask(tab.frame(frame), 'drawn'), wait(1000)]);
     return got;
   },

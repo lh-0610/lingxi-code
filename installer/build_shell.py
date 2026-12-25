@@ -1,14 +1,11 @@
-"""把 Electron 外壳打成一个文件夹：dist/灵犀Code-外壳/，双击里面的 灵犀Code.exe 就能用，不用装 Python 和 Node。
+"""打成一个文件夹：dist/灵犀Code/，双击里面的 灵犀Code.exe 就能用，不用装 Python 和 Node。安装程序（build.py）包的就是它。
 
 在项目根目录运行：python installer/build_shell.py
     --out 目录        放到别处（Electron 在项目文件夹里挂不上托盘图标，要试托盘就放到外面）
     --keep-backend    后台没改过时不重新打，用上次的（PyInstaller 一跑好几分钟）
     --check           自动检查用的包：窗口在屏幕外、听遥控（scripts/test_shell_package.py）。**不能给人用**
 
-**还只是试用**：和现在的安装程序（build.py、lingxi.iss）不相干，不改默认打包的东西。数据和安装版是同一份（%APPDATA%\\灵犀），
-两个不会同时用它（src/single_instance.py）。
-
-要先装好 pyinstaller；Electron 用 scripts/run_shell.py 找得到的那份，只认核对过的版本。不下载任何东西。
+要先装好 pyinstaller；Electron 用 scripts/get_electron.py 下好的那份，只认核对过的版本。不下载任何东西。
 """
 import argparse
 import hashlib
@@ -22,11 +19,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "scripts"), os.path.join(ROOT, "installer")]
 
 import build  # noqa: E402
-import run_shell  # noqa: E402
+from src.electron_app import VERSION as ELECTRON, find  # noqa: E402
 
 NAME = "灵犀Code"
 BACKEND = "灵犀后台"
-ELECTRON = "45.8.0"
 ELECTRON_SHA256 = "89157408c8918e4fcc7377747d164d3ab9701a6367a95d2e196e24decfdfd801"      # electron.exe，来自核对过校验值的官方压缩包
 
 # exe 里的开关（fuses）：哨兵后面是版本 1、几个开关、一个开关一个字符。顺序见 Electron 文档「Fuses」
@@ -85,7 +81,7 @@ def build_backend(work) -> str:
     """PyInstaller 打后台，返回打好的文件夹。"""
     dist = os.path.join(work, "dist")
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--distpath", dist, "--workpath", os.path.join(work, "work"), "lingxi.spec"],
-                   cwd=ROOT, check=True, env={**os.environ, "LINGXI_PACK": "shell"}, stdin=subprocess.DEVNULL)
+                   cwd=ROOT, check=True, stdin=subprocess.DEVNULL)
     return os.path.join(dist, NAME)
 
 
@@ -136,13 +132,13 @@ def assemble(out, electron, backend, version, check):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--out", default=os.path.join(ROOT, "dist", f"{NAME}-外壳"))
+    p.add_argument("--out", default=os.path.join(ROOT, "dist", NAME))
     p.add_argument("--keep-backend", action="store_true")
     p.add_argument("--check", action="store_true")
     a = p.parse_args()
-    electron = run_shell.electron()
+    electron = find()
     if not electron:
-        sys.exit("没找到 Electron，见 scripts/run_shell.py")
+        sys.exit("没找到 Electron：先运行 python scripts/get_electron.py")
     with open(electron, "rb") as f:
         if hashlib.file_digest(f, "sha256").hexdigest() != ELECTRON_SHA256:
             sys.exit(f"{electron} 不是核对过的 {ELECTRON}，不拿它打包")

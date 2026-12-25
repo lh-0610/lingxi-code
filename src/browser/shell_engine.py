@@ -1,7 +1,6 @@
-"""侧栏浏览器在外壳里的那一套：网页由 Electron 开（electron/browser.js），这里替 BrowserBridge 和 page.Browser 站着。
+"""侧栏浏览器在 Python 这边的一半：网页由 Electron 开（electron/browser.js）。
 
-工具（tools_browser.py）、安全判断（security.py）、文字树一字不改，还是 `bridge.get_bridge().call(动作, …)`，只是动作经管道
-（shell_pipe）交给外壳做、等它回话。问不问用户在工具里早就定好了，这里和外壳都不放行任何东西。
+工具（tools_browser.py）叫 `bridge.get_bridge().call(动作, …)`，动作经管道（shell_pipe；命令行 -p 是 electron_app）交给外壳做、等它回话。问不问用户在工具里早就定好了，这里和外壳都不放行任何东西。
 
 - **编号只用一次**：点了停止、等超时、断线就不再等那个编号，迟到的回话没人认，算不到下一个动作上。
 - **page._browser 换成一份抄来的状态**（ShellBrowser）：开着哪些标签、哪个是当前的。外壳每有变化就报一次，而且总在回话前面报，
@@ -12,7 +11,7 @@
   page.set_ui_hooks 那几个。
 - **用户在面板上点的**（drive）：后退、刷新、地址栏、网页的右键菜单。不等结果，也不算灵犀动的手。
 
-收到的话在管道的线程里处理：工作线程等的就是它，不必绕界面线程，界面忙着也不耽误。不加载 QtWebEngine。
+收到的话在管道的线程里处理：工作线程等的就是它，不必绕界面线程，界面忙着也不耽误。
 """
 import base64
 import itertools
@@ -21,12 +20,11 @@ import threading
 import time
 
 from src import state
-from src.loop import QUEUED, Signal
+from src.loop import QUEUED, Object, Signal
 
 from . import bridge, page, security, shell_keys
-from .bridge import BrowserBridge
 
-_WAIT_S = 0.3                    # 等结果时隔多久看一眼停止标志，和 Qt 版一样
+_WAIT_S = 0.3                    # 等结果时隔多久看一眼停止标志
 _OPEN_GRACE_S = 2                # 打开网页超时由外壳先报（带着停在哪一页），这边多等一会儿
 _KINDS = {"alert": "提示", "confirm": "确认框", "prompt": "输入框"}
 
@@ -54,7 +52,7 @@ class _View:
 
 
 class ShellBrowser:
-    """顶替 page.Browser。只有工具和面板用到的那几样。"""
+    """浏览器此刻的样子：工具和面板问的都是它。"""
 
     def __init__(self, engine):
         self._engine = engine
@@ -74,9 +72,12 @@ class ShellBrowser:
         self._engine.select(tab_id)
 
 
-class ShellBridge(BrowserBridge):
+class ShellBridge(Object):
     """tell(话)：说给外壳听，哪个线程都能叫。要在界面线程里建。"""
 
+    activity = Signal(str)                   # 灵犀正在做的那一步（面板状态卡），做完发 ""
+    # 「灵犀的鼠标」：标签 id、网页坐标、动作（click / type / blocked）、说明（点的是什么）
+    cursor_event = Signal(int, float, float, str, str)
     tab_changed = Signal(int)                # 这个标签的网址、标题、加载中变了
     stopped = Signal(str, str, str)          # 用户自己点出来、拦下了的：(种类, 网址, 网页写的字)。没有界面可答，说一声
     cleared = Signal(bool)                   # 清掉浏览器数据：成没成
@@ -89,6 +90,8 @@ class ShellBridge(BrowserBridge):
     def __init__(self, tell):
         super().__init__()
         self._tell = tell
+        self._closed = False
+        self._driver = None                  # 最近一次让浏览器干活的会话
         self._ids = itertools.count(1)
         self._waiting = {}                   # 编号 → (放结果的地方, 事件)
         self._lock = threading.RLock()
@@ -99,6 +102,10 @@ class ShellBridge(BrowserBridge):
         self.asker = None                    # asker(那句话, 答)：在界面线程里叫，什么时候答都行。答的样子同 page.set_ui_hooks
         self._open_asks = {}                 # 正等用户答的：编号 → 那句话
         self._asked.connect(self._ask_user, QUEUED)
+
+    def driver_session(self):
+        """最近一次让浏览器干活的会话（没有就 None）：状态卡上的「停止」停的是它，不是碰巧在前台的那个。"""
+        return self._driver
 
     # ── 工作线程：叫外壳做一件事，等它做完 ──
 
@@ -117,6 +124,85 @@ class ShellBridge(BrowserBridge):
             self._show_cursor(op, args)
         self.activity.emit("")
         return r
+
+    _ACTIVITY_LABELS = {"open": "打开页面", "js": "执行脚本", "frames": "列框架",
+                        "settle": "等待页面", "close": "关闭浏览器",
+                        "qturl": "读地址", "console": "读控制台", "grab": "截图", "grab_full": "截整页",
+                        "history": "后退 / 前进", "upload_prepare": "准备上传", "upload_done": "上传",
+                        "mouse": "点击", "wheel": "滚动", "tabs": "列标签", "tab_select": "切换标签",
+                        "tab_close": "关闭标签", "tab_new": "新建标签"}
+    _LX_LABELS = {"snapshot": "快照", "find": "查找", "click": "点击", "type": "输入",
+                  "readText": "读正文", "console": "控制台", "info": "查元素", "state": "读状态",
+                  "watchPrepare": "准备操作", "watchBaseline": "记样式", "watchReport": "核对样式",
+                  "reveal": "滚到元素", "watchSettling": "等过渡结束",
+                  "pointOf": "定位点击点", "pointArrived": "确认点击送达", "anchorOf": "定位输入框",
+                  "describeAt": "看坐标落点", "scrollInfo": "定位滚动容器", "scrollState": "核对滚动位置",
+                  "scrollSet": "滚到头", "hoverWatch": "准备悬停", "hoverArrived": "确认悬停送达",
+                  "hasRef": "确认元素还在"}
+
+    def _activity_label(self, req):
+        op = req["op"]
+        if op == "lx":
+            return self._LX_LABELS.get(req["args"].get("method"), "操作页面")
+        return self._ACTIVITY_LABELS.get(op, "操作页面")
+
+    # 截整页
+    # 整页截图：页面再高也只截这么多（CSS 像素）。Chromium 一张画布最多约 16384 物理像素，
+    # 高 DPI 下要留余量；再长的页面多半是无限滚动，截不完也没必要
+    _FULL_PAGE_MAX_CSS = 8000
+    # 横向展开后最宽截这么多（CSS 像素）
+    _FULL_PAGE_MAX_WIDTH_CSS = 4000
+    # 交给模型的每段最高这么多（CSS 像素）。实测（2026-12-01，DeepSeek）：983×4246 的整页一张图
+    # 两次只读对 15 / 20、14 / 20 个数字（被服务端缩小，还读串了行）；切成 ≤1500 高的三段两次都 20 / 20
+    _FULL_PAGE_SEGMENT_CSS = 1500
+    # 每段最宽这么多：展开横向滚动框后图可能很宽，一整张宽图同样会被服务端缩到看不清
+    _FULL_PAGE_SEGMENT_W_CSS = 1600
+    # 视口拉高后等页面按新高度排版、画出来
+    _FULL_PAGE_SETTLE_MS = 600
+    # 截整页前把横向滚动框展开（第九次复测：贷借对照表在窄面板里的横向滚动框中，右半截截不到，
+    # 模型转头去下载网页源码）。只动「能横向滚动（overflow-x 是 auto / scroll）、内容比框宽、
+    # 竖向没在滚」的框：横向溢出改成看得见；外层把展开的内容又裁掉的（card 之类 overflow 不是
+    # visible、右边界比内容窄），一起放开。页面自己用 overflow:hidden 藏起来的（轮播）不是滚动框，
+    # 不碰。竖向也在滚的框不展开——展开会改变竖向排版。原来的 style 属性整段存在隔离世界的
+    # 全局里，截完原样写回（没有 style 属性的就删掉，不留个空 style=""）。
+    _UNFOLD_JS = r"""(() => {
+  const saved = [], done = new Set();
+  let boxes = 0;
+  const keep = (el) => { if (done.has(el)) return; done.add(el);
+    saved.push([el, el.getAttribute('style')]);
+    el.style.setProperty('overflow-x', 'visible', 'important');
+    el.style.setProperty('overflow-y', 'visible', 'important'); };
+  const top = (el) => el === document.documentElement || el === document.body;
+  for (const el of document.querySelectorAll('*')) {
+    if (top(el) || done.has(el)) continue;
+    const cs = getComputedStyle(el);
+    if (!/^(auto|scroll)$/.test(cs.overflowX)) continue;
+    if (el.scrollWidth <= el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) continue;
+    const right = el.getBoundingClientRect().left + el.scrollWidth;
+    keep(el);
+    boxes += 1;
+    for (let p = el.parentElement; p && !top(p); p = p.parentElement) {
+      if (getComputedStyle(p).overflowX === 'visible' || done.has(p)) continue;
+      if (p.getBoundingClientRect().right >= right - 1) continue;
+      if (p.scrollHeight > p.clientHeight + 1) break;
+      keep(p);
+    }
+  }
+  window.__lxUnfold = saved;
+  const d = document.documentElement, b = document.body;
+  return JSON.stringify([boxes, Math.max(d.scrollWidth, b ? b.scrollWidth : 0),
+    Math.max(d.scrollHeight, b ? b.scrollHeight : 0), scrollX, scrollY, innerWidth]);
+})()"""
+    _REFOLD_JS = r"""(() => {
+  const saved = window.__lxUnfold || [];
+  for (const [el, style] of saved) {
+    if (style === null) el.removeAttribute('style'); else el.setAttribute('style', style);
+  }
+  window.__lxUnfold = null;
+  return saved.length;
+})()"""
+    _PAGE_HEIGHT_JS = ("Math.max(document.documentElement.scrollHeight,"
+                       " document.body ? document.body.scrollHeight : 0)")
 
     def _pack(self, op, args):
         if op == "key":
@@ -168,7 +254,7 @@ class ShellBridge(BrowserBridge):
 
     def shutdown(self):
         """断线、要退出：等着的都不等了，之后的一律说关了。"""
-        super().shutdown()
+        self._closed = True
         with self._lock:
             for holder, ev in self._waiting.values():
                 holder["got"] = {"ok": False, "error": "浏览器已关闭"}

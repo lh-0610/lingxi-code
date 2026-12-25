@@ -1,151 +1,32 @@
 """无界面跑 agent_loop 的公共部分：命令行 `main.py -p`（cli.py）和评测（scripts/evals/runner.py）共用。
 
-- **线程与事件泵**（`run_in_worker`）：agent_loop 在 worker 线程跑，主线程等它、顺手泵 Qt 事件。
-  浏览器工具靠桥把操作投到主线程执行（browser/bridge.py），主线程必须有 QApplication 并一直处理事件。
-- **浏览器和出 PDF 用哪个内核**（`choose_engine`，命令行一开始定）：有核对过的 Electron 就用它（electron_app.py，用到才起），
-  这个进程里从头到尾没有 Qt；没有就照旧用 Qt。评测一直用 Qt。
-- **用 Qt 时，用到浏览器才建 QApplication**（`request_qt_app`）：桥第一次要用时从 worker 线程叫醒主线程，
-  主线程建一个 offscreen 的 QApplication 再放行。不用浏览器的任务从头到尾不碰 Qt 窗口代码。
+- **线程与事件泵**（`run_in_worker`）：agent_loop 在 worker 线程跑，主线程等它、顺手做界面线程上排着的活（loop.py）。
+- **浏览器和出 PDF**：交给一个不露面的 Electron（electron_app.py），用到才起；没有 Electron 时别的照常，用到那一步说明用不了。
 - **收尾**（`cleanup_side_effects` / `shutdown_services`）：关浏览器、停后台命令、关语言服务器和 MCP。
 - **无界面审批**（`CliUI`）：既当 agent_loop 的 ui，又当 `state.ui_ref`。要不要问人和界面确认卡用
   同一份判定（permission_modes.check_command / check_edit）；判到要问，没人能答，就拒绝并把原因交给模型。
 
-本模块顶层不 import Qt、不 import 窗口代码。
+本模块不 import 窗口代码。
 """
 import os
 import threading
-import time
 
 from .paths import logger
 
-def choose_engine() -> str:
-    """命令行一开始叫一次，在导入工具、浏览器那些之前：返回 "electron"、"qt" 或 "none"。只看文件在不在，不起任何东西。
 
-    选了 Electron，这个进程里就不许再有 Qt（shell/no_qt.py），定时器、信号用自己的那套（loop_plain.py）。已经有人用上 Qt 的
-    （测试、评测）不改。"""
-    import sys
-    if "src.loop" in sys.modules or "PySide6" in sys.modules:
-        return "electron" if _plain_loop() is not None else "qt"
-    from . import electron_app
-    from importlib.util import find_spec
-    found = bool(electron_app.usable())
-    if not found and find_spec("PySide6") is not None:
-        return "qt"
-    from .shell import no_qt
-    no_qt.install()
-    if not found:
-        return "none"                   # 两样都没有：别的照常做，用到浏览器、出 PDF 时说明用不了
-    from . import pdf_web
-    pdf_web.outside = electron_app.printer
-    return "electron"
+def pump():
+    """界面线程上排着的活做一轮（信号、定时器）。"""
+    from .loop import loop
+    loop.spin_once()
 
 
-def _plain_loop():
-    """用自己的界面线程时，要由主线程转的那个；用 Qt 的是 None。"""
-    import sys
-    mod = sys.modules.get("src.loop")
-    return mod.loop if mod is not None and mod.PLAIN else None
-
-
-# ══════════════════════════════════════
-# Qt：用到浏览器时才建
-# ══════════════════════════════════════
-
-_QT_APP = None
-_qt_request = threading.Event()     # worker 线程要 QApplication（浏览器第一次用）
-_qt_ready = threading.Event()       # 主线程建好了（或建失败了，见 _qt_error）
-_qt_error = ""
-_pumping = False                    # 主线程正在 run_in_worker 里等 worker、泵事件
-
-
-def qt_app():
-    """无界面的 QApplication（offscreen），没有就建。**只在主线程调。**
-
-    WebEngine 要求建 QApplication 之前就设好共享 OpenGL 上下文、登记 lxmedia: 协议（main.py 同一处理）。
-    已经有一个（测试里、或 GUI 进程）就直接用它。"""
-    global _QT_APP
-    if _QT_APP is None:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
-        # offscreen 平台自己找不到字体：不指过去的话 write_document 生成的 PDF 一个字都没有（实测）
-        fonts = os.path.join(os.environ.get("WINDIR") or r"C:\Windows", "Fonts")
-        if os.name == "nt" and os.path.isdir(fonts):
-            os.environ.setdefault("QT_QPA_FONTDIR", fonts)
-        from PySide6.QtCore import QCoreApplication, Qt
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is None:
-            QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
-            try:
-                from .browser import media as _media
-                _media.register_scheme()
-            except Exception as e:
-                logger.debug(f"lxmedia 协议没登记上（不影响普通网页）: {e}")
-            app = QApplication([])
-        _QT_APP = app
-    return _QT_APP
-
-
-def request_qt_app():
-    """浏览器桥第一次要用时调（任意线程）：返回 QApplication，不在无界面运行里返回 None。
-
-    主线程直接建；worker 线程叫醒正在 `run_in_worker` 里泵事件的主线程去建，等它建好。
-    没有主线程在泵事件（GUI 进程本来就有 QApplication、或别的场景）返回 None，调用方照旧。"""
-    if _QT_APP is not None:
-        return _QT_APP
-    if threading.current_thread() is threading.main_thread():
-        return qt_app()
-    if not _pumping:
-        return None
-    _qt_request.set()
-    from . import state
-    while not _qt_ready.wait(0.1):
-        if not _pumping or state.stop_flag:
-            return None
-    if _QT_APP is None:
-        raise RuntimeError(f"无界面运行建不了浏览器要用的 Qt：{_qt_error}")
-    return _QT_APP
-
-
-def _serve_qt_request():
-    global _qt_error
-    if not _qt_request.is_set() or _qt_ready.is_set():
-        return
-    try:
-        qt_app()
-    except Exception as e:          # 没装 PySide6 / WebEngine 起不来：告诉等着的 worker，别让它干等
-        _qt_error = f"{type(e).__name__}: {e}"
-        logger.warning(f"无界面运行建 QApplication 失败: {_qt_error}")
-    _qt_ready.set()
-
-
-def pump(rounds: int = 30):
-    """有 QApplication 时处理一会儿事件（关浏览器后让 deleteLater 落地）。没有就什么都不做。"""
-    plain = _plain_loop()
-    if plain is not None:
-        plain.spin_once()
-        return
-    app = _QT_APP
-    if app is None:
-        import sys
-        widgets = sys.modules.get("PySide6.QtWidgets")     # 别人建的（测试进程）也算；没导入过就肯定没有
-        app = widgets.QApplication.instance() if widgets is not None else None
-    if app is None:
-        return
-    for _ in range(rounds):
-        app.processEvents()
-        time.sleep(0.01)
-
-
-def run_in_worker(fn, *, name: str = "headless-agent", on_interrupt=None, eager_qt: bool = False):
-    """在 worker 线程跑 fn()，主线程等它结束并泵 Qt 事件（有 QApplication 时）。
+def run_in_worker(fn, *, name: str = "headless-agent", on_interrupt=None):
+    """在 worker 线程跑 fn()，主线程等它结束、做界面线程上排着的活。
 
     返回 fn 的返回值；fn 抛的异常（含 KeyboardInterrupt 之类）原样在主线程抛出。
-    eager_qt：一开始就建 QApplication（评测：用例可能用浏览器，和以前一样先建好）。
     Ctrl+C（主线程收到 KeyboardInterrupt）：第一次调 on_interrupt()（设停止标志），接着等 worker
     自己收尾——这样运行记录照常写完；再按一次（或没给 on_interrupt）不再等，KeyboardInterrupt 往外抛。
     """
-    global _pumping
     from . import paths
     box = {}
     # 数据根是线程本地的（Web 多用户 / 测试隔离）：带进 worker，会话、运行记录才落在调用方的数据根
@@ -161,27 +42,16 @@ def run_in_worker(fn, *, name: str = "headless-agent", on_interrupt=None, eager_
 
     worker = threading.Thread(target=_work, name=name, daemon=True)
     interrupted = False
-    _pumping = True
-    try:
-        if eager_qt:
-            qt_app()
-        worker.start()
-        while worker.is_alive():
-            try:
-                _serve_qt_request()
-                app, plain = _QT_APP, _plain_loop()
-                if app is not None:
-                    app.processEvents()
-                elif plain is not None:
-                    plain.spin_once()
-                worker.join(0.02)
-            except KeyboardInterrupt:
-                if interrupted or on_interrupt is None:
-                    raise
-                interrupted = True
-                on_interrupt()
-    finally:
-        _pumping = False
+    worker.start()
+    while worker.is_alive():
+        try:
+            pump()
+            worker.join(0.02)
+        except KeyboardInterrupt:
+            if interrupted or on_interrupt is None:
+                raise
+            interrupted = True
+            on_interrupt()
     if "error" in box:
         raise box["error"]
     return box.get("result")
@@ -195,8 +65,8 @@ def cleanup_side_effects(sess):
     """一次运行结束：关掉浏览器、停掉这个会话起的后台命令。**主线程调。**
 
     不停的话模型起的 dev server 一直占着工作区（Windows 上临时目录删不掉），下一次运行
-    还可能撞端口；浏览器不关，下一次运行会接着用上一次的页面。没用到浏览器就不 import
-    WebEngine（sys.modules 里没有就说明没开过）。"""
+    还可能撞端口；浏览器不关，下一次运行会接着用上一次的页面。没用到浏览器就不
+    导入它（sys.modules 里没有就说明没开过）。"""
     import sys
     page = sys.modules.get("src.browser.page")
     if page is not None:

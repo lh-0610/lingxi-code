@@ -5,27 +5,20 @@
 - 代码块、行内代码、已经是链接的不动；
 - 左键：本机地址总在侧栏浏览器开，公网按设置（默认系统浏览器）；悬停提示说清楚点了会怎样。
 """
+import re
+
 import pytest
 
-from src.ui.markdown_render import (
-    MarkdownRenderMixin, _autolink_bare_urls, _trim_url, short_url,
-)
+from src.ui.markdown_render import _autolink_bare_urls, _trim_url, short_url
+from src.ui.side_panels import SidePanelsMixin
+from src.ui.web_markdown import to_html as render
 
 
-class _Host:
-    def __init__(self):
-        self._code_blocks = {}
-
-    def _t(self, key):
-        return {"mv_indigo": "#5b6cf0", "mv_panel_accent": "#c8cbf3"}.get(
-            key, "transparent" if "border" in key else "#222838")
-
-    def _inline_svg_img(self, *a, **k):
-        return ""
-
-
-def render(md):
-    return MarkdownRenderMixin._md_to_html(_Host(), md)
+def link(html, href):
+    """指向 href 的那个链接：(类名, 里面的 HTML)。公网 web、本机 local，箭头和颜色由网页按类名画。"""
+    got = re.findall(rf'<a class="(\w+)" href="{re.escape(href)}"[^>]*>(.*?)</a>', html)
+    assert len(got) == 1, html
+    return got[0]
 
 
 @pytest.mark.parametrize("raw, url, tail", [
@@ -70,16 +63,13 @@ def test_short_url(url, shown):
 def test_titled_link_keeps_its_title_and_bare_one_is_shortened():
     html = render("官网：[全家三角芝士蛋糕官网](https://www.family.co.jp/campaign/spot/2611.html)\n\n"
                   "推文：https://x.com/famima_now/status/2119958227920027842")
-    assert ">全家三角芝士蛋糕官网<" in html and "↗" in html
-    assert ">x.com/famima_now/status/21199582279…<" in html
-    assert 'href="https://x.com/famima_now/status/2119958227920027842"' in html, "链接地址是完整的"
+    assert link(html, "https://www.family.co.jp/campaign/spot/2611.html") == ("web", "全家三角芝士蛋糕官网")
+    assert link(html, "https://x.com/famima_now/status/2119958227920027842") == ("web", "x.com/famima_now/status/21199582279…"), "链接地址是完整的"
 
 
 def test_code_spans_with_a_url_keep_code_style():
-    """复审 12：模型写成行内代码的本机地址照样是代码样式，只是变成可点的强调色。"""
-    html = render("开 `http://localhost:5173/` 看看")
-    assert '<a href="http://localhost:5173/"' in html and "<code" in html and "▸" in html
-    assert "color:#5b6cf0" in html.split('<a href="http://localhost:5173/"', 1)[1].split("</a>")[0]
+    """复审 12：模型写成行内代码的本机地址照样是代码样式，只是变成可点的。"""
+    assert link(render("开 `http://localhost:5173/` 看看"), "http://localhost:5173/") == ("local", "<code>http://localhost:5173/</code>")
 
 
 @pytest.mark.parametrize("md, href", [
@@ -91,10 +81,8 @@ def test_code_spans_with_a_url_keep_code_style():
 ])
 def test_a_code_span_that_is_a_web_address_becomes_a_link(md, href):
     """2026-12-03：模型把网址写成行内代码，等宽显示、点不了。整段是网址的行内代码也变成链接，保留代码样式。"""
-    html = render(md)
-    assert f'<a href="{href}"' in html and "↗" in html
-    link = html.split(f'<a href="{href}"', 1)[1].split("</a>")[0]
-    assert "<code" in link and "color:#5b6cf0" in link
+    kind, inside = link(render(md), href)
+    assert kind == "web" and re.fullmatch(r"<code>[^<]+</code>", inside)
 
 
 @pytest.mark.parametrize("code", [
@@ -105,17 +93,17 @@ def test_a_code_span_that_is_a_web_address_becomes_a_link(md, href):
     "https://a.com/x.",                          # 末尾的标点是代码的一部分：整段不是一个网址
 ])
 def test_code_spans_that_are_not_web_addresses_stay_plain(code):
-    assert "<a href" not in render(f"看 `{code}` 这里")
+    assert "<a " not in render(f"看 `{code}` 这里")
 
 
 def test_an_existing_link_around_a_code_span_is_not_wrapped_again():
     html = render("官网 [`xpert.bytedance.com`](https://xpert.bytedance.com/zh)")
-    assert html.count("<a href") == 1 and 'href="https://xpert.bytedance.com/zh"' in html
+    assert html.count("<a ") == 1 and link(html, "https://xpert.bytedance.com/zh") == ("web", "<code>xpert.bytedance.com</code>")
 
 
 def test_web_addresses_in_code_blocks_stay_plain():
     html = render("```\ncurl xpert.bytedance.com\n```")
-    assert 'href="http' not in html            # 代码块自带的「复制」按钮也是 <a>（action:copy_code），不算
+    assert "<a " not in html
 
 
 # ── 点击和悬停 ──────────────────────────────────────────────────
@@ -145,25 +133,23 @@ class _Chat:
 ])
 def test_click_follows_the_setting(monkeypatch, mode, href, where):
     from src import config
-    from src.ui.chat_window import ChatUI
     monkeypatch.setattr(config, "LINK_OPEN_MODE", mode)
     chat = _Chat()
-    ChatUI._on_file_link_clicked(chat, href)
+    SidePanelsMixin._on_file_link_clicked(chat, href)
     assert getattr(chat, where) == [href]
     other = "panel" if where == "system" else "system"
     assert getattr(chat, other) == []
 
 
-def test_file_links_still_open_in_the_file_panel(monkeypatch):
-    from src.ui.chat_window import ChatUI
+def test_file_links_still_open_in_the_file_panel():
     chat = _Chat()
-    ChatUI._on_file_link_clicked(chat, "lingxi-file:src/ui/task_panel.py:835")
+    SidePanelsMixin._on_file_link_clicked(chat, "lingxi-file:src/ui/task_panel.py:835")
     assert chat.files == [("src/ui/task_panel.py", 835)] and not chat.system and not chat.panel
 
 
 def test_hover_tip_says_where_the_click_goes(monkeypatch):
     from src import config
-    from src.ui.message_view import link_tip
+    from src.control.message_text import link_tip
     monkeypatch.setattr(config, "LINK_OPEN_MODE", "system")
     assert link_tip("https://example.com/a") == "https://example.com/a\n点击用系统浏览器打开 · 右键更多"
     assert "点击在侧栏浏览器打开" in link_tip("http://localhost:5173/")

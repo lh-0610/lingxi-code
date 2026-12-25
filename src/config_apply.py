@@ -1,6 +1,6 @@
 """设置热更新：config.json 改了以后，让改动在运行中的程序里生效，不用重启。
 
-两个入口都走这里：设置对话框点保存、用户手改 config.json（界面层的文件监视，见 ui/chat_window.py）。
+两个入口都走这里：设置对话框点保存、用户手改 config.json（界面层的文件监视，见 ui/config_watch.py）。
 
   config.reload()  重读文件、就地重算 config 模块的常量，报出哪些常量变了
   apply(changed)   按变化的部分处理：重建模型列表并把各会话的模型对回去、丢掉建好的模型客户端、
@@ -16,9 +16,6 @@ from dataclasses import dataclass, field
 
 from . import config
 from .paths import logger
-
-# 重启才生效的常量
-RESTART_KEYS = frozenset({"NATIVE_TITLE_BAR"})
 
 _TELEGRAM_KEYS = frozenset({"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "REMOTE_CONTROL"})
 _LSP_KEYS = frozenset({"LSP_SERVERS", "LSP_LANGUAGES"})
@@ -37,7 +34,6 @@ def _affects_models(name: str) -> bool:
 @dataclass
 class ApplyResult:
     changed: set = field(default_factory=set)
-    restart_needed: bool = False
     models_changed: bool = False
     # 用的模型从列表里没了、换成了别的：[(会话, 原模型名, 换成的模型名)]
     model_fallbacks: list = field(default_factory=list)
@@ -68,7 +64,6 @@ def apply(changed: set) -> ApplyResult:
     if changed & _MCP_KEYS:
         res.mcp_restarting = True
         _restart_mcp_bg()
-    res.restart_needed = bool(changed & RESTART_KEYS)
     return res
 
 

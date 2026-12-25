@@ -1,4 +1,4 @@
-"""开着的一次设置（网页版）：画什么、交上来的怎么存。不碰 Qt，弹窗怎么开、怎么问由 ui/web_settings.py 管。
+"""开着的一次设置：画什么、交上来的怎么存。弹窗怎么开、怎么问由 ui/web_settings.py 管。
 
 - 填到一半的字在网页里，自定义模型改到一半的在这里（ModelsDraft）；点「保存」以前 config.json 一个字节都不动。
 - 哪个项目打开时就定了：开着的时候对话换到别的项目，「本项目」仍然是打开时那个。
@@ -11,8 +11,6 @@ from . import settings_form as sf
 from . import settings_lists as lists
 
 BROKEN = "config.json 现在读不出来（格式不对，或者正被别的程序占着），下面显示的是默认值。改好它之前不能保存。"
-# 只在网页版里有的说明
-_NOTES = {"native_title_bar": "只管 Qt 版的窗口，现在这个窗口的标题栏不归它管。"}
 
 
 class SettingsSheet:
@@ -56,8 +54,6 @@ class SettingsSheet:
 
     def _field(self, item) -> dict:
         f = self._draw(item)
-        if item.key in _NOTES:
-            f["note"] = _NOTES[item.key]
         self.fields.append(f)
         return f
 

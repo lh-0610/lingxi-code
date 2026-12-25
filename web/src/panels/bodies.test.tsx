@@ -34,7 +34,7 @@ it('只露正看着的那份，别的藏着不卸载', () => {
   look('diff', 'diff0');
   expect(all('.fbody')[0]).toBe(was);
   look('');
-  expect(all('.fbody').every(e => e.hidden), '看的是 Qt 控件：都藏着').toBe(true);
+  expect(all('.fbody').every(e => e.hidden), '看的是别的页：都藏着').toBe(true);
   apply(['dropBody', 'diff0'], ['dropBody', 'diff1']);
   expect(all('.fbody')).toEqual([]);
 });

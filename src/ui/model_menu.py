@@ -1,19 +1,13 @@
 """输入框底栏的模型按钮（模型 + 思考强度一个菜单）和权限模式按钮。
 
-从 chat_window.py 的 ChatUI 拆出（2026-12-14），作为 mixin 混进 ChatUI；
-方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
+窗口（shell/app.py 的 ShellApp）的 mixin；方法里的 self 就是窗口。
 
-菜单里有什么由 `_menu_content` 给出，Qt 菜单（`_open_menu`）和网页版的菜单（web_composer）画的是同一份。
+菜单里有什么由 `_menu_content` 给出，画在网页里（web_composer）。
 """
 from dataclasses import dataclass, field
 
 from .. import agent
-from ..loop import PLAIN
 from .prefs import _load_ui_prefs, _save_ui_prefs
-
-if not PLAIN:                # 画按钮和 Qt 菜单要的；外壳里的窗口（shell/app.py）用同一个类，菜单画在网页里
-    from PySide6.QtCore import QPoint, Qt, QTimer
-    from PySide6.QtWidgets import QLabel
 
 
 @dataclass
@@ -38,9 +32,6 @@ class MenuContent:
 class ModelMenuMixin:
     # ── 模型（输入框底栏的模型按钮：模型 + 思考强度合在一个菜单里）──
 
-    # 按钮文字的宽度上限（像素）：再长就省略，别把模式键和发送键挤出底栏
-    _MODEL_BTN_MAX_TEXT = 320
-
     def _refresh_model_btn(self):
         """按钮上写「模型名 · 思考强度」（不支持思考的模型只写模型名）。
 
@@ -62,20 +53,7 @@ class ModelMenuMixin:
         tip = f"模型：{name}（点击切换）"
         if supported:
             tip += f"\n思考强度：{_reasoning.LABELS.get(action, '')}"
-        if self.web_composer is not None:
-            self.web_composer.set_model(text, tip)
-            return
-        # 模型名可能很长：底栏的宽度要让给模式键和发送键，超出的用省略号
-        metrics = self.model_btn.fontMetrics()
-        text = metrics.elidedText(text, Qt.ElideRight, self._MODEL_BTN_MAX_TEXT)
-        self.model_btn.setText(text)
-        self.model_btn.setToolTip(tip)
-        self.model_btn.setAccessibleName(f"模型：{name}")
-        self.model_btn.setStyleSheet(
-            f"QPushButton#modelBtn {{ background: transparent; border: none; border-radius: 6px;"
-            f" padding: 0 10px; font-size: 13px; color: {self._t('mv_text_sec')}; }}"
-            f"QPushButton#modelBtn:hover {{ background: {self._t('mv_header_bg')};"
-            f" color: {self._t('mv_text')}; }}")
+        self.web_composer.set_model(text, tip)
 
     _EFFORT_DESCS = {
         "off": "不输出推理过程",
@@ -84,7 +62,6 @@ class ModelMenuMixin:
         "high": "默认档位",
         "max": "尽量多推理，更慢",
     }
-    _MENU_NAMES = {"model": "modelMenu", "effort": "effortMenu", "more": "moreModelsMenu", "mode": "modeMenu"}
 
     # ── 菜单里有什么 ──
 
@@ -164,65 +141,6 @@ class ModelMenuMixin:
             MenuRow(name, desc, lambda m=mode: self._choose_mode(m), checked=mode == current, number=i)
             for i, (mode, name, desc) in enumerate(_pm.MODES, 1)])
 
-    # ── Qt 菜单 ──
-
-    def _show_model_menu(self):
-        self._open_menu("model", self.model_btn)
-
-    def _open_effort_menu(self, anchor=None):
-        self._open_menu("effort", anchor or self.model_btn)
-
-    def _open_more_models_menu(self, anchor=None):
-        self._open_menu("more", anchor or self.model_btn)
-
-    def _show_mode_menu(self):
-        self._open_menu("mode", self.mode_btn)
-
-    def _open_menu(self, which, anchor):
-        """在 anchor 按钮正上方弹出菜单（输入框在窗口底部）：右边和按钮对齐，底边留 6px 间隙。"""
-        from PySide6.QtWidgets import QWidgetAction
-        from .widgets import DescribedMenuItem, NumberedMenu
-        content = self._menu_content(which)
-        if which == "effort" and not content.rows:
-            return
-        menu = NumberedMenu(self)
-        menu.setObjectName(self._MENU_NAMES[which])
-
-        def add_label(text, padding):
-            act = QWidgetAction(menu)
-            label = QLabel(text)
-            label.setStyleSheet(f"color: {self._t('mv_text_sec')}; font-size: 12px;"
-                                f" padding: {padding}; background: transparent;")
-            act.setDefaultWidget(label)
-            act.setEnabled(False)
-            menu.addAction(act)
-        add_label(content.title, "6px 10px 2px 10px")
-        if content.note:
-            add_label(content.note, "6px 10px 8px 10px")
-        for row in content.rows:
-            if row is None:
-                menu.addSeparator()
-                continue
-            slot = row.run
-            if row.sub:
-                # 子菜单延到下一个事件循环再弹：这一下点击还在主菜单的 exec() 里，
-                # 直接嵌套 exec 会叠出第二层事件循环，主菜单收起时才不好收场
-                def slot(sub=row.sub):
-                    QTimer.singleShot(0, self, lambda: self._open_menu(sub, anchor))
-            act = DescribedMenuItem.add_to(
-                menu, None, row.title, row.desc, slot,
-                text=self._t("mv_text"), sub=self._t("mv_text_sec"), hover=self._t("mv_header_bg"),
-                trailing="›" if row.sub else str(row.number or ""), checked=row.checked,
-                accent=self._t("mv_indigo"))
-            if row.number:
-                menu.numbered.append(act)
-        menu.setStyleSheet(
-            f"QMenu#{menu.objectName()} {{ background: {self._t('mv_card_bg')};"
-            f" border: 1px solid {self._t('mv_chip_border')}; border-radius: 10px; padding: 4px; }}")
-        size = menu.sizeHint()
-        point = anchor.mapToGlobal(QPoint(anchor.width(), 0))
-        menu.exec(point - QPoint(size.width(), size.height() + 6))
-        menu.deleteLater()
 
     # ── 选了之后 ──
 
@@ -252,19 +170,9 @@ class ModelMenuMixin:
         sess = _session.get_active()
         mode = _pm.current(sess)
         tip = f"模式：{_pm.name(mode)}（点击切换）"
-        if self.web_composer is not None:
-            # 知识库工作区只读检索，没有权限模式（Qt 版由 _sync_header_from_session 藏掉按钮）
-            is_rag = getattr(sess, "session_kind", "code") == "rag"
-            self.web_composer.set_mode("" if is_rag else _pm.name(mode), tip, warn=mode == "bypass")
-            return
-        self.mode_btn.setText(_pm.name(mode))
-        self.mode_btn.setToolTip(tip)
-        self.mode_btn.setAccessibleName(f"模式：{_pm.name(mode)}")
-        color = self._t("mv_orange") if mode == "bypass" else self._t("mv_text_sec")
-        self.mode_btn.setStyleSheet(
-            f"QPushButton#modeBtn {{ background: transparent; border: none; border-radius: 6px;"
-            f" padding: 0 10px; font-size: 13px; color: {color}; }}"
-            f"QPushButton#modeBtn:hover {{ background: {self._t('mv_header_bg')}; color: {self._t('mv_text')}; }}")
+        # 知识库工作区只读检索，没有权限模式
+        is_rag = getattr(sess, "session_kind", "code") == "rag"
+        self.web_composer.set_mode("" if is_rag else _pm.name(mode), tip, warn=mode == "bypass")
 
     def _choose_mode(self, mode):
         from .. import permission_modes as _pm

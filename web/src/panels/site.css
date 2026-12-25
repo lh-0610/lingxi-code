@@ -1,4 +1,4 @@
-/* 侧栏浏览器的界面（尺寸同 ui/browser_panel.py）。每行多高 Python 也要用（ui/shell_site.py 的 BAR、SAYS、SAVED、STATUS、TOOLS_HEAD），改一边两边都要改。 */
+/* 侧栏浏览器的界面。每行多高 Python 也要用（ui/shell_site.py 的 BAR、SAYS、SAVED、STATUS、TOOLS_HEAD），改一边两边都要改。 */
 #file .site { flex: 1; min-height: 0; margin-bottom: 8px; display: flex; flex-direction: column; font-size: 13px; line-height: 18px; color: var(--dlg-title); }
 #file .site > * { flex: none; } #file .site code { font-family: var(--mono); }
 #file .sbar { display: flex; align-items: center; gap: 4px; height: 50px; }

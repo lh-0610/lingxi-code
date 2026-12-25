@@ -1,4 +1,4 @@
-"""外壳里排 PDF：HTML 交给 Electron 的浏览器内核打印（electron/print.js），这里写好文件、等它回话。不碰 Qt。
+"""外壳里排 PDF：HTML 交给 Electron 的浏览器内核打印（electron/print.js），这里写好文件、等它回话。
 
 工作线程里叫，分片等：停下、超时、外壳没了都马上返回。编号只用一次，晚到的回话没人认。
 """

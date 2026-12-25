@@ -373,7 +373,7 @@ def test_with_nothing_running_it_goes_at_once(ui, how):  # noqa: F811
 def test_running_work_is_asked_about_on_the_page(ui, busy, answer, quits, monkeypatch, how, yes):  # noqa: F811
     monkeypatch.setattr(popups, "SETTLE_S", 0)
     a = answer(seen_then(ui, close(ui)), seen_then(ui, enter(ui)), seen_then(ui, click(ui, yes)))
-    want = {"quit": ui.request_quit, "restart": ui.restart}[how]
+    want = {"quit": ui.request_quit, "restart": lambda: ui.leaving.want("restart")}[how]
     want()
     ui.heard(json.dumps({"out": how}))
     assert outs(ui) == [("asking", how)] * 2, "关掉、回车都是取消"

@@ -253,10 +253,6 @@ class WebSettings(Object):
         if not saved:
             return
         self._w._on_config_applied(applied, from_settings=True)
-        if applied is not None and applied.restart_needed and dialogs.success(
-                self._w, "已保存", "其它改动已经生效。标题栏的改动要重启应用才生效。", dialogs.Yes | dialogs.No, dialogs.Yes,
-                labels={dialogs.Yes: "立即重启", dialogs.No: "稍后"}) == dialogs.Yes:
-            self._w.restart()
 
     def edit_model(self, cm) -> dict | None:
         """编辑一条自定义模型（{} 是新建）。返回改好的，取消是 None。这里不写盘。"""
@@ -266,7 +262,7 @@ class WebSettings(Object):
         return made[-1] if ok else None
 
     def edit_command(self, *, project=None, editing=None, **filled) -> str:
-        """新建 / 编辑命令，存好了返回命令名，取消返回空串。参数同 slash_menu.CommandDialog。"""
+        """新建 / 编辑命令，存好了返回命令名，取消返回空串。filled：先填好的几项。"""
         saved = []
 
         def save(v):

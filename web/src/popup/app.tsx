@@ -1,4 +1,4 @@
-/** 外壳才用的几样：弹窗和菜单（盖在整页上面、可以叠），对话区底下那一行。画在 Qt 窗口里时 Python 不发这些，什么都不画。 */
+/** 弹窗和菜单（盖在整页上面、可以叠），对话区底下那一行。*/
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { again, letGo } from '../composer/Cards';

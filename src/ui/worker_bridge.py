@@ -1,7 +1,7 @@
 """后台线程往界面推东西的入口（消息、计划、重试、等待提示、Token 用量，都经 Signal 回主线程）、
 撤销任务切换的入口，规则在 src/control/push.py、task_switch.py；任务面板和底栏用量的渲染在这里。
 
-ChatUI mixin；方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
+窗口（shell/app.ShellApp）的 mixin；方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
 """
 from ..control import ChatControl, usage_text
 from .control_host import control_of
@@ -61,7 +61,7 @@ class WorkerBridgeMixin:
         plan = items if items is not None else (getattr(sess, "current_plan", None) or [])
         changed = control_of(self).panels.saw_plan(plan)
         self.plan_panel.render_session(sess)
-        self._apply_task_panel_collapse()
+        self.arrange()
         return changed
 
     # ── 撤销任务切换（规则在 src/control/task_switch.py）──

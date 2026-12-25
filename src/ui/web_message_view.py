@@ -1,24 +1,19 @@
-"""网页版消息区：QWebEngineView + web/messages.{css,js}，对外接口和 MessageView 一样。
-
-主窗口里网页铺满整个内容区、垫在最底层，还是 Qt 的面板浮在上面；这个控件在布局里只占着对话区那块地方。
+"""消息区，和整张界面页在 Python 这边的底座。网页铺满整个窗口（web/messages.{css,js}，外壳里打开），这里占着对话区那块地方。
+页面在哪、怎么连在 shell_view.ShellMessageView。
 
 页面是 React + TypeScript，源码在仓库根的 web/src/messages，由 scripts/web_build.py 构建成这两个文件；
 两边来回的消息定义在 web_protocol.py。
 
-`python main.py --web-chat`（或环境变量 LINGXI_WEB_CHAT=1）才用它，默认仍是 message_view.MessageView。
-
 分工：**Python 定，网页画**。工具成败、参数摘要、恢复说明拆分、Markdown 预处理这些规则都用现成的
-函数（mv_tool_cards / mv_turns / web_markdown），不在网页里重写一份；网页只管画、展开收起、
+函数（control/tool_view、control/message_text、web_markdown），不在网页里重写一份；网页只管画、展开收起、
 走秒、贴底跟随、搜索高亮。
 
-通信：Python 把操作攒成一批 JSON 经 QWebChannel 发过去（_Channel.ops），网页的点击经
-_Channel.post 发回来。页面没加载好之前的操作先排队，加载好了一次送出。
+通信：Python 把操作攒成一批 JSON 发过去，网页的点击一条条发回来（`_on_post`）。页面没加载好之前的操作先排队，加载好了一次送出。
 
 安全：回复正文是模型写的，等于不可信输入，进了网页就多了脚本注入这条路。四层挡着——
 Markdown 阶段原始 HTML 当文字；网页端按标签 / 属性白名单重建；CSP 只放行带 nonce 的那一段脚本、
-不许任何网络请求；页面本身禁止导航和开新窗口，请求拦截器只放 data:。
+不许任何网络请求；页面本身禁止导航和开新窗口，网络请求一律拦掉（electron/page.js）。
 """
-import base64
 import functools
 import json
 import re
@@ -28,12 +23,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .. import pictures
-from ..box import Point, Widget
+from ..box import Box, Point
 from ..control import tool_view as _tc
 from ..control.message_text import (
     QUEUE_HINT, QUEUE_HINT_AFTER_S, notice_tone, split_leading_quotes, split_recovery_text, strip_leading_emoji, waiting_phase,
 )
-from ..loop import PLAIN, Object, Signal, Timer, on_quit
+from ..loop import Object, Signal, Timer, on_quit
 from ..paths import logger
 from . import glyphs as _mb
 from ._base import BASE_DIR
@@ -45,11 +40,6 @@ from .theme import color as theme_color
 from . import web_thumbs
 from .web_protocol import CardOps, CardView, ComposerOps, HeaderOps, OuterOps, PanelOps, ShellOps, SideOps
 
-if not PLAIN:
-    from .web_message_qt import QtPage, _page_html  # noqa: F401 - 测试从这里拿 _page_html
-else:
-    class QtPage:
-        """界面画在外壳里：页面的事都在 shell_view.ShellMessageView。"""
 
 _ICONS = {
     "copy": _mb.SVG_COPY, "refresh": _mb.SVG_REFRESH, "undo": _mb.SVG_UNDO, "fork": _mb.SVG_FORK,
@@ -78,7 +68,7 @@ def _file_icons() -> dict:
 
 @functools.cache
 def _dialog_icons() -> dict:
-    """弹窗标题旁边那个图标：和 Qt 弹窗同一组路径。"""
+    """弹窗标题旁边那个图标：路径在 glyphs.DIALOG。"""
     from .glyphs import DIALOG
     return {f"dlg-{name}": f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{2.2 if name == "check" else 2}" '
                            f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>' for name, body in DIALOG.items()}
@@ -88,38 +78,6 @@ _STREAM_MS = 40              # 流式正文最多这么久刷一次
 _WARM_MS = 1500                  # 页面好了以后过多久备好排版用的库
 _LIVE_HIGHLIGHT_MAX = 8000   # 还在写的那一截超过这么长就先不着色，写完再上
 _MAX_CRASHES = 3
-
-
-def from_qt(img):
-    """Qt 的图 → 字节。空的是 None。"""
-    from PySide6.QtCore import QBuffer, QIODevice
-    if img.isNull():
-        return None
-    buf = QBuffer()
-    buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    img.save(buf, "PNG", 80)
-    return bytes(buf.data())
-
-
-def _data_url(img) -> str:
-    """Qt 的图标、小图 → data: 地址。"""
-    raw = from_qt(img)
-    return "data:image/png;base64," + base64.b64encode(raw).decode("ascii") if raw else ""
-
-
-def to_qt(picture):
-    """路径、字节、PIL 图 → QPixmap。"""
-    from PySide6.QtGui import QPixmap
-    if isinstance(picture, str):
-        return QPixmap(picture)
-    pm = QPixmap()
-    if not isinstance(picture, bytes):
-        import io
-        out = io.BytesIO()
-        picture.save(out, "PNG")
-        picture = out.getvalue()
-    pm.loadFromData(picture)
-    return pm
 
 
 # ── 页面与通道 ────────────────────────────────────────────────
@@ -145,7 +103,7 @@ class PagePart(Object):
 # ── 一次工具调用、一张结果卡在 Python 这边的状态 ──────────────────
 
 class _Tool(_tc.Outcome):
-    """成败判断和 Qt 版共用同一份规则：逐行推来的命令输出以退出码为准（tool_view.Outcome）。"""
+    """成败判断：逐行推来的命令输出以退出码为准（tool_view.Outcome）。"""
 
     def __init__(self, tid, name, live):
         self.id, self.name = tid, name
@@ -159,7 +117,7 @@ class _Tool(_tc.Outcome):
 
 
 class WebResultCard(Object):
-    """结果卡：接口同 result_card.ResultCard（四个信号、view、set_continue_busy、mark_continued）。"""
+    """结果卡：点了什么从四个信号出去。"""
 
     view_diff_requested = Signal(object)
     view_output_requested = Signal(object)
@@ -188,13 +146,11 @@ _CARD_KEYS = tuple(k for k in CardView.__annotations__ if k != "resume_lines")  
 
 # ── 消息区 ────────────────────────────────────────────────────
 
-class WebMessageView(QtPage, Widget):
-    semantic_html = True              # 宿主的 _md_to_html 据此改出语义化 HTML
+class WebMessageView(Box):
     result_card_class = WebResultCard
     side_place = None                 # 侧栏的占位控件；窗口按钮占多宽由顶栏给
     buttons_width = 0
 
-    image_clicked = Signal(object)               # QPixmap：Qt 版的窗口拿去放大
     file_clicked = Signal(str)
     file_link_clicked = Signal(str)
     user_edit_requested = Signal(int)
@@ -210,8 +166,7 @@ class WebMessageView(QtPage, Widget):
     ready = Signal()
 
     def __init__(self, parent=None, host=None):
-        """host：网页铺满它、放在最底层，这个控件自己只在布局里占着对话区那块地方（鼠标穿过去），搜索框、
-        提示、遮罩照旧按它定位；不给就是网页装在这个控件里（测试、单独用）。"""
+        """host：网页铺满它，这里只占着对话区那块地方。"""
         super().__init__(parent)
         from .web_markdown import to_html
         self.render_markdown = to_html
@@ -234,7 +189,6 @@ class WebMessageView(QtPage, Widget):
         self._placed = None               # 上次告诉网页的摆法
         self._placing = False             # 这一轮过完要说一次
         self.seq = 0                      # 说过几次摆法
-        self.strip = 0                    # 窗口最上面那一条动过几次（侧栏、窗口按钮、顶栏按钮）
         self.lost = False                 # 页面没了、不会自己再重来
         self.view = self._open_page(host or self)
         self._place_page()
@@ -282,9 +236,6 @@ class WebMessageView(QtPage, Widget):
         side = self.side_place
         return 0 if side is None or side.isHidden() else side.width()
 
-    def right_width(self) -> int:
-        return 0 if self.panels is None else self.panels.taken()
-
     def moveEvent(self, event):
         super().moveEvent(event)
         self.place_soon()
@@ -323,8 +274,6 @@ class WebMessageView(QtPage, Widget):
             return
         placed = (self._edges, shown, self.side_width(), self.buttons_width, *(self.panels.places() if self.panels else (None, None)))
         if placed != self._placed:
-            if self._placed is None or placed[2:4] != self._placed[2:4]:
-                self.strip += 1
             self._placed = placed
             self.seq += 1
             self._send_layout()
@@ -333,17 +282,16 @@ class WebMessageView(QtPage, Widget):
             self.panels.aim()
 
     def _send_layout(self):
-        self._send("layout", self.strip, *self._placed[:4], self.seq, *self._placed[4:])
+        self._send("layout", *self._placed[:4], self.seq, *self._placed[4:])
 
     def shutdown(self):
-        """退出前当场拆掉，别留给解释器收尾。"""
+        """要退出了：不再发、不再收。"""
         if self._closed:
             return
         self._closed, self._ready = True, False
         self._queue.clear()
         self._flush_timer.stop()
         self._stream_timer.stop()
-        self._drop_page()
 
     def _send(self, *op):
         if self._closed or self.lost:
@@ -378,11 +326,9 @@ class WebMessageView(QtPage, Widget):
         self._tools, self._images, self._callbacks, self._cards, self._md = {}, {}, {}, {}, {}
         web_thumbs.forget(getattr(self, "_thumbs", ()))
         self._thumbs = {}                # 还没画好的缩略图：第几件 → (哪次工具调用, 图的编号)
-        self._find_cb = None
 
     def scroll_to_end(self):
         self._send("toEnd")
-        self._scrolled_to_end()
 
     def scroll_to_step(self, n, title="") -> bool:
         if not any(k == n for k, _t in self._steps):
@@ -742,9 +688,7 @@ class WebMessageView(QtPage, Widget):
 
     # ── 图片、结果卡 ──
     def add_image(self, picture, max_w=320):
-        """picture：路径、字节、PIL 图；Qt 版的窗口给的是 QImage / QPixmap。"""
-        if hasattr(picture, "isNull"):
-            picture = from_qt(picture)
+        """picture：路径、字节、PIL 图。"""
         size = pictures.size(picture) if picture else None
         if size is None:
             return
@@ -772,7 +716,7 @@ class WebMessageView(QtPage, Widget):
         self._recovery_title = None
         return card
 
-    # ── tag 分发：同 MessageView.handle ──
+    # ── tag 分发 ──
     def handle(self, text, tag):
         if tag == "user_label":
             self.add_user_turn()
@@ -825,13 +769,6 @@ class WebMessageView(QtPage, Widget):
             self.scroll_to_end()
 
     # ── 搜索：网页里找是异步的，结果经回调给搜索框 ──
-    def find_text_async(self, text, backward, on_result):
-        self._find_cb = on_result
-        self._send("find", (text or "").strip(), bool(backward))
-
-    def clear_find(self):
-        self._find_cb = None
-        self._send("find", "", False)
 
     # ── 网页发回来的 ──
     def _on_post(self, raw):
@@ -855,12 +792,10 @@ class WebMessageView(QtPage, Widget):
 
     def _got_ready(self):
         self._ready, self.lost = True, False
-        self._page_came()
+        logger.info("界面页就绪")
         if self.composer is not None:
             self.composer.page_ready()
         self._flush()
-        if self._host is not None:
-            self._page_painted(self._host.width(), self._host.height())
         self.ready.emit()
         if not self._warm:
             self._warm = True
@@ -871,25 +806,14 @@ class WebMessageView(QtPage, Widget):
         self.render_markdown("```python\nx = 1\n```\n\n| a |\n|---|\n| `b` |\n")
 
     def _got_painted(self, seq, width, height):
-        if self._host is not None:
-            self._page_painted(width, height)
         if self.panels is not None:
             self.panels.land(seq, width, height)
-
-    def _got_scroll(self, v, max):
-        self._scrolled(int(v), int(max))
 
     def _got_link(self, href):
         self.file_link_clicked.emit(href)
 
     def _got_file(self, path):
         self.file_clicked.emit(path)
-
-    def _got_image(self, key):
-        src = self._images.get(key)
-        pm = to_qt(src) if src is not None else None
-        if pm is not None and not pm.isNull():
-            self.image_clicked.emit(pm)
 
     def _got_user(self, action, index):
         {"edit": self.user_edit_requested, "rewind": self.user_rewind_requested, "fork": self.user_fork_requested,
@@ -926,22 +850,18 @@ class WebMessageView(QtPage, Widget):
     def _got_quote(self, text):
         self.quote_requested.emit(text)
 
-    def _got_find(self, n, total):
-        if self._find_cb is not None:
-            self._find_cb(n, total)
-
     def _got_menu(self, x, y, text="", href="", label="", body=""):
         from . import context_menus as cm
-        menu = cm.make_menu(self)
+        menu = cm.make_menu()
         copy = clipboard.setText
         cm.add_item(menu, "复制", lambda: copy(text), shortcut="Ctrl+C", enabled=bool(text))
         if body in self._md:
             cm.add_item(menu, "复制为 Markdown", lambda: copy(self._md[body]))
         if text:
-            cm._quote_item(menu, text)
+            cm.quote_item(menu, text)
         if href:
             menu.addSeparator()
-            cm._link_items(menu, href, label)
+            cm.link_items(menu, href, label)
         if body:
             menu.addSeparator()
             cm.add_item(menu, "全选这段回复", lambda: self._send("selectBody", body))

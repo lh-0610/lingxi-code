@@ -1,8 +1,7 @@
 """侧边栏浏览器工具（P1，docs/browser-design.md §3/§6/§11）。
 
 8 个 @tool：open / snapshot / find / read_text / click / type / console / close。
-结构仿 tools_web.py：结果一律字符串；bridge / page 惰性导入（顶层不碰 Qt/WebEngine，
-不用浏览器就不存在，冷启动不劣化，§11.7）。
+结构仿 tools_web.py：结果一律字符串；bridge / page 用到才导入（不用浏览器就什么都不建，§11.7）。
 
 **确认闸门在工具内部**（仿 run_command，拍板 2）：security.decide_action 按
 权限模式 × 动作分级 × 来源给出 allow/ask/ask_always/block；要问时调
@@ -323,7 +322,7 @@ def _frame_offset(frame):
     """frame（f.0 / f.0.1）的内容区左上角在顶层视口里的位置 (x, y)，顶层是 (0, 0)。
 
     iframe 里的坐标加上它才能发真实鼠标事件。跨域 iframe 里拿不到 frameElement，只能从外层
-    量：外层文档列出各个 iframe 的位置和大小，按 Qt 那边这个 frame 的大小（尺寸不唯一时再比
+    量：外层文档列出各个 iframe 的位置和大小，按浏览器内核那边这个 frame 的大小（尺寸不唯一时再比
     地址）对上号；对不上 / 不唯一返回 None（调用方退回脚本点击，或如实说做不了）。
     iframe 有一截在外层视口外面时先把它滚进来。"""
     if not frame:
@@ -1621,7 +1620,7 @@ def _press(ref, expect, frame, label="", variant=None):
 
 def _frame_at_point(x, y, frame):
     """坐标落在 iframe 上时换算进那个 frame：返回 (frame, 局部 x, 局部 y, 说明)。
-    按外层 frameBoxes 的位置 / 大小和 Qt 那边的 frame 对上号（同 _frame_offset 的口径）；
+    按外层 frameBoxes 的位置 / 大小和浏览器内核那边的 frame 对上号（同 _frame_offset 的口径）；
     对不上号返回 (None, …, 错误文案)——不能拿着顶层来源的闸门去点 iframe 里的东西。"""
     boxes = _lx("frameBoxes", {}, frame)
     if not boxes.get("ok"):
@@ -2116,7 +2115,7 @@ def browser_press_key(key: str, ref: str | None = None, frame: str | None = None
         hold_ms = max(0, min(int(hold_ms or 0), _KEY_HOLD_MAX_MS))
     except (TypeError, ValueError):
         return "按键失败: hold_ms 要是毫秒数（整数），比如 1500"
-    if shell_keys.parse(key) is None:          # 不用 page.parse_key：它要 Qt
+    if shell_keys.parse(key) is None:
         return ("按键失败: 不认识的按键 " + json.dumps(key, ensure_ascii=False)
                 + "。写法照 KeyboardEvent.key：Escape、Enter、Tab、ArrowDown、a、Control+a、Shift+Tab……")
     url, err = _page_url()

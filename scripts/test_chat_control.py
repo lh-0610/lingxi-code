@@ -1,6 +1,6 @@
-"""控制逻辑（src/control/）：不依赖 Qt，不起窗口就能测发送、排队、准入。
+"""控制逻辑（src/control/）：不依赖界面，不起窗口就能测发送、排队、准入。
 
-前半是守门：不许 import Qt 或 src.ui，用到的界面能力都在 ui_port 里写了、Qt 那边都接了。
+前半是守门：不许 import src.ui（Qt 更不行），用到的界面能力都在 ui_port 里写了、窗口那边都接了。
 后半用一个假界面走主要路径，规则和真窗口是同一份代码；真窗口上的行为见
 test_b09_exit_barrier.py、test_b09b_input_queue.py、test_control_window_rules.py。
 """
@@ -52,9 +52,9 @@ def test_no_qt_and_no_ui_imports(path):
 
 
 def test_importing_it_does_not_bring_in_the_ui():
-    """间接的也不行。（PySide6.QtCore 会被 src/debug_log.py 带进来，那是后端原有的，不算。）"""
+    """间接的也不行。"""
     code = ("import sys, src.control; print([m for m in sys.modules if m.startswith('src.ui') "
-            "or m in ('PySide6.QtWidgets', 'PySide6.QtGui')])")
+            "or m.partition('.')[0] in ('PySide6', 'shiboken6')])")
     env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONUTF8="1")
     out = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                          encoding="utf-8", errors="replace", env=env, cwd=ROOT, timeout=60)
@@ -89,9 +89,9 @@ def test_everything_asked_of_the_ui_is_in_the_port():
 def test_the_window_offers_every_event_and_every_entry():
     """每件事都有信号；控制逻辑对外的方法在窗口上都有同名入口，参数也一样——
     控制逻辑内部互相调用时走的就是窗口上的那个。"""
-    from src.ui.chat_window import ChatUI
+    from src.shell.app import ShellApp
     from src.ui.control_host import SIGNALS, window_name
-    from src.ui.widgets import SignalBridge
+    from src.ui.signal_bridge import SignalBridge
     assert set(SIGNALS) == set(EVENTS)
     assert all(hasattr(SignalBridge, s) for s in SIGNALS.values())
 
@@ -101,13 +101,13 @@ def test_the_window_offers_every_event_and_every_entry():
     for name, func in inspect.getmembers(ChatControl, inspect.isfunction):
         if name.startswith("_"):
             continue
-        entry = getattr(ChatUI, window_name(name), None)
+        entry = getattr(ShellApp, window_name(name), None)
         assert entry is not None, f"窗口上少了 {window_name(name)}"
         assert shape(entry) == shape(func), f"{window_name(name)} 和 {name} 的参数不一样"
 
 
 # ══════════════════════════════════════════════════════════════
-# 假界面：没有 Qt，提示、按钮、消息区都只是记下来
+# 假界面：没有窗口，提示、按钮、消息区都只是记下来
 # ══════════════════════════════════════════════════════════════
 
 def _recorders(base, *skip):
@@ -135,7 +135,7 @@ class FakeMessages(type("_M", (MessagesUI,), _recorders(MessagesUI, "replaying")
 
 class FakeUI(type("_U", (ControlUI,), _recorders(
         ControlUI, "later", "post", "agent_ui", "toast", "has_input", "compose_text", "pending_images",
-        "set_send_button", "clear_input", "discard_sent", "is_compacting", "render_plan", "ask_queue_text"))):
+        "set_send_button", "clear_input", "discard_sent", "is_compacting", "render_plan"))):
     """界面线程就是测试线程：worker 推来的事件和延时回调都排着，`until` 里才处理。"""
 
     shown_result_run_id = ""
@@ -144,7 +144,6 @@ class FakeUI(type("_U", (ControlUI,), _recorders(
         self.messages = FakeMessages()
         self.calls, self.toasts, self.button = [], [], "disabled"
         self.text, self.images = "", []
-        self.edited = None                    # 「编辑排队消息」对话框里填的
         self._events, self._timers = queue.Queue(), []
         self.control = ChatControl(self)
         self.control.wait_ms = 5
@@ -207,9 +206,6 @@ class FakeUI(type("_U", (ControlUI,), _recorders(
 
     def render_plan(self, items):
         return False
-
-    def ask_queue_text(self, item):
-        return self.edited
 
     def submit(self, text):
         self.text = text
@@ -435,15 +431,15 @@ class TestQueue:
     def test_editing_a_queued_message(self, ui, runs):
         sess = self._running(ui, runs)
         ui.submit("二")
-        ui.edited = "二，改过"
-        ui.control.on_queue_edit_requested(sess.input_queue["items"][0]["queue_item_id"])
+        assert ui.control.begin_queue_edit(sess.input_queue["items"][0]["queue_item_id"])
+        ui.control.finish_queue_edit("二，改过")
         runs[0].finish()
         assert ui.until(lambda: len(runs) == 2)
         assert _said(sess) == ["一", "二，改过"]
 
 
 class TestEditingAQueuedMessage:
-    """页内编辑分两步：开始（条目先扣住）、提交或取消。对话框那条路是把两步连着做，见 test_b09b_input_queue.py。"""
+    """页内编辑分两步：开始（条目先扣住）、提交或取消。"""
 
     def _editing(self, ui, runs):
         sess = _session()

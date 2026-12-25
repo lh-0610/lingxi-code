@@ -1,40 +1,34 @@
-"""浏览器 page/bridge/tree.js 的 offscreen 集成实测（§11.3）。
+"""侧栏浏览器从工具到网页的整条路：工具 → 桥 → 外壳里的引擎（electron/browser*.js）→ 真网页，跑在只有浏览器的小外壳里
+（shell_browser_host.py，窗口在屏幕外）。
 
-本机双端口 HTTP 服务器供 fixture（不同端口=跨源，不依赖外网），worker 线程调 bridge.call、
-主线程泵事件循环驱动 WebEngine。覆盖：快照/ info 结构判定 / 点击 / 输入 / console /
-跨源 iframe / 页脚折叠 / 收起 select / diff / 超时 / 停止按钮响应 / 关闭重开。
+本机两个端口的服务器给测试页（不连外网）。工作线程叫桥，主线程转界面线程。覆盖：快照 / 元素结构判定 / 点击 / 输入 / 控制台 /
+子框架 / 页脚折叠 / 收起的下拉框 / 变化 / 截图 / 超时 / 停止 / 关闭重开 / 弹框、下载、登录、证书归谁答。
 
-只有装不上 WebEngine 的环境才 skip（CI 已装齐 PySide6_Addons，不允许在 CI skip）。
+引擎自己的规矩（网站碰不到我们、协议、权限、新窗口、登录数据）在 test_shell_browser.py，闸门在 test_browser_gate_real.py。
+没有 electron.exe 时，要开网页的跳过，其余照跑。
 """
+import base64
 import http.server
+import io
 import json
-import importlib.util
 import os
 import re
+import sys
 import threading
 import time
 
 import pytest
+from PIL import Image
 
-if importlib.util.find_spec("PySide6.QtWebEngineWidgets") is None:
-    pytest.skip("PySide6_Addons 未安装（CI 应装齐，不 skip）", allow_module_level=True)
-
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-from src import state  # noqa: E402
-from src.browser import bridge as bridge_mod  # noqa: E402
-from src.browser import page as page_mod  # noqa: E402
-from src.browser import security as sec  # noqa: E402
-from src.browser import tree  # noqa: E402
+import shell_browser_host
+from src import state
+from src.browser import bridge as bridge_mod
+from src.browser import page as page_mod
+from src.browser import security as sec
+from src.browser import shell_engine, shell_keys, tree
+from src.loop import loop as thread
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "browser_fixtures")
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    app = QApplication.instance() or QApplication([])
-    yield app
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):
@@ -109,7 +103,6 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path.startswith("/basic"):
-            import base64
             good = "Basic " + base64.b64encode(b"admin:s3cret").decode()
             if self.headers.get("Authorization") != good:
                 self.send_response(401)
@@ -150,7 +143,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
 
 
 @pytest.fixture(scope="module")
-def servers(qapp):
+def servers():
     srv_a = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv_b = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     base_a = f"http://127.0.0.1:{srv_a.server_address[1]}"
@@ -163,38 +156,50 @@ def servers(qapp):
     srv_b.shutdown()
 
 
-def _call(app, op, timeout=30, **args):
-    """worker 调 bridge.call，主线程泵事件直到返回（call 不能在主线程直接调，会死锁）。"""
-    b = bridge_mod.get_bridge()
+def _wait_done(job, secs):
+    """在工作线程里做，主线程一直转界面线程（在主线程里直接叫桥会锁死），做完再转一圈：发给界面线程的信号排着队。"""
     box = {}
-
-    def worker():
-        try:
-            box["r"] = b.call(op, timeout=timeout, **args)
-        except Exception as e:
-            box["r"] = {"ok": False, "error": f"worker 异常: {e}"}
-
-    t = threading.Thread(target=worker, daemon=True)
+    t = threading.Thread(target=lambda: box.update(r=job()), daemon=True)
     t.start()
-    deadline = time.time() + timeout + 15
+    deadline = time.time() + secs
     while t.is_alive() and time.time() < deadline:
-        app.processEvents()
+        thread.spin_once()
         time.sleep(0.005)
     t.join(timeout=2)
-    return box.get("r", {"ok": False, "error": "测试等待超时"})
+    thread.spin_once()
+    return box.get("r")
+
+
+def _call(host, op, timeout=30, **args):
+    def job():
+        try:
+            return host.engine.call(op, timeout=timeout, **args)
+        except Exception as e:
+            return {"ok": False, "error": f"worker 异常: {e}"}
+    return _wait_done(job, timeout + 15) or {"ok": False, "error": "测试等待超时"}
+
+
+@pytest.fixture(scope="module")
+def host(tmp_path_factory):
+    yield from shell_browser_host.start(tmp_path_factory.mktemp("host"))
 
 
 @pytest.fixture()
-def browser(qapp, servers, monkeypatch):
+def browser(host, servers, monkeypatch):
+    """小外壳，网页都关着、面板收着。面板开着、多大用它的 show / hide。"""
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
     state.stop_flag = False
-    yield qapp
+    yield host
     state.stop_flag = False
-    _call(qapp, "close", timeout=10)
+    _call(host, "close", timeout=10)
+    host.engine.place(None)
+
+
+def _picture(b64):
+    return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
 
 
 def _ref_of(tree_text, name):
-    import re
     for line in tree_text.splitlines():
         if f'"{name}"' in line:
             m = re.search(r"\[ref=(e\d+)\]", line)
@@ -389,18 +394,15 @@ def test_stop_flag_responsive(browser, servers):
     assert "已停止" in r.get("error", "")
     assert elapsed < 3000                        # 立刻返回，不傻等 8s
     state.stop_flag = False
-    # 新浏览器里慢页面还没真正开始就被停了：它的 loadStarted / loadFinished(false) 在下一个
-    # open 发出之后才到，以前被当成这次打开失败（下一个 open 又拿到这次迟到的成功）。
-    # 这次开的页面要 3 秒：认出迟到信号之后，它那 150ms 的失败判定也不能再算数
+    # 新浏览器里慢页面还没真正开始就被停了：它迟到的开始 / 失败在下一个 open 发出之后才到，
+    # 以前被当成这次打开失败（下一个 open 又拿到这次迟到的成功）。这次开的页面要 3 秒
     r2 = _call(browser, "open", url=base_a + "/slow3", timeout=20)
     assert r2["ok"] is True and r2["loadMs"] > 2500, r2
     r3 = _call(browser, "open", url="http://127.0.0.1:1/", timeout=20)
     assert r3["ok"] is False, "打不开的地址不能拿到上一个页面迟到的成功"
 
     # 面板里点停止，停的是这次 open 自己：马上报停止，不等到超时
-    from PySide6.QtCore import QTimer
-    pg = page_mod._browser.page
-    QTimer.singleShot(600, lambda: pg.triggerAction(pg.WebAction.Stop))
+    threading.Timer(0.6, lambda: browser.engine.drive("stop", page_mod.current_tab_id())).start()
     t0 = time.perf_counter()
     r4 = _call(browser, "open", url=base_a + "/slow", timeout=20)
     assert r4["ok"] is False and "加载被停止" in r4["error"], r4
@@ -419,37 +421,6 @@ def test_close_and_reopen(browser, servers):
     assert page_mod.is_browser_open() is True
 
 
-def test_close_clears_cookies(browser, servers):
-    base_a, _ = servers
-    # 先泵掉上一用例 close 遗留的异步 deleteAllCookies，避免它落在本用例设 cookie 之后
-    deadline = time.time() + 0.3
-    while time.time() < deadline:
-        browser.processEvents()
-        time.sleep(0.01)
-    r = _call(browser, "open", url=base_a + "/setcookie", timeout=20)
-    assert r["ok"] is True, r
-    # Set-Cookie 落库是异步的：等 cookie 出现再断言（前置条件），不裸读
-    deadline = time.time() + 2.0
-    c = {}
-    while time.time() < deadline:
-        c = _call(browser, "js", code="document.cookie")
-        if "lx_probe=1" in (c.get("value") or ""):
-            break
-        browser.processEvents()
-        time.sleep(0.01)
-    assert "lx_probe=1" in c["value"], c
-    _call(browser, "close", timeout=10)
-    # deleteAllCookies 是异步的，泵事件等它完成（不用 settle——那会提前重建浏览器）
-    deadline = time.time() + 1.0
-    while time.time() < deadline:
-        browser.processEvents()
-        time.sleep(0.01)
-    r = _call(browser, "open", url=base_a + "/form.html", timeout=20)
-    assert r["ok"] is True, r
-    c2 = _call(browser, "js", code="document.cookie")
-    assert "lx_probe" not in c2["value"]
-
-
 def test_close_while_open_pending_returns_closed_and_recovers(browser, servers):
     """面板关标签时模型正在加载：在途请求立刻回"浏览器已关闭"，不傻等超时；之后 open 能重建。"""
     base_a, _ = servers
@@ -462,13 +433,14 @@ def test_close_while_open_pending_returns_closed_and_recovers(browser, servers):
     t = threading.Thread(target=worker, daemon=True)
     t.start()
     deadline = time.time() + 5
-    while time.time() < deadline and not b._open_started:
-        browser.processEvents()
+    loading = lambda: page_mod.is_browser_open() and page_mod.get_browser().current.loading       # noqa: E731
+    while time.time() < deadline and not loading():
+        thread.spin_once()
         time.sleep(0.005)
-    assert b._open_started, "导航应已开始"
+    assert loading(), "导航应已开始"
     t0 = time.perf_counter()
     page_mod.close_browser()          # 模拟面板关标签释放页面
-    browser.processEvents()
+    thread.spin_once()
     t.join(timeout=5)
     elapsed = (time.perf_counter() - t0) * 1000
     r = box.get("r")
@@ -476,85 +448,6 @@ def test_close_while_open_pending_returns_closed_and_recovers(browser, servers):
     assert elapsed < 3000, f"应立刻返回，实际 {elapsed:.0f}ms"
     r2 = _call(browser, "open", url=base_a + "/form.html", timeout=20)
     assert r2["ok"] is True, r2
-
-
-def _wait_cache_idle(app, limit=6.0):
-    deadline = time.time() + limit
-    while page_mod.cache_clearing() and time.time() < deadline:
-        app.processEvents()
-        time.sleep(0.005)
-    assert not page_mod.cache_clearing(), "清缓存一直没完成"
-
-
-def test_navigation_waits_for_an_in_flight_cache_clear(browser, servers):
-    """clearHttpCache 和导航重叠 → 那次导航永远等不到 loadFinished，卡满超时（实测 8/8）。
-    闸门让导航排在清理后面。这里清理和导航在同一轮事件里紧挨着发——经 worker 线程转一手
-    就有几毫秒间隔，未必撞得上，测不出闸门有没有起作用。"""
-    from PySide6.QtCore import QUrl
-    base_a, _ = servers
-    assert _call(browser, "open", url=base_a + "/form.html", timeout=20)["ok"]
-    _wait_cache_idle(browser)
-    for i in range(3):
-        pg = page_mod.get_browser().page
-        done = {}
-        conn = pg.loadFinished.connect(lambda ok: done.setdefault("ok", ok))
-        try:
-            page_mod.clear_cache_then(lambda: None)        # 别处刚发起的清理
-            page_mod.load_url(pg, QUrl(base_a + ("/states.html" if i % 2 else "/form.html")))
-            deadline = time.time() + 8
-            while "ok" not in done and time.time() < deadline:
-                browser.processEvents()
-                time.sleep(0.002)
-        finally:
-            pg.loadFinished.disconnect(conn)
-        assert done.get("ok") is True, f"第 {i} 次导航卡住了：{done}"
-
-
-def test_model_open_during_a_cache_clear(browser, servers):
-    """模型的 open 赶上清理在途：照样很快成功。"""
-    base_a, _ = servers
-    assert _call(browser, "open", url=base_a + "/form.html", timeout=20)["ok"]
-    _wait_cache_idle(browser)
-    page_mod.clear_cache_then(lambda: None)
-    t0 = time.perf_counter()
-    r = _call(browser, "open", url=base_a + "/states.html", timeout=10)
-    assert r["ok"] is True, r
-    assert (time.perf_counter() - t0) < 5, "不该卡到超时"
-
-
-def test_clears_never_overlap(browser, servers):
-    """清理在途时再要清：排在同一次后面，不叠第二次（叠起来时前一次的完成信号会提前放行导航）。"""
-    _call(browser, "open", url=servers[0] + "/form.html", timeout=20)
-    _wait_cache_idle(browser)
-    calls = []
-    profile = page_mod._get_profile()
-    real = profile.clearHttpCache
-    order = []
-    try:
-        profile.clearHttpCache = lambda: (calls.append(1), real())[1]
-        page_mod.clear_cache_then(lambda: order.append("a"))
-        page_mod.clear_cache_then(lambda: order.append("b"))
-        assert len(calls) == 1
-        assert order == [], "清完之前谁都不放行"
-        _wait_cache_idle(browser)
-        assert order == ["a", "b"]
-    finally:
-        del profile.clearHttpCache
-
-
-def test_close_defers_the_cache_clear_to_the_next_navigation(browser, servers):
-    """关浏览器不再延时清缓存（会撞上紧跟着的重开），只标脏；下一次导航先清完再走。"""
-    base_a, _ = servers
-    assert _call(browser, "open", url=base_a + "/form.html", timeout=20)["ok"]
-    _call(browser, "close", timeout=10)
-    assert page_mod.cache_dirty() and not page_mod.cache_clearing(), "关闭时不发清理"
-    for _ in range(20):                                # 以前的轮询清理会在这段时间里发出去
-        browser.processEvents()
-        time.sleep(0.01)
-    assert not page_mod.cache_clearing()
-    r = _call(browser, "open", url=base_a + "/states.html", timeout=10)
-    assert r["ok"] is True, r
-    assert not page_mod.cache_dirty(), "重开的第一次导航已经清过"
 
 
 def test_close_while_settle_pending_returns_closed(browser, servers):
@@ -568,13 +461,13 @@ def test_close_while_settle_pending_returns_closed(browser, servers):
     t = threading.Thread(target=worker, daemon=True)
     t.start()
     deadline = time.time() + 3
-    while time.time() < deadline and not b._pending:
-        browser.processEvents()
+    while time.time() < deadline and not b._waiting:
+        thread.spin_once()
         time.sleep(0.005)
-    assert b._pending, "settle 应已登记在途"
+    assert b._waiting, "settle 应已登记在途"
     t0 = time.perf_counter()
     page_mod.close_browser()
-    browser.processEvents()
+    thread.spin_once()
     t.join(timeout=5)
     elapsed = (time.perf_counter() - t0) * 1000
     r = box.get("r")
@@ -604,17 +497,8 @@ def _out(browser):
     return r.get("value")
 
 
-def _tool(app, fn, *a, **kw):
-    """工具函数须在 worker 线程调（bridge.call 主线程直调会死锁），主线程泵事件。"""
-    box = {}
-    t = threading.Thread(target=lambda: box.setdefault("r", fn(*a, **kw)), daemon=True)
-    t.start()
-    deadline = time.time() + 40
-    while t.is_alive() and time.time() < deadline:
-        app.processEvents()
-        time.sleep(0.005)
-    t.join(timeout=2)
-    return box.get("r")
+def _tool(_host, fn, *a, **kw):
+    return _wait_done(lambda: fn(*a, **kw), 40)
 
 
 def test_root_ref_refs_stable_and_click_hits_right_element(browser, servers):
@@ -901,27 +785,21 @@ def test_two_sessions_each_keep_their_own_tab(browser, servers, trusted_tools, m
 def _open_visual(browser, servers, tb, path="/visual.html"):
     r = _tool(browser, tb.browser_open.func, servers[0] + path)
     assert "已打开" in r, r
-    # 页面得是可见、有焦点的：offscreen 里不显示的话 visibilityState=hidden，焦点事件不触发、
+    # 页面得是可见、有焦点的：面板收着的话 visibilityState=hidden，焦点事件不触发、
     # CSS 动画不走、定时器被节流——这几个误判陷阱全都不会发作，测了等于没测（变异实测）
-    view = page_mod.get_browser().view
-    view.resize(800, 600)
-    view.show()
-    view.activateWindow()
-    view.setFocus()
+    browser.show(800, 600)
     deadline = time.time() + 3
     while True:                              # 焦点是异步到的
         state_js = _call(browser, "js", code="document.visibilityState + '/' + document.hasFocus()")
         if state_js.get("value") == "visible/true" or time.time() > deadline:
             break
-        view.activateWindow()
-        view.setFocus()
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.05)
     assert state_js.get("value") == "visible/true", state_js
     snap = _tool(browser, tb.browser_snapshot.func, mode="all")
     deadline = time.time() + 0.3            # 让时钟在动作前的空闲期里跳几下
     while time.time() < deadline:
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.01)
     return snap
 
@@ -1011,7 +889,7 @@ def test_window_open_from_a_model_click_is_allowed(browser, servers, trusted_too
 
 
 def test_click_on_a_hidden_panel_opens_the_new_tab(browser, servers, trusted_tools):
-    """面板没显示时点击照样是真实鼠标（页面临时借到不上屏的窗口），开新标签算模型发起，照样开。"""
+    """面板没显示时点击照样是真实鼠标（页面临时挪到屏幕外的小窗口里），开新标签算模型发起，照样开。"""
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/newtab.html")
     assert not page_mod.get_browser().view.isVisible()
@@ -1046,12 +924,12 @@ def test_tab_close_and_open_in_new_tab(browser, servers, trusted_tools):
     assert len(ids) == 2 and cur == ids[1] and "共 2 个标签" in out, out
     closed = _tool(browser, tb.browser_tabs.func, "close", ids[1])
     for _ in range(20):
-        browser.processEvents()
+        thread.spin_once()
     assert _tabs_now() == ([ids[0]], ids[0]), _tabs_now()
     assert f"已关闭标签 #{ids[1]}" in closed
     last = _tool(browser, tb.browser_tabs.func, "close", ids[0])
     for _ in range(20):
-        browser.processEvents()
+        thread.spin_once()
     assert "浏览器也关了" in last and page_mod._browser is None
     assert _tool(browser, tb.browser_tabs.func) == tb._NO_PAGE
 
@@ -1112,19 +990,30 @@ def test_button_under_a_mask_is_not_clicked(browser, servers, trusted_tools):
     assert _js_value(browser, "document.getElementById('out').textContent") == "付款按钮被点了"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="只在 Windows 上看得到鼠标在哪")
 def test_real_click_does_not_move_the_users_mouse(browser, servers, trusted_tools):
-    """用户实测：真实点击把他的鼠标拽走了（QTest.mouseMove 会 QCursor.setPos）。
-    事件要直接发给 view，系统光标原地不动；点击照样送到。"""
-    from PySide6.QtCore import QPoint
-    from PySide6.QtGui import QCursor
+    """用户实测：真实点击把他的鼠标拽走了。系统光标原地不动；点击照样送到。
+
+    只看、不去挪用户的鼠标。他这会儿正动着鼠标的话重来一次；换着两处点，真会拽的话两次落的地方不一样，躲不过去。"""
+    import ctypes.wintypes
     tb = trusted_tools
     snap = _open_visual(browser, servers, tb, "/pointer.html")
-    QCursor.setPos(QPoint(3, 4))
-    browser.processEvents()
-    before = QCursor.pos()
+
+    def where():
+        at = ctypes.wintypes.POINT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(at))
+        return at.x, at.y
+    for _ in range(20):
+        seen = [where()]
+        for x, y in ((700, 500), (300, 200)):
+            assert _call(browser, "mouse", x=x, y=y)["ok"]
+            seen.append(where())
+        if len(set(seen)) == 1:
+            break
+        time.sleep(0.3)
+    assert len(set(seen)) == 1, f"系统光标被移动了：{seen}"
     out = _click(browser, tb, snap, "更多操作")
     assert "[expanded=true]" in out, out
-    assert QCursor.pos() == before, f"系统光标被移动了：{before} → {QCursor.pos()}"
 
 
 def test_click_emits_the_agent_cursor_and_typing_parks_it(browser, servers, trusted_tools):
@@ -1156,46 +1045,17 @@ def test_click_emits_the_agent_cursor_and_typing_parks_it(browser, servers, trus
     assert [s[3] for s in seen] == ["blocked"], seen
 
 
-def test_focus_goes_back_only_when_the_user_was_typing(browser, servers, trusted_tools):
-    """用户正在灵犀输入框里打字：模型点完网页把键盘焦点还给他。没在打字就留在网页上
-    （antd 下拉框这类一失焦就收起）。"""
-    from PySide6.QtWidgets import QApplication, QLineEdit
-    tb = trusted_tools
-    snap = _open_visual(browser, servers, tb, "/pointer.html")
-    view = page_mod.get_browser().view
-    box = QLineEdit(view.window())        # 和网页在同一个窗口里，像灵犀的输入框
-    box.setGeometry(0, 0, 10, 10)
-    box.show()
-
-    def focus_box():
-        box.setFocus()
-        for _ in range(20):
-            browser.processEvents()
-        assert QApplication.focusWidget() is box
-
-    focus_box()
-    page_mod.note_user_typing()
-    _click(browser, tb, snap, "更多操作")
-    assert QApplication.focusWidget() is box, "正在打字：焦点还给输入框"
-    focus_box()
-    page_mod._user_typed_at = 0.0          # 很久没打字
-    _click(browser, tb, snap, "立即付款")
-    assert QApplication.focusWidget() is not box, "没在打字：焦点留在网页上"
-    box.deleteLater()
-
-
 def test_hidden_panel_still_gets_a_real_click(browser, servers, trusted_tools):
     """面板没显示时 Chromium 不收输入事件：以前退回脚本点击（按下才打开的组件没反应）。现在页面
-    临时借到不上屏的窗口，照样发真实鼠标，点完放回去、还藏着。"""
+    临时挪到屏幕外的小窗口里，照样发真实鼠标，点完放回去、还藏着。"""
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/pointer.html")
-    view = page_mod.get_browser().view
-    assert not view.isVisible()
+    assert not page_mod.get_browser().view.isVisible()
     snap = _tool(browser, tb.browser_snapshot.func, mode="all")
     out = _tool(browser, tb.browser_click.func, _ref_of(snap, "立即付款"))
     assert "改用脚本点击" not in out and "没确认" not in out, out
-    _call(browser, "settle", ms=400)                 # 动作完 0.15 秒后才还回去（让页面处理完）
-    assert not view.isVisible(), "点完放回去、还藏着"
+    _call(browser, "settle", ms=400)                 # 动作完过一会儿才还回去（让页面处理完）
+    assert not page_mod.get_browser().view.isVisible() and browser.where()[::3] == [True, False], "点完放回去、还藏着"
     assert _js_value(browser, "document.getElementById('out').textContent") == "付款按钮被点了"
 
 
@@ -1241,8 +1101,8 @@ def test_click_that_starts_a_slow_navigation_is_not_called_a_no_op(browser, serv
 
 
 def test_hidden_panel_still_reports_the_real_style_change(browser, servers, trusted_tools):
-    """复审 #6：面板没显示时过渡不走，以前只能说「样式核对给不出结论」。现在动作期间页面借到
-    不上屏的窗口显示着，过渡照常跑，样式变了照实报；动作完还回去、页面还是隐藏的。"""
+    """复审 #6：面板没显示时过渡不走，以前只能说「样式核对给不出结论」。现在动作期间页面挪到
+    屏幕外的小窗口里显示着，过渡照常跑，样式变了照实报；动作完还回去、页面还是隐藏的。"""
     tb = trusted_tools
     # 从没显示过的面板（用户一直在看文件标签）：过渡停在起点不走
     _tool(browser, tb.browser_open.func, servers[0] + "/visual.html")
@@ -1274,9 +1134,6 @@ def fake_vision(monkeypatch):
 
 def test_screenshot_sends_a_real_picture_with_the_question(browser, servers, trusted_tools,
                                                            fake_vision):
-    import base64
-
-    from PySide6.QtGui import QImage
     tb = trusted_tools
     snap = _open_visual(browser, servers, tb)
     ref = _ref_of(snap, "上海")
@@ -1284,10 +1141,10 @@ def test_screenshot_sends_a_real_picture_with_the_question(browser, servers, tru
     assert "浅蓝底色" in out and "不是原图" in out, out
     prompt, images = fake_vision[0]
     assert "上海那一行是什么底色" in prompt and "不要猜" in prompt
-    img = QImage.fromData(base64.b64decode(images[0][1]), "PNG")
-    assert not img.isNull() and img.width() >= 50 and img.height() >= 50
+    img = _picture(images[0][1])
+    assert base64.b64decode(images[0][1]).startswith(b"\x89PNG") and img.width >= 50 and img.height >= 50
     # 不是一张纯白图：页面上有文字和色块
-    colors = {img.pixel(x, y) for x in range(0, img.width(), 7) for y in range(0, img.height(), 7)}
+    colors = {img.getpixel((x, y)) for x in range(0, img.width, 7) for y in range(0, img.height, 7)}
     assert len(colors) > 3, "截到的是空白图"
 
 
@@ -1341,14 +1198,9 @@ def test_screenshot_does_not_send_a_blank_picture(browser, servers, trusted_tool
 def test_screenshot_still_works_when_the_window_is_minimized_or_the_panel_hidden(
         browser, servers, trusted_tools, fake_vision):
     """窗口最小化 / 面板收起时页面不画，以前截出空白或直接报错，模型转头去下载网页源码自己解析
-    （实测）。现在临时挪进不上屏的窗口照常画，截完放回原处、原来是藏着的还藏着。"""
-    import base64
-
-    from PySide6.QtGui import QImage
+    （实测）。现在临时挪进屏幕外的小窗口照常画，截完放回原处、原来是藏着的还藏着。"""
     tb = trusted_tools
     _open_visual(browser, servers, tb)
-    view = page_mod.get_browser().view
-    parent, size = view.parentWidget(), view.size()
     # 挪的是同一个页面，不是重开：脚本里的状态、填了一半的输入、地址都还在（不会要重新登录）
     _call(browser, "js", code=(
         "window.__keep = 42; document.body.insertAdjacentHTML('beforeend', '<input id=half>');"
@@ -1364,39 +1216,32 @@ def test_screenshot_still_works_when_the_window_is_minimized_or_the_panel_hidden
         n = len(fake_vision)
         out = _tool(browser, tb.browser_screenshot.func, "页面上有什么")
         assert len(fake_vision) == n + 1 and "空白图" not in out and "截不到" not in out, out
-        _call(browser, "settle", ms=400)             # 动作完 0.15 秒后才还回去
-        img = QImage.fromData(base64.b64decode(fake_vision[-1][1][0][1]))
-        assert img.width() >= 200 and img.height() >= 100
+        _call(browser, "settle", ms=400)             # 动作完过一会儿才还回去
+        img = _picture(fake_vision[-1][1][0][1])
+        assert img.width >= 200 and img.height >= 100
         return out
 
-    view.window().showMinimized()
+    browser.run("win.minimize(); browser.push()")
     _call(browser, "settle", ms=200)
     try:
         picture()
-        assert view.parentWidget() is parent and view.size() == size, "放回原处、大小不变"
+        assert browser.where() == [True, 800, 600, True], "放回原处、大小不变"
         still_the_same_page()
     finally:
-        view.window().showNormal()
+        browser.run("win.restore(); browser.push()")
     _call(browser, "settle", ms=200)
 
-    view.hide()
+    browser.hide()
     _call(browser, "settle", ms=200)
-    try:
-        picture()
-        assert view.isHidden() and view.parentWidget() is parent, "原来藏着的还藏着"
-        still_the_same_page()
-    finally:
-        view.show()
+    picture()
+    assert browser.where() == [True, 800, 600, False], "原来藏着的还藏着"
+    still_the_same_page()
 
 
 def test_screenshot_gives_the_picture_itself_to_a_model_that_can_see(browser, servers, trusted_tools,
                                                                      monkeypatch):
     """主模型能看图：截图原样交给它（返回值带图），不再调识别模型转述。实测识别模型和主模型
     本是同一个 DeepSeek，转述有损——纳付书前后裁了五六次。经过 _exclusive 拼字也不能把图丢了。"""
-    import base64
-
-    from PySide6.QtGui import QImage
-
     from src import models, tool_images
     tb = trusted_tools
     snap = _open_visual(browser, servers, tb)
@@ -1409,8 +1254,8 @@ def test_screenshot_gives_the_picture_itself_to_a_model_that_can_see(browser, se
     out = _tool(browser, tb.browser_screenshot.func, "")
     assert isinstance(out, tool_images.WithImages) and "直接看图" in out, out
     [(mime, b64)] = out.images
-    img = QImage.fromData(base64.b64decode(b64))
-    assert mime == "image/png" and img.width() >= 200 and img.height() >= 100
+    img = _picture(b64)
+    assert mime == "image/png" and img.width >= 200 and img.height >= 100
     out = _tool(browser, tb.browser_screenshot.func, "上海那一行", ref=_ref_of(snap, "上海"))
     assert isinstance(out, tool_images.WithImages) and "局部放大" in out and len(out.images) == 1, out
 
@@ -1420,16 +1265,9 @@ def test_full_page_screenshot_takes_the_whole_page_in_one_call_in_segments(brows
     """核对整页时不用滚一屏截一张（第八次复测核对阶段截了 14 张）：full_page 一次截全，切成每段
     ≤1500 高交出去（实测一整张长图被服务端缩小，20 个数读错 5、6 个；切段 20 / 20）。截完页面
     大小、滚动位置、所在面板都照旧；太长的页只截前 8000 像素并说清楚。"""
-    import base64
-
-    from PySide6.QtGui import QImage
-
     from src import models, tool_images
-    from src.browser import bridge as bridge_mod
     tb = trusted_tools
     _open_visual(browser, servers, tb, path="/states.html")
-    view = page_mod.get_browser().view
-    parent, size = view.parentWidget(), view.size()
     # 一张约 3400 像素高的页：最底下一块蓝色，截全了最后一段里才有它
     _call(browser, "js", code=(
         "document.body.insertAdjacentHTML('beforeend', `<div style='height:3200px'></div>"
@@ -1441,32 +1279,28 @@ def test_full_page_screenshot_takes_the_whole_page_in_one_call_in_segments(brows
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("能看图时不调识别模型")))
     out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
     assert isinstance(out, tool_images.WithImages) and "整页截图" in out and "切成" in out, out
-    imgs = [QImage.fromData(base64.b64decode(b)) for _m, b in out.images]
-    assert len(imgs) >= 3 and all(i.height() <= 1500 for i in imgs), [i.height() for i in imgs]
-    assert sum(i.height() for i in imgs) >= 3300, "从上到下截全了"
+    imgs = [_picture(b) for _m, b in out.images]
+    assert len(imgs) >= 3 and all(i.height <= 1500 for i in imgs), [i.height for i in imgs]
+    assert sum(i.height for i in imgs) >= 3300, "从上到下截全了"
     last = imgs[-1]
-    blue = last.pixelColor(last.width() // 2, last.height() - 60)
-    assert blue.blue() > 180 and blue.red() < 80, blue.name()
-    assert view.parentWidget() is parent and view.size() == size, "网页控件放回原处、大小不变"
+    red, _green, blue = last.getpixel((last.width // 2, last.height - 60))
+    assert blue > 180 and red < 80, (red, blue)
+    assert browser.where() == [True, 800, 600, True], "网页放回原处、大小不变"
     assert _call(browser, "js", code="scrollY")["value"] == 500, "滚动位置照旧"
 
-    # 面板收着（网页控件整个动作期间借在不上屏的窗口里）：同样截全，截完视口缩回、滚回原处
-    view.hide()
-    try:
-        out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
-        assert isinstance(out, tool_images.WithImages) and len(out.images) >= 3, out
-        assert _call(browser, "js", code="[innerHeight, scrollY].join(',')")["value"] == \
-            f"{size.height()},500", "视口缩回原高、滚回原处"
-        _call(browser, "settle", ms=400)             # 动作完 0.15 秒后才还回去
-        assert view.isHidden() and view.parentWidget() is parent, "原来藏着的还藏着"
-    finally:
-        view.show()
-        _call(browser, "settle", ms=200)
-
-    monkeypatch.setattr(bridge_mod.BrowserBridge, "_FULL_PAGE_MAX_CSS", 2000)
+    # 面板收着（网页整个动作期间挪在屏幕外的小窗口里）：同样截全，截完视口缩回、滚回原处
+    browser.hide()
     out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
-    assert "只截了前" in out and sum(QImage.fromData(base64.b64decode(b)).height()
-                                    for _m, b in out.images) <= 2000, out
+    assert isinstance(out, tool_images.WithImages) and len(out.images) >= 3, out
+    assert _call(browser, "js", code="[innerHeight, scrollY].join(',')")["value"] == "600,500", "视口缩回原高、滚回原处"
+    _call(browser, "settle", ms=400)                 # 动作完过一会儿才还回去
+    assert browser.where() == [True, 800, 600, False], "原来藏着的还藏着"
+    browser.show(800, 600)
+    _call(browser, "settle", ms=200)
+
+    monkeypatch.setattr(shell_engine.ShellBridge, "_FULL_PAGE_MAX_CSS", 2000)
+    out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
+    assert "只截了前" in out and sum(_picture(b).height for _m, b in out.images) <= 2000, out
     bad = _tool(browser, tb.browser_screenshot.func, "", ref="e1", full_page=True)
     assert bad.startswith("截图失败") and "full_page" in bad
 
@@ -1690,31 +1524,6 @@ def test_going_back_waits_until_the_page_has_loaded(browser, servers, trusted_to
     assert "没加载完" in out, "后退到还在加载的页面：等不到就如实说，不拿半截页面当结果"
 
 
-def test_full_page_segments_are_in_page_pixels_on_high_dpi(browser):
-    """高 DPI 屏上截出来是物理像素（1.5、2 倍宽）：按网页像素宽交出去（同平常的截图），切段也按
-    网页像素算——不然白多一倍多 token，每段也不是说好的 1500 高。"""
-    import base64
-
-    from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
-    br = bridge_mod.get_bridge()
-    pix = QPixmap(400, 6400)
-    pix.fill(QColor("white"))
-    p = QPainter(pix)
-    p.fillRect(0, 6000, 400, 400, QColor(30, 60, 220))
-    p.end()
-    pix.setDevicePixelRatio(2.0)                       # 网页上是 200×3200
-    got = {}
-    orig = br._reply
-    br._reply = lambda req, payload: got.update(payload)
-    try:
-        br._reply_segments({}, pix, 3200, False)
-    finally:
-        br._reply = orig
-    sizes = [QImage.fromData(base64.b64decode(s["png"])).size() for s in got["segments"]]
-    assert [(s.width(), s.height()) for s in sizes] == [(200, 1500), (200, 1500), (200, 200)], sizes
-    assert (got["width"], got["height"]) == (200, 3200)
-
-
 def _open_pictures(browser, servers, tb):
     """一张比面板宽、装在左右滚动框里的单据图（同源），一张跨源的图（没给 CORS，取不到原文件）。"""
     _open_visual(browser, servers, tb, path="/states.html")
@@ -1806,10 +1615,6 @@ def test_open_page_note_does_not_start_the_browser(monkeypatch):
 def test_screenshot_can_zoom_into_a_part_of_a_picture(browser, servers, trusted_tools, monkeypatch):
     """看清图上的一小块（纳付书上的圈）：给图片的 ref 加 region「x,y,宽,高」只放大那一块。以前模型
     下载原图、用 Python 裁图再 read_image，绕了 6 轮（第九次复测）。"""
-    import base64
-
-    from PySide6.QtGui import QImage
-
     from src import models, tool_images
     tb = trusted_tools
     snap = _open_pictures(browser, servers, tb)
@@ -1817,13 +1622,13 @@ def test_screenshot_can_zoom_into_a_part_of_a_picture(browser, servers, trusted_
     monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
     out = _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="1500,0,300,300")
     assert isinstance(out, tool_images.WithImages) and "1800×300 里的 1500,0,300,300" in out, out
-    img = QImage.fromData(base64.b64decode(out.images[0][1]))
-    assert (img.width(), img.height()) == (1200, 1200), "放大到看得清（这块放大 4 倍）"
-    c = img.pixelColor(600, 600)
-    assert c.blue() > 180 and c.red() < 80, "裁的是右边蓝的那块"
+    img = _picture(out.images[0][1])
+    assert (img.width, img.height) == (1200, 1200), "放大到看得清（这块放大 4 倍）"
+    red, _green, blue = img.getpixel((600, 600))
+    assert blue > 180 and red < 80, "裁的是右边蓝的那块"
     out = _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="0,0,300,300")
-    c = QImage.fromData(base64.b64decode(out.images[0][1])).pixelColor(600, 600)
-    assert c.red() > 180 and c.blue() < 80, "左边红的那块"
+    red, _green, blue = _picture(out.images[0][1]).getpixel((600, 600))
+    assert red > 180 and blue < 80, "左边红的那块"
     out = _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="0,0,10,10")
     assert "放大 6.0 倍 · 60×60" in out, "很小的一块最多放大 6 倍"
     out = _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="0,0,1800,300")
@@ -1837,7 +1642,7 @@ def test_screenshot_can_zoom_into_a_part_of_a_picture(browser, servers, trusted_
                         lambda p, imgs, **k: asked.append((p, imgs)) or ("识图", "蓝色"))
     out = _tool(browser, tb.browser_screenshot.func, "什么颜色", ref=ref, region="1500,0,300,300")
     assert "蓝色" in out and "局部" in asked[0][0], out
-    assert QImage.fromData(base64.b64decode(asked[0][1][0][1])).width() == 1200
+    assert _picture(asked[0][1][0][1]).width == 1200
 
     monkeypatch.setattr(tool_images, "model_sees_images", lambda: True)
     assert "写法是" in _tool(browser, tb.browser_screenshot.func, "", ref=ref, region="右下角")
@@ -1852,10 +1657,6 @@ def test_screenshot_of_a_picture_gives_its_whole_original_file(browser, servers,
                                                               monkeypatch):
     """ref 是图片：取原文件交出去——完整、原始分辨率，不受面板宽度和外层滚动框限制（实测单据图
     比面板宽、被 figure 切掉一截，缩小了字糊，纳付书裁了五六次）。"""
-    import base64
-
-    from PySide6.QtGui import QImage
-
     from src import models, tool_images
     tb = trusted_tools
     snap = _open_pictures(browser, servers, tb)
@@ -1868,14 +1669,14 @@ def test_screenshot_of_a_picture_gives_its_whole_original_file(browser, servers,
     out = _tool(browser, tb.browser_screenshot.func, "", ref=_img_ref(snap, "1800x300"))
     assert isinstance(out, tool_images.WithImages) and "原文件" in out and "1800x300.png" in out, out
     [(mime, b64)] = out.images
-    img = QImage.fromData(base64.b64decode(b64))
-    assert mime == "image/png" and (img.width(), img.height()) == (1800, 300), "整张原图，没被切"
-    assert img.pixelColor(1790, 150).blue() > 200, "右边被框挡住的那截也在"
+    img = _picture(b64)
+    assert mime == "image/png" and (img.width, img.height) == (1800, 300), "整张原图，没被切"
+    assert img.getpixel((1790, 150))[2] > 200, "右边被框挡住的那截也在"
 
     # 太大的原图等比缩到 2048 以内
     out = _tool(browser, tb.browser_screenshot.func, "", ref=_img_ref(snap, "3000x600"))
-    img = QImage.fromData(base64.b64decode(out.images[0][1]))
-    assert img.width() == 2048 and abs(img.height() - 410) <= 1, (img.width(), img.height())
+    img = _picture(out.images[0][1])
+    assert img.width == 2048 and abs(img.height - 410) <= 1, (img.width, img.height)
 
     # bmp 这类不是各家都收的格式：转成 PNG 再交
     out = _tool(browser, tb.browser_screenshot.func, "", ref=_img_ref(snap, "320x160"))
@@ -1889,22 +1690,19 @@ def test_screenshot_of_a_picture_gives_its_whole_original_file(browser, servers,
 def test_screenshot_of_a_picture_sends_the_original_to_the_image_model(browser, servers, trusted_tools,
                                                                        fake_vision):
     """主模型看不了图：交给识别模型的也是原文件，不是截屏。报坐标（locate）要屏幕位置，照旧截屏。"""
-    import base64
-
-    from PySide6.QtGui import QImage
     tb = trusted_tools
     snap = _open_pictures(browser, servers, tb)
     ref = _img_ref(snap, "1800x300")
     out = _tool(browser, tb.browser_screenshot.func, "右边是什么颜色", ref=ref)
     assert "网页图片原文件 · 1800x300.png" in out and "识别模型" in out, out
     prompt, images = fake_vision[-1]
-    img = QImage.fromData(base64.b64decode(images[0][1]))
-    assert (img.width(), img.height()) == (1800, 300) and "右边是什么颜色" in prompt
+    img = _picture(images[0][1])
+    assert (img.width, img.height) == (1800, 300) and "右边是什么颜色" in prompt
     n = len(fake_vision)
     loc = _tool(browser, tb.browser_screenshot.func, "红块在哪", ref=ref, locate=True)
     assert len(fake_vision) == n + 1 and "原文件" not in loc, loc
-    img = QImage.fromData(base64.b64decode(fake_vision[-1][1][0][1]))
-    assert (img.width(), img.height()) != (1800, 300), "报坐标用截屏"
+    img = _picture(fake_vision[-1][1][0][1])
+    assert (img.width, img.height) != (1800, 300), "报坐标用截屏"
 
 
 def test_screenshot_of_an_element_cut_by_a_scroll_box_zooms_out(browser, servers, trusted_tools,
@@ -2385,23 +2183,13 @@ def test_fill_form_leaves_each_field_like_a_person_so_blur_formatting_runs(brows
         "JSON.stringify([document.querySelector(\"[aria-label='千分位']\").value,"
         " document.querySelector(\"[aria-label='千分位']\").dataset.moves])"))["value"])
     assert got == ["5,000", "进出进出"], got
-    # 视图有焦点时浏览器自己发 focus / blur：不再补一遍（页面只收到一次进、一次出）
-    from PySide6.QtWidgets import QApplication
-    from src.browser import page as page_mod
-    view = page_mod.get_browser().view
-    view.show(); view.activateWindow(); view.setFocus()
-    try:
-        for _ in range(100):
-            QApplication.processEvents()
-            if _call(browser, "js", code="document.hasFocus()")["value"]:
-                break
-        assert _call(browser, "js", code="document.hasFocus()")["value"], "前提：页面拿到焦点"
-        out = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "64000"}], delta=False)
-        assert '（千分位）："64,000"' in out, out
-        moves = _call(browser, "js", code="document.querySelector(\"[aria-label='千分位']\").dataset.moves")
-        assert moves["value"] == "进出进出进出", moves
-    finally:
-        view.hide()
+    # 页面自己有焦点时浏览器自己发 focus / blur：不再补一遍（页面只收到一次进、一次出）
+    browser.show()
+    assert _wait_for(browser, lambda: _call(browser, "js", code="document.hasFocus()")["value"]), "前提：页面拿到焦点"
+    out = _tool(browser, tb.browser_fill_form.func, [{"ref": ref, "value": "64000"}], delta=False)
+    assert '（千分位）："64,000"' in out, out
+    moves = _call(browser, "js", code="document.querySelector(\"[aria-label='千分位']\").dataset.moves")
+    assert moves["value"] == "进出进出进出", moves
 
 
 def test_fill_form_drops_a_false_no_change_but_keeps_navigation(browser, servers, trusted_tools, monkeypatch):
@@ -2613,33 +2401,6 @@ def test_click_in_cross_origin_iframe_asks_even_when_top_trusted(browser, server
         sess.browser_origin_allowlist.update(old_allow)
 
 
-def test_offscreen_close_exit_code_zero():
-    """offscreen 子进程：建浏览器→关闭→自然退出，退出码必须为 0（§11.6 profile 常驻回归）。"""
-    import subprocess
-    import sys
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    code = (
-        "from PySide6.QtWidgets import QApplication\n"
-        "app = QApplication([])\n"
-        "from src.browser import page as page_mod\n"
-        "b = page_mod.get_browser()\n"
-        "b.view.load('about:blank')\n"
-        "for _ in range(200):\n"
-        "    app.processEvents()\n"
-        "page_mod.close_browser()\n"
-        "for _ in range(200):\n"
-        "    app.processEvents()\n"
-        "print('closed', flush=True)\n"
-    )
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen",
-               QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu",
-               NO_PROXY="localhost,127.0.0.1", no_proxy="localhost,127.0.0.1",
-               PYTHONIOENCODING="utf-8")
-    r = subprocess.run([sys.executable, "-c", code], cwd=root, env=env,
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-    assert r.returncode == 0, (
-        f"exit={r.returncode}\nstdout={r.stdout[-500:]!r}\nstderr={r.stderr[-1500:]!r}")
-
 # ── 评测 012 暴露的两个调试闭环问题：改完文件重开要用新代码；控制台只看这次加载 ──────────
 
 @pytest.fixture()
@@ -2760,38 +2521,31 @@ def _wait_for(browser, check, secs=6.0):
     while time.time() < deadline:
         if check():
             return True
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.05)
     return check()
 
 
 def test_panel_reload_and_address_bar_run_the_new_code(browser, editable_site):
     """复审 #14：面板的「刷新」和地址栏重开拿到的是缓存里的旧 app.js，只有模型的 browser_open
-    清了缓存。现在刷新绕过缓存，本机地址从地址栏打开也先清缓存。"""
-    from src.ui.browser_panel import BrowserView
+    跑新的。现在刷新绕过缓存，本机地址从地址栏打开也一样。"""
     base, app_js = editable_site
     old = time.time() - 365 * 24 * 3600
-    bv = BrowserView()
-    bv.resize(900, 700)
-    bv.show()
-    try:
-        bv.address.setText(base + "/index.html")
-        bv._navigate()
-        assert _wait_for(browser, lambda: _out(browser) == "v1"), _out(browser)
-        app_js.write_text("document.getElementById('out').textContent = 'v2';\n", encoding="utf-8")
+
+    def shows(want):
+        return _wait_for(browser, lambda: page_mod.is_browser_open() and not page_mod.get_browser().current.loading and _out(browser) == want)
+
+    def edit(text):
+        app_js.write_text(f"document.getElementById('out').textContent = '{text}';\n", encoding="utf-8")
         os.utime(app_js, (old, old))
-        bv._page_action("reload")
-        assert _wait_for(browser, lambda: _out(browser) == "v2"), f"点刷新还在跑旧代码：{_out(browser)}"
-        # 正在加载时不清缓存（和在途导航一起清会卡住）：等这次刷新加载完再从地址栏重开
-        assert _wait_for(browser, lambda: not bv._loading)
-        app_js.write_text("document.getElementById('out').textContent = 'v3';\n", encoding="utf-8")
-        os.utime(app_js, (old, old))
-        bv.address.setText(base + "/index.html")
-        bv._navigate()
-        assert _wait_for(browser, lambda: _out(browser) == "v3"), f"地址栏重开还在跑旧代码：{_out(browser)}"
-    finally:
-        bv.close()
-        bv.deleteLater()
+    browser.engine.visit(base + "/index.html")
+    assert shows("v1"), _out(browser)
+    edit("v2")
+    browser.engine.drive("reload", page_mod.current_tab_id())
+    assert shows("v2"), f"点刷新还在跑旧代码：{_out(browser)}"
+    edit("v3")
+    browser.engine.visit(base + "/index.html")
+    assert shows("v3"), f"地址栏重开还在跑旧代码：{_out(browser)}"
 
 
 def test_leaving_a_page_with_unsaved_changes(browser, servers, trusted_tools):
@@ -2898,7 +2652,7 @@ def test_page_confirm_asks_the_user_when_they_clicked(browser, servers, trusted_
     assert _wait_for(browser, lambda: _out(browser) == "cancelled")
     asked = len(calls["js"])
     _user_click(browser, "del")
-    browser.processEvents()
+    thread.spin_once()
     assert _wait_for(browser, lambda: _out(browser) == "cancelled")
     assert len(calls["js"]) == asked, "勾了别再弹框还在问"
 
@@ -2958,7 +2712,7 @@ def test_basic_auth_asks_the_user_and_keeps_the_password_from_the_model(browser,
 
 
 @pytest.fixture(scope="module")
-def https_server(qapp, tmp_path_factory):
+def https_server(tmp_path_factory):
     """本机 https，自签证书（本机开发服务常这样）。"""
     import datetime
     import ssl
@@ -2993,43 +2747,28 @@ def https_server(qapp, tmp_path_factory):
 
 def test_self_signed_local_certificate(browser, trusted_tools, https_server):
     """复审 #17：本机 https 自签证书以前直接打不开。模型打开：不替它放行、如实说；
-    面板证书页点「仍然访问（只这次）」后放行这个 host:port，关浏览器就忘。"""
-    from src.ui.browser_panel import BrowserView
+    用户在面板证书页点「仍然访问（只这次）」后放行这个 host:port，关浏览器就忘。"""
     tb = trusted_tools
     page_mod.drain_model_events()
-    out = _tool(browser, tb.browser_open.func, https_server + "/form.html", timeout=10)
+    url = https_server + "/form.html"
+    out = _tool(browser, tb.browser_open.func, url, timeout=10)
     assert "证书不受信任" in out and "仍然访问" in out, out
-    bv = BrowserView()
-    bv.resize(900, 700)
-    bv.show()
-    try:
-        bv.navigate(https_server + "/form.html")
-        assert _wait_for(browser, lambda: bv.failed and bv.error_page.kind == "cert")
-        assert bv.error_page.proceed_btn.isVisibleTo(bv.error_page), "本机地址给「仍然访问」"
-        bv.error_page.proceed_btn.click()
-        assert _wait_for(browser, lambda: not bv.failed and "设置" in (
-            _call(browser, "js", code="document.title + document.body.innerText").get("value") or ""))
-    finally:
-        bv.close()
-        bv.deleteLater()
+    assert _wait_for(browser, lambda: (page_mod.get_browser().current.cert or {}).get("url") == url), "面板认得出是证书的事"
+    page_mod.allow_certificate(url)
+    browser.engine.visit(url)
+    assert _wait_for(browser, lambda: "设置" in (
+        _call(browser, "js", code="document.title + document.body.innerText").get("value") or ""))
     page_mod.close_browser()
     assert page_mod._cert_allowed == set(), "「只这次」：关掉浏览器就忘"
 
 
-def test_public_certificate_error_offers_no_way_through(qapp):
-    """公网网站证书不受信任可能就是有人冒充：只给「返回」，不给「仍然访问」；本机的两个都给。"""
-    from src.ui.browser_panel import _ErrorPage
-    ep = _ErrorPage()
-    ep.set_cert_error("https://bank.example.com/login", "证书颁发机构无效", local=False, overridable=True)
-    assert not ep.proceed_btn.isVisibleTo(ep) and ep.back_btn.isVisibleTo(ep)
-    assert "冒充" in ep.body.text()
-    ep.set_cert_error("https://localhost:8443/", "自签名", local=True, overridable=True)
-    assert ep.proceed_btn.isVisibleTo(ep) and "自己签发" in ep.body.text()
-    ep.set_cert_error("https://localhost:8443/", "自签名", local=True, overridable=False)
-    assert not ep.proceed_btn.isVisibleTo(ep), "Chromium 说不能跳过的就不给"
-    ep.set_error("http://localhost:1/", "net::ERR_CONNECTION_REFUSED", 0)
-    assert ep.reload_btn.isVisibleTo(ep) and not ep.back_btn.isVisibleTo(ep), "回到「连不上」的样子"
-    ep.deleteLater()
+def test_public_certificate_error_offers_no_way_through():
+    """公网网站证书不受信任可能就是有人冒充：不给「仍然访问」；本机的给。画成什么样在 test_shell_site.py。"""
+    from src.control import site_view
+    said = site_view.cert_failure("https://bank.example.com/login", "证书颁发机构无效", local=False)
+    assert said["through"] is False and "冒充" in said["body"]
+    said = site_view.cert_failure("https://localhost:8443/", "自签名", local=True)
+    assert said["through"] is True and "自己签发" in said["body"]
 
 
 def test_only_local_certificates_can_be_let_through():
@@ -3045,34 +2784,25 @@ def test_only_local_certificates_can_be_let_through():
 
 def test_page_confirm_is_asked_even_right_after_we_allowed_a_leave(browser, servers, trusted_tools,
                                                                     ui_hooks):
-    """B1：单页应用里后退 / 只改 #hash 是同文档导航，没有 loadStarted 收回「离开确认放行」窗口；
+    """B1：单页应用里后退 / 只改 #hash 是同文档导航，「离开确认放行」没有收回来；
     以前 5 秒内页面自己的 confirm（「确定删除吗」）不问用户、直接当同意。放行只认离开确认本身。"""
     calls, answers = ui_hooks
     answers["js"] = (False, "", False)           # 用户看到会点「取消」
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/pagedialogs.html")
-    page_mod.allow_leave(page_mod.get_browser().page)    # 面板后退 / 前进 / 地址栏回车都会先放行
+    browser.run("browser.tab.leaving()")          # 面板后退 / 前进 / 地址栏回车都会先放行
     _user_click(browser, "del")
     assert _wait_for(browser, lambda: _out(browser) == "cancelled"), _out(browser)
     assert calls["js"] and calls["js"][0][0] == "confirm", "页面自己的 confirm 被当成离开确认放行了"
 
 
-def test_leave_prompt_is_told_apart_from_page_confirms():
-    assert page_mod.is_leave_prompt(
-        "Are you sure you want to leave this page? Changes that you made may not be saved.")
-    assert not page_mod.is_leave_prompt("确定删除用户「张三」吗？")
-    assert not page_mod.is_leave_prompt("")
-
-
 def test_open_while_the_page_is_still_loading(browser, servers, trusted_tools):
-    """B2：用户在面板里点的链接还在加载时模型 browser_open：Qt 不再发新的 loadStarted，
-    唯一那个 loadFinished 以前被当成上一个导航的迟到信号丢掉，卡满超时报「打开失败」。"""
+    """B2：用户在面板里点的链接还在加载时模型 browser_open：以前这次的完成信号被当成上一个导航
+    迟到的丢掉，卡满超时报「打开失败」。"""
     tb = trusted_tools
     _tool(browser, tb.browser_open.func, servers[0] + "/form.html")
-    pg = page_mod.get_browser().page
-    from PySide6.QtCore import QUrl
-    pg.load(QUrl(servers[0] + "/slow"))          # 慢页面：服务器 8 秒才回
-    assert _wait_for(browser, lambda: pg.lx_loading, 3), "慢页面没开始加载"
+    browser.engine.visit(servers[0] + "/slow")   # 慢页面：服务器 8 秒才回
+    assert _wait_for(browser, lambda: page_mod.get_browser().current.loading, 3), "慢页面没开始加载"
     t0 = time.time()
     out = _tool(browser, tb.browser_open.func, servers[0] + "/form.html?again", timeout=6)
     assert "已打开" in out and "form.html?again" in out, out
@@ -3147,17 +2877,16 @@ def _open_game(browser, servers, tb):
 
 
 def test_parse_key_names():
-    from PySide6.QtCore import Qt
-    pk = page_mod.parse_key
-    assert pk("Escape")[0] == Qt.Key.Key_Escape and pk("esc")[0] == Qt.Key.Key_Escape
-    assert pk("Enter")[0] == Qt.Key.Key_Return and pk("Enter")[2] == "\r"
-    assert pk("ArrowDown")[0] == Qt.Key.Key_Down and pk("Tab")[2] == "\t"
-    key, mods, text = pk("Control+a")
-    assert key == Qt.Key.Key_A and mods & Qt.KeyboardModifier.ControlModifier and text == ""
-    key, mods, text = pk("Shift+a")
-    assert text == "A" and mods & Qt.KeyboardModifier.ShiftModifier
-    assert pk("F5")[0] == Qt.Key.Key_F5
-    assert pk("Control+Enter")[2] == "", "带 Ctrl 的回车不该再带 \r 文字（页面会当成普通回车）"
+    def pk(name):
+        k = shell_keys.parse(name)
+        return k and (k["key"], k["mods"], k["text"])
+    assert pk("Escape") == pk("esc") == ("Escape", [], "")
+    assert pk("Enter") == pk("Return") == ("Enter", [], "\r")
+    assert pk("ArrowDown") == pk("down") == ("ArrowDown", [], "") and pk("Tab") == ("Tab", [], "")
+    assert pk("Control+a") == ("a", ["Control"], "")
+    assert pk("Shift+a") == ("A", ["Shift"], "A")
+    assert pk("F5") == ("F5", [], "")
+    assert pk("Control+Enter") == ("Enter", ["Control"], ""), "带 Ctrl 的回车不该再带 \\r 文字（页面会当成普通回车）"
     assert pk("Hyper+x") is None and pk("Escapee") is None and pk("") is None
 
 
@@ -3200,7 +2929,7 @@ def _js_frame_offset(browser, tb):
     t = threading.Thread(target=w, daemon=True)
     t.start()
     while t.is_alive():
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.005)
     return box.get("r")
 
@@ -3266,10 +2995,8 @@ def test_screenshot_of_a_ref_asks_the_question_and_sends_a_close_up(browser, ser
     seen = {}
 
     def fake_vision(prompt, images, **kw):
-        import base64
-        from PySide6.QtGui import QImage
-        img = QImage.fromData(base64.b64decode(images[0][1]))
-        seen.update(prompt=prompt, kw=kw, w=img.width(), h=img.height())
+        img = _picture(images[0][1])
+        seen.update(prompt=prompt, kw=kw, w=img.width, h=img.height)
         return "识别模型", "草莓是红色的"
 
     monkeypatch.setattr(models, "describe_images_with_vision", fake_vision)
@@ -3287,47 +3014,6 @@ def test_screenshot_of_a_ref_asks_the_question_and_sends_a_close_up(browser, ser
     # 40×40 的元素四周各留 40：120 宽左右，放大到 3 倍；比整屏小，但比原来那一块大
     assert seen["w"] < full_w and seen["w"] >= 300, (seen, full_w, full)
 
-
-
-# ── H.264 / AAC 视频转码成 WebM 再放（QtWebEngine 不带专有编解码器，见 browser/media.py）──
-
-def _video_state(browser, servers, tb):
-    _open_visual(browser, servers, tb, path="/video.html")
-    deadline = time.time() + 25
-    while time.time() < deadline:
-        out = _js_value(browser, "document.getElementById('out').textContent")
-        if out != "-":
-            return out
-        browser.processEvents()
-        time.sleep(0.05)
-    return "timeout"
-
-
-def test_h264_video_plays_after_transcoding(browser, servers, trusted_tools):
-    """网页小游戏实测：mp4 广告一直「暂时没接通」，模型对着它反复点播放。"""
-    from src.browser import media
-    if not media.ffmpeg_exe():
-        pytest.skip("没装 imageio-ffmpeg")
-    assert _video_state(browser, servers, trusted_tools) == "playing"
-
-
-def test_h264_video_fails_without_the_transcoder(browser, servers, trusted_tools, monkeypatch):
-    """对照：不转码时这段 mp4 确实放不了——上面那条测的是转码，不是碰巧能放。"""
-    from src.browser import media
-    monkeypatch.setattr(media, "ffmpeg_exe", lambda: "")
-    state_ = _video_state(browser, servers, trusted_tools)
-    assert state_.startswith("error") or state_.startswith("play-rejected"), state_
-
-
-def test_transcode_only_direct_media_files():
-    from PySide6.QtCore import QUrl
-    from src.browser import media
-    assert media.wants_transcode(QUrl("https://a.com/videos/ad-1.mp4"))
-    assert media.wants_transcode(QUrl("http://a.com/x.MOV?v=2"))
-    assert not media.wants_transcode(QUrl("https://a.com/x.webm"))
-    assert not media.wants_transcode(QUrl("blob:https://a.com/123"))
-    u = media.media_url("https://a.com/v.mp4?x=1&y=2", "https://a.com/page")
-    assert media._parse(u) == ("https://a.com/v.mp4?x=1&y=2", "https://a.com/page")
 
 
 # ── 2026-11-26 补四个能力：坐标点击 / 滚动 / 悬停 / 等待（docs/prompt_browser_tier1_2026-11-26.md）──
@@ -3425,8 +3111,7 @@ def test_screenshot_locate_converts_image_pixels_to_page_coords(browser, servers
     from src import models
     tb = trusted_tools
     _open_visual(browser, servers, tb, path="/canvas_inner.html")
-    page_mod.get_browser().view.resize(1600, 1200)
-    browser.processEvents()
+    browser.show(1600, 1200)
 
     def fake_vision(prompt, images, **kw):
         assert "[x, y]" in prompt and "1280" in prompt, prompt
@@ -3665,12 +3350,12 @@ def test_wait_stops_immediately(browser, servers, trusted_tools):
     t.start()
     deadline = time.time() + 0.5
     while time.time() < deadline:
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.01)
     state.stop_flag = True
     t0 = time.time()
     while t.is_alive() and time.time() - t0 < 5:
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.01)
     t.join(timeout=2)
     state.stop_flag = False
@@ -3692,13 +3377,13 @@ def test_dialogs_the_user_opens_while_waiting_are_the_users(browser, servers, tr
     t.start()
     deadline = time.time() + 0.6
     while time.time() < deadline:
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.01)
     assert not page_mod.model_acting(), "等待期间不算模型在操作"
     _user_click(browser, "del")
     assert _wait_for(browser, lambda: _out(browser) == "deleted"), _out(browser)
     while t.is_alive():
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.01)
     t.join(timeout=2)
     assert calls["js"] and calls["js"][0][0] == "confirm", "等待时用户点出来的确认框没问用户"
@@ -3788,167 +3473,24 @@ def test_scroll_page_when_a_nested_box_covers_the_viewport(browser, servers, tru
     assert _js_value(browser, "document.getElementById('cover').scrollTop") == 0
 
 
-def test_borrowing_the_view_offscreen_puts_it_back_where_it_was(qapp):
-    """真实灵犀里网页在面板的分隔栏（QSplitter）里，也可能在堆叠页 / 普通布局里：借去不上屏的
-    窗口截完，放回同一个位置、同样的分隔尺寸和当前页，藏着的还藏着。"""
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QLabel, QSplitter, QStackedWidget, QVBoxLayout, QWidget
-
-    from src.browser.bridge import BrowserBridge
-    bridge = BrowserBridge.__new__(BrowserBridge)
-
-    split = QSplitter(Qt.Vertical)
-    a, v, b = QLabel("a"), QLabel("view"), QLabel("b")
-    for w in (a, v, b):
-        split.addWidget(w)
-    split.resize(300, 600)
-    split.show()
-    split.setSizes([100, 300, 200])
-    sizes = split.sizes()
-    restore = bridge._borrow_offscreen(v)
-    assert v.parentWidget() is bridge._offscreen_holder and v.isVisible()
-    assert bridge._offscreen_holder.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-    restore()
-    assert split.indexOf(v) == 1 and split.sizes() == sizes and not bridge._offscreen_holder.isVisible()
-
-    stack = QStackedWidget()
-    s0, s1 = QLabel("0"), QLabel("1")
-    stack.addWidget(s0)
-    stack.addWidget(s1)
-    stack.setCurrentWidget(s1)                   # 借走的正是当前页：堆叠会先跳到别的页
-    restore = bridge._borrow_offscreen(s1)
-    assert stack.currentWidget() is s0
-    restore()
-    assert stack.indexOf(s1) == 1 and stack.currentWidget() is s1, "当前页还原"
-
-    box = QWidget()
-    lay = QVBoxLayout(box)
-    x, y = QLabel("x"), QLabel("y")
-    lay.addWidget(x)
-    lay.addWidget(y)
-    y.hide()
-    restore = bridge._borrow_offscreen(y)
-    assert not y.isHidden()
-    restore()
-    assert lay.indexOf(y) == 1 and y.isHidden(), "原来藏着的还藏着"
-    split.close()
-
-
 def test_key_and_drag_work_with_the_panel_hidden(browser, servers, trusted_tools):
-    """按键、拖拽以前面板一收起就报「收不到鼠标事件」。现在动作期间页面借到不上屏的窗口，
-    照样发真实事件，动作完还回去、还藏着。"""
+    """按键、拖拽以前面板一收起就报「收不到鼠标事件」。现在动作期间页面挪到屏幕外的
+    小窗口里，照样发真实事件，动作完还回去、还藏着。"""
     tb = trusted_tools
     snap = _open_game(browser, servers, tb)
-    view = page_mod.get_browser().view
-    view.hide()
+    browser.hide()
     _call(browser, "settle", ms=200)
-    try:
-        out = _tool(browser, tb.browser_drag.func, _ref_of(snap, "草莓"), to_ref=_ref_of(snap, "嘴巴"),
-                    frame="f.0")
-        assert out.startswith("已把") and "没确认" not in out, out
-        assert "fed" in _tool(browser, tb.browser_read_text.func, frame="f.0")
-        _call(browser, "settle", ms=400)             # 拖拽借的已经还回去，按键要自己借
-        assert view.isHidden()
-        out = _tool(browser, tb.browser_press_key.func, "Escape", frame="f.0")
-        assert out.startswith("已按 Escape") and "没确认送到" not in out, out
-        _call(browser, "settle", ms=400)
-        assert view.isHidden(), "动作完还回去、还藏着"
-    finally:
-        view.show()
-
-
-def test_borrowed_view_goes_back_as_soon_as_the_panel_is_shown(qapp):
-    """借出期间用户把面板打开（比如要看确认卡片说的是哪一处）：马上还回去，面板不空着；
-    动作结束时不再重复放一次。"""
-    import threading as _th
-    import time as _time
-
-    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
-
-    from src.browser.bridge import BrowserBridge
-
-    class _B:
-        pass
-
-    bridge = BrowserBridge.__new__(BrowserBridge)
-    BrowserBridge.__mro__[1].__init__(bridge)
-    bridge._pending = []
-    box = QWidget()
-    lay = QVBoxLayout(box)
-    view = QLabel("页面")
-    view.resize(300, 200)
-    lay.addWidget(view)
-    bridge._browser = _B()
-    bridge._browser.view = view
-
-    def req():
-        return {"holder": {}, "ev": _th.Event()}
-
-    def pump(ms):
-        end = _time.time() + ms / 1000
-        while _time.time() < end:
-            qapp.processEvents()
-            _time.sleep(0.01)
-
-    r = req()
-    bridge._show(r)                       # 面板（box）没显示：借出
-    pump(3500)
-    assert r["holder"]["result"]["borrowed"] is True and view.parentWidget() is bridge._offscreen_holder
-    box.show()                            # 用户把面板打开了
-    pump(700)
-    assert view.parentWidget() is box and lay.indexOf(view) == 0, "马上还回去"
-    bridge._unshow(req())
-    pump(400)
-    assert view.parentWidget() is box and lay.count() == 1, "结束时不重复放"
-    assert bridge._borrow_restore is None
-    box.close()
-
-
-def test_show_waits_until_the_borrowed_page_is_drawn(qapp):
-    """借出后要等页面画出来才让工具往下走：头几帧是空白的（页面大、机器慢时更久），
-    这时视口、布局还没就绪，算元素位置、发事件都会错。"""
-    import threading as _th
-    import time as _time
-
-    from PySide6.QtGui import QColor, QPainter, QPixmap
-    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
-
-    from src.browser.bridge import BrowserBridge
-
-    class _SlowView(QLabel):
-        calls = 0
-
-        def grab(self, *a):
-            _SlowView.calls += 1
-            pix = QPixmap(200, 100)
-            pix.fill(QColor("white"))
-            if _SlowView.calls >= 3:
-                p = QPainter(pix)
-                p.fillRect(0, 0, 100, 50, QColor("red"))
-                p.end()
-            return pix
-
-    class _B:
-        pass
-
-    bridge = BrowserBridge.__new__(BrowserBridge)
-    BrowserBridge.__mro__[1].__init__(bridge)
-    bridge._pending = []
-    box = QWidget()
-    view = _SlowView("页面")
-    view.resize(200, 100)
-    QVBoxLayout(box).addWidget(view)
-    bridge._browser = _B()
-    bridge._browser.view = view
-    r = {"holder": {}, "ev": _th.Event()}
-    bridge._show(r)
-    deadline = _time.time() + 5
-    while not r["ev"].is_set() and _time.time() < deadline:
-        qapp.processEvents()
-        _time.sleep(0.01)
-    assert r["holder"]["result"]["borrowed"] is True and _SlowView.calls >= 3, "等到画出内容才回复"
-    bridge._unshow({"holder": {}, "ev": _th.Event()})
-    box.close()
+    tucked = [True, 800, 600, False]
+    out = _tool(browser, tb.browser_drag.func, _ref_of(snap, "草莓"), to_ref=_ref_of(snap, "嘴巴"),
+                frame="f.0")
+    assert out.startswith("已把") and "没确认" not in out, out
+    assert "fed" in _tool(browser, tb.browser_read_text.func, frame="f.0")
+    _call(browser, "settle", ms=400)                 # 拖拽借的已经还回去，按键要自己借
+    assert browser.where() == tucked
+    out = _tool(browser, tb.browser_press_key.func, "Escape", frame="f.0")
+    assert out.startswith("已按 Escape") and "没确认送到" not in out, out
+    _call(browser, "settle", ms=400)
+    assert browser.where() == tucked, "动作完还回去、还藏着"
 
 
 def test_open_waits_for_a_page_that_renders_after_load(browser, servers, trusted_tools):
@@ -4172,10 +3714,10 @@ def _has_color(imgs, rgb, tol=40, step=3, at_least=20):
     r0, g0, b0 = rgb
     hits = 0
     for img in imgs:
-        for y in range(0, img.height(), step):
-            for x in range(0, img.width(), step):
-                c = img.pixelColor(x, y)
-                if abs(c.red() - r0) < tol and abs(c.green() - g0) < tol and abs(c.blue() - b0) < tol:
+        for y in range(0, img.height, step):
+            for x in range(0, img.width, step):
+                r, g, b = img.getpixel((x, y))
+                if abs(r - r0) < tol and abs(g - g0) < tol and abs(b - b0) < tol:
                     hits += 1
                     if hits >= at_least:
                         return True
@@ -4187,10 +3729,6 @@ def test_full_page_screenshot_unfolds_horizontal_scroll_boxes(browser, servers, 
     """宽表放在横向滚动框里（第九次复测：贷借对照表右半截截不到，模型转头去下载网页源码）：
     整页截图要把横向滚动框展开——跟着视口变宽的框拉宽视口，定宽的框临时取消横向裁剪；
     overflow:hidden 是页面有意藏起来的（轮播），不展开。截完页面原样还回去。"""
-    import base64
-
-    from PySide6.QtGui import QImage
-
     from src import tool_images
     tb = trusted_tools
     _open_visual(browser, servers, tb, path="/wide_table.html")
@@ -4200,7 +3738,7 @@ def test_full_page_screenshot_unfolds_horizontal_scroll_boxes(browser, servers, 
         " document.querySelector('.fixed').getAttribute('style')].join('|')"))["value"]
     out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
     assert isinstance(out, tool_images.WithImages), out
-    imgs = [QImage.fromData(base64.b64decode(b)) for _m, b in out.images]
+    imgs = [_picture(b) for _m, b in out.images]
     assert _has_color(imgs, (255, 0, 255)), "流式滚动框里宽表的最后一列（品红）没截到"
     assert _has_color(imgs, (0, 255, 255)), "定宽滚动框里宽表的最后一列（青色）没截到"
     assert not _has_color(imgs, (255, 255, 0)), "轮播里有意藏起来的那张（黄色）不该被展开"
@@ -4213,13 +3751,12 @@ def test_full_page_screenshot_unfolds_horizontal_scroll_boxes(browser, servers, 
     assert after == before, f"截完页面要原样还回去：{before} → {after}"
 
     # 展开后图很宽：再按列切（一整张宽图会被服务端缩到看不清），说明是几行几列、怎么排
-    from src.browser import bridge as bridge_mod
-    monkeypatch.setattr(bridge_mod.BrowserBridge, "_FULL_PAGE_SEGMENT_W_CSS", 600)
+    monkeypatch.setattr(shell_engine.ShellBridge, "_FULL_PAGE_SEGMENT_W_CSS", 600)
     out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
-    widths = [QImage.fromData(base64.b64decode(b)).width() for _m, b in out.images]
+    widths = [_picture(b).width for _m, b in out.images]
     assert max(widths) <= 600 and len(widths) >= 3 and "列" in out and "每行从左到右" in out, (widths, out)
     # 比上限还宽：只截左边一截，并说清楚
-    monkeypatch.setattr(bridge_mod.BrowserBridge, "_FULL_PAGE_MAX_WIDTH_CSS", 1000)
+    monkeypatch.setattr(shell_engine.ShellBridge, "_FULL_PAGE_MAX_WIDTH_CSS", 1000)
     out = _tool(browser, tb.browser_screenshot.func, "", full_page=True)
     assert "只截了左边" in out, out
 
@@ -4316,7 +3853,7 @@ def danger(browser, servers, trusted_tools, monkeypatch):
 def _wait(browser, secs):
     end = time.time() + secs
     while time.time() < end:
-        browser.processEvents()
+        thread.spin_once()
         time.sleep(0.005)
 
 

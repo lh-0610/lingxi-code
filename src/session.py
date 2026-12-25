@@ -180,7 +180,7 @@ class Session:
         self.render_log = []
         self.render_lock = threading.Lock()
         # 界面正在重画这个会话（切回来 / 切主题）：这期间的渲染事件只记进 render_log、不发给
-        # 界面，重画完在 render_lock 里取走 log 并关掉它（见 ChatUI._redraw_chat_live）。
+        # 界面，重画完在 render_lock 里取走 log 并关掉它（见 ui/history_replay.py 的 _redraw_chat_live）。
         # 不这样的话重画那零点几秒里到的事件既在 log 里被重放、又经信号再画一遍
         self.replay_pending = False
         # 这次会话里说过「这次不运行」的项目钩子：项目根 → 当时 hooks.json 的指纹（运行期，不落盘）

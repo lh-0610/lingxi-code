@@ -1,7 +1,6 @@
 """主窗口上和画法无关的那些：构造时的状态、worker 推来的事接到哪、听网页说什么、开后台 / 调试标签、还有什么在跑。
 
-Qt 的窗口（chat_window.ChatUI）和外壳里的窗口（shell/app.py 的 ShellApp）都混进这一份；别的 mixin 也一样，画 Qt 控件的方法
-只有 ChatUI 走得到（各文件里 `if not PLAIN` 那一段是它们要的）。
+窗口（shell/app.py 的 ShellApp）的 mixin；方法里的 self 就是窗口。
 """
 from .. import state
 from ..control import ChatControl
@@ -56,12 +55,11 @@ class WindowPartsMixin:
         self._think_block_start = None
         self._think_block_chars = 0
         self._think_block_text = ""        # 累积思考原文，用于折叠后查看
-        self._code_blocks = {}             # code_idx -> raw code text
         self._msg_buffers = {}             # msg_idx -> AI message plain text
         # 当前消息流里已经画过结果卡的 run_id（同一轮只画一张，重复信号不重复追加）
         self._rendered_result_run_id = ""
         # 命令 / 编辑白名单已迁移到 session.Session（会话级，见 control/cards.py）：用户"允许
-        # 并记住"只影响发起确认的那个会话，不再作为 ChatUI 全局属性跨会话共享/泄漏。
+        # 并记住"只影响发起确认的那个会话，不再作为窗口的全局属性跨会话共享/泄漏。
 
     def _parts_ready(self):
         """该有的都建好了。"""
@@ -89,7 +87,6 @@ class WindowPartsMixin:
 
     def _wire_chat_area(self):
         """消息区里点了什么，交给谁。"""
-        self.chat_area.image_clicked.connect(self._show_image_dialog)   # 点击图片 → 放大遮罩
         # 命令卡上"改动了 N 个文件"里的文件名：和任务面板的改动文件一样，在文件面板里开
         self.chat_area.file_clicked.connect(self._on_task_panel_file_clicked)
         # 回复正文里用行内代码写的项目文件路径（可带行号）：同样在文件面板里打开
@@ -124,7 +121,7 @@ class WindowPartsMixin:
             self._send_message()
 
     def _show_retry(self, error_msg):
-        """在聊天区显示错误信息和重试按钮（MessageView）。"""
+        """在聊天区显示错误信息和重试按钮。"""
         self.chat_area.show_retry(error_msg, self._on_retry)
 
     def _open_background_panel(self):
@@ -132,12 +129,8 @@ class WindowPartsMixin:
         停靠在对话区右边的「后台」标签（原来是独立窗口）；面板只建一次，收起再开还是它。"""
         from .file_panel import BACKGROUND_KEY
         if getattr(self, "_background_panel", None) is None:
-            if self.web_composer is not None:
-                from .web_background import WebBackground
-                self._background_panel = WebBackground(self.web_panels)
-            else:
-                from .background_panel import BackgroundPanel
-                self._background_panel = BackgroundPanel(self._t, self.file_panel)
+            from .web_background import WebBackground
+            self._background_panel = WebBackground(self.web_panels)
             self._background_panel.open_browser_fn = self._open_browser_in_panel
             self._background_panel.running_count_changed.connect(
                 lambda n: self.file_panel.set_tab_badge(BACKGROUND_KEY, n))
@@ -169,12 +162,8 @@ class WindowPartsMixin:
             return
         insp = getattr(self, "_debug_inspector", None)
         if insp is None:
-            if self.web_panels is not None:
-                from .web_debug import WebDebug
-                insp = WebDebug(self.web_panels)
-            else:
-                from .debug_inspector import DebugInspector
-                insp = DebugInspector(self.file_panel)
+            from .web_debug import WebDebug
+            insp = WebDebug(self.web_panels)
             self._debug_inspector = insp
         self.file_panel.open_widget_tab(
             DEBUG_KEY, "调试", insp, header="调试",

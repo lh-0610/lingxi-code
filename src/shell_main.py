@@ -1,6 +1,6 @@
 """外壳（Electron）起的后台：python -m src.shell_main --page 编号 --scale 1.5 --size 1200 820。
 
-整个应用照跑，只是没有窗口，界面在外壳里（见 shell/app.py）。**这个进程里没有 Qt**（shell/no_qt.py）。只由 electron/main.js 起；自己试用
+整个应用照跑，只是没有窗口，界面在外壳里（见 shell/app.py）。只由 electron/main.js 起；自己试用
 scripts/run_shell.py。
 
 **外壳没了就跟着退**：管道一断，等着点的卡全按没同意处理，正在跑的停下，起过的子进程收掉。十秒还没退完就直接结束；
@@ -29,8 +29,6 @@ def main(argv=None) -> int:
     args = _parse(argv)
     win_job.bind()
     win_job.go_last()
-    from .shell import no_qt
-    no_qt.install()                              # 在谁导入 loop 之前
 
     from . import crash_log, win_subprocess
     from .paths import APP_DIR, LOG_DIR, logger
@@ -38,8 +36,7 @@ def main(argv=None) -> int:
     crash_log.install_exception_logging()
     win_subprocess.install()
 
-    from .loop import QUEUED, Object, Signal, Timer, on_quit, quit_app
-    from .loop_plain import loop
+    from .loop import QUEUED, Object, Signal, Timer, loop, on_quit, quit_app
 
     class Wire(Object):
         """界面线程这头。收到的话在界面线程里按先后处理，「断了」排在它前面那些后面。"""
@@ -56,16 +53,15 @@ def main(argv=None) -> int:
     wire = Wire()
 
     def on_lost(why):
-        if wire.site is not None:
-            wire.site.shutdown()                 # 等着网页回话的都不等了
-
         def too_late():
             logger.error(f"外壳断开 {GIVE_UP_S} 秒还没退完，直接结束")
             win_job.die(1)
-        t = threading.Timer(GIVE_UP_S, too_late)
+        t = threading.Timer(GIVE_UP_S, too_late)  # 先装上再收拾：下面哪一步出了错，也不会留下一个没人管的后台
         t.daemon = True
         t.start()
         wire.lost.emit(why)
+        if wire.site is not None:
+            wire.site.shutdown()                 # 等着网页回话的都不等了
 
     def on_line(line):
         # 侧栏浏览器的不绕界面线程：等它的是工作线程，界面忙着也不耽误
@@ -79,7 +75,7 @@ def main(argv=None) -> int:
 
     from . import single_instance
     if not single_instance.acquire(single_instance.server_name(APP_DIR), lambda: wire.tell(front=True)):
-        # 多半是 Qt 版开着：把它的窗口叫出来，这边自己退（同 main.py）。叫不应就说清楚，绝不两个同时用一份数据
+        # 已经开着一个（也可能是装着的旧版）：把它的窗口叫出来，这边自己退。叫不应就说清楚，绝不两个同时用一份数据
         pipe.start()
         came = single_instance.notify_running(single_instance.server_name(APP_DIR), wait_s=5, sure=True)
         wire.tell(refused="已经有一个灵犀在用这份数据了（刚打开的还没准备好，或者卡住了）。先把它退出再开。", came=came)
@@ -105,7 +101,7 @@ def main(argv=None) -> int:
 
 
 def _clean_up(single_instance):
-    """收掉起过的子进程。顺序和 main.py 的 _cleanup_on_exit 一样。"""
+    """收掉起过的子进程。"""
     import time
 
     from . import session, win_job

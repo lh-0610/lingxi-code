@@ -1,4 +1,4 @@
-"""网页版文档预览在 Python 这边的一半。什么时候转、停在哪一页、写什么在 control/doc_view.py（和 Qt 版同一份），页面图由
+"""文档预览在 Python 这边的一半。什么时候转、停在哪一页、写什么在 control/doc_view.py，页面图由
 pdf_tiles.py 按需画；这里发给网页、把点击转回去。藏着的时候不看文件变没变。
 """
 import os

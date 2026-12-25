@@ -1,4 +1,4 @@
-"""按键名字 → 浏览器内核要的样子（外壳用，不碰 Qt）。认哪些名字和 page.parse_key 一样，test_shell_browser 守着。"""
+"""按键名字 → 浏览器内核要的样子。认哪些名字由 test_shell_browser 的 test_key_names 守着。"""
 
 _NAMED = {                       # 名字（小写）→ (KeyboardEvent.key, code, Windows 键码, 打出来的字)
     "escape": ("Escape", "Escape", 27, ""), "enter": ("Enter", "Enter", 13, "\r"), "tab": ("Tab", "Tab", 9, ""),

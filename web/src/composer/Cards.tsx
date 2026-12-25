@@ -6,7 +6,7 @@
     - 按住不放的重复按键不算。
 
     新来的卡要键盘时，**焦点其实一直留在输入框里**，由输入框代它接快捷键（keyForCard）。焦点真挪到卡上的话，那里不是打字的
-    地方，内核告诉系统「不要输入法」：接着打中文，第一个字母直接成了英文，这时才把焦点还回去已经晚了（实测，Qt 和 Electron 都是）。 */
+    地方，内核告诉系统「不要输入法」：接着打中文，第一个字母直接成了英文，这时才把焦点还回去已经晚了（实测）。 */
 import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { send } from '../shared/bridge';
 import { Html } from '../shared/html';
@@ -35,8 +35,8 @@ function settle() {
   if (!store.get().settling) store.set({ settling: true });
 }
 
-/** 外壳的窗口收在托盘里、最小化了，没人看得见。画在 Qt 窗口里时照旧由 Qt 那边管。 */
-const tucked = () => document.hidden && 'lxShell' in window;
+/** 窗口收在托盘里、最小化了，没人看得见。 */
+const tucked = () => document.hidden;
 
 /** 用户正忙着打字或挑菜单：键盘不能给刚弹出来的卡。只有闲着的空输入框才让。 */
 function busy(): boolean {

@@ -1,6 +1,4 @@
-"""顶栏每个按钮此刻的样子（露不露、能不能点、按没按下、写什么字、悬停说明），全算成数据。
-
-Qt 顶栏（ui/header.py）和网页顶栏（ui/web_header.py）画的是同一份。
+"""顶栏每个按钮此刻的样子（露不露、能不能点、按没按下、写什么字、悬停说明），全算成数据。怎么发给网页在 ui/web_header.py。
 """
 from collections import namedtuple
 
@@ -14,7 +12,7 @@ Button = namedtuple("Button", "icon text tip on enabled shown", defaults=(False,
 
 # 顶栏宽度（像素）到这以下就收一档：先把撤销 / 隔离的文字收起只留图标，再收角色名。
 # 收完最窄一档约 350px——顶栏不再是最宽的那一项，任务面板停靠的下限仍是
-# chat_window._TASK_PANEL_MIN_CHAT（592，留给对话正文与输入框）。
+# control/panels.py 的 _TASK_PANEL_MIN_CHAT（592，留给对话正文与输入框）。
 FULL_WIDTH = 560
 COMPACT_WIDTH = 430
 

@@ -1,6 +1,6 @@
 """外壳里的弹窗、菜单、选文件画在网页里（src/ui/web_popups.py、shell_files.py）：真窗口、假的外壳那头，不起 Electron。
 
-在没有 Qt 的进程里跑（conftest.NO_QT_FILES）。调用处照旧「叫了就等结果」。要紧的：**一定等得到**（页面没了、断线、要退出都马上返回，结果是取消），**弹窗开着时底下的点击不算**。
+调用处照旧「叫了就等结果」。要紧的：**一定等得到**（页面没了、断线、要退出都马上返回，结果是取消），**弹窗开着时底下的点击不算**。
 点的算不算数在 test_popups.py，网页那半在 web/src/popup/popup.test.tsx，弹窗开着时真退出在 test_shell_run.py，真 Electron 的在 test_shell_electron.py。
 """
 import json
@@ -114,7 +114,7 @@ def picks(w, *paths):
 
 
 def menu(w, *items):
-    m, picked = cm.make_menu(w), []
+    m, picked = cm.make_menu(), []
     for text in items:
         cm.add_item(m, text, lambda text=text: picked.append(text), enabled=text != "灰的") if text else m.addSeparator()
     got = m.exec()
@@ -127,7 +127,6 @@ def menu(w, *items):
 def everything(w):
     """名字 → (怎么叫, 取消时是什么, 怎么答应, 答应了是什么)。"""
     ctl = w._chat_control.ui
-    q = {"text": "旧的", "id": "q", "images": []}
     forms = w.web_popups.settings
 
     def settings():
@@ -141,7 +140,6 @@ def everything(w):
         "跳过权限确认": (lambda: w._confirm_bypass_mode(), False, click(w, "仍要切换"), True),
         "重命名": (lambda: ctl.ask_session_title("旧名"), None, write(w, "新名", "确定"), "新名"),
         "编辑消息": (lambda: w._show_timeline_edit_dialog("旧的", note="图片不会保留"), None, write(w, " 新的 ", "重新发送"), "新的"),
-        "编辑排队消息": (lambda: w._show_queue_edit_dialog(q), None, write(w, " 新的 ", "保存"), "新的"),
         "回退对话": (lambda: w._confirm_rewind({"records": [{"path": "a.py"}]}), None, click(w, "回退对话和文件"), "both"),
         "暂时无法继续": (lambda: ctl.choose("t", "x", [("go", "重新选择", d.SECONDARY), ("no", "关闭", d.TEXT)], ["原目录：D:/x"]), None, click(w, "重新选择"), "go"),
         "一般确认": (lambda: d.question(w, "t", "x"), d.No, click(w, "确定"), d.Yes),
@@ -161,7 +159,7 @@ def everything(w):
     }
 
 
-NAMES = ["删除会话", "移除项目", "改到别的目录", "跳过权限确认", "重命名", "编辑消息", "编辑排队消息", "回退对话", "暂时无法继续", "一般确认", "提示", "报错", "看全文",
+NAMES = ["删除会话", "移除项目", "改到别的目录", "跳过权限确认", "重命名", "编辑消息", "回退对话", "暂时无法继续", "一般确认", "提示", "报错", "看全文",
          "菜单", "选目录", "选文件", "选几个文件", "另存为", "设置", "自定义模型", "自定义命令", "钩子"]
 
 
@@ -348,7 +346,7 @@ HELD = set((
 def test_every_event_is_either_a_report_or_held_back():
     """加了新事件要想清楚：弹窗开着时它迟到了，算不算数。"""
     P = web_protocol
-    events = {n for cls in (P.HostEvents, P.ShellEvents, P.SideEvents, P.HeaderEvents, P.PanelEvents, P.ComposerEvents, P.CardEvents, P.OuterEvents)
+    events = {n for cls in (P.HostEvents, P.SideEvents, P.HeaderEvents, P.PanelEvents, P.ComposerEvents, P.CardEvents, P.OuterEvents)
               for n, _fn in gen_web_protocol.members(cls)}
     assert events - web_popups.STILL == HELD and web_popups.STILL <= events
 
@@ -376,7 +374,7 @@ def test_late_clicks_on_what_is_underneath(ui, answer, kind, monkeypatch):  # no
 # ── 菜单 ──
 
 def test_what_a_menu_says(ui, answer):  # noqa: F811
-    m = cm.make_menu(ui)
+    m = cm.make_menu()
     cm.add_item(m, "复制 <b>&x", shortcut="Ctrl+C", icon="copy_lucide.svg")
     m.addSeparator()
     cm.add_item(m, "删除", enabled=False, icon="trash_lucide.svg", danger=True, tip="先停下")
@@ -396,7 +394,7 @@ def test_what_a_menu_says(ui, answer):  # noqa: F811
 
 
 def test_an_empty_menu_is_not_opened(ui):  # noqa: F811
-    assert cm.make_menu(ui).exec() is None and ui.wire.ops("popup") == []
+    assert cm.make_menu().exec() is None and ui.wire.ops("popup") == []
 
 
 def test_every_icon_a_menu_names_is_sent_along(ui, answer, monkeypatch):  # noqa: F811

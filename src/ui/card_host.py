@@ -1,5 +1,5 @@
 """等用户点的卡（确认命令 / 改文件、提问、方案、钩子信任）在窗口上的入口。规则在 src/control/cards.py，
-画法在 confirm_bars / ask_card / plan_card / hook_trust_card（Qt）和 web_cards（网页版）。
+画法在 web_cards。
 
 worker 线程从 confirm_command 这类公开方法进来；界面线程的信号槽、换会话、关窗也都转给确认台。
 """
@@ -27,7 +27,7 @@ class _Shown:
 
 
 class CardHostMixin:
-    """ChatUI 混入（经 ConfirmBarsMixin）。"""
+    """窗口（shell/app.py 的 ShellApp）的 mixin。"""
 
     _command_confirm_result_holder = _Shown("command", "holder")
     _command_confirm_done_event = _Shown("command", "done")
@@ -133,53 +133,18 @@ class CardHostMixin:
     def _release_docked_confirm(self, sess):
         self._cards.release_docked(sess)
 
-    # ── 画（QtControlUI 调）──
+    # ── 画（WindowUI 调）──
 
     def _open_cards(self) -> list:
         """正显示着的卡：[(种类, 请求, 结果 dict, 完成事件)]。"""
         return [(c.kind, c.args, c.holder, c.done) for c in self._cards.open.values()]
 
-    @property
-    def _web_cards(self):
-        """画在网页里的那一半；Qt 版是 None。"""
-        composer = getattr(self, "web_composer", None)
-        return composer.cards if composer is not None else None
-
     def _show_card(self, card):
-        web = self._web_cards
-        if web is not None and not web.lost:
-            web.show(card)
-        else:
-            getattr(self, f"_draw_{card.kind}_card")(card)
-        if web is not None:
-            self._sync_expand_banner()       # Qt 卡靠控件的显示 / 隐藏事件（eventFilter），网页卡没有，在这里说
+        self.web_composer.cards.show(card)
+        self._sync_expand_banner()
 
     def _hide_card(self, card):
-        web = self._web_cards
-        if web is not None and web.has(card):
-            web.hide(card)
-        elif web is None or web.lost:
-            getattr(self, f"_fold_{card.kind}_card")()
-        if web is not None:
-            self._sync_expand_banner()
-
-    def _give_keyboard(self, bar):
-        """刚弹出来的 Qt 卡要键盘。网页版的备用卡不要：页面可能只是慢，用户还在里面打字，正打着的 1 会变成
-        「允许」；点一下卡才给它。"""
-        if getattr(self, "web_composer", None) is None:
-            bar.setFocus()
-
-    def _use_spare_cards(self, on: bool):
-        """网页版：页面画不了（on）就在它下面放一条说明和一套 Qt 卡，页面好了（off）收起。第一次用到才建。"""
-        if not hasattr(self, "page_lost_bar"):
-            if not on:
-                return
-            from .page_lost_bar import PageLostBar
-            self.page_lost_bar = PageLostBar(self._t, self.chat_area.reload, self._force_stop_generation)
-            self.input_wrapper_layout.addWidget(self.page_lost_bar)
-            self._build_cards(self.input_wrapper_layout)
-            self._resize_input_container()
-        self.page_lost_bar.setVisible(on)
-        if not on:
-            for kind in list(self._cards.open):
-                getattr(self, f"_fold_{kind}_card")()
+        cards = self.web_composer.cards
+        if cards.has(card):
+            cards.hide(card)
+        self._sync_expand_banner()

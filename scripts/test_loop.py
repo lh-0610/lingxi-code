@@ -1,7 +1,4 @@
-"""界面线程的两套实现（src/loop.py：Qt 的；src/loop_plain.py：自己的）行为一样：同一套用例两边都跑。
-
-「不带 Qt」的意思是换了循环、规矩一条不变：先后次序、停了就不再叫、主人没了就不再叫、套着等一定回得来。
-"""
+"""界面线程（src/loop.py）的规矩：先后次序、停了就不再叫、主人没了就不再叫、套着等一定回得来。"""
 import gc
 import os
 import subprocess
@@ -12,23 +9,15 @@ import types
 
 import pytest
 
-from src import loop as qt_side
-from src import loop_plain as plain_side
+from src import loop as side
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-@pytest.fixture(params=["qt", "plain"])
-def L(request):
-    """一套实现，外加 pump(到什么为止, 最多几毫秒)。"""
-    if request.param == "qt":
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance() or QApplication(["x", "-platform", "offscreen"])
-        side = qt_side
-        assert not side.PLAIN
-    else:
-        app, side = None, plain_side
-        side.loop._over = False
+@pytest.fixture()
+def L():
+    """src/loop.py 里的那几样，外加 pump(到什么为止, 最多几毫秒)。"""
+    side.loop._over = False
 
     def pump(until, ms=3000):
         inner, tick, late = side.EventLoop(), side.Timer(), side.Timer()
@@ -39,8 +28,7 @@ def L(request):
         inner.exec()
         tick.stop()
         assert until(), "等不到"
-    yield types.SimpleNamespace(name=request.param, pump=pump, app=app, Object=side.Object, Signal=side.Signal, Timer=side.Timer, EventLoop=side.EventLoop, QUEUED=side.QUEUED,
-                                alive=side.alive)
+    yield types.SimpleNamespace(pump=pump, Object=side.Object, Signal=side.Signal, Timer=side.Timer, EventLoop=side.EventLoop, QUEUED=side.QUEUED, alive=side.alive)
 
 
 def sender(L):
@@ -109,11 +97,7 @@ def test_a_receiver_that_is_gone_is_not_called(L):
     s.done.emit()
     assert got == [1]
     here.deleteLater()
-    if L.app is not None:
-        from PySide6.QtCore import QEvent
-        L.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    else:
-        L.pump(lambda: not L.alive(here))
+    L.pump(lambda: not L.alive(here))
     assert not L.alive(here)
     s.done.emit()
     other = Here()
@@ -220,6 +204,19 @@ def test_a_single_shot_whose_owner_is_gone(L):
     assert got == []
 
 
+def test_a_single_shot_on_a_method_goes_with_its_object(L):
+    """`singleShot(毫秒, self.方法)` 没说主人是谁：对象没了就不再叫，不会打到收拾掉的界面上。"""
+    class Page(L.Object):
+        def draw(self):
+            got.append(1)
+    page, got, done = Page(), [], []
+    L.Timer.singleShot(20, page.draw)
+    page.deleteLater()
+    L.Timer.singleShot(60, lambda: done.append(1))
+    L.pump(lambda: done)
+    assert got == []
+
+
 def test_a_timer_nobody_holds_stops(L):
     got, done = [], []
     t = L.Timer(interval=5)
@@ -290,11 +287,11 @@ def test_the_rest_goes_on_while_waiting(L):
     assert got == [1, 2]
 
 
-# ── 只有自己那套要测的 ──
+# ── 快慢、退出、好多线程一起投 ──
 
 def test_it_wakes_quickly():
     """流式显示、动画靠它：别一格十六毫秒。取中位数，机器忙时个别慢不算。"""
-    P, gaps = plain_side, []
+    P, gaps = side, []
     P.loop._over = False
     t, inner = P.Timer(interval=5), P.EventLoop()
     last = [time.perf_counter()]
@@ -314,11 +311,9 @@ def test_it_wakes_quickly():
 
 RUN = """
 import sys, threading, time
-from src import loop_plain
-loop_plain.chosen = True
 from src import loop
-from src.loop_plain import loop as L
-assert loop.PLAIN and not any(m.startswith(('PySide6', 'shiboken6')) for m in sys.modules), 'Qt 被带进来了'
+from src.loop import loop as L
+assert not any(m.startswith(('PySide6', 'shiboken6')) for m in sys.modules), 'Qt 被带进来了'
 said = []
 def deep(n):
     inner = loop.EventLoop()
@@ -342,7 +337,7 @@ def test_quitting_lets_go_of_everything_without_qt():
 
 
 def test_many_threads_posting():
-    P, got = plain_side, []
+    P, got = side, []
     P.loop._over = False
     ts = [threading.Thread(target=lambda k=k: [P.loop.post(lambda i=i: got.append((k, i))) for i in range(500)]) for k in range(8)]
     for t in ts:

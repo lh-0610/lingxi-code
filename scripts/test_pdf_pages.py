@@ -1,4 +1,4 @@
-"""把 PDF 的页画成图（src/pdf_pages.py）：不碰 Qt、几个线程一起用不出错、拼起来严丝合缝、打不开说得清为什么。"""
+"""把 PDF 的页画成图（src/pdf_pages.py）：几个线程一起用不出错、拼起来严丝合缝、打不开说得清为什么。"""
 import os
 import subprocess
 import sys
@@ -35,7 +35,7 @@ def test_it_draws_on_white_paper_at_the_size_asked(pdf):
 
 
 def test_pieces_fit_together(pdf):
-    """一块一块画的拼起来和整页一样：QtPdf 只画一块时会偏，拼接处对不上。"""
+    """一块一块画的拼起来和整页一样：只画一块时偏了的话，拼接处对不上。"""
     whole, put = pdf.draw(1, 900, 1273), Image.new("RGB", (900, 1273))
     for x in range(0, 900, 256):
         for y in range(0, 1273, 256):

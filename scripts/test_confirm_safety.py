@@ -1,8 +1,8 @@
 """确认卡安全逻辑测试：危险命令判定 / base 命令提取 / 命令规范化 / 浏览器来源记住。
 
-这些是 run_command 确认的安全核心——_is_destructive_command 决定危险命令
+这些是 run_command 确认的安全核心——is_destructive_command 决定危险命令
 **不给"记住"选项**（防 AI 被永久授权后 rm -rf）。务必覆盖危险/安全/绕过用例。
-静态方法直接调用，不需 Qt 实例；_resolve_command_confirm 用桩控件宿主测（不拉窗口）。
+_resolve_command_confirm 用只有确认台的宿主测（不拉窗口）。
 """
 import threading
 from types import SimpleNamespace
@@ -12,11 +12,11 @@ import pytest
 from src import config, memory, permission_modes as pm, permission_rules as rules
 from src import session, telegram_push
 from src.control import cards as _cb
-from src.ui.confirm_bars import ConfirmBarsMixin
+from src.ui.card_host import CardHostMixin
 
-_is_destructive = ConfirmBarsMixin._is_destructive_command
-_extract_base = ConfirmBarsMixin._extract_base_command
-_normalize = ConfirmBarsMixin._normalize_command
+_is_destructive = pm.is_destructive_command
+_extract_base = pm.base_command
+_normalize = pm.normalize_command
 
 
 class TestNormalizeCommand:
@@ -122,22 +122,15 @@ _ORIGIN = "http://localhost:5173"
 _BROWSER_CARD = "将在浏览器点击 button「添加一行」（ref=e20）\n页面: http://localhost:5173/"
 
 
-class _ResolveHost(ConfirmBarsMixin):
-    """_resolve_command_confirm 的最小宿主：控件用桩，不拉 Qt 窗口。"""
+class _ResolveHost(CardHostMixin):
+    """_resolve_command_confirm 的最小宿主：摆着一张命令卡，不拉窗口。"""
 
     def __init__(self, holder):
         self._command_confirm_result_holder = holder
         self._command_confirm_done_event = threading.Event()
-        self._command_confirm_destructive = bool(holder.get("destructive"))
-        self._command_confirm_script_write = bool(holder.get("script_write"))
-        self._command_confirm_remember_key = holder.get("remember_key")
-        self._command_confirm_kind = holder.get("kind")
-        self._command_confirm_browser_origin = holder.get("browser_origin", "")
-        self._command_confirm_browser_action = holder.get("browser_action", "")
-        self.command_confirm_feedback = SimpleNamespace(text=lambda: "", clear=lambda: None)
-        self.command_confirm_bar = SimpleNamespace(setVisible=lambda v: None)
-        self.command_confirm_text = SimpleNamespace(
-            clear=lambda: None, toPlainText=lambda: "")
+
+    def _hide_card(self, card):
+        pass
 
 
 def _browser_holder(sess, consequential=False):
@@ -166,7 +159,7 @@ class TestBrowserRememberSessionOnly:
         assert done.is_set()
 
     def test_consequential_forced_remember_not_whitelisted(self, no_persist):
-        """有后果动作 destructive=True：按钮虽藏，数字键 3 / 强行 remember 也进不了白名单。"""
+        """有后果动作 destructive=True：卡上没有这一项，强行 remember 也进不了白名单。"""
         sess = session.Session()
         holder = _browser_holder(sess, consequential=True)
         host = _ResolveHost(holder)
@@ -261,7 +254,7 @@ class TestBrowserRemoteRemember:
         monkeypatch.setattr(telegram_push, "edit_message_text", lambda *a, **k: None)
         sess = session.Session()
         session.bind_thread(sess)
-        host = _ResolveHost.__new__(_ResolveHost)   # 只要 confirm_command，不装桩控件
+        host = _ResolveHost.__new__(_ResolveHost)   # 只要 confirm_command，不摆卡
         host.asked = []
 
         class _Signal:

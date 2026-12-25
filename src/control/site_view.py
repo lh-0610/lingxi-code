@@ -1,7 +1,6 @@
 """侧栏浏览器的界面上写什么：来源标签、空白页列什么、打不开时怎么说、地址栏怎么补、下载叫什么名字。
 
-Qt 版（ui/browser_panel.py、browser_dialogs.py）和外壳（ui/shell_site.py）共用，不碰 Qt。网址、标题、文件名都来自网站，这里只拼字，
-两边都当纯文本画。
+界面在 ui/shell_site.py。网址、标题、文件名都来自网站，这里只拼字，画的那边一律当纯文本。
 """
 import os
 import re
@@ -137,7 +136,7 @@ def trust_service(url: str, owner_id):
 
 # ── 打不开 ──
 
-def failure(url: str, error: str, code: int = 0) -> dict:
+def failure(url: str, error: str) -> dict:
     """连不上：{title, body, code, local}。local：本机地址，给「去后台看看」。"""
     host = host_port(url)
     local = security.is_localhost(url) if url else False
@@ -152,18 +151,14 @@ def failure(url: str, error: str, code: int = 0) -> dict:
         body = "这个网站的安全证书有问题，没有继续打开。"
     else:
         body = "页面没能打开。"
-    # Qt 的 errorString 可能带未替换的翻译模板（<strong>$1</strong>）：去标签、填错误码
-    clean = re.sub(r"<[^>]+>", "", error or "")
-    if code:
-        clean = clean.replace("$1", str(code))
-    return {"title": f"连不上 {host}" if host else "页面没能打开", "body": body, "code": clean or (f"错误 {code}" if code else ""), "local": local}
+    return {"title": f"连不上 {host}" if host else "页面没能打开", "body": body, "code": error or "", "local": local}
 
 
-def cert_failure(url: str, desc: str, local: bool, overridable: bool) -> dict:
+def cert_failure(url: str, desc: str, local: bool) -> dict:
     """证书不受信任：本机开发服务常用自签证书，可以「仍然访问」（through）；公网网站这样可能有人冒充，不给。"""
     body = (f"{host_port(url)} 用的是自己签发的证书。本机开发服务常这样，确认是你自己起的服务就可以继续。" if local
             else "可能有人在冒充这个网站，灵犀不打开它。")
-    return {"title": "这个网站的证书不受信任", "body": body, "code": desc or "", "through": bool(local and overridable)}
+    return {"title": "这个网站的证书不受信任", "body": body, "code": desc or "", "through": bool(local)}
 
 
 # ── 下载 ──

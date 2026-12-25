@@ -1,6 +1,6 @@
 """外壳里一个网页标签的界面：工具条、空白页、打不开的页、网站弹的框、下载、登录、右键菜单、「灵犀正在操作」（src/ui/shell_site.py）。
 
-假外壳，看发给界面页什么、说给外壳什么；在没有 Qt 的进程里跑（conftest.NO_QT_FILES）。要紧的几条：网站的字只当字；能不能去、信不信任、存到哪由 Python 定；网站怎么弹都碰不到
+假外壳，看发给界面页什么、说给外壳什么要紧的几条：网站的字只当字；能不能去、信不信任、存到哪由 Python 定；网站怎么弹都碰不到
 确认卡；停的是正在用浏览器的那个会话；账号密码哪里都不留。界面页那半在 web/src/panels/site.test.tsx，网页那半在 test_shell_browser.py。
 """
 import base64
@@ -17,7 +17,7 @@ from src import background, config, session
 from src.browser import page, security
 from src.control import site_view
 from src.loop import Timer
-from src.loop_plain import loop as thread
+from src.loop import loop as thread
 from src.ui import desktop, helpers, shell_site, web_protocol
 from src.ui.shell_site import SAVED, SAYS, STATUS, TOOLS_HEAD
 from test_shell_site_spot import browsing, hole, out, report, spot  # noqa: F401 - 夹具

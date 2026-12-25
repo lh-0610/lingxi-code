@@ -1,7 +1,7 @@
 """命令行 -p 用 Electron 干活（src/electron_app.py、electron/headless.js）：真的起 main.py -p 那条路，模型是假的，网页是本机的。
 
-起的是一个不带 Qt 的进程，每条自己的临时目录、自己的数据；窗口在屏幕外、不出声、不碰剪贴板。收尾看的是三样：退出码、没有剩下的
-Electron 进程、没有剩下的临时文件夹。没有 Electron 时照旧走 Qt 的在 test_cli_headless.py。
+每条自己的临时目录、自己的数据；窗口在屏幕外、不出声、不碰剪贴板。收尾看的是三样：退出码、没有剩下的 Electron 进程、
+没有剩下的临时文件夹。没有 Electron 时怎样在 test_cli_headless.py。
 """
 import http.server
 import json
@@ -98,7 +98,7 @@ class Run:
         config = self.tmp / "config.json"
         config.write_text(json.dumps(shell_fake_model.config(shell_fake_model.serve())), encoding="utf-8")
         env = {**os.environ, "LX_ROOT": ROOT, "LX_NOTE": str(self.note), "TEMP": str(self.temp), "TMP": str(self.temp), "LINGXI_DATA_DIR": str(self.tmp / "data"),
-               "LINGXI_LOG_DIR": str(self.tmp / "logs"), "LINGXI_CONFIG_PATH": str(config), "PYTHONIOENCODING": "utf-8", "QT_QPA_PLATFORM": "offscreen"}
+               "LINGXI_LOG_DIR": str(self.tmp / "logs"), "LINGXI_CONFIG_PATH": str(config), "PYTHONIOENCODING": "utf-8"}
         if electron is not None:
             env["LINGXI_ELECTRON"] = electron
         self.out, self.err = open(self.tmp / "out", "wb"), open(self.tmp / "err", "wb")
@@ -190,7 +190,7 @@ FORM = "<title>表</title><input id=n aria-label=名字><button onclick=\"docume
 
 
 @NEEDS
-def test_a_page_is_opened_filled_and_read_without_qt(run, base):
+def test_a_page_is_opened_filled_and_read(run, base):
     """打开、填、点、截图、读，都是真按键真点击；这个进程里没有 Qt，也没有界面代码；标准输出只有那一份结果。"""
     run.go([_call("browser_open", url=f"{base}/page?{quote(FORM)}"),
             _call("browser_steps", steps=[{"action": "type", "name": "名字", "text": "灵犀"}, {"action": "click", "name": "提交"}]),
@@ -209,7 +209,7 @@ def test_nothing_starts_when_no_page_is_needed(run):
 
 @NEEDS
 def test_a_pdf_goes_through_the_same_one(run):
-    # 退出码 3：改了文件没看过 git_diff，和用 Qt 时一样
+    # 退出码 3：改了文件没看过 git_diff
     run.go([_call("write_document", path="out.pdf", content="# 报告\n\n中文正文\n\n---\n\n第二页")], "--mode", "bypass", output="stream-json")
     import pypdf
     pages = pypdf.PdfReader(run.project / "out.pdf").pages
@@ -317,7 +317,7 @@ def test_it_dies_halfway_and_the_next_page_gets_a_new_one(run, base):
     assert not (run.temp / main).exists()
 
 
-# ── 选哪个内核（不起 Electron）──
+# ── 用不用得上（不起 Electron）──
 
 def pick(tmp_path, code, **env):
     r = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {ROOT!r})\n{code}"], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, creationflags=QUIET,
@@ -326,7 +326,7 @@ def pick(tmp_path, code, **env):
     return r.stdout.strip().splitlines()[-1]
 
 
-CHOOSE = "from src import headless\nprint(headless.choose_engine())"
+CHOOSE = "from src import electron_app\nprint(bool(electron_app.usable()))"
 
 
 def fake(tmp_path, version):
@@ -339,19 +339,10 @@ def fake(tmp_path, version):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 用 Electron")
 def test_only_the_checked_version_counts(tmp_path):
-    assert pick(tmp_path, CHOOSE, LINGXI_ELECTRON=fake(tmp_path, electron_app.VERSION)) == "electron"
-    assert pick(tmp_path, CHOOSE, LINGXI_ELECTRON=fake(tmp_path, "44.0.0")) == "qt"
-    assert pick(tmp_path, CHOOSE, LINGXI_ELECTRON=str(tmp_path / "没有.exe")) == "qt"
-    assert pick(tmp_path, "import PySide6.QtCore\n" + CHOOSE, LINGXI_ELECTRON=fake(tmp_path, "v" + electron_app.VERSION)) == "qt"        # 已经用上 Qt 的不改
-
-
-def test_neither_says_so(tmp_path):
-    """两样都没有：别的照常，用到浏览器、出 PDF 时说明用不了。"""
-    said = pick(tmp_path, "import importlib.util as u, json\nreal = u.find_spec\nu.find_spec = lambda n, *a: None if n == 'PySide6' else real(n, *a)\n"
-                "from src import headless\nwhat = headless.choose_engine()\nfrom src import tools_office\nfrom src.browser import bridge\n"
-                "try: bridge.get_bridge()\nexcept RuntimeError as e: why = str(e)\nprint(json.dumps([what, why, tools_office._qt_problem()]))", LINGXI_ELECTRON=str(tmp_path / "没有.exe"))
-    what, why, pdf = json.loads(said)
-    assert what == "none" and "没有能用的浏览器内核" in why and "生成不了 PDF" in pdf
+    assert pick(tmp_path, CHOOSE, LINGXI_ELECTRON=fake(tmp_path, electron_app.VERSION)) == "True"
+    assert pick(tmp_path, CHOOSE, LINGXI_ELECTRON=fake(tmp_path, "v" + electron_app.VERSION)) == "True"
+    assert pick(tmp_path, CHOOSE, LINGXI_ELECTRON=fake(tmp_path, "44.0.0")) == "False"
+    assert pick(tmp_path, CHOOSE, LINGXI_ELECTRON=str(tmp_path / "没有.exe")) == "False"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 用 Electron")

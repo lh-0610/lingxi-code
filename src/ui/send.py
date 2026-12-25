@@ -1,7 +1,7 @@
 """发送与 worker 在窗口上的入口：发送键 / 回车 / 遥控、起 worker、一轮结束、强制停止。
 规则在 src/control/send.py。
 
-ChatUI mixin。时间轴（编辑重发）、顶栏、侧栏也从这里发送和停止。
+窗口（shell/app.ShellApp）的 mixin。时间轴（编辑重发）、顶栏、侧栏也从这里发送和停止。
 """
 from ..control import ChatControl
 from .control_host import control_of

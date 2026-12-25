@@ -1,4 +1,4 @@
-"""Electron 在哪，和命令行无界面运行（main.py -p）用的那个不露面的 Electron：侧栏浏览器的工具、出 PDF 都交给它。不碰 Qt。
+"""Electron 在哪，和命令行无界面运行（main.py -p）用的那个不露面的 Electron：侧栏浏览器的工具、出 PDF 都交给它。
 
 - **用到才起**（`engine` / `printer`）：不开网页、不出 PDF 的任务一点不多花。
 - **和窗口版各过各的**：每次运行一个临时文件夹当它的数据目录，网站的数据只在内存里，看不见灵犀窗口里登录着的，也不碰用户的剪贴板
@@ -7,7 +7,7 @@
   临时文件夹由它留的一个帮手删。连帮手也被一起杀掉的，下次起的时候扫掉（`_sweep`）。
 - **标准输出是干净的**：它说的话、内核自己打的字都走单独的管道，后一种只进灵犀的日志。
 
-没有 Electron、版本不是核对过的那个，这里一概不管，命令行照旧用 Qt（headless.py）。不下载任何东西。
+没有 Electron、版本不是核对过的那个：说明用不了，别的照常。不下载任何东西。
 """
 import atexit
 import json
@@ -68,7 +68,7 @@ def usable() -> str:
     except OSError:
         version = ""
     if version != VERSION:
-        logger.info(f"Electron 是 {version or '不知道哪个版本'}，不是核对过的 {VERSION}，命令行的浏览器改用 Qt")
+        logger.info(f"Electron 是 {version or '不知道哪个版本'}，不是核对过的 {VERSION}，不用它")
         return ""
     return exe
 
@@ -177,7 +177,7 @@ def _running() -> _App:
         if _app is None:
             exe = "" if _over else usable()
             if not exe:
-                raise RuntimeError("正在退出" if _over else "这台机器上没有能用的浏览器内核（Electron 或 PySide6 都没有）")
+                raise RuntimeError("正在退出" if _over else f"这台机器上没有能用的 Electron（要 {VERSION}），开不了网页、出不了 PDF")
             made = _App(exe)
             started += 1
             try:

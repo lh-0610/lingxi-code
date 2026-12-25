@@ -1,4 +1,4 @@
-"""编辑固定限制：数字数、存。Qt 的对话框（ui/task_panel.EditConstraintsDialog）和网页画的共用。不碰 Qt。"""
+"""编辑固定限制：数字数、存。"""
 from .. import memory
 from .. import task_state as _ts
 

@@ -1,5 +1,5 @@
-"""设置窗口有哪些页、哪些项，怎么读、怎么核对、怎么存进 config.json。Qt 版（ui/settings_dialog.py）和网页版（ui/web_settings.py）
-照同一份画、走同一条路存。不碰 Qt。
+"""设置窗口有哪些页、哪些项，怎么读、怎么核对、怎么存进 config.json。
+画和问在 ui/web_settings.py。
 
 - **存之前重读一遍磁盘**，只改交进来的那几项，不认识的项原样留着；写到一半不会留下半截文件，写的那一下发现别人刚改过就在新的
   那份上重来（`update`）。
@@ -193,7 +193,6 @@ PAGES = (
         Title("回复里的链接"),
         Item("link_open_mode", "pick", "点击回复里的网页链接", options=(("用系统浏览器打开", "system"), ("在侧栏浏览器打开", "panel"))),
         Note("• 本机地址（localhost）总在侧栏浏览器打开，调试自己的页面时模型也看得到\n"
-             "• 侧栏浏览器播不了 H.264 视频（B 站等），这类网站默认交给系统浏览器\n"
              "• 右键链接两种打开方式都能选；改完立即生效"),
         Title("网络搜索"),
         Item("web_search_provider", "pick", "用哪个搜索服务", options=(
@@ -212,7 +211,6 @@ PAGES = (
         Item("desktop_notify_confirm", "bool", "灵犀等你确认、等你选时弹桌面通知（窗口不在最前时，右下角）", default=True),
         Item("desktop_notify_done", "bool", "回复完了弹桌面通知", default=True),
         Item("desktop_notify_content", "bool", "通知里带内容（回复开头、要执行的命令；锁屏和通知中心别人也看得到）", default=False),
-        Item("native_title_bar", "bool", "使用系统标题栏（自绘标题栏在你的电脑上显示不对时打开；重启生效）", default=False),
         Title("MCP（高级 · 可选）"),
         Item("mcp_enabled", "bool", "启用 MCP（连接外部工具服务器）", default=True),
         Note("连外部 MCP server（filesystem / fetch / github 等），把它们的工具给 AI 用。\n"
@@ -231,7 +229,7 @@ HINT = "保存后立即生效"
 # 导航底下那几个：不是设置项
 LINKS = (("roles", "roles", "folder_lucide.svg", "打开角色卡目录"), ("logs", "logs", "logs_lucide.svg", "打开日志目录"),
          ("config", "config", "folder_lucide.svg", "打开 config.json 所在目录（编辑 mcp_servers 等）"), ("about", "关于", "info_lucide.svg", ""))
-ABOUT = (("技术栈", "LangChain + PySide6"), ("支持上游", "MiMo · Qwen · Claude · DeepSeek · Responses(DeepSeek V4) · Ollama · Claude Code"),
+ABOUT = (("技术栈", "LangChain + Electron + React"), ("支持上游", "MiMo · Qwen · Claude · DeepSeek · Responses(DeepSeek V4) · Ollama · Claude Code"),
          ("本地能力", "多角色卡 · 持久化记忆 · MCP 工具"))
 SOURCE_URL = "https://github.com/"
 

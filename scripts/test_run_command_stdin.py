@@ -10,7 +10,7 @@ import pytest
 
 from src import config, permission_modes as pm, session, state, tools
 from src.streaming import describe_tool_call
-from src.ui.confirm_bars import ConfirmBarsMixin
+from src.ui.card_host import CardHostMixin
 
 _SCRIPT = (
     "def greet(name):\n"
@@ -86,7 +86,7 @@ def test_the_subagent_sandbox_check_reads_the_script(project_dir, headless, monk
 
 # ── 确认规则：和一条 python 命令一样，但脚本内容也算 ──
 
-class _Host(ConfirmBarsMixin):
+class _Host(CardHostMixin):
     """假窗口：要弹卡片时记下来并直接拒绝，不卡住等人点。"""
 
     def __init__(self):
@@ -135,7 +135,7 @@ def test_a_data_losing_call_inside_the_script_still_asks_in_auto_mode(sess):
 
 def test_trusting_python_also_trusts_scripts_but_an_old_exact_entry_does_not(sess):
     pm.apply(sess, "manual")
-    sess.command_allowlist.add(ConfirmBarsMixin._normalize_command("python -"))
+    sess.command_allowlist.add(pm.normalize_command("python -"))
     host = _Host()
     assert host.confirm_command("python -", stdin=_SCRIPT)[0] is False and host.asked, \
         "精确白名单只认整条命令串：同一条 python - 后面跟的是别的代码"

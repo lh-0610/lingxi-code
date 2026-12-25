@@ -806,7 +806,7 @@ _NO_DIFF_PLAIN = "这个文件和上次提交相比没有差异（可能改了�
 _EMPTY_FILE_NOTE = _NO_DIFF_PLAIN + "文件是空的。"
 _BINARY_FILE_NOTE = _NO_DIFF_PLAIN + "这是二进制文件，不显示内容。"
 _NEW_BINARY_NOTE = "新文件（git 还没跟踪）。这是二进制文件，不显示内容。"
-# 没有差异时给全文：差异的 20000 字上限对整个文件太小（chat_window.py 只看得到前几百行，
+# 没有差异时给全文：差异的 20000 字上限对整个文件太小（上千行的文件只看得到前几百行，
 # 回复里带行号的链接就滚不到），全文单独放宽；再长就截断并写明
 _FULL_TEXT_MAX_CHARS = 400_000
 _TRUNCATED_PREFIX = "... [文件太长，只显示前 "

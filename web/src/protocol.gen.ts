@@ -724,7 +724,6 @@ export type PageOp =
   | [op: "clear"]
   | [op: "toEnd"]
   | [op: "toStep", n: number, title: string]
-  | [op: "find", text: string, back: boolean]
   | [op: "selectBody", id: string]
   | [op: "welcome", view: Welcome]
   | [op: "user"]
@@ -762,7 +761,7 @@ export type PageOp =
 
 /** 窗口的摆法 */
 export type ShellOp =
-  | [op: "layout", n: number, chat: Edges, shown: boolean, side: number, buttons: number, seq: number, file: FilePlace | null, task: TaskPlace | null];
+  | [op: "layout", chat: Edges, shown: boolean, side: number, buttons: number, seq: number, file: FilePlace | null, task: TaskPlace | null];
 
 /** Python → 侧栏 */
 export type SideOp =
@@ -776,7 +775,7 @@ export type SideOp =
 
 /** Python → 顶栏 */
 export type HeaderOp =
-  | [op: "header", n: number, scene: number, buttons: HeaderButton[]];
+  | [op: "header", scene: number, buttons: HeaderButton[]];
 
 /** Python → 右侧面板 */
 export type PanelOp =
@@ -845,7 +844,6 @@ export type OuterOp =
 export type HostEvent =
   | { t: "ready" }
   | { t: "painted"; seq: number; width: number; height: number }
-  | { t: "scroll"; v: number; max: number }
   | { t: "link"; href: string }
   | { t: "file"; path: string }
   | { t: "image"; key: string }
@@ -855,15 +853,10 @@ export type HostEvent =
   | { t: "doc"; key: string; action: "view" | "open" | "reveal" }
   | { t: "copy"; text: string; what?: string }
   | { t: "quote"; text: string }
-  | { t: "find"; n: number; total: number }
   | { t: "menu"; x: number; y: number; text?: string; href?: string; label?: string; body?: string }
   | { t: "suggest"; index: number }
   | { t: "openSettings" }
   | { t: "escape" };
-
-/** 窗口的摆法 */
-export type ShellEvent =
-  | { t: "clickable"; n: number; width: number; rects: [number, number, number, number][] };
 
 /** 侧栏 → Python */
 export type SideEvent =
@@ -934,7 +927,6 @@ export type PanelEvent =
 /** 输入区 → Python */
 export type ComposerEvent =
   | { t: "typed"; n: number; text: string }
-  | { t: "typing" }
   | { t: "enter" }
   | { t: "sendClick" }
   | { t: "paste" }

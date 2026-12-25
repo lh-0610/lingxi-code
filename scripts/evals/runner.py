@@ -202,7 +202,7 @@ def resolve_model(name_hint: str) -> int:
 
 
 # 线程 / 泵事件 / 收尾 / 账本摘要和命令行 -p 共用一份（src/headless.py）。
-# 评测一开始就建 QApplication（用例可能用浏览器，和以前一样先建好）；收尾关浏览器、停本会话的后台命令。
+# 用例用到浏览器时才起一个不露面的 Electron；收尾关浏览器、停本会话的后台命令。
 
 def _ledger_summary(sess):
     from src.headless import ledger_summary
@@ -237,7 +237,7 @@ def _served(workdir):
 def run_once(case, workdir, model_index):
     """在 workdir 上跑一遍 agent。返回 (输出文本, 指标 dict, 错误 或 None)。
 
-    agent 主循环在 worker 线程跑，主线程处理 Qt 事件（浏览器工具要，见 src/headless.run_in_worker）。"""
+    agent 主循环在 worker 线程跑，主线程做界面线程上排着的活（见 src/headless.run_in_worker）。"""
     from langchain_core.messages import HumanMessage, SystemMessage
     from src import session as _session, state, task_state as _ts
     from src.roles import get_system_prompt
@@ -277,7 +277,7 @@ def run_once(case, workdir, model_index):
             finally:
                 _session.unbind_thread()
 
-        result = headless.run_in_worker(_work, name="eval-agent", eager_qt=True)
+        result = headless.run_in_worker(_work, name="eval-agent")
         if not isinstance(result, AgentResult):
             err = f"Agent 未返回有效运行结果: {result!r}"
         elif result.status != "completed":

@@ -1,6 +1,6 @@
 """换会话时清掉只对上一个会话有意义的渲染状态，以及重画历史的入口（规则在 src/control/replay.py）。
 
-ChatUI mixin；方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
+窗口（shell/app.ShellApp）的 mixin；方法里的 self 就是主窗口，跨 mixin 照常 self.xxx() 调用。
 """
 from .. import state
 from ..control import ChatControl, replay
@@ -10,7 +10,6 @@ from .control_host import control_of
 class HistoryReplayMixin:
     def _reset_render_state(self):
         """切换/新建会话前，清掉只对当前会话有意义的渲染状态"""
-        self._code_blocks.clear()
         self._msg_buffers.clear()
         # 渲染游标归位（只服务实时渲染，切会话时必须清）
         self._ai_reply_start = None

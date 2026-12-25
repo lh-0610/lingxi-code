@@ -7,7 +7,7 @@ vi.mock('../shared/bridge', () => ({ send: (e: { t: string }) => told.push(e) })
 let apply: (...batch: (ComposerOp | CardOp)[]) => void;
 const at = document.createElement('div');
 const $ = <T extends Element = HTMLElement>(s: string) => at.querySelector<T & HTMLElement>(s)!;
-const said = () => told.filter(e => !['typing', 'typed', 'composerHeight', 'cardDrawn'].includes(e.t)) as CardEvent[];
+const said = () => told.filter(e => !['typed', 'composerHeight', 'cardDrawn'].includes(e.t)) as CardEvent[];
 const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const input = () => $<HTMLTextAreaElement>('#input');
 const card = (id: string) => $(`[data-id="${id}"]`);
@@ -217,7 +217,6 @@ describe('键盘给谁', () => {
       expect([document.activeElement, keyboard()]).toEqual([input(), card('a')]);
       expect(key('1', input()), '拦下，字不进输入框').toBe(false);
       expect(pressed()).toEqual([{ t: 'cardPress', id: 'a', action: 'allow' }]);
-      expect(told.filter(e => e.t === 'typing'), '不算在打字').toEqual([]);
     });
 
     it.each<[string, () => void]>([
@@ -440,6 +439,20 @@ describe('快捷键', () => {
     expect(document.activeElement).toBe($('.cother'));
   });
 
+  it('「其他」里 Enter 是交，Esc 只回到卡上：写了一半的不会整张跳过', () => {
+    show([ask()]);
+    const field = $<HTMLInputElement>('.cother');
+    field.focus();
+    fireEvent.input(field, { target: { value: '丙' } });
+    told.length = 0;
+    key('Escape');
+    expect(document.activeElement).toBe(card('a'));
+    expect([field.value, said()]).toEqual(['丙', []]);
+    field.focus();
+    key('Enter');
+    expect(said()).toEqual([{ t: 'askNext', id: 'a', q: 1 }]);
+  });
+
   it('「其他」：带着第几版报；Python 换过就用它的，没换过不动', () => {
     show([ask()]);
     const field = $<HTMLInputElement>('.cother');
@@ -455,10 +468,10 @@ describe('快捷键', () => {
 
 describe('窗口收在托盘里、最小化', () => {
   let hidden = false;
-  /** 收起来、露出来。外壳里才有 lxShell。 */
+  /** 收起来、露出来。 */
   const tuck = (on: boolean) => { hidden = on; act(() => { document.dispatchEvent(new Event('visibilitychange')); }); };
-  beforeEach(() => { vi.stubGlobal('lxShell', {}); Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); });
-  afterEach(() => { tuck(false); wait(600); vi.stubGlobal('lxShell', undefined); delete (window as { lxShell?: unknown }).lxShell; });
+  beforeEach(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); });
+  afterEach(() => { tuck(false); wait(600); });
   const pressed = () => said().filter(e => e.t === 'cardPress');
 
   it('露出来以后点击重新等半秒，快捷键要点一下卡才归它', () => {
@@ -501,17 +514,5 @@ describe('窗口收在托盘里、最小化', () => {
     wait(600);
     key('1');
     expect([document.activeElement, pressed()]).toEqual([document.body, []]);
-  });
-
-  it('画在 Qt 窗口里时照旧：快捷键还归它', () => {
-    delete (window as { lxShell?: unknown }).lxShell;
-    show([command()]);
-    tuck(true);
-    tuck(false);
-    expect(keyboard()).toBe(card('a'));
-    show([]);
-    tuck(true);
-    show([command('b')]);
-    expect(keyboard()).toBe(card('b'));
   });
 });

@@ -5,9 +5,7 @@
 另外设置窗口的图片识别下拉如果把 model_id 当 itemData，同 id 的两条会回显串行、
 保存后还会把配置改到另一个模型上，所以改成存显示名。
 """
-import os
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import json
 
 import pytest
 
@@ -209,27 +207,21 @@ class TestDefaultModelRef:
         assert agent._resolve_default_model_index() == 2, "填了 DeepSeek 的 key：退到能直接用的它"
 
 
-# ── 设置窗口：图片识别模型下拉回显 / 保存 ──
+# ── 设置：图片识别模型下拉回显 / 保存 ──
 
 @pytest.fixture()
-def qapp():
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    yield app
+def settings(tmp_path, monkeypatch):
+    """settings(配置, 模型列表) 打开设置：config.json 是临时文件。返回 (设置, 下拉里选着哪个, 那份文件)。"""
+    from src.control.settings_view import SettingsSheet
+    path = tmp_path / "config.json"
 
-
-def _open_settings(qapp, tmp_path, monkeypatch, cfg, entries):
-    """建一个 SettingsDialog（config 指到临时文件、模型列表换成 entries）。"""
-    import json
-    from src.ui import dialogs
-    from src.ui import settings_dialog as sd
-
-    monkeypatch.setattr(models, "MODEL_LIST", list(entries))   # 保存会热更新、就地重建列表：给副本
-    cfg_path = tmp_path / "config.json"
-    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
-    monkeypatch.setattr(sd, "CONFIG_PATH", str(cfg_path))
-    monkeypatch.setattr(dialogs.ThemedDialog, "exec", lambda self: 0)     # 不弹"已保存"
-    return sd.SettingsDialog(), cfg_path
+    def open_(cfg, entries=ENTRIES):
+        monkeypatch.setattr(models, "MODEL_LIST", list(entries))
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        sheet = SettingsSheet(str(path))
+        sheet.view()
+        return sheet, next(f for f in sheet.fields if f["key"] == "vision_model_id")["value"], path
+    return open_
 
 
 class TestVisionPickerInSettings:
@@ -238,78 +230,41 @@ class TestVisionPickerInSettings:
         "deepseek-v4.1-flash",       # 手改去掉 ⚙
         "deepseek-flash",            # 旧配置：只有 model_id
     ])
-    def test_echoes_the_configured_model(self, qapp, tmp_path, monkeypatch, saved):
-        entries = [
+    def test_echoes_the_configured_model(self, settings, saved):
+        _sheet, picked, _path = settings({"vision_model_id": saved}, [
             ("deepseek-flash", "deepseek", "deepseek-flash", False),
             ("⚙ deepseek-v4.1-flash", "custom", "deepseek-flash", True),
-        ]
-        dlg, _ = _open_settings(qapp, tmp_path, monkeypatch,
-                                {"vision_model_id": saved}, entries)
-        try:
-            combo = dlg.fields["vision_model_id"]
-            expected = "deepseek-flash" if saved == "deepseek-flash" else "⚙ deepseek-v4.1-flash"
-            assert combo.currentData() == expected
-        finally:
-            dlg.deleteLater()
+        ])
+        assert picked == ("deepseek-flash" if saved == "deepseek-flash" else "⚙ deepseek-v4.1-flash")
 
-    def test_empty_config_shows_disabled(self, qapp, tmp_path, monkeypatch):
-        dlg, _ = _open_settings(qapp, tmp_path, monkeypatch,
-                                {"vision_model_id": ""}, ENTRIES)
-        try:
-            assert dlg.fields["vision_model_id"].currentData() == ""
-        finally:
-            dlg.deleteLater()
+    @pytest.mark.parametrize("saved", ["", "已删除的模型"])
+    def test_empty_or_removed_shows_disabled(self, settings, saved):
+        assert settings({"vision_model_id": saved})[1] == ""
 
-    def test_removed_model_falls_back_to_disabled(self, qapp, tmp_path, monkeypatch):
-        dlg, _ = _open_settings(qapp, tmp_path, monkeypatch,
-                                {"vision_model_id": "已删除的模型"}, ENTRIES)
-        try:
-            assert dlg.fields["vision_model_id"].currentData() == ""
-        finally:
-            dlg.deleteLater()
-
-    def test_save_keeps_the_selected_entry(self, qapp, tmp_path, monkeypatch):
+    def test_save_keeps_the_selected_entry(self, settings):
         """存自定义模型（与内置共 id）→ 保存后写的是它的显示名，重新打开仍选中它，不串到内置。"""
-        import json
-        cfg = {"vision_model_id": "⚙ deepseek-v4.1-flash"}
-        dlg, cfg_path = _open_settings(qapp, tmp_path, monkeypatch, cfg, ENTRIES)
-        try:
-            dlg._save()
-            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
-            assert saved["vision_model_id"] == "⚙ deepseek-v4.1-flash"
-        finally:
-            dlg.deleteLater()
+        sheet, _picked, path = settings({"vision_model_id": ""})
+        sheet.save({"vision_model_id": "⚙ deepseek-v4.1-flash"})
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["vision_model_id"] == "⚙ deepseek-v4.1-flash"
+        assert settings(saved)[1] == "⚙ deepseek-v4.1-flash"
 
-        dlg2, _ = _open_settings(qapp, tmp_path, monkeypatch, saved, ENTRIES)
-        try:
-            assert dlg2.fields["vision_model_id"].currentData() == "⚙ deepseek-v4.1-flash"
-        finally:
-            dlg2.deleteLater()
-
-    def test_switching_to_disabled_persists_empty(self, qapp, tmp_path, monkeypatch):
-        import json
-        dlg, cfg_path = _open_settings(
-            qapp, tmp_path, monkeypatch, {"vision_model_id": "⚙ deepseek-v4.1-flash"}, ENTRIES)
-        try:
-            combo = dlg.fields["vision_model_id"]
-            combo.setCurrentIndex(combo.findData(""))
-            dlg._save()
-            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
-            assert saved["vision_model_id"] == ""
-        finally:
-            dlg.deleteLater()
+    def test_switching_to_disabled_persists_empty(self, settings):
+        sheet, _picked, path = settings({"vision_model_id": "⚙ deepseek-v4.1-flash"})
+        sheet.save({"vision_model_id": ""})
+        assert json.loads(path.read_text(encoding="utf-8"))["vision_model_id"] == ""
 
 
 def test_fallback_note_is_shown_once_at_startup(monkeypatch):
     from types import SimpleNamespace
     from src import agent
-    from src.ui.chat_window import ChatUI
+    from src.ui.window_theme import WindowThemeMixin
     monkeypatch.setattr(agent, "default_model_note", "设置里的默认模型「x」不在模型列表里，先用「y」。")
     monkeypatch.setattr(agent, "get_model_config_issues", lambda *a: [])
     shown, toasts = [], []
     fake = SimpleNamespace(show_message=lambda t, tag: shown.append(t),
                            _show_toast=lambda t, duration=0: toasts.append(t))
-    ChatUI._show_current_model_config_warning(fake)
-    ChatUI._show_current_model_config_warning(fake)
+    WindowThemeMixin._show_current_model_config_warning(fake)
+    WindowThemeMixin._show_current_model_config_warning(fake)
     assert len(toasts) == 1 and "先用「y」" in toasts[0], "说一次，不重复"
     assert any("不在模型列表里" in t for t in shown)

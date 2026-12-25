@@ -27,18 +27,6 @@ else:
 
 
 # CONFIG_PATH 直接复用 paths.CONFIG_PATH（与 config.py 读取的是同一个文件，
-# 保证 SettingsDialog 写入的位置 == config.py 读取的位置）。
+# 保证 设置写入的位置 == config.py 读取的位置）。
 # 通过本模块再导出一次，兼容 `from ._base import CONFIG_PATH` 的旧调用。
 __all__ = ["BASE_DIR", "CONFIG_PATH", "APP_DIR"]
-
-
-def plain_tip(text: str) -> str:
-    """悬停提示里放外面来的文字（用户原话、命令、网页标题）用这个：提示框没有「纯文本」开关，
-    看着像 HTML 就按 HTML 画，<img> 还会真去读文件。像的才转义，其余原样返回（不影响换行规则）。"""
-    import html
-
-    from PySide6.QtGui import Qt       # mightBeRichText 在 QtGui 这边的 Qt 里
-    text = text or ""
-    if not Qt.mightBeRichText(text):
-        return text
-    return "<p>" + html.escape(text).replace("\n", "<br>") + "</p>"

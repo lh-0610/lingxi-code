@@ -35,9 +35,9 @@ def _finish(sess, status="completed", reason=""):
 def _diff_host():
     """结果卡「查看改动」的无窗口宿主：只装被测的方法 + 记录"开了哪些文件"的假面板。
 
-    面板本身是 Qt 控件，这里只关心它拿到的内容（哪个目录、哪些行），不测布局。
+    面板本身画在网页里，这里只关心它拿到的内容（哪个目录、哪些行），不测布局。
     """
-    from src.ui.chat_window import ChatUI
+    from src.shell.app import ShellApp
 
     class _Panel:
         def __init__(self):
@@ -47,11 +47,11 @@ def _diff_host():
             self.opened[str(rel_path)] = list(rows)
 
     class _Host:
-        _on_result_view_diff = ChatUI._on_result_view_diff
-        _open_file_in_panel = ChatUI._open_file_in_panel
+        _on_result_view_diff = ShellApp._on_result_view_diff
+        _open_file_in_panel = ShellApp._open_file_in_panel
         # 原方法是 staticmethod，取出后已是普通函数，这里要重新包一层才不会被绑成 self
-        _unique_changed_files = staticmethod(ChatUI._unique_changed_files)
-        _RESULT_DIFF_TAB_LIMIT = ChatUI._RESULT_DIFF_TAB_LIMIT
+        _unique_changed_files = staticmethod(ShellApp._unique_changed_files)
+        _RESULT_DIFF_TAB_LIMIT = ShellApp._RESULT_DIFF_TAB_LIMIT
 
         def __init__(self):
             self.file_panel = _Panel()
@@ -59,7 +59,7 @@ def _diff_host():
             self.dialogs = []
 
         def _settle_file_panel(self):
-            pass        # 面板停靠 / 让位是 Qt 布局的事
+            pass        # 面板停靠 / 让位是摆法的事
 
         def _show_toast(self, text, duration=1500):
             self.toasts.append(text)
@@ -361,25 +361,25 @@ class TestResultCacheInvalidation:
         assert first.last_result is None
 
     def test_redraw_rejects_a_snapshot_from_an_older_run(self, isolated_memory):
-        from src.ui.chat_window import ChatUI
+        from src.shell.app import ShellApp
         sess = _new_session()
         _saved(sess)
         run_records.begin_run(sess)
         old = _finish(sess, "completed")
         run_records.begin_run(sess)                     # 新一轮，last_run 换人
 
-        assert ChatUI._result_belongs_here(sess, old) is False
+        assert ShellApp._result_belongs_here(sess, old) is False
 
     def test_redraw_accepts_the_current_run(self, isolated_memory):
-        from src.ui.chat_window import ChatUI
+        from src.shell.app import ShellApp
         sess = _new_session()
         _saved(sess)
         run_records.begin_run(sess)
         current = _finish(sess, "completed")
-        assert ChatUI._result_belongs_here(sess, current) is True
+        assert ShellApp._result_belongs_here(sess, current) is True
 
     def test_redraw_rejects_a_snapshot_from_another_session(self, isolated_memory):
-        from src.ui.chat_window import ChatUI
+        from src.shell.app import ShellApp
         first = _new_session()
         _saved(first)
         run_records.begin_run(first)
@@ -392,4 +392,4 @@ class TestResultCacheInvalidation:
         _finish(second, "completed")
         # 伪造成同一个 run_id，但会话不同 → 仍然要拒
         foreign["run_id"] = second.last_run["id"]
-        assert ChatUI._result_belongs_here(second, foreign) is False
+        assert ShellApp._result_belongs_here(second, foreign) is False

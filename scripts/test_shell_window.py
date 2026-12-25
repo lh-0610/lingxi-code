@@ -1,4 +1,4 @@
-"""外壳里的窗口（src/shell/app.py）把各块摆在哪、摆完就停、没有 Qt 也建得起来。在没有 Qt 的进程里跑（conftest.NO_QT_FILES）。
+"""外壳里的窗口（src/shell/app.py）把各块摆在哪、摆完就停、没有 Qt 也建得起来。
 
 「该摆在哪」是 control/layout.py 算的，和 Qt 布局一个像素不差（test_layout.py）；这里看的是窗口照着它摆了、也照着它告诉网页了。
 """
@@ -10,7 +10,7 @@ import pytest
 from src.control import layout
 from src.control import panels as rules
 from src.control.panels import RightPanels
-from src.loop_plain import loop as thread
+from src.loop import loop as thread
 from src.ui.control_host import control_of
 from test_shell_view import post, spin, ui, window  # noqa: F401 - 夹具
 
@@ -35,7 +35,7 @@ def kept(ui, monkeypatch):  # noqa: F811
 
 def told(w):
     """最后一次告诉网页的摆法：(对话区四条边, 露没露着, 侧栏多宽, 文件面板, 任务面板)。"""
-    _op, _strip, edges, shown, side, _buttons, _seq, file, task = w.wire.ops("layout")[-1]
+    _op, edges, shown, side, _buttons, _seq, file, task = w.wire.ops("layout")[-1]
     return edges, shown, side, file and {k: v for k, v in file.items() if k != "top"}, task
 
 
@@ -241,19 +241,19 @@ def test_no_name_is_taken_twice(ui):  # noqa: F811
     import inspect
     import re
 
-    from src.box_plain import Box, Stack
-    from src.loop_plain import Object, Timer
+    from src.box import Box, Stack
+    from src.loop import Object, Timer
     from src.ui import web_background, web_debug, web_docs  # noqa: F401 - 用到才加载的也要看
 
     def names(cls):
-        return {n for c in cls.__mro__ if c.__module__ in ("src.box_plain", "src.loop_plain") for n in
+        return {n for c in cls.__mro__ if c.__module__ in ("src.box", "src.loop") for n in
                 {*vars(c), *re.findall(r"self\.(_\w+)[^=\n]*(?<![=!<>])=(?!=)", inspect.getsource(c))} if n.startswith("_") and not n.startswith("__")}
 
     def below(cls):
         return {s for c in cls.__subclasses__() for s in {c, *below(c)}}
     taken = []
     for cls in below(Object):
-        if cls.__module__.startswith("src.") and cls.__module__ not in ("src.box_plain", "src.loop_plain"):
+        if cls.__module__.startswith("src.") and cls.__module__ not in ("src.box", "src.loop"):
             mine = {n for c in cls.__mro__ if c.__module__.startswith("src.") and c not in (Object, Box, Stack, Timer)
                     for n in {*vars(c), *re.findall(r"self\.(_\w+)[^=\n]*(?<![=!<>])=(?!=)", inspect.getsource(c))}}
             taken += [(cls.__name__, n) for n in mine & names(cls)]

@@ -1,4 +1,4 @@
-"""Telegram 遥控：后台长轮询收消息 → 白名单 chat_id → 注入 ChatUI 主线程。
+"""Telegram 遥控：后台长轮询收消息 → 白名单 chat_id → 交给界面线程。
 
 httpx getUpdates long-polling（timeout=30），只认自己的 chat_id。
 同一时刻只允许一个远程任务——正在生成时回"忙"。
@@ -76,7 +76,7 @@ def _dispatch(text: str):
     if ui is None:
         return
 
-    # 通过 Signal 跨线程注入 ChatUI 主线程。不再以"正在生成"为由拒绝：
+    # 通过 Signal 交给界面线程。不再以"正在生成"为由拒绝：
     # B09b 起运行中的遥控消息与桌面一样进队列（UI 层回执"已排队，当前轮结束
     # 后处理"），保存失败 / 容量拒绝也有明确回执，不再静默丢弃。
     ui.submit_from_remote(text)

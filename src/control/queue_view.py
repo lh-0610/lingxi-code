@@ -1,4 +1,4 @@
-"""排队面板上画什么：头上写什么、每条在什么状态、能点哪些按钮。Qt 面板和网页版画的是同一份，不碰 Qt。"""
+"""排队面板上画什么：头上写什么、每条在什么状态、能点哪些按钮。"""
 
 from .. import input_queue
 from ..limits import QUEUE_EXCERPT_CHARS
@@ -12,7 +12,7 @@ _STATE_LABELS = {
     input_queue.DONE: "已完成",
     input_queue.NEEDS_CHECK: "待核对",
 }
-_STATE_COLORS = {   # 主题色键名；画行时经 ChatUI 的取色函数按当前主题取值
+_STATE_COLORS = {   # 主题色键名；网页按当前主题取值
     input_queue.QUEUED: "mv_indigo",
     input_queue.HELD: "mv_orange",
     input_queue.DISPATCHING: "mv_muted",
@@ -41,7 +41,7 @@ def split_text(text, n_img):
 
 
 def describe(queue) -> dict | None:
-    """面板上画什么：头上写什么、每条在什么状态、能点哪些按钮。Qt 面板和网页版画的是同一份；
+    """面板上画什么：头上写什么、每条在什么状态、能点哪些按钮。
     没有条目返回 None（面板藏起来）。"""
     items = (queue or {}).get("items") or []
     if not items:

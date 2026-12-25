@@ -14,7 +14,7 @@ import { RoundView } from './Round';
 import { settle, toEnd, watchScroll } from './scroll';
 import { ToBottom } from './ToBottom';
 import { Welcome } from './Welcome';
-import { forget, search, toStep } from './search';
+import { forget, toStep } from './search';
 import { SearchBar, stale } from './SearchBar';
 import { hideBar, picked, SelectionBar } from './SelectionBar';
 import { EMPTY, reduce, type State } from './state';
@@ -63,12 +63,6 @@ export function apply(batch: PageOp[]) {
           break;
         case 'toEnd': draw(); toEnd(); break;
         case 'toStep': draw(); toStep(op[1], op[2]); break;
-        case 'find': {
-          draw();
-          const got = search(op[1], op[2]);
-          if (got) send({ t: 'find', n: got[0], total: got[1] });
-          break;
-        }
         case 'selectBody': {
           draw();
           const body = document.querySelector(`#col [data-id="${CSS.escape(op[1])}"]`);

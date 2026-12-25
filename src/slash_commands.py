@@ -1,6 +1,6 @@
 """斜杠命令（设计稿「输入框 · 斜杠命令与常用提示」）：输入框开头打 / 弹列表。
 
-- 内置命令（BUILTINS）在本机执行，不发给模型（界面层 ui/slash_menu.py 执行）；
+- 内置命令（BUILTINS）在本机执行，不发给模型（界面层 ui/slash_input.py 执行）；
 - 自己的命令是「一段常发的话」：一个 .md 文件，可选 frontmatter 的 description，正文里的
   $ARGUMENTS 换成命令后面打的字，展开后照普通消息发出去。写法和 Claude Code 的自定义命令一样。
   - 我的：数据目录 chat_memory/commands（所有项目都能用）

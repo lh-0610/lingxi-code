@@ -112,18 +112,18 @@ _closed = []
 
 def test_window_scheduled_for_deletion():
     """和下一条是一对：这里照多数界面用例的写法收尾，只调 deleteLater。"""
-    from PySide6.QtWidgets import QApplication, QWidget
-    app = QApplication.instance() or QApplication([])
-    window = QWidget()
-    _closed.append((app, window))
+    from src.box import Box
+    window = Box()
+    window.show()
+    _closed.append(window)
     window.deleteLater()
-    app.processEvents()
 
 
 def test_is_really_gone_by_the_next_test():
-    """没真正销毁的话窗口越积越多，后面的界面用例越来越慢，直到超时（conftest.pytest_runtest_teardown）。"""
+    """没真正销毁的话窗口越积越多，它们的定时器还在转，后面的界面用例越来越慢，直到超时（conftest.pytest_runtest_teardown）。"""
     import pytest
-    import shiboken6
+
+    from src.loop import alive
     if not _closed:
         pytest.skip("要和上一条一起跑")
-    assert not shiboken6.isValid(_closed[0][1])
+    assert not alive(_closed[0])

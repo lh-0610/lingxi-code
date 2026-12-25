@@ -1,5 +1,5 @@
-"""网页版「后台任务」页在 Python 这边的一半。列什么、能不能停、停一条命令的先后在 control/background_view.py
-（和 Qt 版同一份），这里发给网页、把点击转回去。
+"""「后台任务」页在 Python 这边的一半。列什么、能不能停、停一条命令的先后在 control/background_view.py
+，这里发给网页、把点击转回去。
 
 - **停的是按钮画出来时看着的那一条**：网页带着编号回来，编号由这里发、只认那条命令、不给别人用；停之前再按编号核对一次。
   列表刷新、选了别的、换了会话都不会让它落到别的命令上。
@@ -8,13 +8,13 @@
 - 看不见（切到别的标签、面板收起、窗口进托盘）只停刷新，不停命令。
 """
 from .. import session as _session
-from ..box import Widget
+from ..box import Box
 from ..control.background_view import BackgroundDesk, owner_session
 from ..loop import QUEUED, Signal, Timer
 
 
 def _lines(text) -> str:
-    """换行统一成 \\n：网页不把单独的 \\r（进度条常用）当换行，Qt 那版当。"""
+    """换行统一成 \\n：网页不把单独的 \\r（进度条常用）当换行。"""
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -23,7 +23,7 @@ def _units(text) -> int:
     return len(text) if text.isascii() or max(text) <= "\uffff" else len(text) + sum(c > "\uffff" for c in text)
 
 
-class WebBackground(Widget):
+class WebBackground(Box):
     """文件面板的一个标签：自己什么都不画，跟着标签露出来、藏起来。接口取窗口用到的那几个 BackgroundPanel 方法。"""
 
     running_count_changed = Signal(int)

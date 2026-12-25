@@ -1,13 +1,19 @@
-"""斜杠命令：命令文件、覆盖规则、$ARGUMENTS 展开、存 / 删、/compact 的强制摘要、小标签存盘，以及真实 Qt 界面。"""
+"""斜杠命令：命令文件、覆盖规则、$ARGUMENTS 展开、存 / 删、/compact 的强制摘要、小标签存盘，和从输入框打到执行。
+
+列表什么时候弹、方向键 Tab Esc 怎么走在网页里（web/src/composer/lists.test.ts），真键盘走一遍在 test_web_composer.py。"""
 import os
-import socket
 import threading
 from unittest.mock import Mock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from src import config, session, slash_commands as sc, state
+from src import session, slash_commands as sc, state
+from src.loop import Timer
+from test_shell_view import post, spin, ui, window  # noqa: F401 - 夹具
+
+# 用例参数与导入同名是 pytest 夹具的正常写法
+# ruff: noqa: F811
 
 
 def _write(directory, name, text):
@@ -326,197 +332,100 @@ def test_command_label_is_not_part_of_the_cache_fingerprint():
     assert fingerprint_history([a], []) == fingerprint_history([b], [])
 
 
-# ── 真实 Qt 界面 ──
-
-def _forbidden(*args, **kwargs):
-    raise AssertionError("测试里不许联网 / 调模型")
-
-
-
-def _destroy_window(w, app):
-    """真把窗口销毁：只 deleteLater + processEvents 不会执行延迟删除，窗口和它的定时器一直活着；
-    一个 worker 里跑完几十个用例就攒下几十个窗口，后面别的测试文件的事件循环被拖慢（实测：
-    test_confirmation_ownership 等确认卡等过 5 秒）。顺序同 test_sidebar_load_more._destroy_ui_cleanly。"""
-    import gc
-    import shiboken6
-    from PySide6.QtCore import QEvent
-    if not shiboken6.isValid(w):
-        return
-    if state.ui_ref is w:
-        state.ui_ref = None
-    w.close()                      # 真实 closeEvent：放掉挂着的确认 / 选择 / 方案卡
-    app.processEvents()
-    app.processEvents()
-    w.deleteLater()
-    gc.collect()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
-    app.processEvents()
-
+# ── 接在窗口上（真窗口、假外壳，不起 Electron）──
 
 @pytest.fixture
-def ui(monkeypatch, isolated_memory):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setattr(socket.socket, "connect", _forbidden)
-    monkeypatch.setattr(socket, "create_connection", _forbidden)
-    from src import models, mcp_client, tools, agent
-    fake_llm = Mock()
-    fake_llm.bind_tools.return_value = fake_llm
-    fake_llm.invoke.side_effect = _forbidden
-    fake_llm.stream.side_effect = _forbidden
-    monkeypatch.setattr(models, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    from src.ui.chat_window import ChatUI
-    from PySide6.QtWidgets import QApplication
-    monkeypatch.setattr(agent, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(agent, "_BOUND_LLM_CACHE", {})
-    monkeypatch.setattr(state, "llm", state.llm)
-    monkeypatch.setattr(state, "llm_with_tools", state.llm_with_tools)
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", False)
+def w(ui, monkeypatch):
+    """没有项目、输入框空着；`.sent` 记下发出去的（不真起一轮）。"""
+    from src.control import ChatControl
     monkeypatch.setattr(state, "current_project", None)
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(state, "ui_ref", None)
-    w = ChatUI()
-    w.resize(1180, 820)
-    w.show()
-    app.processEvents()
-    w.toasts = []
-    monkeypatch.setattr(w, "_show_toast", lambda text, duration=1500: w.toasts.append(text))
-    w.sent = []
-    monkeypatch.setattr(w, "_do_send", lambda text, images=None, message_id=None, command=None:
-                        (w.sent.append((text, command)), True)[1])
-    monkeypatch.setattr(w, "_gate_new_run_request", lambda *a, **k: "start")
-    try:
-        yield w, app
-    finally:
-        _destroy_window(w, app)
+    ui.sent = []
+    monkeypatch.setattr(ChatControl, "do_send", lambda self, text, images=None, message_id=None, command=None: (ui.sent.append((text, command)), True)[1])
+    monkeypatch.setattr(ChatControl, "gate_new_run_request", lambda *a, **k: "start")
+    sess = session.get_active()
+    sess.agent_mode, sess.permission_mode = "act", "manual"
+    ui._compacting.clear()
+    ui.entry.clear()
+    ui.chat_area.clear()
+    ui.wire.said.clear()
+    yield ui
+    sess.is_generating = False
+    ui._compacting.clear()
+    ui.entry.clear()
+    ui.chat_area.clear()
 
 
-def _type(w, app, text):
-    """模拟打字。QTest.keyClicks 遇到中文、换行这类字符会让 PySide6 进程直接崩（0xC0000409），
-    这些情况改成直接放进输入框、光标移到末尾再检查一次。"""
-    from PySide6.QtTest import QTest
-    w.entry.setFocus()
-    w.entry.setPlainText("")
-    if text.isascii() and text.isprintable():
-        QTest.keyClicks(w.entry, text)
-    else:
-        w._set_entry_text(text)
-        w._check_slash_command()
-    app.processEvents()
+def _said(w, name):
+    w.chat_area._flush()
+    return w.wire.ops(name)
 
 
-def _key(w, key):
-    from PySide6.QtTest import QTest
-    QTest.keyClick(w.entry, key)
+def _listed(w, prefix):
+    """打到「/prefix」时列表里有哪几条。"""
+    post(w, t="askCommands", prefix=prefix)
+    _op, about, rows, _more = _said(w, "commands")[-1]
+    assert about == prefix
+    return [r["name"] for r in rows]
 
 
-def _menu_names(w):
-    return [p.name for p, _row in w._slash_menu._entries if isinstance(p, sc.Command)]
-
-
-def test_slash_at_the_start_opens_the_list(ui):
-    w, app = ui
-    _type(w, app, "/c")
-    assert w._slash_menu.isVisible() and _menu_names(w) == ["compact", "clear"]
-    assert w._slash_menu.height() > 100                  # 行都排开了（第一次弹出曾经只有一条缝）
-
-
-@pytest.mark.parametrize("text", ["abc", "hi /c", "/c x", "/usr/b", "a\n/c"])
-def test_no_list_unless_the_cursor_is_in_the_leading_name(ui, text):
-    w, app = ui
-    _type(w, app, text)
-    assert not w._slash_menu.isVisible()
-
-
-def _check_now(w, text):
-    """不跑事件循环：弹出来的第一帧就得是对的（不先闪一条缝、不先盖住输入框）。"""
-    w._set_entry_text(text)
-    w._check_slash_command()
-
-
-def _bottom_gap(w):
-    from PySide6.QtCore import QPoint
-    top = w.input_container.mapTo(w, QPoint(0, 0)).y()
-    return top - w._slash_menu.geometry().bottom() - 1
-
-
-def test_first_frame_is_already_laid_out(ui):
-    w, app = ui
-    _check_now(w, "/")
-    w.entry.insertPlainText("c")            # 列表开着时接着打字（setPlainText 会先把它关掉，测不到这条路）
-    m = w._slash_menu
-    assert m.isVisible() and len(_menu_names(w)) == 2
-    assert m.height() == m.sizeHint().height() > 100
-    assert _bottom_gap(w) == 6
-
-
-def test_list_shrinks_when_fewer_commands_match(ui):
-    w, app = ui
-    _check_now(w, "/")
-    tall = w._slash_menu.height()
-    w.entry.insertPlainText("zzz")
-    assert w._slash_menu.isVisible() and _menu_names(w) == []
-    assert w._slash_menu.height() < tall and _bottom_gap(w) == 6
-    app.processEvents()
-    assert _bottom_gap(w) == 6
-
-
-def test_escape_closes_the_list_and_keeps_the_text(ui):
-    from PySide6.QtCore import Qt
-    w, app = ui
-    _type(w, app, "/c")
-    _key(w, Qt.Key_Escape)
-    assert not w._slash_menu.isVisible() and w.entry.toPlainText() == "/c"
-
-
-def test_arrow_keys_and_tab_complete_the_name(ui):
-    from PySide6.QtCore import Qt
-    w, app = ui
-    _type(w, app, "/c")
-    _key(w, Qt.Key_Down)
-    _key(w, Qt.Key_Tab)
-    assert w.entry.toPlainText() == "/clear "
+def _enter(w, text):
+    """输入框里打好 text，按 Enter 发送。"""
+    w.entry.setPlainText(text)
+    post(w, t="enter")
 
 
 def _notices(w):
-    """消息区里真画出来的程序说明行（不替换 chat_area.notice：以前替换掉了，没发现 MessageView 根本
-    没有这个方法，实测 /help 一回车就抛异常、什么都不发生）。"""
-    from PySide6.QtWidgets import QLabel
-    return [n.text() for n in w.chat_area.findChildren(QLabel) if n.objectName() == "notice"]
+    """消息区里真画出来的程序说明行。"""
+    return [op[1] for op in _said(w, "notice")]
 
 
-def test_help_runs_locally_and_clears_the_input(ui):
-    from PySide6.QtCore import Qt
-    w, app = ui
+def _during(w, act):
+    """弹窗出来以后做 act(那个弹窗)；做错了也收起来，错误留到外面再报。"""
+    wrong = []
+
+    def go():
+        try:
+            spin(lambda: w.web_popups.desk.top is not None, what="弹窗")
+            act(w.web_popups.desk.top)
+        except BaseException as e:      # noqa: BLE001
+            wrong.append(e)
+        w.web_popups.desk.release_all()
+    Timer.singleShot(0, go)
+    return wrong
+
+
+def test_the_list_follows_what_was_typed(w):
+    sc.save("review", "看改动", "x", sc.SOURCE_MINE)
+    assert _listed(w, "c") == ["compact", "clear"] and _listed(w, "rev") == ["review"] and _listed(w, "zzz") == []
+    assert {"name": "review", "desc": "看改动", "source": "mine"} in _said(w, "commands")[1][2]
+
+
+def test_the_list_says_how_many_more(w):
+    from src.ui.slash_input import MAX_ROWS
+    for i in range(MAX_ROWS + 3):
+        sc.save(f"zz{i}", "", "x", sc.SOURCE_MINE)
+    assert len(_listed(w, "zz")) == MAX_ROWS and _said(w, "commands")[-1][3] == 3
+
+
+def test_help_runs_locally_and_clears_the_input(w):
     before = list(state.chat_history)
-    _type(w, app, "/he")
-    _key(w, Qt.Key_Return)
-    assert any("/compact" in n for n in _notices(w))
+    post(w, t="runCommand", name="help")                  # 从列表里选的
+    _enter(w, "/help")                                    # 整个打出来的
+    w.entry.setPlainText("/help")
+    post(w, t="sendClick")                                # 点发送键
+    assert len(_notices(w)) == 3 and all("/compact" in n for n in _notices(w))
     assert w.entry.toPlainText() == "" and w.sent == [] and list(state.chat_history) == before
 
 
-def test_help_typed_out_and_sent_with_the_button(ui):
-    w, app = ui
-    _type(w, app, "/help")
-    w.send_btn.click()
-    app.processEvents()
-    assert any("/compact" in n for n in _notices(w)) and w.entry.toPlainText() == ""
-
-
 @pytest.mark.parametrize("name,mode", [("plan", "plan"), ("act", "act")])
-def test_plan_and_act_switch_the_mode(ui, name, mode):
-    w, app = ui
+def test_plan_and_act_switch_the_mode(w, name, mode):
     sess = session.get_active()
     sess.agent_mode = "act" if mode == "plan" else "plan"
-    _type(w, app, f"/{name} ")
-    w._send_message()
+    _enter(w, f"/{name} ")
     assert sess.agent_mode == mode and w.entry.toPlainText() == ""
 
 
-def test_act_returns_to_the_previous_execution_mode(ui):
-    w, app = ui
+def test_act_returns_to_the_previous_execution_mode(w):
     sess = session.get_active()
     sess.permission_mode = "auto"
     sess.agent_mode = "plan"
@@ -525,222 +434,142 @@ def test_act_returns_to_the_previous_execution_mode(ui):
     assert pm.current(sess) == "auto"
 
 
-def test_clear_starts_a_new_chat(ui, monkeypatch):
-    w, app = ui
+def test_clear_starts_a_new_chat(w, monkeypatch):
     called = []
-    monkeypatch.setattr(w, "_new_chat", lambda: called.append(True))
-    _type(w, app, "/clear ")
-    w._send_message()
+    monkeypatch.setattr(w, "_new_chat", lambda: called.append(True), raising=False)
+    _enter(w, "/clear ")
     assert called == [True]
 
 
-def test_compact_waits_while_a_run_is_going(ui):
-    w, app = ui
-    sess = session.get_active()
-    sess.is_generating = True
-    try:
-        _type(w, app, "/compact ")
-        w._send_message()
-        assert w.entry.toPlainText() == "/compact "          # 没执行，字留着
-        assert "做完再 /compact" in w.toasts[-1]
-    finally:
-        sess.is_generating = False
+def test_compact_waits_while_a_run_is_going(w):
+    session.get_active().is_generating = True
+    _enter(w, "/compact ")
+    assert w.entry.toPlainText() == "/compact "          # 没执行，字留着
+    assert "做完再 /compact" in w.wire.told("toast")[-1]
 
 
-def test_compact_on_a_short_chat_says_so(ui):
-    w, app = ui
+def test_compact_on_a_short_chat_says_so(w):
     w._run_builtin("compact")
-    assert "还很短" in w.toasts[-1]
+    assert "还很短" in w.wire.told("toast")[-1]
 
 
-def test_compact_runs_in_the_background_and_reports(ui, monkeypatch):
-    w, app = ui
+def test_compact_runs_in_the_background_and_reports(w, monkeypatch):
     from src import streaming
     sess = session.get_active()
     monkeypatch.setattr(sess, "chat_history", _history(20))
-    done = threading.Event()
-    monkeypatch.setattr(streaming, "compact_now", lambda hist: (done.set(), (33, 9000, 2100))[1])
+    on = []
+    monkeypatch.setattr(streaming, "compact_now", lambda hist: (on.append(threading.current_thread()), (33, 9000, 2100))[1])
     assert w._run_builtin("compact") is True
     assert sess in w._compacting
-    done.wait(5)
-    import time
-    deadline = time.monotonic() + 5
-    while not _notices(w) and time.monotonic() < deadline:
-        app.processEvents()
+    spin(lambda: _notices(w), what="压好了")
+    assert on and on[0] is not threading.main_thread()
     assert _notices(w) == ["已压缩：前 33 条 → 摘要（约 9.0k → 2.1k token）。之后发给模型的是摘要加后面的对话，界面上的记录不变。"]
     assert sess not in w._compacting
 
 
-def test_sending_is_held_while_compacting(ui):
-    w, app = ui
+def test_sending_is_held_while_compacting(w):
     w._compacting.add(session.get_active())
-    _type(w, app, "hello")
-    w._send_message()
-    assert w.sent == [] and "压完再发" in w.toasts[-1]
+    _enter(w, "hello")
+    assert w.sent == [] and "压完再发" in w.wire.told("toast")[-1]
+    assert w.entry.toPlainText() == "hello"
 
 
-def test_failed_compaction_says_nothing_changed(ui):
-    w, app = ui
+def test_failed_compaction_says_nothing_changed(w):
     w._on_compact_done(session.get_active(), (0, 100, 100))
-    assert "没成功" in w.toasts[-1]
+    assert "没成功" in w.wire.told("toast")[-1]
 
 
-def test_custom_command_is_expanded_and_tagged(ui):
-    w, app = ui
+def test_custom_command_is_expanded_and_tagged(w):
     sc.save("review", "", "check $ARGUMENTS please", sc.SOURCE_MINE)
-    _type(w, app, "/review src/a.py")
-    w._send_message()
+    _enter(w, "/review src/a.py")
     assert w.sent == [("check src/a.py please", "/review src/a.py")]
 
 
-def test_picking_a_command_that_takes_arguments_waits_for_them(ui):
-    from PySide6.QtCore import Qt
-    w, app = ui
+def test_picking_a_command_that_takes_arguments_waits_for_them(w):
     sc.save("review", "", "check $ARGUMENTS", sc.SOURCE_MINE)
-    _type(w, app, "/rev")
-    _key(w, Qt.Key_Return)
-    assert w.entry.toPlainText() == "/review " and w.sent == [] and not w._slash_menu.isVisible()
+    post(w, t="runCommand", name="review")
+    assert w.entry.toPlainText() == "/review " and w.sent == []
 
 
-def test_picking_a_command_without_arguments_sends_it(ui):
-    from PySide6.QtCore import Qt
-    w, app = ui
+def test_picking_a_command_without_arguments_sends_it(w):
     sc.save("commit-msg", "", "write the commit message", sc.SOURCE_MINE)
-    _type(w, app, "/commit")
-    _key(w, Qt.Key_Return)
+    post(w, t="runCommand", name="commit-msg")
     assert w.sent == [("write the commit message", "/commit-msg")]
 
 
-def test_unknown_command_is_sent_as_typed(ui):
-    from PySide6.QtCore import Qt
-    w, app = ui
-    _type(w, app, "/zzz")
-    assert _menu_names(w) == [] and w._slash_menu.current() is None
-    _key(w, Qt.Key_Return)
+def test_picking_one_that_was_just_deleted_sends_nothing(w):
+    w.entry.setPlainText("/rev")
+    post(w, t="runCommand", name="review")
+    assert w.sent == [] and "已经不在了" in w.wire.told("toast")[-1]
+
+
+def test_unknown_command_is_sent_as_typed(w):
+    _enter(w, "/zzz")
     assert w.sent == [("/zzz", None)]
 
 
-def test_new_command_row_opens_the_dialog(ui, monkeypatch):
-    from PySide6.QtCore import Qt
-    from src.ui import slash_menu
-    w, app = ui
+@pytest.mark.parametrize("typed, name", [("mine", "mine"), ("不 行", ""), ("compact", "")])
+def test_new_command_row_opens_the_dialog(w, monkeypatch, typed, name):
+    """已经打的那几个字能当名字就先填上。"""
     opened = []
-    monkeypatch.setattr(slash_menu, "open_command_dialog", lambda parent, **kw: opened.append(kw) or "")
-    _type(w, app, "/mine")
-    _key(w, Qt.Key_Down)                                  # 没匹配上时谁都没选，↓ 选到「新建」
-    _key(w, Qt.Key_Return)
-    assert opened and opened[0]["name"] == "mine"
+    monkeypatch.setattr(w.web_popups.settings, "edit_command", lambda **kw: opened.append(kw) or "")
+    post(w, t="newCommand", prefix=typed)
+    assert opened == [{"name": name, "project": None}]
 
 
-def test_save_message_as_command_prefills_the_text(ui, monkeypatch):
-    from src.ui import slash_menu
-    w, app = ui
+def test_save_message_as_command_prefills_the_text(w, monkeypatch):
     monkeypatch.setattr(state, "chat_history", [SystemMessage(content="s"),
                                                 HumanMessage(content="检查 src/a.py 的改动")])
     opened = []
-    monkeypatch.setattr(slash_menu, "open_command_dialog", lambda parent, **kw: opened.append(kw) or "")
-    w._on_user_save_command(1)
+    monkeypatch.setattr(w.web_popups.settings, "edit_command", lambda **kw: opened.append(kw) or "")
+    post(w, t="user", action="save", index=1)
     assert opened[0]["body"] == "检查 src/a.py 的改动"
 
 
-def test_bubble_shows_the_tag_and_folds_the_full_text(ui):
-    w, app = ui
-    w.chat_area.add_user_turn()
-    w.chat_area.append_user_command("/review src/a.py", "检查 src/a.py")
-    turn = w.chat_area._cur_user
-    assert "/review" in turn.body.text() and "src/a.py" in turn.body.text()
-    assert turn._cmd_full.isHidden() and turn.command_full_text() == "检查 src/a.py"
-    turn._toggle_command_text()
-    assert not turn._cmd_full.isHidden() and "收起" in turn._cmd_toggle.text()
-
-
-def test_history_redraw_shows_the_tag(ui, monkeypatch):
-    w, app = ui
+def test_history_redraw_shows_the_tag(w, monkeypatch):
+    """气泡里是小标签，全文收着（展开收起见 test_web_message_view.py）。"""
     monkeypatch.setattr(state, "chat_history", [
         SystemMessage(content="s"),
         HumanMessage(content="检查 src/a.py", additional_kwargs={"lingxi_command": "/review src/a.py"}),
         AIMessage(content="好"),
     ])
     w._redraw_chat()
-    from src.ui.message_view import UserTurn
-    turn = w.chat_area.findChildren(UserTurn)[-1]
-    assert turn._text == "/review src/a.py" and turn.command_full_text() == "检查 src/a.py"
+    assert _said(w, "userCommand") == [["userCommand", "/review", "src/a.py", "检查 src/a.py"]]
 
 
-def test_real_send_tags_the_history_message(monkeypatch, isolated_memory):
-    """不替换 _do_send：真走一遍发送，看历史里那条消息带不带标签、气泡是不是小标签。"""
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from src import models, mcp_client, tools, agent
-    fake_llm = Mock()
-    fake_llm.bind_tools.return_value = fake_llm
-    monkeypatch.setattr(models, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
-    monkeypatch.setattr(tools, "get_mcp_tools", lambda: [])
-    from src.ui.chat_window import ChatUI
-    from PySide6.QtWidgets import QApplication
-    monkeypatch.setattr(agent, "_create_llm", lambda *args: fake_llm)
-    monkeypatch.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    monkeypatch.setattr(state, "ui_ref", None)
+def test_real_send_tags_the_history_message(ui, monkeypatch):
+    """不替换 do_send：真走一遍发送，看历史里那条消息带不带标签、气泡是不是小标签。"""
+    from src import agent
     monkeypatch.setattr(state, "current_project", None)
-    app = QApplication.instance() or QApplication([])
-    w = ChatUI()
-    monkeypatch.setattr(w, "_spawn_worker_thread", lambda *a, **k: True)
-    monkeypatch.setattr(w, "_gate_new_run_request", lambda *a, **k: "start")
+    monkeypatch.setattr(ui, "_spawn_worker_thread", lambda *a, **k: True, raising=False)
+    monkeypatch.setattr(ui, "_gate_new_run_request", lambda *a, **k: "start", raising=False)
+    sc.save("review", "", "check $ARGUMENTS", sc.SOURCE_MINE)
     try:
-        sc.save("review", "", "check $ARGUMENTS", sc.SOURCE_MINE)
-        w.entry.setPlainText("/review src/a.py")
-        w._send_message()
+        _enter(ui, "/review src/a.py")
         msg = agent.chat_history[-1]
         assert msg.content == "check src/a.py"
         assert msg.additional_kwargs["lingxi_command"] == "/review src/a.py"
-        assert w.chat_area._cur_user._text == "/review src/a.py"
+        assert _said(ui, "userCommand")[-1][1:] == ["/review", "src/a.py", "check src/a.py"]
     finally:
         session.get_active().is_generating = False
-        _destroy_window(w, app)
+        ui.chat_area.clear()
 
 
-def test_command_dialog_keeps_errors_inside(ui):
-    from src.ui.slash_menu import CommandDialog
-    w, app = ui
+def test_command_dialog_keeps_errors_inside(w):
     sc.save("review", "", "x", sc.SOURCE_MINE)
-    dlg = CommandDialog(w, name="review", body="y")
-    dlg._save()
-    assert "已经有一个 /review" in dlg.error.text() and dlg.result() == 0
-    dlg.name_edit.setText("review2")
-    dlg._save()
-    assert dlg.result() == 1 and sc.find("review2").body == "y"
-    dlg.deleteLater()
+
+    def act(popup):
+        popup.since -= 1              # 当作已经露了一阵：刚弹出来那半秒里点了不算
+        post(w, t="formSave", id=popup.id, values={})
+        assert w.web_popups.desk.top is popup, "没存成：框还开着，填的都在"
+        assert _said(w, "popupNote")[-1][:2] == ["popupNote", popup.id] and "已经有一个 /review" in _said(w, "popupNote")[-1][2]
+        post(w, t="formSave", id=popup.id, values={"name": "review2"})
+    wrong = _during(w, act)
+    assert (w._open_command_dialog(name="review", body="y"), wrong) == ("review2", [])
+    assert sc.find("review").body == "x" and sc.find("review2").body == "y"
 
 
-def test_command_dialog_without_project_only_allows_mine(ui):
-    from src.ui.slash_menu import CommandDialog
-    w, app = ui
-    dlg = CommandDialog(w, source=sc.SOURCE_PROJECT, project=None)
-    assert not dlg.scope_project.isEnabled() and dlg.source() == sc.SOURCE_MINE
-    dlg.deleteLater()
-
-
-def test_settings_tab_lists_edits_and_deletes(ui, monkeypatch):
-    from src.ui import dialogs, slash_menu
-    from src.ui.settings_dialog import SettingsDialog
-    w, app = ui
-    sc.save("review", "检查改动", "x", sc.SOURCE_MINE)
-    sd = SettingsDialog(w)
-    try:
-        rows = sd._commands_layout.count()
-        assert rows == 1
-        monkeypatch.setattr(dialogs, "confirm_danger", lambda *a, **k: False)
-        sd._delete_command(sc.find("review"))
-        assert sc.find("review") is not None                 # 取消了不删
-        monkeypatch.setattr(dialogs, "confirm_danger", lambda *a, **k: True)
-        sd._delete_command(sc.find("review"))
-        assert sc.find("review") is None
-        app.processEvents()
-        assert sd._commands_layout.count() == 1              # 只剩「还没有自己的命令」那一行
-        edited = []
-        monkeypatch.setattr(slash_menu, "open_command_dialog", lambda parent, **kw: edited.append(kw) or "")
-        sd._edit_command(None)
-        assert edited and "editing" not in edited[0]
-    finally:
-        sd.deleteLater()
-        app.processEvents()
+def test_command_dialog_without_project_only_allows_mine(w):
+    from src.control.edit_forms import command_fields
+    scope = next(f for f in command_fields(source=sc.SOURCE_PROJECT, project=None) if f["key"] == "source")
+    assert scope["value"] == sc.SOURCE_MINE and [o["enabled"] for o in scope["options"]] == [True, False]

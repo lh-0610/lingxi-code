@@ -1,5 +1,5 @@
 """界面画在外壳里的主窗口（src/shell/app.py、src/ui/shell_view.py）：真窗口、假的外壳那头，不起 Electron。
-在没有 Qt 的进程里跑（conftest.NO_QT_FILES），和外壳的后台一样。
+
 
 要紧的两件：**没有人能点的时候一律不算同意**（断线、页面崩了、画不出来、没有界面可问），**对不上号的点击不收**。
 真起一个后台进程的在 test_shell_run.py，真起 Electron 的在 test_shell_electron.py。
@@ -10,73 +10,16 @@ import os
 import pytest
 
 from card_helpers import KINDS, ask_in_worker, assert_let_go, show
-from src import agent, loop, pdf_web, permission_rules, session, state
-from src.loop_plain import loop as thread
+from fake_shell import Wire, open_window, post, spin  # noqa: F401 - 别的文件也从这里拿
+from src import loop, permission_rules, session, state
+from src.loop import loop as thread
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 
-class Wire:
-    """外壳那头：记下后台说了什么。"""
-
-    def __init__(self):
-        self.first_page, self.said = "page-one", []
-
-    def send(self, line):
-        assert "\n" not in line, "一条就是一行"
-        self.said.append(json.loads(line))
-
-    def tell(self, **words):
-        self.send(json.dumps(words, ensure_ascii=False))
-
-    def ops(self, name):
-        return [op for m in self.said for op in m.get("ops", ()) if op[0] == name]
-
-    def told(self, key):
-        return [m[key] for m in self.said if key in m]
-
-
-def spin(until, ms=5000, what=""):
-    wait, over = loop.EventLoop(), loop.Timer(singleShot=True, interval=ms)
-    over.start()
-    while not until():
-        assert over.isActive(), f"等不到：{what}"
-        loop.Timer.singleShot(5, wait.quit)
-        wait.exec()
-
-
 @pytest.fixture(scope="module")
 def window():
-    mp = pytest.MonkeyPatch()
-    from src import mcp_client, models, tools
-    from src.browser import shell_engine
-    from src.shell.app import ShellApp
-    from src.ui import dialogs, shell_clipboard, shell_files
-    mp.setattr(shell_clipboard, "quiet", True)           # 不碰用户的剪贴板
-
-    def _forbidden(*a, **k):
-        raise AssertionError("测试不许调用真实模型")
-    mp.setattr(models, "_create_llm", _forbidden)
-    mp.setattr(mcp_client, "init_mcp", lambda: None)
-    mp.setattr(tools, "get_mcp_tools", lambda: [])
-    mp.setattr(agent, "_BOUND_LLM_CACHE", {})
-    mp.setattr(ShellApp, "_show_current_model_config_warning", lambda self: None)
-    wire = Wire()
-    w = ShellApp(wire)
-    w.wire = wire
-    w.resize(1100, 760)
-    w.show()
-    yield w
-    shell_files.uninstall()
-    shell_engine.uninstall()
-    dialogs.page = pdf_web.outside = None
-    if state.ui_ref is w:
-        state.ui_ref = None
-    w.chat_area.shutdown()
-    w.hide()
-    w.deleteLater()
-    thread.spin_once()
-    mp.undo()
+    yield from open_window()
 
 
 @pytest.fixture()
@@ -101,11 +44,6 @@ def ui(window, isolated_memory, monkeypatch):
         sess.stop_flag = False
         for allowed in (sess.command_prefix_allowlist, sess.edit_path_allowlist):
             allowed.clear()
-
-
-def post(w, page=None, **event):
-    """网页发回来的一条。"""
-    w.heard(json.dumps({"n": w.chat_area._page_id if page is None else page, "post": json.dumps(event, ensure_ascii=False)}))
 
 
 def shown(w):
@@ -246,13 +184,11 @@ def test_a_question_nobody_can_see_is_a_no(ui):
     assert engine._open_asks == {}
 
 
-@pytest.mark.parametrize("name", ["PySide6", "PySide6.QtWidgets", "PySide6.QtGui", "PySide6.QtCore", "PySide6.QtWebEngineCore", "shiboken6"])
-def test_there_is_no_qt_here(ui, name):
-    """谁硬要用就当没装：Qt 的弹窗、菜单、选文件开不出来，不会停在那里等一个看不见的回答，更不会被当成同意。"""
+def test_there_is_no_qt_here(ui):
     import importlib
     import sys
-    with pytest.raises(ImportError, match="没有 Qt"):
-        importlib.import_module(name)
+    with pytest.raises(ImportError, match="不再有 Qt"):
+        importlib.import_module("PySide6")
     ui._toggle_debug_inspector()
     ui._toggle_debug_inspector()
     ui._open_background_panel()
@@ -260,15 +196,7 @@ def test_there_is_no_qt_here(ui, name):
     assert not [m for m in sys.modules if m.partition(".")[0] in ("PySide6", "shiboken6")]
 
 
-def test_the_qt_dialogs_cannot_be_opened(ui):
-    """以前是 test_every_dialog_class_goes_the_same_way：设置、退出确认这些 Qt 表单当场按取消关掉。"""
-    for module in ("settings_dialog", "dialog_cards", "browser_dialogs", "hook_dialog", "widgets"):
-        with pytest.raises(ImportError, match="没有 Qt"):
-            __import__(f"src.ui.{module}", fromlist=["x"])
-
-
-def test_the_qt_overlays_are_not_opened(ui):
-    """搜索框、大图：都交给网页画，窗口上什么都不留（以前留着的话会接走 Esc 和键盘）。"""
+def test_the_search_bar_and_the_big_picture_are_left_to_the_page(ui):
     import io
 
     from PIL import Image
@@ -276,7 +204,6 @@ def test_the_qt_overlays_are_not_opened(ui):
     png = io.BytesIO()
     Image.new("RGB", (4, 4)).save(png, "PNG")
     ui._show_image_dialog(png.getvalue())
-    assert getattr(ui, "_search_widget", None) is None and getattr(ui, "_image_overlay", None) is None
     spin(lambda: ui.wire.ops("searchBar") and ui.wire.ops("popup"), what="都交给网页画")
     top = ui.web_popups.desk.top
     assert top.kind == "picture" and ui.wire.told("blocked") == []
@@ -293,7 +220,7 @@ def test_the_layout_follows_the_shells_window(ui):
     assert (ui.width(), ui.height()) == (900, 640)
     ui._toggle_sidebar()
     spin(lambda: ui.wire.ops("layout"), what="说一次摆法")
-    assert ui.wire.ops("layout")[-1][4] == 0, "侧栏收起了"
+    assert ui.wire.ops("layout")[-1][3] == 0, "侧栏收起了"
     ui._toggle_sidebar()
     assert ui.chat_area.buttons_width == 138
 

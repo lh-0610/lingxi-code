@@ -1,32 +1,12 @@
-"""占着一块地方的东西（src/box.py）：Qt 的控件和自己的（src/box_plain.py）照同一套用法走一遍，露没露着、多大、听到了什么都一样。
-
-网页那半的代码两边都能跑，靠的就是这个。自己的那套不认 Qt 才有的讲究（样式、焦点），那些方法叫了什么都不做。
-"""
+"""占着一块地方的东西（src/box.py）：露没露着、多大、听到了什么。期望值都是照 Qt 的控件走同样几步得来的（2026-12-25 前两边一起跑）。"""
 import pytest
-from PySide6.QtCore import QPoint, QRect, QSize
-from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget
 
-from src import box_plain
+from src.box import Box, Point, Rect, Size, Stack
 
 
-class _Qt:
-    Box, Stack, Point, Rect, Size = QWidget, QStackedWidget, QPoint, QRect, QSize
-
-
-class _Plain:
-    Box, Stack, Point, Rect, Size = box_plain.Box, box_plain.Stack, box_plain.Point, box_plain.Rect, box_plain.Size
-
-
-@pytest.fixture(params=[_Qt, _Plain], ids=["Qt 的", "自己的"])
-def kit(request):
-    app = QApplication.instance() or QApplication(["x", "-platform", "offscreen"])
-    assert app.platformName() == "offscreen"
-    return request.param
-
-
-def listening(kit, base=None):
+def listening():
     """记下听到了什么的一块。"""
-    class Ear(base or kit.Box):
+    class Ear(Box):
         def __init__(self, *a):
             self.heard = []
             super().__init__(*a)
@@ -53,9 +33,9 @@ def listening(kit, base=None):
     return Ear
 
 
-def test_shown_means_everything_around_it_is_shown_too(kit):
-    Ear = listening(kit)
-    top = kit.Box()
+def test_shown_means_everything_around_it_is_shown_too():
+    Ear = listening()
+    top = Box()
     top.resize(400, 300)
     mid, kid = Ear(top), None
     kid = Ear(mid)
@@ -68,7 +48,7 @@ def test_shown_means_everything_around_it_is_shown_too(kit):
     assert not kid.isVisible() and not kid.isHidden() and mid.isHidden(), "主人藏了，它自己没说要藏"
     assert kid.take() == ["藏"]
     kid.hide()
-    kid.take()                               # 主人藏着时再说一次「藏」，Qt 会多叫一声，自己的不叫：听的人都不怕多听
+    assert kid.take() == [], "主人藏着时它本来就没露着：自己再藏不多叫"
     mid.show()
     assert mid.isVisible() and kid.isHidden() and kid.take() == [], "自己藏着的不跟着露"
     kid.setVisible(True)
@@ -78,47 +58,48 @@ def test_shown_means_everything_around_it_is_shown_too(kit):
     assert kid.take() == ["藏"]
 
 
-def test_where_it_is(kit):
-    Ear = listening(kit)
-    top = kit.Box()
+def test_where_it_is():
+    Ear = listening()
+    top = Box()
     top.resize(500, 400)
     top.show()
     mid, kid = Ear(top), None
-    mid.setGeometry(kit.Rect(100, 50, 300, 200))
+    mid.setGeometry(Rect(100, 50, 300, 200))
     kid = Ear(mid)
     kid.setGeometry(10, 20, 30, 40)
     for b in (mid, kid):
         b.show()
         b.take()
-    assert kid.mapTo(top, kit.Point(1, 2)) == kit.Point(111, 72)
+    assert kid.mapTo(top, Point(1, 2)) == Point(111, 72)
     kid.setFixedWidth(33)
     assert (kid.width(), kid.height(), kid.take()) == (33, 40, [("大", 33, 40)])
-    kid.move(kit.Point(5, 6))
-    kid.move(kit.Point(5, 6))
-    assert kid.take() == [("挪", 5, 6)] and kid.geometry() == kit.Rect(5, 6, 33, 40) and kid.rect() == kit.Rect(0, 0, 33, 40)
-    assert kid.size() == kit.Size(33, 40) and kid.window() is top
+    kid.move(Point(5, 6))
+    kid.move(Point(5, 6))
+    assert kid.take() == [("挪", 5, 6)] and kid.geometry() == Rect(5, 6, 33, 40) and kid.rect() == Rect(0, 0, 33, 40)
+    assert kid.size() == Size(33, 40) and kid.window() is top
     top.hide()
 
 
-@pytest.mark.parametrize("a, b", [((0, 0, 100, 50), (20, 10, 200, 20)), ((0, 0, 10, 10), (10, 0, 5, 5)), ((5, 5, 10, 10), (0, 0, 30, 30)), ((0, 0, 0, 20), (0, 0, 5, 5))])
-def test_sums_with_rectangles(a, b):
-    """四条边怎么算、交出来的是哪块、谁包着谁：和 QRect 一样。"""
-    def facts(kit):
-        x, y = kit.Rect(*a), kit.Rect(*b)
-        both = x & y
+@pytest.mark.parametrize("a, b, both, inside, corner, middle", [
+    ((0, 0, 100, 50), (20, 10, 200, 20), (20, 10, 80, 20), (False, False), (99, 49), (49, 24)),
+    ((0, 0, 10, 10), (10, 0, 5, 5), None, (False, False), (9, 9), (4, 4)),
+    ((5, 5, 10, 10), (0, 0, 30, 30), (5, 5, 10, 10), (False, True), (14, 14), (9, 9)),
+    ((0, 0, 0, 20), (0, 0, 5, 5), None, (False, False), (-1, 19), (0, 9))])
+def test_sums_with_rectangles(a, b, both, inside, corner, middle):
+    """四条边怎么算、交出来的是哪块、谁包着谁：数都是 Qt 的 QRect 算出来的，一个不差。"""
+    x, y = Rect(*a), Rect(*b)
+    shared = x & y
+    assert shared == (Rect(*both) if both else Rect()) and shared.isValid() == bool(both) and shared.isEmpty() != bool(both)
+    assert (x.contains(y), y.contains(x)) == inside and (x.right(), x.bottom()) == corner
+    assert (x.center().x(), x.center().y()) == middle and x.topLeft() - Point(1, 1) == Point(a[0] - 1, a[1] - 1)
+    assert Rect(x.topLeft(), Size(0, 7)) == Rect(a[0], a[1], 0, 7) and Rect() == Rect(0, 0, 0, 0)
 
-        def tell(r):
-            return r.x(), r.y(), r.width(), r.height()
-        return [tell(both), both.isValid(), both.isEmpty(), x.contains(y), y.contains(x), x.right(), x.bottom(), (x.center().x(), x.center().y()),
-                (x.topLeft() - kit.Point(1, 1)) == kit.Point(a[0] - 1, a[1] - 1), tell(kit.Rect(x.topLeft(), kit.Size(0, 7))), tell(kit.Rect())]
-    assert facts(_Plain) == facts(_Qt)
 
-
-def test_a_stack_shows_one(kit):
-    Ear = listening(kit)
-    top = kit.Box()
+def test_a_stack_shows_one():
+    Ear = listening()
+    top = Box()
     top.resize(300, 200)
-    pile = kit.Stack(top)
+    pile = Stack(top)
     pile.setGeometry(0, 0, 300, 200)
     top.show()
     a, b, c = Ear(), Ear(), Ear()
@@ -146,11 +127,11 @@ def test_a_stack_shows_one(kit):
     top.hide()
 
 
-def test_the_page_in_front_is_as_big_as_the_stack(kit):
-    top = kit.Box()
-    pile = kit.Stack(top)
+def test_the_page_in_front_is_as_big_as_the_stack():
+    top = Box()
+    pile = Stack(top)
     pile.setGeometry(0, 0, 300, 200)
-    a, b = kit.Box(), kit.Box()
+    a, b = Box(), Box()
     pile.addWidget(a)
     pile.addWidget(b)
     top.resize(300, 200)

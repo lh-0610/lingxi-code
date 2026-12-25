@@ -11,45 +11,31 @@ src/paths.py 导入时读它们算出 APP_DIR / MEMORY_DIR / LOG_DIR / CONFIG_PA
 拿到的就都是临时路径，漏开 isolated_memory 的用例也写不到用户真实数据。
 防回归断言见 scripts/test_test_isolation.py。
 
-**有几个文件在没有 Qt 的进程里跑**（NO_QT_FILES）：外壳的后台里没有 Qt，测它的窗口也得在一样的地方测。和别的文件一起跑时，
-每个文件另起一个 pytest 进程，这边只占一条，跑了几条写在最后的小结里；只点名这几个文件时就在本进程里跑，-k、::用例名 照常用。
-
 isolated_memory 仍然有用：它在默认隔离之上再按用例换一层数据根（paths.set_data_dir），
 适合需要"两个互不干扰的数据目录"或要断言具体落盘位置的用例。
 """
+import importlib.abc
 import os
-import re
-import subprocess
 import sys
 import tempfile
 
 import pytest
-
-NO_QT_FILES = {"test_shell_view.py", "test_shell_popups.py", "test_shell_settings.py", "test_shell_search_picture.py", "test_shell_tray.py",
-               "test_shell_site_spot.py", "test_shell_site.py", "test_shell_print.py", "test_shell_window.py", "test_shell_every_click.py", "test_web_debug.py"}
-_named = [os.path.basename(a.split("::")[0]) for a in sys.argv[1:] if ".py" in a and not a.startswith("-")]
-if _named and set(_named) <= NO_QT_FILES:
-    os.environ["LINGXI_TEST_NO_QT"] = "1"            # 放在环境里：xdist 的工作进程跟着一样
-NO_QT = os.environ.get("LINGXI_TEST_NO_QT") == "1"
 
 # 用例里有真杀进程的：崩了别在用户屏幕上弹「应用程序错误」，起的子进程也跟着继承
 if sys.platform == "win32":
     import ctypes
     ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
 
-# ── WebEngine 前置（必须在任何 QApplication 创建之前）──────────────
-# WebEngine 要求 QApplication 创建前设 AA_ShareOpenGLContexts。几十个测试自建 QApplication，
-# 混跑谁先创建不确定，所以在 conftest 最前面设一次（pytest 先加载本文件，再收集测试模块）。
-# QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu：CI 无 GPU，offscreen 下 WebEngine 进程要能稳定起停。
-os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
-# 测试一律不在用户屏幕上开窗口、不碰他的剪贴板。每份测试自己写也行，但漏写的那份碰巧先建 QApplication 时，同一个进程里后面的全跟着开真窗口。
-# 真要开窗口的自己起子进程、去掉这一项
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-if not NO_QT:
-    from PySide6.QtCore import QEvent, Qt  # noqa: E402
-    from PySide6.QtWidgets import QApplication  # noqa: E402
 
-    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
+class _NoQt(importlib.abc.MetaPathFinder):
+    """界面 2026-12-25 起不再有 Qt。开发机上多半还装着 PySide6：谁又用上了当场报错，不等到别人的机器上才发现。"""
+
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in ("PySide6", "shiboken6"):
+            raise ImportError(f"灵犀里不再有 Qt（{name}）")
+
+
+sys.meta_path.insert(0, _NoQt())
 
 # ── 测试隔离：必须在任何 src 模块被导入之前做（pytest 先加载本文件，再收集测试模块）──
 # 1. 整个应用数据根搬进临时目录：src/paths.py 一导入就按 APP_DIR 拼死 MEMORY_DIR / MCP_DIR，
@@ -77,10 +63,6 @@ os.environ["LINGXI_CONFIG_PATH"] = os.path.join(_TEST_CONFIG_DIR, "config.json")
 
 # 确保能 import src
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
-if NO_QT:                                            # 和外壳的后台一样：谁导入 PySide6 当场报错，界面线程用自己的
-    from src.shell import no_qt as _no_qt
-    _no_qt.install()
 
 # 4. 不启动用户配置的 MCP 服务：src/agent.py 一导入就开后台线程，按真实 config.json 用 npx
 #    把它们拉起来；各测试自己的 monkeypatch 晚于这个线程，两边抢先后。线程里是运行时才取
@@ -117,61 +99,12 @@ def pytest_unconfigure(config):
     shutil.rmtree(_TEST_DATA_DIR, ignore_errors=True)
 
 
-class NoQtFile(pytest.File):
-    """要在没有 Qt 的进程里跑的文件：整个文件算一条。"""
-
-    def collect(self):
-        yield NoQtRun.from_parent(self, name="没有 Qt 的进程里")
-
-
-class NoQtRun(pytest.Item):
-    def runtest(self):
-        only = self.config.option.keyword
-        env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")} | {"LINGXI_TEST_NO_QT": "1", "PYTHONIOENCODING": "utf-8"}
-        got = subprocess.run([sys.executable, "-m", "pytest", str(self.path), "-q", "--capture=sys", "-p", "no:cacheprovider", *(["-k", only] if only else [])],
-                             cwd=self.config.rootpath, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        said = got.stdout.decode("utf-8", "replace").rstrip()
-        counts = re.findall(r"\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)", said.rpartition("\n")[2])
-        self.user_properties.append(("没有 Qt 的进程里", f"{self.path.name}：{'，'.join(counts) or '没跑起来'}"))
-        if got.returncode not in (0, 5):             # 5：-k 一条也没选中
-            pytest.fail(said[-20000:], pytrace=False)
-
-    def reportinfo(self):
-        return self.path, 0, f"{self.path.name}（没有 Qt 的进程里）"
-
-
-def pytest_pycollect_makemodule(module_path, parent):
-    if not NO_QT and module_path.name in NO_QT_FILES:
-        return NoQtFile.from_parent(parent, path=module_path)
-    return None
-
-
-def pytest_terminal_summary(terminalreporter):
-    said = [text for kind in ("passed", "failed") for r in terminalreporter.stats.get(kind, ())
-            for name, text in getattr(r, "user_properties", ()) if name == "没有 Qt 的进程里" and r.when == "call"]
-    if said:
-        terminalreporter.section("没有 Qt 的进程里跑的（上面每个文件只算一条）")
-        for line in sorted(said):
-            terminalreporter.line(line)
-
-
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown():
-    """每条用例（连同它的 fixture）收尾之后，把安排了删除的窗口真正销毁。
-
-    deleteLater 只是安排删除，processEvents() 不处理这种事件：不补这一步，窗口会一直积到进程结束。
-    实测 24 条确认卡用例积了 24 个主窗口、6144 个控件，每条从 0.3 秒慢到 5 秒，正好撞上它们 5 秒的时限
-    （2026-12-17 CI 上 11 条因此超时）。先放完挂着的零秒回调再销毁，顺序同 test_sidebar_load_more 的
-    _destroy_ui_cleanly。没调 deleteLater 的窗口不管，用例可能还要用。"""
+    """每条用例（连同它的 fixture）收尾之后，把界面线程上挂着的零秒回调放完，不留给下一条。"""
     result = yield
-    if NO_QT:                                        # 挂着的零秒回调先放完，不留给下一条用例
-        from src.loop_plain import loop
-        loop.spin_once()
-        return result
-    app = QApplication.instance()
-    if app is not None:
-        app.processEvents()
-        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    from src.loop import loop
+    loop.spin_once()
     return result
 
 

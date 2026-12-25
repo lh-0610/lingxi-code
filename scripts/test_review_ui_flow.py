@@ -1,5 +1,5 @@
 """2026-12-15 审查的界面流程组：确认卡跟着会话走、手机确认只收那一张、删会话 / 换角色不串会话、
-设置保存不盖掉别处的改动。真窗口（离屏）+ 真工作线程，模型和 Telegram 用假的。"""
+真窗口、假外壳 + 真工作线程，模型和 Telegram 用假的。（设置保存不盖掉别处的改动在 test_settings_form.py。）"""
 import json
 import os
 import threading
@@ -8,6 +8,8 @@ import httpx
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from card_helpers import answering, body, buttons, drawn, press, write
+from fake_shell import post
 from src import config, memory, paths, session, state, telegram_poll
 from test_confirmation_ownership import confirmation_ui  # noqa: F401 - 夹具
 
@@ -51,26 +53,26 @@ def test_switching_session_docks_the_card_instead_of_denying_it(confirmation_ui)
     pump(lambda: ui._command_confirm_done_event is not None)
     tb, rb = start(b, "command", "python --version")
     pump(lambda: b.pending_confirm is not None)
-    ui.command_confirm_feedback.setText("写了一半的意见")
+    write(ui, "command", "写了一半的意见")
 
     ui._load_session(b.current_session_id)
-    pump(lambda: ui.command_confirm_text.toPlainText() == "python --version")
+    pump(lambda: body(ui, "command") == "python --version")
     assert ra == [] and ta.is_alive(), "没点过的卡不能自己变成拒绝"
     assert a.pending_confirm is not None and not a.stop_flag
     assert ui._command_confirm_result_holder["_session"] is b
-    assert ui.command_confirm_feedback.text() == "", "A 的意见不带到 B 的卡上"
+    assert drawn(ui, "command")["text"] == "", "A 的意见不带到 B 的卡上"
 
     ui._load_session(a.current_session_id)
-    pump(lambda: ui.command_confirm_text.toPlainText() == "git status")
+    pump(lambda: body(ui, "command") == "git status")
     assert b.pending_confirm is not None and rb == []
-    assert ui.command_confirm_feedback.text() == "写了一半的意见"
-    ui._cmd_allow_btn.click()
+    assert drawn(ui, "command")["text"] == "写了一半的意见"
+    press(ui, "command", "allow")
     ta.join(5)
     assert ra == [(True, "写了一半的意见")]
 
     ui._load_session(b.current_session_id)
     pump(lambda: ui._command_confirm_done_event is not None)
-    ui._cmd_allow_btn.click()
+    press(ui, "command", "allow")
     tb.join(5)
     assert rb == [(True, "")]
 
@@ -83,7 +85,7 @@ def test_stopping_another_session_does_not_release_the_docked_card(confirmation_
     tb, rb = start(b, "edit", "a.py")
     pump(lambda: ui._edit_confirm_done_event is not None)
     ui._load_session(c.current_session_id)
-    assert not ui.edit_confirm_bar.isVisibleTo(ui), "B 的卡不该留在 C 的界面上"
+    assert drawn(ui, "edit") is None, "B 的卡不该留在 C 的界面上"
     gate = threading.Event()
     c.last_worker = threading.Thread(target=gate.wait, args=(10,), daemon=True)
     c.last_worker.start()
@@ -92,8 +94,8 @@ def test_stopping_another_session_does_not_release_the_docked_card(confirmation_
     assert c.stop_flag and not b.stop_flag and rb == [] and b.pending_confirm is not None
     ui._load_session(b.current_session_id)
     pump(lambda: ui._edit_confirm_done_event is not None)
-    assert "+new" in ui.edit_confirm_diff.toPlainText()
-    ui._edit_allow_btn.click()
+    assert "+new" in body(ui, "edit")
+    press(ui, "edit", "allow")
     tb.join(5)
     assert rb == [(True, "")]
 
@@ -106,10 +108,10 @@ def test_workspace_switch_brings_the_card_back(confirmation_ui):
     ta, ra = start(a, "command", "git status")
     pump(lambda: ui._command_confirm_done_event is not None)
     ui._new_chat()
-    assert a.pending_confirm is not None and not ui.command_confirm_bar.isVisibleTo(ui)
+    assert a.pending_confirm is not None and drawn(ui, "command") is None
     ui._activate_session(a)
     pump(lambda: ui._command_confirm_done_event is not None)
-    ui._cmd_deny_btn.click()
+    press(ui, "command", "deny")
     ta.join(5)
     assert ra == [(False, "")] and a.stop_flag
 
@@ -130,23 +132,23 @@ def test_other_cards_dock_with_their_half_filled_answers(confirmation_ui):
         holder, done = {"_session": a}, threading.Event()
         show(arg, holder, done)
         if kind == "ask":
-            ui._ask_pick(1)
-            ui._ask_go(1)
-            ui._ask_other_row.input.setText("只测核心")
-            ui._ask_on_other_edited("只测核心")
+            card = ui._cards.open["ask"]
+            post(ui, t="askPick", id=card.id, q=0, k=1)
+            post(ui, t="askGo", id=card.id, q=0, to=1)
+            post(ui, t="askOther", id=card.id, rev=card.form.rev, text="只测核心")
         elif kind == "plan":
-            ui._plan_feedback.setText("先别动配置")
+            write(ui, "plan", "先别动配置")
         ui._load_session(b.current_session_id)
         assert a.pending_confirm[0] == kind and not done.is_set(), kind
-        assert not any(c[3] for c in ui._open_cards()), kind
+        assert ui._open_cards() == [] and drawn(ui, kind) is None, kind
         ui._load_session(a.current_session_id)
         pump(lambda: bool(ui._open_cards()))
         if kind == "ask":
-            assert ui._ask_idx == 1 and ui._ask_other_row.input.text() == "只测核心"
+            assert drawn(ui, "ask")["ask"]["idx"] == 1 and drawn(ui, "ask")["ask"]["other"] == "只测核心"
             ui._resolve_ask(skipped=False)
             assert [x["picked"] for x in holder["answers"]] == [["乙"], []]
         elif kind == "plan":
-            assert "加中间件" in ui._plan_view.toPlainText()
+            assert "加中间件" in drawn(ui, "plan")["plan"]
             ui._resolve_plan("revise")
             assert holder["feedback"] == "先别动配置"
         else:
@@ -170,8 +172,8 @@ def test_phone_approval_of_a_background_session_leaves_the_visible_card(confirma
     pump(lambda: b.pending_confirm is None)            # 决出的那张从 B 身上摘掉，切过去不再弹
     assert rb == [(True, "")]
     assert ui._command_confirm_done_event is not None and ra == [], "A 的卡还没决出，不能收"
-    assert ui.command_confirm_text.toPlainText() == "git status"
-    ui._cmd_allow_btn.click()
+    assert body(ui, "command") == "git status"
+    press(ui, "command", "allow")
     ta.join(5)
     assert ra == [(True, "")]
 
@@ -185,7 +187,7 @@ def test_phone_approval_dismisses_the_visible_card(confirmation_ui, phone):
     phone["tap"]("a.py", "d")
     ta.join(5)
     pump(lambda: ui._edit_confirm_done_event is None)
-    assert ra == [(False, "")] and a.stop_flag and not ui.edit_confirm_bar.isVisibleTo(ui)
+    assert ra == [(False, "")] and a.stop_flag and drawn(ui, "edit") is None
 
 
 # ── S5 编号不重复、核对消息 ────────────────────────────────────────
@@ -229,7 +231,7 @@ def test_card_shows_while_the_push_is_still_hanging(confirmation_ui, phone, monk
     ta, ra = start(a, "command", "git status")
     pump(lambda: ui._command_confirm_done_event is not None)
     assert not gate.is_set()
-    ui._cmd_allow_btn.click()
+    press(ui, "command", "allow")
     ta.join(5)
     assert ra == [(True, "")], "推送还没回来也不挡住命令"
     gate.set()
@@ -321,8 +323,8 @@ def test_card_shows_the_directory_the_command_really_runs_in(confirmation_ui, tm
     a.shell_cwd = str(tmp_path)
     ta, _ra = start(a, "command", "git status")
     pump(lambda: ui._command_confirm_done_event is not None)
-    assert ui._cmd_confirm_cwd.text() == f"工作目录  {tmp_path}"
-    ui._cmd_deny_btn.click()
+    assert drawn(ui, "command")["cwd"] == f"工作目录  {tmp_path}"
+    press(ui, "command", "deny")
     ta.join(5)
 
 
@@ -334,27 +336,18 @@ def test_card_shows_the_directory_the_command_really_runs_in(confirmation_ui, tm
 def test_card_shows_the_command_verbatim(confirmation_ui, command):
     ui, *_ = confirmation_ui
     ui._on_confirm_request(command, {"kind": "command", "destructive": False}, threading.Event())
-    assert ui.command_confirm_text.toPlainText() == command
-
-
-def test_script_reason_is_shown_as_plain_text(confirmation_ui):
-    """「依据」那行是脚本原文：像 HTML 的内容不能被当标签吃掉。"""
-    from PySide6.QtCore import Qt
-    ui, *_ = confirmation_ui
-    assert ui._cmd_confirm_desc.textFormat() == Qt.PlainText
-    assert ui._cmd_confirm_cwd.textFormat() == Qt.PlainText
+    assert body(ui, "command") == command
 
 
 # ── P2 藏起来的第 3 个按钮 ─────────────────────────────────────────
 
 @pytest.mark.parametrize("op", ["delete", "move", "outside"])
-def test_key_3_does_nothing_when_the_card_has_no_third_option(confirmation_ui, op):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
+def test_remember_does_nothing_when_the_card_does_not_offer_it(confirmation_ui, op):
     ui, *_ = confirmation_ui
     result, done = {"_op": op}, threading.Event()
     ui._on_edit_confirm_request(r"C:\x\important.docx", "-全部内容\n", result, done)
-    QTest.keyClick(ui.edit_confirm_bar, Qt.Key_3)
+    assert set(buttons(ui, "edit")) == {"allow", "deny"}
+    press(ui, "edit", "remember")
     assert not done.is_set() and "allow" not in result
 
 
@@ -367,9 +360,9 @@ def test_remember_button_names_what_will_really_be_remembered(confirmation_ui):
     session.set_active(a)
     ta, ra = start(a, "command", "cd web && npm test")
     pump(lambda: ui._command_confirm_done_event is not None)
-    assert ui._cmd_remember_btn.isVisible()
-    assert "`npm`" in ui._cmd_remember_btn.toolTip() and "cd" not in ui._cmd_remember_btn.toolTip()
-    ui._cmd_remember_btn.click()
+    tip = buttons(ui, "command")["remember"]
+    assert "`npm`" in tip and "cd" not in tip
+    press(ui, "command", "remember")
     ta.join(5)
     assert ra == [(True, "")] and a.command_prefix_allowlist == {"npm"}
 
@@ -378,13 +371,11 @@ def test_mcp_remember_button_names_the_tool(confirmation_ui):
     ui, *_ = confirmation_ui
     ui._on_confirm_request("调用 MCP 工具 x", {"kind": "mcp", "destructive": False, "remember_key": "mcp:mcp_a_b"},
                            threading.Event())
-    assert "MCP 工具 `mcp_a_b`" in ui._cmd_remember_btn.toolTip()
+    assert "MCP 工具 `mcp_a_b`" in buttons(ui, "command")["remember"]
 
 
 def test_nothing_to_remember_hides_the_button_everywhere(confirmation_ui, phone, monkeypatch):
-    """没有可记的（往文件里写输出）：电脑卡片不给按钮、按 3 没反应，手机上也不给「记住同类」。"""
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
+    """没有可记的（往文件里写输出）：电脑卡片不给按钮、硬报一个也没反应，手机上也不给「记住同类」。"""
     from src.control import remote_confirm as confirm_bars
     hidden = []
     monkeypatch.setattr(confirm_bars.telegram_push, "push_confirm",
@@ -396,10 +387,10 @@ def test_nothing_to_remember_hides_the_button_everywhere(confirmation_ui, phone,
     ta, ra = start(a, "command", "npm ls > out.txt")
     pump(lambda: ui._command_confirm_done_event is not None and bool(hidden))
     assert ui._command_confirm_result_holder["remember_key"] == ""
-    assert not ui._cmd_remember_btn.isVisible() and hidden == [True]
-    QTest.keyClick(ui.command_confirm_bar, Qt.Key_3)
+    assert set(buttons(ui, "command")) == {"allow", "deny"} and hidden == [True]
+    press(ui, "command", "remember")
     assert ra == [] and ta.is_alive()
-    ui._cmd_allow_btn.click()
+    press(ui, "command", "allow")
     ta.join(5)
     assert ra == [(True, "")] and a.command_prefix_allowlist == {"npm"}
 
@@ -429,13 +420,12 @@ def test_deleting_the_open_session_leaves_nothing_behind(confirmation_ui):
     assert not os.path.exists(os.path.join(paths.memory_dir(), f"{old_id}.json"))
 
 
-def test_resetting_the_role_does_not_recycle_a_session_still_in_use(confirmation_ui, monkeypatch):
+def test_resetting_the_role_does_not_recycle_a_session_still_in_use(confirmation_ui):
     """换角色时旧 worker 还在等一个慢工具：它的结果和运行记录回自己的会话，不进新对话。"""
     from langchain_core.messages import AIMessage, ToolMessage
-    from PySide6.QtWidgets import QMenu
     from src import run_records
     from src.agent_result import AgentResult
-    from src.ui import header
+    from test_shell_popups import click
     ui, new_session, *_ = confirmation_ui
     a = new_session()
     session.set_active(a)
@@ -460,12 +450,8 @@ def test_resetting_the_role_does_not_recycle_a_session_still_in_use(confirmation
     a.last_worker.start()
     assert in_tool.wait(5)
 
-    class Pick(QMenu):
-        def exec(self, *args, **kwargs):
-            return next(x for x in self.actions() if x.text() == "恢复默认角色")
-
-    monkeypatch.setattr(header, "QMenu", Pick)
-    ui._load_role_card()
+    with answering(ui, click(ui, "恢复默认角色")):
+        ui._load_role_card(None)
     now = session.get_active()
     gate.set()
     a.last_worker.join(5)
@@ -476,15 +462,14 @@ def test_resetting_the_role_does_not_recycle_a_session_still_in_use(confirmation
         assert json.load(f)["progress"]["last_run"]["phase"] == "ended", "旧会话不能永远停在运行中"
 
 
-def test_cancelling_the_role_menu_does_not_stop_the_run(confirmation_ui, monkeypatch):
-    from PySide6.QtWidgets import QMenu
-    from src.ui import header
+def test_cancelling_the_role_menu_does_not_stop_the_run(confirmation_ui):
+    from test_shell_popups import close
     ui, new_session, *_ = confirmation_ui
     a = new_session()
     session.set_active(a)
     a.is_generating = True
-    monkeypatch.setattr(header, "QMenu", type("NoPick", (QMenu,), {"exec": lambda self, *x: None}))
-    ui._load_role_card()
+    with answering(ui, close(ui)):
+        ui._load_role_card(None)
     assert a.is_generating and not a.stop_flag and session.get_active() is a
     a.is_generating = False
 
@@ -517,69 +502,3 @@ def test_clicking_the_open_session_does_not_pause_its_queue(confirmation_ui):
     assert not a.input_queue["paused"]
     ui._load_session(b.current_session_id)
     assert a.input_queue["paused"], "真切走了照旧暂停"
-
-
-# ── U6 设置保存 ───────────────────────────────────────────────────
-
-@pytest.fixture
-def settings(tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication
-    from src import config_apply
-    from src.ui import dialogs, settings_dialog as sd
-    QApplication.instance() or QApplication([])
-    path = tmp_path / "config.json"
-    monkeypatch.setattr(sd, "CONFIG_PATH", str(path))
-    monkeypatch.setattr(config_apply, "reload_and_apply", lambda cfg: None)
-    shown = []
-    monkeypatch.setattr(dialogs, "warning", lambda *a, **k: shown.append((a[1], k.get("detail", ""))))
-
-    def open_with(data):
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        monkeypatch.setattr(config, "CUSTOM_MODELS", data.get("custom_models") or [])
-        return sd.SettingsDialog()
-
-    yield open_with, path, shown, sd
-
-
-def test_saving_settings_keeps_changes_made_elsewhere(settings):
-    open_with, path, _shown, _sd = settings
-    dlg = open_with({"context_trim_tokens": 120000})
-    disk = json.loads(path.read_text(encoding="utf-8"))
-    disk["mcp_servers"] = {"docs": {"command": "node"}}          # 对话框开着时手动加的
-    path.write_text(json.dumps(disk), encoding="utf-8")
-    dlg.fields["qwen_api_key"].setText("sk-new")
-    dlg._save()
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["mcp_servers"] == {"docs": {"command": "node"}} and saved["qwen_api_key"] == "sk-new"
-    dlg.deleteLater()
-
-
-def test_editing_a_custom_model_keeps_fields_the_editor_does_not_show(settings):
-    open_with, path, _shown, sd = settings
-    dlg = open_with({"custom_models": [{"name": "私有", "model_id": "m", "protocol": "openai",
-                                        "context_window": 400000}]})
-    ed = sd._CustomModelEditor(dlg, dlg._custom_models[0])
-    ed.f_name.setText("改了名")
-    ed._on_save()
-    dlg._custom_models[0] = ed.result_data
-    dlg._save()
-    saved = json.loads(path.read_text(encoding="utf-8"))["custom_models"][0]
-    assert saved["context_window"] == 400000 and saved["name"] == "改了名"
-    dlg.deleteLater()
-
-
-def test_numbers_with_separators_are_read_and_bad_ones_stop_the_save(settings):
-    open_with, path, shown, _sd = settings
-    dlg = open_with({"context_trim_tokens": 120000, "agent_max_rounds": 0})
-    assert dlg.fields["agent_max_rounds"].text() == "0", "0 = 不限，不能显示成默认值再被存回去"
-    dlg.fields["context_trim_tokens"].setText("150,000")
-    dlg._save()
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["context_trim_tokens"] == 150000 and saved["agent_max_rounds"] == 0
-
-    dlg.fields["context_trim_tokens"].setText("15万")
-    dlg.fields["qwen_api_key"].setText("sk-x")
-    dlg._save()
-    assert "上下文回收线：15万" in shown[-1][1]
-    assert json.loads(path.read_text(encoding="utf-8")) == saved, "有填错的就什么都不写"
-    dlg.deleteLater()

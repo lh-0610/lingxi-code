@@ -3,24 +3,21 @@ import os
 import subprocess
 import sys
 import threading
-import time
 
 import pytest
-from PySide6.QtCore import QEventLoop, QTimer
-from PySide6.QtGui import QColor, QImage
+from PIL import Image
 
+from live_page import spin
 from src import pictures
-from src.ui import mv_tool_cards, web_thumbs
-from test_web_message_view import ROOT, app, js, mv, page, start, tool  # noqa: F401 - 夹具
+from src.ui import web_thumbs
+from test_web_message_view import ROOT, js, mv, page, start, tool  # noqa: F401 - 夹具
 
 THUMBS = "[...document.querySelectorAll('.thumb')].map(e => [e.offsetWidth, e.offsetHeight, !!e.getAttribute('src')])"
 
 
 def png(folder, name, color="blue", w=400, h=300):
     path = str(folder / name)
-    img = QImage(w, h, QImage.Format.Format_RGB32)
-    img.fill(QColor(color))
-    assert img.save(path)
+    Image.new("RGB", (w, h), color).save(path)
     return path.replace("\\", "/")
 
 
@@ -32,17 +29,8 @@ def shot(v, path):
     v.handle("", "reset_ai_reply")
 
 
-def spin(until, ms=5000):
-    end = time.monotonic() + ms / 1000
-    while not until():
-        assert time.monotonic() < end, "等不到"
-        loop = QEventLoop()
-        QTimer.singleShot(5, loop.quit)
-        loop.exec()
-
-
 @pytest.fixture(autouse=True)
-def fresh(app):
+def fresh():
     web_thumbs._made.clear()
     yield
     web_thumbs._jobs.clear()
@@ -73,7 +61,7 @@ def test_the_place_is_there_at_once_and_the_picture_follows(mv, tmp_path, gate):
     assert all(t is not threading.main_thread() for _n, t in gate.drawn), "读图不占界面线程"
 
 
-def test_each_lands_on_its_own_row_and_opens_its_own_picture(mv, tmp_path):
+def test_each_lands_on_its_own_row_and_opens_its_own_picture(mv, tmp_path, monkeypatch):
     start(mv)
     sizes = [(100 + 10 * i, 100) for i in range(6)]
     for i, (w, h) in enumerate(sizes):
@@ -85,12 +73,9 @@ def test_each_lands_on_its_own_row_and_opens_its_own_picture(mv, tmp_path):
     spin(lambda: js(mv, "window.colors ?? null") is not None)
     assert js(mv, "window.colors") == ["red", "blue"] * 3
     got = []
-    mv.image_clicked.connect(lambda pm: got.append((pm.width(), pm.height())))
-    try:
-        js(mv, "document.querySelectorAll('.thumb').forEach(e => e.click()) ?? 1")
-        spin(lambda: len(got) == 6)
-    finally:
-        mv.image_clicked.disconnect()
+    monkeypatch.setattr(mv.popups, "picture", lambda source: got.append(pictures.size(source)))
+    js(mv, "document.querySelectorAll('.thumb').forEach(e => e.click()) ?? 1")
+    spin(lambda: len(got) == 6)
     assert got == sizes, "没画好的那会儿点也一样，认的是编号"
 
 
@@ -172,35 +157,35 @@ def test_the_place_goes_away_when_drawing_fails(mv, tmp_path, monkeypatch, fails
     spin(lambda: js(mv, THUMBS) == [[36, 26, True]] * 2)
 
 
-def test_it_is_the_same_picture_as_the_qt_view(app, tmp_path):
-    """裁哪一块、缩多大和 Qt 版一样（圆角和边框 Qt 版画在图上，网页版由样式画，所以比中间）。上红下蓝的图看得出裁得对不对。"""
-    path = str(tmp_path / "a.png")
-    src = QImage(983, 1287, QImage.Format.Format_RGB32)
-    src.fill(QColor("blue"))
-    from PySide6.QtGui import QPainter
-    p = QPainter(src)
-    p.fillRect(0, 0, 983, 350, QColor("red"))
-    p.fillRect(600, 0, 383, 350, QColor("yellow"))
-    p.end()
-    src.save(path)
-    qt = mv_tool_cards._render_thumb(path, 1.5)[0].toImage()
-    web = pictures.cover(path, 54, 39)
-    assert web.size == (qt.width(), qt.height()) == (54, 39)
-    for x in range(6, 48, 3):
-        for y in range(6, 33, 3):
-            c = qt.pixelColor(x, y)
-            assert max(abs(a - b) for a, b in zip((c.red(), c.green(), c.blue()), web.getpixel((x, y)))) < 90 or 25 < x < 40 or 17 < y < 23, (x, y)
+def test_which_part_is_shown(tmp_path):
+    """铺满那一格：高的从顶上裁（截图看的多是页面上部），宽的左右裁一样多。按屏幕上真的像素画，不糊。"""
+    tall = Image.new("RGB", (983, 1287), "blue")
+    tall.paste("red", (0, 0, 600, 350))
+    tall.paste("yellow", (600, 0, 983, 350))
+    tall.save(tmp_path / "a.png")
+    got = pictures.cover(str(tmp_path / "a.png"), 54, 39)            # 屏幕缩放 150% 时的 36×26
+    assert got.size == (54, 39)
+    colors = {(x, y): got.getpixel((x, y)) for x in (3, 28, 38, 50) for y in (3, 15, 23, 36)}
+    red, yellow, blue = (255, 0, 0), (255, 255, 0), (0, 0, 255)
+    # 红黄的分界在 600/983，下面蓝的从第 350 行开始；裁完高度只剩 983×39/54 = 710 行
+    assert colors == {(x, y): blue if y > 20 else red if x < 33 else yellow for x, y in colors}
+
+    wide = Image.new("RGB", (3000, 1000), "blue")
+    wide.paste("red", (1000, 0, 2000, 1000))
+    wide.save(tmp_path / "b.png")
+    got = pictures.cover(str(tmp_path / "b.png"), 54, 39)
+    assert [got.getpixel((x, 20)) for x in (1, 5, 9, 27, 44, 48, 52)] == [blue, blue, red, red, red, blue, blue]
 
 
 def test_quitting_while_it_draws(tmp_path):
     """正画着的时候退出：等手上这张画完，不崩、不卡住。"""
     for i in range(12):
         png(tmp_path, f"{i}.png", w=2500, h=2000)
-    code = ("import sys, glob; from PySide6.QtCore import QTimer; from PySide6.QtWidgets import QApplication\n"
-            "app = QApplication(['x', '-platform', 'offscreen']); from src.ui import web_thumbs as t\n"
+    code = ("import sys, glob; from src import loop\n"
+            "from src.ui import web_thumbs as t\n"
             "got = []; t.relay().made.connect(lambda n, s: got.append(n))\n"
             "[t.want(p, 1.5) for p in glob.glob(sys.argv[1] + '/*.png')]\n"
-            "import time; t0 = time.monotonic(); QTimer.singleShot(30, app.quit); app.exec(); assert t._thread is None and len(got) < 12\n"
+            "import time; t0 = time.monotonic(); loop.Timer.singleShot(30, loop.quit_app); loop.loop.run(); assert t._thread is None and len(got) < 12\n"
             "print(time.monotonic() - t0); sys.exit(0)")
     p = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     assert p.returncode == 0, p.stderr.decode("utf-8", "replace")[-1500:]

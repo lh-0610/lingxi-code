@@ -23,6 +23,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 
 from src import memory, recovery, run_records, session, state, verification, workspace_anchor
 from src.agent_result import AgentResult
+from src.loop import QUEUED, Object, loop
 
 
 # ══════════════════════════════════════════════════════════════
@@ -465,7 +466,7 @@ class TestPrecheck:
         pre = recovery.precheck(sess)
         assert pre.blocking == [] and pre.model_index == sess.current_model_index
 
-    def test_header_model_switch_marks_the_choice(self, qt_app, monkeypatch):
+    def test_header_model_switch_marks_the_choice(self, monkeypatch):
         from src import agent as _agent
         from src.ui.header import HeaderMixin
 
@@ -1010,30 +1011,22 @@ class TestResumableView:
 
 
 # ══════════════════════════════════════════════════════════════
-# 主线程：归属 / 屏障 / 连点（真实 Qt 事件循环）
+# 主线程：归属 / 屏障 / 连点（真的界面线程循环）
 # ══════════════════════════════════════════════════════════════
 
-@pytest.fixture()
-def qt_app(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
-
-def _pump(app, seconds):
+def _pump(seconds):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        app.processEvents()
+        loop.spin_once()
         time.sleep(0.01)
 
 
 @pytest.fixture()
-def host(qt_app, monkeypatch, isolated_memory, no_config_issues):
-    """借 ChatUI 的真实方法组一个宿主；agent_loop 换成可控的假实现。"""
-    from PySide6.QtCore import QObject, Qt
+def host(monkeypatch, isolated_memory, no_config_issues):
+    """借窗口的真实方法组一个宿主；agent_loop 换成可控的假实现。"""
     from src import agent as _agent
-    from src.ui.chat_window import ChatUI
-    from src.ui.widgets import SignalBridge
+    from src.shell.app import ShellApp
+    from src.ui.signal_bridge import SignalBridge
 
     calls = []
     gate = threading.Event()
@@ -1047,32 +1040,32 @@ def host(qt_app, monkeypatch, isolated_memory, no_config_issues):
 
     monkeypatch.setattr(_agent, "agent_loop", _fake_loop)
 
-    class Host(QObject):
-        _RESUME_WAIT_MS = ChatUI._RESUME_WAIT_MS
-        _RESUME_WAIT_LIMIT = ChatUI._RESUME_WAIT_LIMIT
+    class Host(Object):
+        _RESUME_WAIT_MS = ShellApp._RESUME_WAIT_MS
+        _RESUME_WAIT_LIMIT = ShellApp._RESUME_WAIT_LIMIT
         # 静态方法要连同描述符一起借，否则挂到别的类上会被绑成实例方法
         # （getattr_static 沿 MRO 找，方法在 mixin 里也拿得到原始描述符）
-        _resume_ownership_problem = inspect.getattr_static(ChatUI, "_resume_ownership_problem")
-        _on_result_continue = ChatUI._on_result_continue
-        _resume_wait = ChatUI._resume_wait
-        _resume_abort = ChatUI._resume_abort
-        _start_resume = ChatUI._start_resume
-        _settle_resume_card = ChatUI._settle_resume_card
-        _resume_cards_by_session = ChatUI._resume_cards_by_session
-        _run_agent = ChatUI._run_agent
-        _on_finished_sess = ChatUI._on_finished_sess
-        _on_remote_submit = ChatUI._on_remote_submit
+        _resume_ownership_problem = inspect.getattr_static(ShellApp, "_resume_ownership_problem")
+        _on_result_continue = ShellApp._on_result_continue
+        _resume_wait = ShellApp._resume_wait
+        _resume_abort = ShellApp._resume_abort
+        _start_resume = ShellApp._start_resume
+        _settle_resume_card = ShellApp._settle_resume_card
+        _resume_cards_by_session = ShellApp._resume_cards_by_session
+        _run_agent = ShellApp._run_agent
+        _on_finished_sess = ShellApp._on_finished_sess
+        _on_remote_submit = ShellApp._on_remote_submit
         # B09a 退出屏障：远程注入入口现在走统一启动闸，屏障方法一并借入
-        _worker_alive = ChatUI._worker_alive
-        _pending_runs_by_session = ChatUI._pending_runs_by_session
-        _pending_run_for = ChatUI._pending_run_for
-        _gate_new_run_request = ChatUI._gate_new_run_request
-        _pending_wait_tick = ChatUI._pending_wait_tick
-        _admit_pending_run = ChatUI._admit_pending_run
-        _admit_pending_run_for = ChatUI._admit_pending_run_for
-        _pending_invalid_reason = ChatUI._pending_invalid_reason
-        _notify_remote_unaccepted = ChatUI._notify_remote_unaccepted
-        _spawn_worker_thread = ChatUI._spawn_worker_thread
+        _worker_alive = ShellApp._worker_alive
+        _pending_runs_by_session = ShellApp._pending_runs_by_session
+        _pending_run_for = ShellApp._pending_run_for
+        _gate_new_run_request = ShellApp._gate_new_run_request
+        _pending_wait_tick = ShellApp._pending_wait_tick
+        _admit_pending_run = ShellApp._admit_pending_run
+        _admit_pending_run_for = ShellApp._admit_pending_run_for
+        _pending_invalid_reason = ShellApp._pending_invalid_reason
+        _notify_remote_unaccepted = ShellApp._notify_remote_unaccepted
+        _spawn_worker_thread = ShellApp._spawn_worker_thread
 
         def __init__(self):
             super().__init__()
@@ -1081,7 +1074,7 @@ def host(qt_app, monkeypatch, isolated_memory, no_config_issues):
             self._has_input = False
             self._ai_reply_start = None
             self.bridge = SignalBridge()
-            self.bridge.finished.connect(self._on_finished_sess, Qt.QueuedConnection)
+            self.bridge.finished.connect(self._on_finished_sess, QUEUED)
 
         def _show_toast(self, text, duration=1500):
             self.toasts.append(text)
@@ -1112,7 +1105,7 @@ def host(qt_app, monkeypatch, isolated_memory, no_config_issues):
     h.calls, h.gate = calls, gate
     yield h
     gate.set()
-    _pump(qt_app, 0.1)
+    _pump(0.1)
 
 
 def _stopped_session(root):
@@ -1124,20 +1117,32 @@ def _stopped_session(root):
     return sess, result_view.describe(report.snapshot)
 
 
+class _Page:
+    """网页那头：记着卡上「继续任务」那个按钮现在写着什么、点不点得了。"""
+
+    def __init__(self):
+        self.button = ("继续任务", True)
+
+    def _send(self, _op, _id, text, enabled):
+        self.button = (text, enabled)
+
+
 def _card(view):
-    from src.ui.result_card import ResultCard
-    return ResultCard(view)
+    from src.ui.web_message_view import WebResultCard
+    card = WebResultCard(view)
+    card._owner = _Page()
+    return card
 
 
-def _wait_calls(app, host, n, seconds=3.0):
+def _wait_calls(host, n, seconds=3.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline and len(host.calls) < n:
-        app.processEvents()
+        loop.spin_once()
         time.sleep(0.01)
 
 
 class TestContinueButton:
-    def test_double_click_starts_exactly_one_worker(self, qt_app, host, repo, monkeypatch):
+    def test_double_click_starts_exactly_one_worker(self, host, repo, monkeypatch):
         from src import agent as _agent
         from src import paths as _paths
         # worker 里 begin/finalize 要真实存盘：set_data_dir 是线程本地的，
@@ -1162,20 +1167,20 @@ class TestContinueButton:
         monkeypatch.setattr(_agent, "agent_loop", _real_shaped_loop)
         host._on_result_continue(view, card=card)
         host._on_result_continue(view, card=card)       # 程序化的第二次（绕过已禁用的按钮）
-        card._continue_btn.click()                      # 真按钮此刻已禁用，点不出信号
-        _wait_calls(qt_app, host, 1)
-        _pump(qt_app, 0.3)
+        assert card._owner.button == ("正在继续…", False), "按钮此刻已禁用"
+        _wait_calls(host, 1)
+        _pump(0.3)
         host._on_result_continue(view, card=card)       # 第一轮还在跑时再点
-        _pump(qt_app, 0.3)
+        _pump(0.3)
         assert len(host.calls) == 1
         assert host.calls[0]["resume"]["expected_run_id"] == view["run_id"]
         assert host.calls[0]["session"] is sess, "worker 绑的是卡片所属的会话"
         release.set()
-        _pump(qt_app, 0.8)
+        _pump(0.8)
         assert len(host.calls) == 1, "排队等着的那次点击要被归属核对拒掉"
         assert any("更新的一轮" in t for t in host.toasts)
 
-    def test_waits_for_the_old_worker_to_really_exit(self, qt_app, host, repo):
+    def test_waits_for_the_old_worker_to_really_exit(self, host, repo):
         """强制停止后 is_generating 已是 False，但旧线程还活着——必须等它退出。"""
         sess, view = _stopped_session(repo)
         release = threading.Event()
@@ -1184,16 +1189,16 @@ class TestContinueButton:
         sess.last_worker = old
         sess.is_generating = False
         host._on_result_continue(view, card=_card(view))
-        _pump(qt_app, 0.4)
+        _pump(0.4)
         assert host.calls == [], "旧 worker 没退出之前不能起新的"
         assert sess.resume_pending is True
         release.set()
         old.join(2)
-        _wait_calls(qt_app, host, 1)
+        _wait_calls(host, 1)
         assert len(host.calls) == 1
         assert sess.resume_pending is False
 
-    def test_sending_is_blocked_while_continue_is_pending(self, qt_app, host, repo):
+    def test_sending_is_blocked_while_continue_is_pending(self, host, repo):
         sess, view = _stopped_session(repo)
         release = threading.Event()
         old = threading.Thread(target=release.wait, args=(10,), daemon=True)
@@ -1204,26 +1209,26 @@ class TestContinueButton:
         assert host.sent == [], "等待期间再发一条就是两个 worker 抢同一个会话"
         release.set()
         old.join(2)
-        _wait_calls(qt_app, host, 1)
+        _wait_calls(host, 1)
 
-    def test_old_card_is_rejected(self, qt_app, host, repo):
+    def test_old_card_is_rejected(self, host, repo):
         sess, view = _stopped_session(repo)
         run_records.begin_run(sess)          # 之后又开过一轮
         run_records.finalize_run(sess, sess.last_run, AgentResult("completed"))
         host._on_result_continue(view, card=_card(view))
-        _pump(qt_app, 0.2)
+        _pump(0.2)
         assert host.calls == [] and any("更新的一轮" in t for t in host.toasts)
         assert sess.resume_pending is False
 
-    def test_card_from_another_session_is_rejected(self, qt_app, host, repo, tmp_path):
+    def test_card_from_another_session_is_rejected(self, host, repo, tmp_path):
         sess, view = _stopped_session(repo)
         other = _code_session(_make_repo(tmp_path / "other"))
         session.set_active(other)
         host._on_result_continue(view, card=_card(view))
-        _pump(qt_app, 0.2)
+        _pump(0.2)
         assert host.calls == [] and any("不属于当前会话" in t for t in host.toasts)
 
-    def test_switching_away_while_waiting_cancels(self, qt_app, host, repo, tmp_path):
+    def test_switching_away_while_waiting_cancels(self, host, repo, tmp_path):
         sess, view = _stopped_session(repo)
         release = threading.Event()
         old = threading.Thread(target=release.wait, args=(10,), daemon=True)
@@ -1234,23 +1239,23 @@ class TestContinueButton:
         session.set_active(_code_session(_make_repo(tmp_path / "other")))
         release.set()
         old.join(2)
-        _pump(qt_app, 0.5)
+        _pump(0.5)
         assert host.calls == [], "不替一个看不见的会话在后台悄悄开跑"
         assert any("已切换" in t for t in host.toasts)
         assert sess.resume_pending is False
-        assert card._continue_btn.isEnabled(), "取消后按钮要能再点"
+        assert card._owner.button[1], "取消后按钮要能再点"
 
-    def test_blocked_precheck_frees_the_button_and_explains(self, qt_app, host, repo):
+    def test_blocked_precheck_frees_the_button_and_explains(self, host, repo):
         sess, view = _stopped_session(repo)
         sess.last_run["model"] = {"id": "gone-model", "name": "旧模型", "type": "custom"}
         card = _card(view)
         host._on_result_continue(view, card=card)
-        _pump(qt_app, 0.2)
+        _pump(0.2)
         assert host.calls == []
         assert host.blocked and host.blocked[0].model_missing
-        assert card._continue_btn.isEnabled() and sess.resume_pending is False
+        assert card._owner.button[1] and sess.resume_pending is False
 
-    def test_recorded_model_is_restored_before_the_worker_starts(self, qt_app, host, repo):
+    def test_recorded_model_is_restored_before_the_worker_starts(self, host, repo):
         sess, view = _stopped_session(repo)
         first, second = _api_models()[:2]
         recorded = sess.last_run["model"]["id"]
@@ -1258,12 +1263,12 @@ class TestContinueButton:
         assert MODEL_LIST[first][2] == recorded
         sess.current_model_index = second
         host._on_result_continue(view, card=_card(view))
-        _wait_calls(qt_app, host, 1)
+        _wait_calls(host, 1)
         assert sess.current_model_index == first
         assert host.header_syncs >= 1, "顶栏要显示实际使用的模型"
         assert any("继续任务" in a and MODEL_LIST[first][0] in a for a in host.appended)
 
-    def test_two_sessions_each_settle_their_own_card(self, qt_app, host, repo, tmp_path,
+    def test_two_sessions_each_settle_their_own_card(self, host, repo, tmp_path,
                                                      monkeypatch):
         """A 在后台继续着、用户又在 B 点了继续：两张卡各自收尾，互不覆盖。"""
         from src import agent as _agent
@@ -1287,18 +1292,18 @@ class TestContinueButton:
 
         monkeypatch.setattr(_agent, "agent_loop", _loop)
         host._on_result_continue(view_a, card=card_a)
-        _wait_calls(qt_app, host, 1)
+        _wait_calls(host, 1)
         second, view_b = _stopped_session(_make_repo(tmp_path / "second"))   # 切到 B
         card_b = _card(view_b)
         host._on_result_continue(view_b, card=card_b)
-        _wait_calls(qt_app, host, 2)
+        _wait_calls(host, 2)
         assert [c["session"] for c in host.calls] == [first, second]
         release.set()
-        _pump(qt_app, 1.0)
-        assert card_a._continue_btn.text() == "已继续", "后台会话结束也要收尾它自己的卡"
-        assert card_b._continue_btn.text() == "已继续"
+        _pump(1.0)
+        assert card_a._owner.button[0] == "已继续", "后台会话结束也要收尾它自己的卡"
+        assert card_b._owner.button[0] == "已继续"
 
-    def test_card_settles_after_the_run(self, qt_app, host, repo, monkeypatch):
+    def test_card_settles_after_the_run(self, host, repo, monkeypatch):
         from src import agent as _agent
         from src import paths as _paths
         data_root = _paths.get_data_dir()   # worker 里真实存盘，线程本地数据根要带过去
@@ -1317,10 +1322,10 @@ class TestContinueButton:
 
         monkeypatch.setattr(_agent, "agent_loop", _new_run_then_finish)
         host._on_result_continue(view, card=card)
-        assert card._continue_btn.text() == "正在继续…" and not card._continue_btn.isEnabled()
-        _wait_calls(qt_app, host, 1)
-        _pump(qt_app, 0.5)
-        assert card._continue_btn.text() == "已继续" and not card._continue_btn.isEnabled()
+        assert card._owner.button[0] == "正在继续…" and not card._owner.button[1]
+        _wait_calls(host, 1)
+        _pump(0.5)
+        assert card._owner.button[0] == "已继续" and not card._owner.button[1]
 
 
 def _unrelated_repo(root):
@@ -1340,8 +1345,8 @@ class TestRelocateProject:
 
     @staticmethod
     def _relocate(sess, picked, confirm):
-        from src.ui.chat_window import ChatUI
-        return ChatUI._relocate_session_project(None, sess, picked, confirm=confirm)
+        from src.shell.app import ShellApp
+        return ShellApp._relocate_session_project(None, sess, picked, confirm=confirm)
 
     def _moved_session(self, repo, tmp_path):
         sess, _view = _stopped_session(repo)
@@ -1406,8 +1411,8 @@ class TestSendCopyPlaceholder:
 
 
 class TestRedraw:
-    def test_internal_prompts_are_not_drawn_as_the_user(self, qt_app):
-        from src.ui.chat_window import ChatUI
+    def test_internal_prompts_are_not_drawn_as_the_user(self):
+        from src.shell.app import ShellApp
         gate = HumanMessage(content="[内部验证要求]\n你刚才试图结束任务",
                             additional_kwargs={"lingxi_internal": True})
         resume = HumanMessage(content="[继续任务 · 程序生成的恢复说明…]",
@@ -1415,25 +1420,31 @@ class TestRedraw:
                                                  "lingxi_kind": "resume",
                                                  "lingxi_recovery": {"note": "🔄 继续任务"}})
         real = HumanMessage(content="修一下登录")
-        hidden = ChatUI._is_hidden_bridge_message
+        hidden = ShellApp._is_hidden_bridge_message
         assert hidden(None, gate) is True, "闸门提示只给模型看"
         assert hidden(None, resume) is False and hidden(None, real) is False
-        assert ChatUI._recovery_note_text(resume) == "🔄 继续任务"
-        assert ChatUI._recovery_note_text(real) is None
-        assert ChatUI._recovery_note_text(gate) is None
+        assert ShellApp._recovery_note_text(resume) == "🔄 继续任务"
+        assert ShellApp._recovery_note_text(real) is None
+        assert ShellApp._recovery_note_text(gate) is None
 
 
 # ══════════════════════════════════════════════════════════════
-# 真实 Qt 渲染
+# 卡上发给网页的（按钮、那几行画在 web/src/messages/ResultCard.tsx）
 # ══════════════════════════════════════════════════════════════
 
-class TestCardRendering:
-    def test_continue_button_and_lines_render_and_fit(self, qt_app, isolated_memory, repo,
-                                                      tmp_path):
-        from PySide6.QtWidgets import QLabel, QPushButton
-        from src.ui.message_view import MessageView
-        from src.ui.result_card import ResultCard
+class TestCardOnThePage:
+    @staticmethod
+    def _shown(report):
+        from fake_shell import one_window, ready
         from src import result_view
+        from src.ui.web_message_view import WebResultCard
+        with one_window() as ui:
+            ready(ui)
+            ui.chat_area.add_result_card(WebResultCard(result_view.describe(report.snapshot)))
+            ui.chat_area._flush()
+            return ui.wire.ops("card")[-1][2]
+
+    def test_an_unfinished_run_can_be_continued_and_says_where_it_stopped(self, isolated_memory, repo):
         sess = _code_session(repo)
         sess.current_plan = [{"text": "复现问题", "status": "done"},
                              {"text": "修复并验证" + "，并且" * 30, "status": "in_progress"}]
@@ -1441,38 +1452,18 @@ class TestCardRendering:
         verification.mark_dirty(sess.verification, "app.py")
         report = run_records.finalize_run(sess, sess.last_run,
                                           AgentResult("limit_reached", "已达单次交互轮次上限"))
-        view = result_view.describe(report.snapshot)
+        view = self._shown(report)
+        assert view["resumable"] is True
+        text = "\n".join(view["resume_lines"])
+        assert "计划进度：模型记录为 1 / 2" in text
+        assert "上次停止：达到轮数上限" in text
 
-        for width in (420, 760):
-            mv = MessageView()
-            mv.resize(width, 900)
-            card = mv.add_result_card(ResultCard(view))
-            mv.show()
-            for _ in range(3):
-                qt_app.processEvents()
-            buttons = {b.text(): b for b in card.findChildren(QPushButton)}
-            assert "继续任务" in buttons
-            btn = buttons["继续任务"]
-            bottom = btn.mapTo(card, btn.rect().bottomLeft()).y()
-            assert btn.isVisible() and bottom <= card.height(), "按钮不能被卡片边框切掉"
-            text = "\n".join(w.text() for w in card.findChildren(QLabel))
-            assert "计划进度：模型记录为 1 / 2" in text
-            assert "上次停止：达到轮数上限" in text
-            widest = max(lab.minimumSizeHint().width() for lab in card.findChildren(QLabel))
-            assert widest <= 520
-            card.grab().save(str(tmp_path / f"resume_card_{width}.png"))
-            mv.close()
-
-    def test_completed_card_has_no_continue_button(self, qt_app, isolated_memory, repo):
-        from PySide6.QtWidgets import QPushButton
-        from src.ui.result_card import ResultCard
-        from src import result_view
+    def test_a_finished_run_has_nothing_to_continue(self, isolated_memory, repo):
         sess = _code_session(repo)
         run_records.begin_run(sess)
         report = run_records.finalize_run(sess, sess.last_run, AgentResult("completed"))
-        card = ResultCard(result_view.describe(report.snapshot))
-        assert "继续任务" not in [b.text() for b in card.findChildren(QPushButton)]
-        card.close()
+        view = self._shown(report)
+        assert not view.get("resumable") and view["resume_lines"] == []
 
 
 # ══════════════════════════════════════════════════════════════

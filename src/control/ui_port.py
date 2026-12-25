@@ -1,7 +1,7 @@
-"""控制逻辑要界面提供的能力（src/control/ 的唯一出口，不碰 Qt）。
+"""控制逻辑要界面提供的能力（src/control/ 的唯一出口）。
 
 控制逻辑只说「提示这句话」「把发送键换成停止」「过 100 毫秒再叫我」，怎么画、用什么定时器由
-界面自己定。Qt 窗口的实现是 src/ui/control_host.py；测试里的假界面见 scripts/test_chat_control.py。
+界面自己定。窗口的实现是 src/ui/control_host.py；测试里的假界面见 scripts/test_chat_control.py。
 
 除了 `ControlUI.post`，所有方法都只在界面线程调用。会话、图片、队列条目都是 src/ 里现成的数据，
 不为界面另包一层；结果卡（card）对控制逻辑是个不透明的把手，见 `ControlUI.show_result_card`。
@@ -257,10 +257,6 @@ class ControlUI(ABC):
 
     @abstractmethod
     def show_queue(self, queue): ...
-
-    @abstractmethod
-    def ask_queue_text(self, item):
-        """编辑排队消息的对话框：返回新正文，取消返回 None。开着的时候界面线程照常处理事件。"""
 
     # ── 结果卡和它引出的对话框 ──
 

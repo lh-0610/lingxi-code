@@ -1,63 +1,36 @@
-"""网页版消息区（src/ui/web_message_view.py）：真 WebEngine 页面，断言页面里看得到的东西。
+"""消息区（src/ui/web_message_view.py）：真页面开在 Electron 里，断言页面里看得到的东西。
 
-最要紧的三件：宿主用到的接口一个不少（少了要点到那一步才炸）；模型写的内容跑不了脚本、连不了网；
+最要紧的三件：窗口用到的接口一个不少（少了要点到那一步才炸）；模型写的内容跑不了脚本、连不了网；
 流式边写边排版，写完和整段渲染的结果一样。
 """
-import json
-import os
 import re
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEventLoop, QTimer
+
+import live_page
+from live_page import nap, open_window, spin
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(scope="module")
-def app():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture(scope="module")
-def page(app):
-    from src.ui.web_message_view import WebMessageView
-    v = WebMessageView()
-    v.resize(900, 700)
-    v.show()
-    if not v._ready:
-        loop = QEventLoop()
-        v.ready.connect(loop.quit)
-        QTimer.singleShot(30000, loop.quit)
-        loop.exec()
-    assert v._ready, "页面 30 秒没加载好"
-    yield v
-    v.close()
-    v.deleteLater()
-    app.processEvents()
+def page():
+    for w in open_window():
+        yield w.chat_area
 
 
 @pytest.fixture()
 def mv(page):
+    js(page, "1")                    # 上一条用例的点击可能还在路上
     page.clear()
     page.replaying = False
     return page
 
 
 def js(v, code):
-    """先等排队的操作都画完（借搜索的回执，会清掉当前的搜索位置），再在页面里算一个值。"""
-    out, loop = [], QEventLoop()
-    if v._stream_timer.isActive():
-        v._stream_timer.stop()
-        v._paint_stream()
-    v.find_text_async("\u0001", False, lambda *_: v._page.runJavaScript(
-        f"JSON.stringify({code})", lambda r: (out.append(r), loop.quit())))
-    QTimer.singleShot(10000, loop.quit)
-    loop.exec()
-    assert out, f"页面没有回应: {code}"
-    return json.loads(out[0]) if out[0] else None
+    """先等排队的操作都画完，再在页面里算一个值。"""
+    return live_page.js(v._host, code)
 
 
 def texts(v, selector):
@@ -80,39 +53,12 @@ def tool(v, name, detail, *outputs):
 
 # ── 接口 ──
 
-def test_has_everything_the_host_uses():
-    """src/ui 里对 chat_area 的每个用法，网页版都得有；Qt 版换了接口也会在这里露馅。"""
-    from src.ui.web_message_view import WebMessageView
+def test_has_everything_the_host_uses(page):
+    """窗口那边对 chat_area 的每个用法，消息区都得有。"""
     used = set()
-    for f in (ROOT / "src/ui").glob("*.py"):
+    for f in (*(ROOT / "src/ui").glob("*.py"), *(ROOT / "src/shell").glob("*.py")):
         used |= set(re.findall(r"\bchat_area\.([A-Za-z_]+)", f.read_text(encoding="utf-8")))
-    set_on_instance = {"meta_provider", "replaying"}
-    # find_text 是同步接口，搜索框对网页版改走 find_text_async
-    missing = {n for n in used if not hasattr(WebMessageView, n)} - set_on_instance - {"find_text"}
-    assert len(used) > 25 and not missing
-
-
-def test_qt_view_is_still_the_default(app, monkeypatch):
-    from types import SimpleNamespace
-
-    from src.ui.chat_window import ChatUI
-    from src.ui.message_view import MessageView
-    monkeypatch.delenv("LINGXI_WEB_CHAT", raising=False)
-    assert type(ChatUI._make_message_view(SimpleNamespace())) is MessageView
-
-
-def test_falls_back_to_qt_when_web_view_cannot_start(app, monkeypatch):
-    from types import SimpleNamespace
-
-    from src.ui import web_message_view
-    from src.ui.chat_window import ChatUI
-    from src.ui.message_view import MessageView
-
-    def boom(*_a):
-        raise RuntimeError("没有 WebEngine")
-    monkeypatch.setenv("LINGXI_WEB_CHAT", "1")
-    monkeypatch.setattr(web_message_view, "WebMessageView", boom)
-    assert type(ChatUI._make_message_view(SimpleNamespace())) is MessageView
+    assert len(used) > 25 and not {n for n in used if not hasattr(page, n)}
 
 
 # ── 安全 ──
@@ -136,20 +82,25 @@ def test_model_output_cannot_run_script_or_reach_the_network(mv):
 
 
 def test_page_cannot_be_navigated_away(mv):
-    def go(url, ms):
-        loop = QEventLoop()
-        mv._page.runJavaScript(f"location.href={url!r}")
-        QTimer.singleShot(ms, loop.quit)
-        loop.exec()
     lost = []
-    mv.content_lost.connect(lambda: (lost.append(1), mv.clear(), start(mv)))     # 宿主的做法：重画
+
+    def redraw():
+        lost.append(1)
+        mv.clear()
+        start(mv)
     start(mv)
-    js(mv, "1")
-    go("https://example.com", 600)
-    assert not lost and texts(mv, ".bubble") == ["修一下登录"], "外网跳转拦下，页面原样还在"
-    # about:blank 不经过 acceptNavigationRequest，拦不住：跳了就自己重新加载、让宿主重画
-    go("about:blank", 1500)
-    mv.content_lost.disconnect()
+    mv.content_lost.connect(redraw)                      # 排在窗口自己的重画（重画当前会话）后面
+    try:
+        js(mv, "(location.href = 'https://example.com', 1)")
+        nap(600)
+        assert not lost and texts(mv, ".bubble") == ["修一下登录"], "外网跳转拦下，页面原样还在"
+        # about:blank 不问就跳，拦不住：跳了就自己重新加载、让窗口重画
+        js(mv, "(location.href = 'about:blank', 1)")
+        spin(lambda: lost, what="发现页面被换掉了")
+        spin(lambda: mv._ready, 30000, "重新加载")
+        nap(600)
+    finally:
+        mv.content_lost.disconnect(redraw)
     assert lost == [1] and texts(mv, ".bubble") == ["修一下登录"]
 
 
@@ -203,7 +154,7 @@ def test_code_is_highlighted_and_labelled(mv):
 
 # ── 工具、过程、结果 ──
 
-def test_tool_rows_share_the_outcome_rules_with_the_qt_view(mv):
+def test_tool_rows_say_how_it_went(mv):
     start(mv)
     tool(mv, "⚡ 执行命令", "pytest -q", "❌ 这是命令自己打印的\n", "1 failed\n", "✓ 退出码 1\n")
     tool(mv, "⚡ 执行命令", "echo hi", "登录失败: 只是日志\n", "✓ 退出码 0\n")
@@ -319,18 +270,24 @@ def test_search_opens_what_hides_the_hit(mv):
     mv.handle("藏在思考里的关键词", "think_msg")
     mv.finalize_markdown("<p>答<b>案</b>里也有关键词</p>")
     mv.collapse_answered()
-    seen = []
+    seen, w = [], mv._host
 
-    def search(text):
-        loop = QEventLoop()
-        mv.find_text_async(text, False, lambda *r: (seen.append(r), loop.quit()))
-        QTimer.singleShot(5000, loop.quit)
-        loop.exec()
-    search("关键词")
-    search("关键词")
-    search("答案里")                                  # 跨标签的字也要搜得到
-    assert seen == [(1, 2), (2, 2), (1, 1)]
-    assert js(mv, "!!document.querySelector('.think.open')?.offsetParent"), "收着的思考要展开出来"
+    def search(text=""):
+        if text:
+            js(mv, "(document.querySelector('#finder input').select(), 1)")
+            live_page.typing(w, text)
+        live_page.press(w, "Enter")
+        seen.extend(texts(mv, "#finder span"))
+    w._toggle_search()
+    try:
+        search("关键词")
+        assert js(mv, "!!document.querySelector('.think.open')?.offsetParent"), "收着的思考要展开出来"
+        search()
+        search("答案里")                              # 跨标签的字也要搜得到
+        assert seen == ["1 / 2", "2 / 2", "1 / 1"]
+    finally:
+        w._toggle_search()
+        js(mv, "1")
 
 
 def test_steps_can_be_located_only_when_drawn(mv):

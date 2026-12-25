@@ -199,9 +199,9 @@ class TestWorkDirSurvivesRestart:
 def _diff_host():
     """结果卡「查看改动」的无窗口宿主：只装被测的方法 + 一个记录调用次数的假文件面板。
 
-    真正的面板是 Qt 控件（布局、宽度由 ChatUI 管），这里只关心"按哪个目录取了哪些文件"。
+    真正的面板画在网页里（多宽、摆哪由窗口管），这里只关心"按哪个目录取了哪些文件"。
     """
-    from src.ui.chat_window import ChatUI
+    from src.shell.app import ShellApp
 
     class _Panel:
         def __init__(self):
@@ -211,11 +211,11 @@ def _diff_host():
             self.opened[str(rel_path)] = list(rows)
 
     class _Host:
-        _on_result_view_diff = ChatUI._on_result_view_diff
-        _open_file_in_panel = ChatUI._open_file_in_panel
+        _on_result_view_diff = ShellApp._on_result_view_diff
+        _open_file_in_panel = ShellApp._open_file_in_panel
         # 原方法是 staticmethod，取出后已是普通函数，这里要重新包一层才不会被绑成 self
-        _unique_changed_files = staticmethod(ChatUI._unique_changed_files)
-        _RESULT_DIFF_TAB_LIMIT = ChatUI._RESULT_DIFF_TAB_LIMIT
+        _unique_changed_files = staticmethod(ShellApp._unique_changed_files)
+        _RESULT_DIFF_TAB_LIMIT = ShellApp._RESULT_DIFF_TAB_LIMIT
 
         def __init__(self):
             self.file_panel = _Panel()
@@ -223,7 +223,7 @@ def _diff_host():
             self.dialogs = []
 
         def _settle_file_panel(self):
-            pass        # 面板停靠 / 让位是 Qt 布局的事，这里不涉及
+            pass        # 面板停靠 / 让位是摆法的事，这里不涉及
 
         def _show_toast(self, text, duration=1500):
             self.toasts.append(text)

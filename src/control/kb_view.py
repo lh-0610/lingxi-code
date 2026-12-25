@@ -1,6 +1,6 @@
 """侧栏的知识库卡片画什么：目录名、状态词、说明、两个按钮，全算成数据。
 
-Qt 侧栏（ui/rag_sidebar.py）和网页侧栏（ui/web_sidebar.py）画的是同一份。六态见 rag_sidebar 的模块说明。
+怎么发给网页在 ui/web_sidebar.py。六态见 rag_sidebar 的模块说明。
 """
 import os
 

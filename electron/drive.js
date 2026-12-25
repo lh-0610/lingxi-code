@@ -1,4 +1,4 @@
-/** 自动检查用的遥控：标准输入一行一条 {id, do, ...}，标准输出回 {id, got}。平时不加载。 */
+/** 自动检查用的遥控：标准输入一行一条 {id, do, ...}，标准输出回 {id, got}；后台说的 { drive } 走同一套（scripts/live_page.py）。平时不加载。 */
 const { app, session } = require('electron');
 const { read } = require('node:fs');
 
@@ -65,12 +65,10 @@ module.exports = ({ win, site, marks, DO, picks, out, leave, wantOut, shows, fro
     site: ({ code }) => new Function('site', 'win', `return (async () => { ${code} })()`)(site, win),
     module: ({ path, args }) => require(path)({ win, app, session, args: args ?? {} }),
   };
-  const obey = async line => {
-    const { id, do: name, ...rest } = JSON.parse(line);
-    let answer;
-    try { answer = { id, got: await acts[name](rest) ?? null }; } catch (e) { answer = { id, error: String(e?.stack ?? e) }; }
-    process.stdout.write(`${JSON.stringify(answer)}\n`);
+  const run = async ({ id, do: name, ...rest }) => {
+    try { return { id, got: await acts[name](rest) ?? null }; } catch (e) { return { id, error: String(e?.stack ?? e) }; }
   };
+  const obey = async line => { process.stdout.write(`${JSON.stringify(await run(JSON.parse(line)))}\n`); };
   // Windows 上 Electron 的 process.stdin 读不出东西（实测），直接读 0 号
   const chunk = Buffer.alloc(1 << 16);
   let text = '';
@@ -82,4 +80,5 @@ module.exports = ({ win, site, marks, DO, picks, out, leave, wantOut, shows, fro
     listen();
   });
   listen();
+  return run;
 };

@@ -1,5 +1,6 @@
-"""工具看过的图界面上也看得到：截图 / 读图的图存成文件、文件名记在 ToolMessage 上随会话落盘；
-那一行最右端露一张缩略图，点了看原图（用户给的参照：Claude 桌面版工具行右端的小图）。
+"""工具看过的图界面上也看得到：截图 / 读图的图存成文件、文件名记在 ToolMessage 上随会话落盘，重画历史时回到那一行。
+
+那一行最右端的缩略图怎么画、点了看原图，在 test_web_thumbs.py / test_shell_search_picture.py。
 """
 # 夹具从 test_message_view 导入，用例参数与导入同名是 pytest 夹具的正常写法
 # ruff: noqa: F811
@@ -12,7 +13,8 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 
 from src import memory, state, streaming, tool_images
 from src.tool_images import WithImages, has_images, view_names, view_path
-from test_message_view import _pump, _round_with_reply, _view, qt_app  # noqa: F401
+from test_message_view import mv, sent  # noqa: F401 - 夹具
+from test_shell_view import ui, window  # noqa: F401 - 夹具
 
 # 1×1 的真 PNG
 PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
@@ -121,136 +123,17 @@ class TestSavedWithTheSession:
         assert os.path.exists(view_path(other)), "别的会话的图不动"
 
 
-def _png(tmp_path, w, h, name="shot.png"):
-    from PySide6.QtGui import QColor, QImage
-    img = QImage(w, h, QImage.Format_RGB32)
-    img.fill(QColor("#3366cc"))
-    p = str(tmp_path / name)
-    assert img.save(p)
-    return p
-
-
-def _shot(mv, path, *more):
-    mv.handle("\n🌐 浏览器截图", "tool_tag")
-    mv.handle('  {"question": "q"}\n', "tool_detail")
-    mv.handle("[浏览器截图 · 983×1287]\n直接看图\n", "tool_result")
-    for p in (path,) + more:
-        mv.handle(p, "tool_image")
-    mv.handle("", "reset_ai_reply")
-
-
-def _click(w):
-    from PySide6.QtCore import QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
-    from PySide6.QtWidgets import QApplication
-    pos = QPointF(w.width() / 2, w.height() / 2)
-    for kind in (QMouseEvent.MouseButtonPress, QMouseEvent.MouseButtonRelease):
-        QApplication.sendEvent(w, QMouseEvent(kind, pos, w.mapToGlobal(pos), Qt.LeftButton,
-                                              Qt.LeftButton, Qt.NoModifier))
-
-
-class TestInTheMessageFlow:
-    def test_the_row_shows_a_thumbnail_at_its_right_end_that_opens_the_original(self, qt_app, tmp_path):
-        from src.ui.message_view import ToolCallCard, _Thumb
-        tall = _png(tmp_path, 983, 1287)
-        mv = _view()
-        _round_with_reply(mv)
-        _shot(mv, tall)
-        mv.show()
-        _pump(qt_app)
-        (row,) = mv.findChildren(ToolCallCard)
-        assert row.images() == [tall]
-        (thumb,) = row.findChildren(_Thumb)
-        assert thumb.isVisibleTo(mv) and (thumb.width(), thumb.height()) == (36, 26)
-        img = thumb.pixmap().toImage()
-        side = img.pixelColor(int(img.width() * 0.12), img.height() // 2)
-        assert side.alpha() == 255 and side.blue() > 150 > side.red(), "长图也铺满（左右不留空）"
-        lay = row.header.layout()
-        assert lay.indexOf(thumb) == lay.count() - 1, "在这一行最右端"
-        assert thumb.geometry().right() > row.header.width() - 20
-        got = []
-        mv.image_clicked.connect(lambda pm: got.append((pm.width(), pm.height())))
-        _click(thumb)
-        assert got == [(983, 1287)], "点了看原图（原尺寸）"
-        assert not row.is_open(), "点缩略图不顺带展开 / 收起这一行"
-        row.toggle()
-        _pump(qt_app)
-        assert thumb.isVisibleTo(mv), "展开了也还在"
-        mv.close()
-
-    def test_a_group_header_has_no_pictures(self, qt_app, tmp_path):
-        from src.ui.message_view import _Thumb, _ToolGroup
-        p = _png(tmp_path, 100, 100)
-        mv = _view()
-        _round_with_reply(mv)
-        for _ in range(3):
-            _shot(mv, p)
-        mv.finalize_markdown("好了", "好了")
-        mv.show()
-        _pump(qt_app)
-        (g,) = mv.findChildren(_ToolGroup)
-        assert g.framed() and not g.is_open() and not g.head.findChildren(_Thumb)
-        assert not [t for t in mv.findChildren(_Thumb) if t.isVisibleTo(mv)], "组收着就看不到，展开组才看"
-        g.toggle()
-        _pump(qt_app)
-        assert len([t for t in mv.findChildren(_Thumb) if t.isVisibleTo(mv)]) == 3
-        mv.close()
-
-    def test_a_missing_picture_draws_nothing(self, qt_app, tmp_path):
-        from src.ui.message_view import ToolCallCard, _Thumb
-        mv = _view()
-        _round_with_reply(mv)
-        mv.handle("\n🌐 浏览器截图", "tool_tag")
-        mv.handle("  q\n", "tool_detail")
-        mv.handle(str(tmp_path / "gone.png"), "tool_image")
-        mv.handle("", "reset_ai_reply")
-        mv.show()
-        _pump(qt_app)
-        (row,) = mv.findChildren(ToolCallCard)
-        assert row.images() == [] and not row.findChildren(_Thumb)
-        mv.close()
-
-    def test_a_picture_deleted_after_it_was_drawn_opens_nothing(self, qt_app, tmp_path):
-        from src.ui.message_view import _Thumb
-        p = _png(tmp_path, 50, 50)
-        mv = _view()
-        _round_with_reply(mv)
-        _shot(mv, p)
-        mv.show()
-        _pump(qt_app)
-        os.remove(p)                       # 比如会话在别处被删了
-        got = []
-        mv.image_clicked.connect(lambda pm: got.append(pm))
-        _click(mv.findChildren(_Thumb)[0])
-        assert got == [], "不弹空遮罩"
-        mv.close()
-
-
-def test_redrawing_history_puts_the_picture_back_into_its_row(monkeypatch):
-    """重开会话：ToolMessage 上记的图和实时一样，在结果之后、这一行结束之前进那一行。"""
-    from src.ui.chat_window import ChatUI
-    name = "d" * 32 + ".png"
-    hist = [AIMessage(content="", tool_calls=[{"name": "browser_screenshot", "args": {"question": "q"},
-                                                "id": "s1"}]),
-            ToolMessage(content="[浏览器截图 · 1×1]", tool_call_id="s1",
-                        additional_kwargs={"lingxi_images": [name]})]
-    calls = []
-
-    class _Fake:
-        chat_area = None
-        _msg_buffers = {}
-
-        def _append_html(self, text, tag):
-            calls.append((tag, text))
-
-    fake = _Fake()
-    fake._is_hidden_bridge_message = lambda m: ChatUI._is_hidden_bridge_message(fake, m)
-    fake._recovery_note_text = ChatUI._recovery_note_text
-    monkeypatch.setattr("src.agent.get_current_role_name", lambda: "", raising=False)
-    ChatUI._replay_history(fake, hist)
-    tags = [t for t, _ in calls]
-    assert ("tool_image", view_path(name)) in calls
-    assert tags.index("tool_result") < tags.index("tool_image") < tags.index("reset_ai_reply")
+def test_redrawing_history_puts_the_picture_back_into_its_row(ui, mv):
+    """重开会话：ToolMessage 上记的图和实时一样，进那一行；文件已经不在了的不占地方。"""
+    (kept,) = tool_images.save_for_view([("image/png", PNG)])
+    calls = [{"name": "browser_screenshot", "args": {"question": q}, "id": q} for q in ("s1", "s2")]
+    ui._replay_history([AIMessage(content="", tool_calls=calls)] + [
+        ToolMessage(content="[浏览器截图 · 1×1]", tool_call_id=call["id"], additional_kwargs={"lingxi_images": [name]})
+        for call, name in zip(calls, (kept, "d" * 32 + ".png"))])
+    first, _second = [op[1] for op in sent(mv, "tool")]
+    (picture,) = sent(mv, "toolImage")
+    assert picture[1] == first and "1×1" in picture[4]
+    assert mv._images[picture[2]] == view_path(kept), "点了看的是原图"
 
 
 @pytest.fixture(autouse=True)

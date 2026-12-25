@@ -23,7 +23,7 @@ def filters(text) -> list:
 def _ask(what, title, at, filter="") -> list:
     if pick is None:
         return []
-    return [p.replace("\\", "/") for p in pick(what=what, title=title, at=at, filters=filters(filter))]       # 斜杠和 Qt 给的一样
+    return [p.replace("\\", "/") for p in pick(what=what, title=title, at=at, filters=filters(filter))]       # 一律正斜杠
 
 
 class FileDialog:

@@ -3,14 +3,12 @@
 规则全在 control/cards.py，画什么在 control/card_view.py；这里把卡发给网页、把点击按编号转给确认台。
 - 网页只报「哪张卡上点了哪一项」。编号对不上正显示着的卡、或那张卡没给这一项，整个当没点（`CardDesk.press`）。
 - 用户填的随时记在 `card.form` 上：页面崩了重来、切走会话再回来，都照着它原样再画。
-- **网页说画出来了才算数**（cardDrawn）。迟迟等不到，或者页面反复崩、不再重来，就改用 Qt 卡
-  （`give_up`）：不能让用户既点不了确认、又点不了停止。页面重新就绪后换回来。
+- **网页说画出来了才算数**（cardDrawn）。迟迟等不到，或者页面反复崩、不再重来，没人能点：都按没同意放掉（`give_up`，在 shell_view.ShellCards）。
 """
 from itertools import groupby
 
 from ..control.card_view import describe
 from ..loop import Object, Timer
-from ..paths import logger
 from ..tools_ask import PLAN_EXEC_MODES
 from .control_host import control_of
 from .web_protocol import WaitCard
@@ -26,7 +24,6 @@ class WebCards(Object):
         self._composer, self._w = composer, window
         self._cards = []                 # 交给网页画着的 Card，按弹出的先后
         self._undrawn = set()            # 其中还没听到「画出来了」的编号
-        self.lost = False                # 网页画不了：卡都画成 Qt 的
         self._wait = Timer(self, singleShot=True, interval=DRAW_WAIT_MS)
         self._wait.timeout.connect(lambda: self.give_up("等了一阵没画出来"))
 
@@ -56,10 +53,6 @@ class WebCards(Object):
         if self._cards:
             self._expect({c.id for c in self._cards})
             self._push()
-
-    def page_ready(self):
-        if self.lost:
-            self._come_back()
 
     def _expect(self, ids):
         self._undrawn |= ids
@@ -91,27 +84,6 @@ class WebCards(Object):
                             for style, lines in groupby(v["body"], key=lambda seg: seg[0])]
         return view
 
-    # ── 网页画不了：退回 Qt 卡 ──
-
-    def give_up(self, why):
-        if self.lost:
-            return
-        logger.error(f"确认卡改用 Qt 画：{why}")
-        self.lost = True
-        self._wait.stop()
-        cards, self._cards, self._undrawn = self._cards, [], set()
-        self._push()
-        self._w._use_spare_cards(True)
-        for card in cards:
-            self._w._show_card(card)
-
-    def _come_back(self):
-        """页面又行了：Qt 卡收起，挂着的换回网页画。"""
-        logger.info("对话页面恢复了，确认卡换回网页画")
-        self.lost = False
-        self._w._use_spare_cards(False)
-        for card in self._desk.open.values():
-            self.show(card)
 
     # ── 网页报上来的 ──
 
@@ -119,8 +91,6 @@ class WebCards(Object):
         self._undrawn.discard(id)
         if not self._undrawn:
             self._wait.stop()
-        if self.lost and self._desk.find(id) is not None:
-            self._come_back()            # 页面只是慢
 
     def _got_cardPress(self, id, action):
         self._desk.press(id, action)

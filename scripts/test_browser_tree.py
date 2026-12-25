@@ -1,4 +1,4 @@
-"""文字树后处理纯逻辑单测（diff / 围栏 / 上限，不依赖 Qt / WebEngine）。"""
+"""文字树后处理纯逻辑单测（diff / 围栏 / 上限，不开网页）。"""
 from src.browser import tree
 from src.limits import TOOL_RESULT_HARD_CAP_CHARS
 

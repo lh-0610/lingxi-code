@@ -67,7 +67,7 @@ def generate(P=None) -> str:
             out.append(f'  | [op: "{op}"{args}]')
         out[-1] += ";"
         out.append("")
-    for comment, name, cls in (("网页 → Python", "HostEvent", P.HostEvents), ("窗口的摆法", "ShellEvent", P.ShellEvents), ("侧栏 → Python", "SideEvent", P.SideEvents),
+    for comment, name, cls in (("网页 → Python", "HostEvent", P.HostEvents), ("侧栏 → Python", "SideEvent", P.SideEvents),
                                ("顶栏 → Python", "HeaderEvent", P.HeaderEvents), ("右侧面板 → Python", "PanelEvent", P.PanelEvents), ("输入区 → Python", "ComposerEvent", P.ComposerEvents),
                                ("等用户点的卡 → Python", "CardEvent", P.CardEvents), ("外壳才用的 → Python", "OuterEvent", P.OuterEvents)):
         out += [f"/** {comment} */", f"export type {name} ="]

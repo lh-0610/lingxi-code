@@ -1,6 +1,6 @@
-"""Qt 窗口和控制逻辑（src/control/）之间的转接。
+"""窗口和控制逻辑（src/control/）之间的转接。
 
-- 控制逻辑 → 窗口：`QtControlUI` / `QtMessagesUI` 照 `ui_port` 的约定接到控件和定时器上，只画不判。
+- 控制逻辑 → 窗口：`WindowUI` / `WindowMessages` 照 `ui_port` 的约定接到窗口和定时器上，只画不判。
 - 窗口 → 控制逻辑：各 mixin 里 `_do_send` 这类方法只剩一行 `ChatControl.do_send(control_of(self), …)`。
 
 控制逻辑内部互相调用时绕回窗口上的同名方法（`do_send` → `window._do_send`，见 `WindowControl`）：
@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 from ..control import ChatControl, ControlUI
 from ..control.ui_port import MessagesUI
-from ..loop import Timer as QTimer
+from ..loop import Timer
 from . import desktop
 
 # ui_port.EVENTS → SignalBridge 上的信号（窗口构造时已把信号接到对应的槽）
@@ -47,7 +47,7 @@ def window_name(name: str) -> str:
     return name if name in _PUBLIC else "_" + name
 
 
-class QtMessagesUI(MessagesUI):
+class WindowMessages(MessagesUI):
     def __init__(self, window):
         self._w = window
 
@@ -64,11 +64,7 @@ class QtMessagesUI(MessagesUI):
         self._w._insert_images_in_chat(images)
 
     def append_history_image(self, data):
-        area = self._w.chat_area
-        if not getattr(area, "semantic_html", False):        # Qt 版的消息区要 QImage
-            from PySide6.QtGui import QImage
-            data = QImage.fromData(data)
-        area.add_image(data, max_w=480)      # 和实时发送时一样宽
+        self._w.chat_area.add_image(data, max_w=480)      # 和实时发送时一样宽
 
     def add_user_actions(self, index):
         self._w.chat_area.add_user_actions(index)
@@ -94,14 +90,11 @@ class QtMessagesUI(MessagesUI):
 
     @contextmanager
     def replaying(self):
-        """一口气建几百个控件：全局右键过滤器先摘掉（每个事件都进一趟 Python，见 suspended）；
-        各轮先藏着建，最后一起显示、只排一次版（见 MessageView.batch）。"""
-        from . import context_menus
         from .markdown_render import cached_paths
         area = self._w.chat_area
         area.replaying = True
         try:
-            with context_menus.suspended(), area.batch(), cached_paths():
+            with area.batch(), cached_paths():
                 yield
         finally:
             area.replaying = False
@@ -142,16 +135,15 @@ def _copy_and_say(window, text):
     window._show_toast("已复制")
 
 
-class QtControlUI(ControlUI):
+class WindowUI(ControlUI):
     def __init__(self, window):
         self._w = window
-        self.messages = QtMessagesUI(window)
+        self.messages = WindowMessages(window)
 
     # ── 时间和线程 ──
 
     def later(self, ms, fn):
-        # 必须带上窗口当 receiver：窗口销毁时 Qt 自动取消，不会打到已删除的控件上
-        QTimer.singleShot(ms, self._w, fn)
+        Timer.singleShot(ms, self._w, fn)        # 带上窗口：窗口没了就不叫了
 
     def post(self, event, *args):
         getattr(self._w.bridge, SIGNALS[event]).emit(*args)
@@ -172,8 +164,7 @@ class QtControlUI(ControlUI):
         self._w._refresh_session_list()
 
     def refresh_undo_button(self):
-        if hasattr(self._w, "undo_btn") or getattr(self._w, "web_header", None) is not None:
-            self._w._style_undo_btn()
+        self._w._style_undo_btn()
 
     def refresh_role(self):
         self._w._restore_role_card_ui()
@@ -235,10 +226,7 @@ class QtControlUI(ControlUI):
         self._w._desktop_notify(sess, kind, detail)
 
     def bring_to_front(self):
-        w = self._w
-        w.show()
-        w.raise_()
-        w.activateWindow()
+        self._w.activateWindow()
 
     def release_cards(self, sess):
         cards = control_of(self._w).cards
@@ -307,8 +295,6 @@ class QtControlUI(ControlUI):
         if hasattr(self._w, "queue_panel"):
             self._w.queue_panel.render_queue(queue)
 
-    def ask_queue_text(self, item):
-        return self._w._show_queue_edit_dialog(item)
 
     # ── 结果卡和它引出的对话框 ──
 
@@ -322,10 +308,7 @@ class QtControlUI(ControlUI):
 
     def show_result_card(self, view):
         w = self._w
-        make = getattr(w.chat_area, "result_card_class", None)       # 网页版消息区自己画
-        if make is None:
-            from .result_card import ResultCard as make
-        card = make(view)
+        card = w.chat_area.result_card_class(view)
         card.view_diff_requested.connect(w._on_result_view_diff)
         card.view_output_requested.connect(w._on_result_view_output)
         card.continue_requested.connect(
@@ -373,10 +356,10 @@ class QtControlUI(ControlUI):
 
 
 class WindowControl(ChatControl):
-    """给 Qt 窗口用的控制对象：对外的方法都绕回窗口上的同名方法（窗口方法再进到 ChatControl 的实现）。"""
+    """给窗口用的控制对象：对外的方法都绕回窗口上的同名方法（窗口方法再进到 ChatControl 的实现）。"""
 
     def __init__(self, window):
-        super().__init__(QtControlUI(window))
+        super().__init__(WindowUI(window))
         self._window = window
 
     @property

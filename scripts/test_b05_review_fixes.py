@@ -27,6 +27,9 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from src import memory, paths, run_records, session, state, task_state as ts, tools
+from src.control import task_view
+from src.control.pinned_limits import LimitsForm
+from src.shell.app import ShellApp
 
 
 @pytest.fixture(autouse=True)
@@ -54,12 +57,6 @@ def sess(isolated_memory, monkeypatch):
     monkeypatch.setattr(state, "ui_ref", None)
     yield s
     session.unbind_thread()
-
-
-@pytest.fixture(scope="module")
-def app():
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
 
 
 def user(s, text):
@@ -221,19 +218,18 @@ def test_undone_archive_survives_reload(sess, isolated_memory):
 # ── 4. 撤销屏障 ──
 
 def _ui_host(executed=None, *, wait_limit=3):
-    from src.ui.chat_window import ChatUI
 
     class Host:
         _RESUME_WAIT_MS = 100
         _RESUME_WAIT_LIMIT = wait_limit
-        _on_undo_task_switch = ChatUI._on_undo_task_switch
-        _wait_worker_and_undo_switch = ChatUI._wait_worker_and_undo_switch
-        _undo_switch_abort = ChatUI._undo_switch_abort
+        _on_undo_task_switch = ShellApp._on_undo_task_switch
+        _wait_worker_and_undo_switch = ShellApp._wait_worker_and_undo_switch
+        _undo_switch_abort = ShellApp._undo_switch_abort
         # B09a：撤销入口现在会先核对有没有待启动请求、忙碌判据走 _worker_alive，
         # 借入真实实现
-        _worker_alive = ChatUI._worker_alive
-        _pending_runs_by_session = ChatUI._pending_runs_by_session
-        _pending_run_for = ChatUI._pending_run_for
+        _worker_alive = ShellApp._worker_alive
+        _pending_runs_by_session = ShellApp._pending_runs_by_session
+        _pending_run_for = ShellApp._pending_run_for
 
         def __init__(self):
             self.messages, self.toasts, self.stops = [], [], 0
@@ -253,21 +249,21 @@ def _ui_host(executed=None, *, wait_limit=3):
             if executed is not None:
                 executed.append(args)
             else:
-                ChatUI._execute_undo_task_switch(self, *args)
+                ShellApp._execute_undo_task_switch(self, *args)
 
     return Host()
 
 
 @pytest.fixture
 def timers(monkeypatch):
-    """把 QTimer.singleShot 换成手动推进：测试里一步一步地走屏障。
+    """把 Timer.singleShot 换成手动推进：测试里一步一步地走屏障。
 
     生产代码的 singleShot 现在带 receiver 上下文（窗口销毁时自动取消回调），
     桩按 (ms, receiver, fn) 三参接收——receiver 在这里无需记录，只收集回调。
     """
     from src.ui import control_host       # 控制逻辑的延时回调由窗口这边提供
     pending = []
-    monkeypatch.setattr(control_host, "QTimer",
+    monkeypatch.setattr(control_host, "Timer",
                         SimpleNamespace(singleShot=lambda ms, receiver, fn: pending.append(fn)))
     return pending
 
@@ -334,16 +330,25 @@ def test_barrier_refuses_while_another_wait_is_pending(sess, timers):
 # ── 5. 验证状态只陈述有证据的事实 ──
 
 def _panel_text(sess):
-    from src.ui.task_panel import TaskPanel
-    panel = TaskPanel(None, lambda key: "#eeeeee")
-    try:
-        panel.render_session(sess)
-        return panel.verification_status_label.text()
-    finally:
-        panel.close()
+    """任务面板上「验证」那一段写的字。"""
+    st = task_view.describe(sess)["status"]
+    return "\n".join([st["text"] + st["rest"], *st["items"], st["more"]])
 
 
-def test_panel_without_evidence_is_not_green(sess, app):
+def _panel(sess):
+    """网页那头是假的任务面板，和最近一次发给网页的各样。"""
+    from src.ui.web_task import WebTaskPanel
+    said = {}
+    panel = WebTaskPanel(SimpleNamespace(view=None, show=lambda op, *what: said.update({op: what})))
+    panel.render_session(sess)
+    return panel, said
+
+
+def _on_the_page(sess):
+    return _panel(sess)[1]["taskPanel"][1]
+
+
+def test_panel_without_evidence_is_not_green(sess):
     user(sess, "A")
     plan()
     text = _panel_text(sess)
@@ -351,37 +356,24 @@ def test_panel_without_evidence_is_not_green(sess, app):
     assert "没有验证证据" in text
 
 
-def test_panel_long_request_is_marked_cut_with_full_text_on_hover(sess, app):
+def test_panel_long_request_is_marked_cut_with_full_text_on_hover(sess):
     """要求太长只显示开头：要有"…"，不能像在半个单词处断掉；全文在悬停提示里。"""
-    from src.ui.task_panel import TaskPanel, _REQUEST_PREVIEW_CHARS
-    long_req = "改 scripts/ 下的测试" + "x" * _REQUEST_PREVIEW_CHARS + " 结尾在这里"
+    long_req = "改 scripts/ 下的测试" + "x" * task_view.REQUEST_MAX + " 结尾在这里"
     user(sess, long_req)
     plan()
-    panel = TaskPanel(None, lambda key: "#eeeeee")
-    try:
-        panel.render_session(sess)
-        shown = panel.requests_label.text()
-        tip = panel.requests_label.toolTip()
-    finally:
-        panel.close()
-    assert "…" in shown and "结尾在这里" not in shown
-    assert "结尾在这里" in tip
+    [request] = _on_the_page(sess)["requests"]
+    assert "…" in request["text"] and "结尾在这里" not in request["text"]
+    assert "结尾在这里" in request["full"]
 
 
-def test_panel_short_request_has_no_ellipsis_or_tooltip(sess, app):
-    from src.ui.task_panel import TaskPanel
+def test_panel_short_request_has_no_ellipsis_or_tooltip(sess):
     user(sess, "改个短的")
     plan()
-    panel = TaskPanel(None, lambda key: "#eeeeee")
-    try:
-        panel.render_session(sess)
-        assert "改个短的" in panel.requests_label.text() and "…" not in panel.requests_label.text()
-        assert panel.requests_label.toolTip() == ""
-    finally:
-        panel.close()
+    [request] = _on_the_page(sess)["requests"]
+    assert request["text"] == "改个短的" and request["full"] == ""
 
 
-def test_panel_blind_period_is_shown(sess, app):
+def test_panel_blind_period_is_shown(sess):
     user(sess, "A")
     plan()
     sess.pending_verification["tracking_incomplete"] = {"C:/unknown": "unobserved"}
@@ -389,7 +381,7 @@ def test_panel_blind_period_is_shown(sess, app):
     assert "盲区" in text and "通过" not in text
 
 
-def test_panel_passed_evidence_says_only_what_ran(sess, app):
+def test_panel_passed_evidence_says_only_what_ran(sess):
     from src import verification
     user(sess, "A")
     plan()
@@ -399,7 +391,7 @@ def test_panel_passed_evidence_says_only_what_ran(sess, app):
     assert "已执行的检查通过（1 项）" in text and "不代表" in text
 
 
-def test_panel_stale_evidence_does_not_count(sess, app):
+def test_panel_stale_evidence_does_not_count(sess):
     from src import verification
     user(sess, "A")
     plan()
@@ -411,7 +403,7 @@ def test_panel_stale_evidence_does_not_count(sess, app):
     assert st["stale"] == 1, "跑过的检查要算成已过期，不能当成没跑过"
 
 
-def test_doc_edit_after_checks_keeps_them_valid(sess, app):
+def test_doc_edit_after_checks_keeps_them_valid(sess):
     """测试全过之后只改了一句文档（.md）：检查结论照样成立，结果卡不能因此说"检查未全部通过"。
     改代码、配置、数据文件照旧作废——它们可能影响检查结果。"""
     from src import result_view, run_records, verification
@@ -442,44 +434,33 @@ def test_old_records_without_evidence_revision_still_go_stale(sess):
     assert verification.evidence_is_stale(record, v)
 
 
-def test_panel_says_checks_expired_not_never_run(sess, app):
+def test_panel_says_checks_expired_not_never_run(sess):
     """检查都过期时，面板写"已过期，需要重新跑"，不写"尚未执行检查"。"""
     from src import verification
-    from src.ui.task_panel import TaskPanel
     user(sess, "A")
     plan()
     verification.record_evidence(sess.verification, kind="tests", status="passed", exit_code=0,
                                  argv=["pytest"], cwd="C:/p")
     verification.bump_change_revision(sess.verification)
-    panel = TaskPanel(None, lambda key: "#eeeeee")
-    try:
-        panel.render_session(sess)
-        text = panel.verification_status_label.text()
-    finally:
-        panel.close()
+    text = _panel_text(sess)
     assert "已过期" in text and "尚未执行检查" not in text
 
 
-def test_panel_evidence_list_expands_in_place(sess, app):
+def test_panel_evidence_list_expands_in_place(sess):
     from src import verification
-    from src.ui.task_panel import TaskPanel, _EVIDENCE_MAX
     user(sess, "A")
     plan()
-    for i in range(_EVIDENCE_MAX + 3):
+    for i in range(task_view.EVIDENCE_MAX + 3):
         verification.record_evidence(sess.verification, kind="check", checker="ruff", path=f"f{i}.py",
                                      status="passed", exit_code=0, argv=["ruff", f"f{i}.py"], cwd="C:/p")
-    panel = TaskPanel(None, lambda key: "#eeeeee")
-    try:
-        panel.render_session(sess)
-        assert "展开全部（还有 3 项）" in panel.evidence_label.text()
-        assert panel.evidence_label.text().count("<tr>") == _EVIDENCE_MAX
-        panel.evidence_label.linkActivated.emit("toggle")
-        assert panel.evidence_label.text().count("<tr>") == _EVIDENCE_MAX + 3
-        assert "收起" in panel.evidence_label.text()
-        panel._refresh_evidence()                     # 每 2 秒的刷新不把它收回去
-        assert panel.evidence_label.text().count("<tr>") == _EVIDENCE_MAX + 3
-    finally:
-        panel.close()
+    panel, said = _panel(sess)
+    rows, more = said["taskEvidence"]
+    assert len(rows) == task_view.EVIDENCE_MAX and more == "展开全部（还有 3 项）"
+    panel._got_taskMore("evidence")
+    rows, more = said["taskEvidence"]
+    assert len(rows) == task_view.EVIDENCE_MAX + 3 and more == "收起"
+    panel._refresh()                             # 每 2 秒的刷新不把它收回去
+    assert len(said["taskEvidence"][0]) == task_view.EVIDENCE_MAX + 3
 
 
 def test_blind_period_reaches_model_context(sess):
@@ -669,8 +650,21 @@ def test_save_cannot_observe_half_task_plan(sess, isolated_memory, initial):
 
 # ── 10. 保存失败要看得见 ──
 
+class Editing:
+    """编辑固定限制的框（规则在 control/pinned_limits.py，网页那半在 test_shell_popups.py）：写、点「保存限制」。
+    done：存成了、框收起了；said：没存成时写在框底下的话。"""
+
+    def __init__(self, sess):
+        self.form = LimitsForm(sess)
+        self.text, self.done, self.said = self.form.text, False, ""
+
+    def save(self, text=None):
+        self.text = self.text if text is None else text
+        self.said = self.form.save(self.text)
+        self.done = not self.said
+
+
 def test_undo_save_failure_is_reported(sess, monkeypatch):
-    from src.ui.chat_window import ChatUI
     _switched(sess)
 
     def fail(**kwargs):
@@ -680,16 +674,14 @@ def test_undo_save_failure_is_reported(sess, monkeypatch):
     monkeypatch.setattr(memory, "_atomic_write_json", lambda *a, **k: fail())
     shown = []
     host = SimpleNamespace(show_message=lambda *a: shown.append(a))
-    ChatUI._execute_undo_task_switch(host, sess, sess.last_task_switch["new_task_id"],
+    ShellApp._execute_undo_task_switch(host, sess, sess.last_task_switch["new_task_id"],
                                      sess.last_task_switch["switch_version"])
     text = str(shown)
     assert "保存失败" in text and "DISK_SAVE_FAILED" in text
     assert shown[-1][1] == "error"
 
 
-def test_constraints_save_failure_rejected_and_rolled_back(sess, app, monkeypatch):
-    from PySide6.QtWidgets import QDialog
-    from src.ui.task_panel import EditConstraintsDialog
+def test_constraints_save_failure_rejected_and_rolled_back(sess, monkeypatch):
     user(sess, "A")
     plan()
     sess.current_task["pinned_constraints"] = ["原有限制"]
@@ -699,30 +691,21 @@ def test_constraints_save_failure_rejected_and_rolled_back(sess, app, monkeypatc
 
     # 在正文写盘这一层失败（调用方改用 save_session_report，替换 save_session 已拦不住它）
     monkeypatch.setattr(memory, "_atomic_write_json", lambda *a, **k: fail())
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        dialog.editor.setPlainText("新限制")
-        dialog._on_save()
-        assert dialog.result() != QDialog.Accepted
-        assert "保存失败" in dialog.char_count_label.text()
-        assert sess.current_task["pinned_constraints"] == ["原有限制"]
-    finally:
-        dialog.close()
+    dialog = Editing(sess)
+    dialog.save("新限制")
+    assert not dialog.done
+    assert "保存失败" in dialog.said
+    assert sess.current_task["pinned_constraints"] == ["原有限制"]
 
 
-def test_constraints_save_failure_does_not_leave_a_new_task(sess, app, monkeypatch):
-    from src.ui.task_panel import EditConstraintsDialog
+def test_constraints_save_failure_does_not_leave_a_new_task(sess, monkeypatch):
     user(sess, "A")
     sess.current_plan = [{"text": "旧格式计划", "status": "pending"}]   # 有计划、没任务
     monkeypatch.setattr(memory, "_atomic_write_json",
                         lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        dialog.editor.setPlainText("新限制")
-        dialog._on_save()
-        assert sess.current_task is None
-    finally:
-        dialog.close()
+    dialog = Editing(sess)
+    dialog.save("新限制")
+    assert sess.current_task is None
 
 
 # ── 11. 首次计划不是切换 ──
@@ -792,58 +775,41 @@ def test_provider_ai_id_is_persisted_but_never_user_input():
 
 # ── R2-1. 对话框编辑期间任务变了，不能把限制写到别的任务上 ──
 
-def test_constraints_dialog_refuses_after_task_switch(sess, app):
-    from PySide6.QtWidgets import QDialog
-    from src.ui.task_panel import EditConstraintsDialog
+def test_constraints_dialog_refuses_after_task_switch(sess):
     user(sess, "A")
     plan()
     a_id = sess.current_task["id"]
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        user(sess, "B")
-        switch()                                   # worker 在对话框打开期间切了任务
-        dialog.editor.setPlainText("A 专属：不要改数据库")
-        dialog._on_save()
-        assert dialog.result() != QDialog.Accepted
-        assert "任务已变化" in dialog.char_count_label.text()
-        assert sess.current_task["pinned_constraints"] == []
-        a_archive = next(t for t in sess.archived_tasks if t["id"] == a_id)
-        assert a_archive["pinned_constraints"] == []
-        # 用户确认后再点一次：存到现在的任务上，且是明确的第二次操作
-        dialog._on_save()
-        assert sess.current_task["pinned_constraints"] == ["A 专属：不要改数据库"]
-    finally:
-        dialog.close()
+    dialog = Editing(sess)
+    user(sess, "B")
+    switch()                                   # worker 在对话框打开期间切了任务
+    dialog.save("A 专属：不要改数据库")
+    assert not dialog.done
+    assert "任务已变化" in dialog.said
+    assert sess.current_task["pinned_constraints"] == []
+    a_archive = next(t for t in sess.archived_tasks if t["id"] == a_id)
+    assert a_archive["pinned_constraints"] == []
+    # 用户确认后再点一次：存到现在的任务上，且是明确的第二次操作
+    dialog.save()
+    assert sess.current_task["pinned_constraints"] == ["A 专属：不要改数据库"]
 
 
-def test_constraints_dialog_refuses_when_task_appeared(sess, app):
-    from src.ui.task_panel import EditConstraintsDialog
+def test_constraints_dialog_refuses_when_task_appeared(sess):
     user(sess, "A")
-    dialog = EditConstraintsDialog(None, sess)      # 打开时还没有任务
-    try:
-        plan()                                      # 模型建立了首个任务
-        tid = sess.current_task["id"]
-        dialog.editor.setPlainText("限制")
-        dialog._on_save()
-        assert sess.current_task["id"] == tid
-        assert sess.current_task["pinned_constraints"] == []
-    finally:
-        dialog.close()
+    dialog = Editing(sess)      # 打开时还没有任务
+    plan()                                      # 模型建立了首个任务
+    tid = sess.current_task["id"]
+    dialog.save("限制")
+    assert sess.current_task["id"] == tid
+    assert sess.current_task["pinned_constraints"] == []
 
 
-def test_constraints_dialog_same_task_saves_first_time(sess, app, isolated_memory):
-    from PySide6.QtWidgets import QDialog
-    from src.ui.task_panel import EditConstraintsDialog
+def test_constraints_dialog_same_task_saves_first_time(sess, isolated_memory):
     user(sess, "A")
     plan()
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        dialog.editor.setPlainText("保持 API 兼容")
-        dialog._on_save()
-        assert dialog.result() == QDialog.Accepted
-        assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == ["保持 API 兼容"]
-    finally:
-        dialog.close()
+    dialog = Editing(sess)
+    dialog.save("保持 API 兼容")
+    assert dialog.done
+    assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == ["保持 API 兼容"]
 
 
 # ── R2-2. 正文已落盘、只有索引失败：不回滚，也不说成没保存 ──
@@ -854,35 +820,49 @@ def _index_fails(monkeypatch):
     monkeypatch.setattr(memory, "_update_index", boom)
 
 
-def test_constraints_body_written_index_failed_keeps_constraints(sess, app, isolated_memory, monkeypatch):
-    from PySide6.QtWidgets import QDialog
-    from src.ui.task_panel import EditConstraintsDialog
+def test_constraints_body_written_index_failed_keeps_constraints(sess, isolated_memory, monkeypatch):
     user(sess, "A")
     plan()
     memory.save_session(session=sess)
     _index_fails(monkeypatch)
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        dialog.editor.setPlainText("禁止 force push")
-        dialog._on_save()
-        disk = saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"]
-        assert disk == ["禁止 force push"]
-        assert sess.current_task["pinned_constraints"] == disk     # 内存与磁盘一致
-        assert dialog.result() == QDialog.Accepted
-        assert "INDEX_LOCKED" in dialog.save_warning and "已保存" in dialog.save_warning
-    finally:
-        dialog.close()
+    dialog = Editing(sess)
+    dialog.save("禁止 force push")
+    disk = saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"]
+    assert disk == ["禁止 force push"]
+    assert sess.current_task["pinned_constraints"] == disk     # 内存与磁盘一致
+    assert dialog.done
+    assert "INDEX_LOCKED" in dialog.form.warning and "已保存" in dialog.form.warning
+
+
+def test_the_window_says_so_when_only_the_index_failed(sess, isolated_memory, monkeypatch):
+    """从面板上点「编辑限制」走到底：限制存下了、框收起了，另外说一声索引没更新。"""
+    from card_helpers import answering
+    from fake_shell import one_window, post, ready
+    from test_shell_popups import write
+    user(sess, "A")
+    plan()
+    memory.save_session(session=sess)
+    with one_window() as ui:
+        ready(ui)
+        said = []
+        monkeypatch.setattr(ui, "show_message", lambda text, tag: said.append((text, tag)))
+        _index_fails(monkeypatch)
+        ui.plan_panel.render_session(sess)
+        with answering(ui, write(ui, "禁止 force push", "保存限制")):
+            post(ui, t="taskLimits", scene=ui.plan_panel._scene)
+    assert sess.current_task["pinned_constraints"] == ["禁止 force push"]
+    [(text, tag)] = said
+    assert "已保存" in text and "INDEX_LOCKED" in text and tag == "error"
 
 
 def test_undo_body_written_index_failed_not_reported_as_unsaved(sess, isolated_memory, monkeypatch):
-    from src.ui.chat_window import ChatUI
     _switched(sess)
     memory.save_session(session=sess)
     a_id = sess.last_task_switch["previous_task"]["id"]
     _index_fails(monkeypatch)
     shown = []
     host = SimpleNamespace(show_message=lambda *a: shown.append(a))
-    ChatUI._execute_undo_task_switch(host, sess, sess.last_task_switch["new_task_id"],
+    ShellApp._execute_undo_task_switch(host, sess, sess.last_task_switch["new_task_id"],
                                      sess.last_task_switch["switch_version"])
     assert saved_json(isolated_memory)["progress"]["task"]["id"] == a_id
     text = str(shown)
@@ -956,7 +936,7 @@ def test_clearing_plan_without_task_does_not_create_one(sess):
 # ── R2-6. 跑过但没有结论，不说成"尚未执行检查" ──
 
 @pytest.mark.parametrize("status", ["not_run", "cancelled", "unknown"])
-def test_panel_inconclusive_evidence_is_not_called_never_run(sess, app, status):
+def test_panel_inconclusive_evidence_is_not_called_never_run(sess, status):
     from src import verification
     user(sess, "A")
     plan()
@@ -1117,7 +1097,7 @@ def test_persisted_snapshot_is_the_only_clue_before_run_state_exists(sess, isola
     assert "待完成的验证" in _panel_text(sess)
 
 
-def test_snapshot_obligations_reach_panel_and_context(sess, app):
+def test_snapshot_obligations_reach_panel_and_context(sess):
     user(sess, "A")
     plan()
     sess.pending_verification["tracking_incomplete"] = {"C:/unobserved-root": "UNKNOWN_PERIOD_42"}
@@ -1128,99 +1108,66 @@ def test_snapshot_obligations_reach_panel_and_context(sess, app):
 
 # ── 12.2 固定限制：对话框真实保存往返 ──
 
-def test_constraints_dialog_roundtrip_preserves_literal_star(sess, app, isolated_memory):
+def test_constraints_dialog_roundtrip_preserves_literal_star(sess, isolated_memory):
     """真实对话框：打开 → 保存 → 重开（不改）→ 再存，内容逐字一致且落盘一致。"""
-    from src.ui.task_panel import EditConstraintsDialog
     user(sess, "literal shell arguments")
     plan()
     raw = "- * 必须作为字面参数传入，不允许展开"
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        dialog.editor.setPlainText(raw)
-        dialog._on_save()
-        expected = [raw]
-        assert sess.current_task["pinned_constraints"] == expected
-    finally:
-        dialog.close()
-    reopened = EditConstraintsDialog(None, sess)
-    try:
-        assert reopened.editor.toPlainText() == expected[0]
-        reopened._on_save()                     # 不做任何修改再保存
-        saved = saved_json(isolated_memory)
-        assert saved["progress"]["task"]["pinned_constraints"] == expected
-    finally:
-        reopened.close()
+    dialog = Editing(sess)
+    dialog.save(raw)
+    expected = [raw]
+    assert sess.current_task["pinned_constraints"] == expected
+    reopened = Editing(sess)
+    assert reopened.text == expected[0]
+    reopened.save()                     # 不做任何修改再保存
+    saved = saved_json(isolated_memory)
+    assert saved["progress"]["task"]["pinned_constraints"] == expected
 
 
-def test_constraints_dialog_roundtrip_preserves_flags_and_numbers(sess, app, isolated_memory):
+def test_constraints_dialog_roundtrip_preserves_flags_and_numbers(sess, isolated_memory):
     """--force、字面量 *、数字开头：打开、保存、重开、再存全部保持原文。"""
-    from src.ui.task_panel import EditConstraintsDialog
     user(sess, "cli flags")
     plan()
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        dialog.editor.setPlainText("--force 禁止使用\n* 必须作为字面参数传入\n1. 数字编号也是原文")
-        dialog._on_save()
-        expected = ["--force 禁止使用", "* 必须作为字面参数传入", "1. 数字编号也是原文"]
-        assert sess.current_task["pinned_constraints"] == expected
-    finally:
-        dialog.close()
-    reopened = EditConstraintsDialog(None, sess)
-    try:
-        assert reopened.editor.toPlainText() == "\n".join(expected)
-        reopened._on_save()
-        assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == expected
-    finally:
-        reopened.close()
+    dialog = Editing(sess)
+    dialog.save("--force 禁止使用\n* 必须作为字面参数传入\n1. 数字编号也是原文")
+    expected = ["--force 禁止使用", "* 必须作为字面参数传入", "1. 数字编号也是原文"]
+    assert sess.current_task["pinned_constraints"] == expected
+    reopened = Editing(sess)
+    assert reopened.text == "\n".join(expected)
+    reopened.save()
+    assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == expected
 
 
 @pytest.mark.parametrize("argument", ["-", "*"])
-def test_dialog_resave_preserves_literal_argument(sess, app, isolated_memory, argument):
+def test_dialog_resave_preserves_literal_argument(sess, isolated_memory, argument):
     """字面量 `-` / `*` 开头的限制：按输入原文落盘，重开不改再存逐字一致。"""
-    from src.ui.task_panel import EditConstraintsDialog
     user(sess, "keep literal arguments")
     plan()
     raw = f"- {argument} 必须作为字面参数传入，不允许替换"
-    first = EditConstraintsDialog(None, sess)
-    try:
-        first.editor.setPlainText(raw)
-        first._on_save()
-        expected = [raw]
-        assert sess.current_task["pinned_constraints"] == expected
-    finally:
-        first.close()
-    again = EditConstraintsDialog(None, sess)
-    try:
-        assert again.editor.toPlainText() == expected[0]
-        again._on_save()
-        assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == expected
-    finally:
-        again.close()
+    first = Editing(sess)
+    first.save(raw)
+    expected = [raw]
+    assert sess.current_task["pinned_constraints"] == expected
+    again = Editing(sess)
+    assert again.text == expected[0]
+    again.save()
+    assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == expected
 
 
 @pytest.mark.parametrize("argument", ["-", "*"])
-def test_dialog_edited_suffix_keeps_leading_literal(sess, app, isolated_memory, argument):
+def test_dialog_edited_suffix_keeps_leading_literal(sess, isolated_memory, argument):
     """已保存的条目改句尾后保存：整行按原文落盘，开头的字面量字符不得丢失。"""
-    from src.ui.task_panel import EditConstraintsDialog
     user(sess, "preserve literal command arguments")
     plan()
-    first = EditConstraintsDialog(None, sess)
-    try:
-        first.editor.setPlainText(f"- {argument} 必须作为字面参数传入，不允许替换")
-        first._on_save()
-        expected = [f"- {argument} 必须作为字面参数传入，不允许替换"]
-        assert sess.current_task["pinned_constraints"] == expected
-    finally:
-        first.close()
-    reopened = EditConstraintsDialog(None, sess)
-    try:
-        assert reopened.editor.toPlainText() == expected[0]
-        edited = expected[0] + "，包括导入命令"
-        reopened.editor.setPlainText(edited)
-        reopened._on_save()
-        assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == [edited]
-    finally:
-        reopened.close()
+    first = Editing(sess)
+    first.save(f"- {argument} 必须作为字面参数传入，不允许替换")
+    expected = [f"- {argument} 必须作为字面参数传入，不允许替换"]
+    assert sess.current_task["pinned_constraints"] == expected
+    reopened = Editing(sess)
+    assert reopened.text == expected[0]
+    edited = expected[0] + "，包括导入命令"
+    reopened.save(edited)
+    assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == [edited]
 
 
 @pytest.mark.parametrize("raw", [
@@ -1230,37 +1177,27 @@ def test_dialog_edited_suffix_keeps_leading_literal(sess, app, isolated_memory, 
     "* 必须作为字面参数传入",
     "--force 禁止使用",
 ])
-def test_dialog_saves_the_advertised_verbatim_input(sess, app, isolated_memory, raw):
+def test_dialog_saves_the_advertised_verbatim_input(sess, isolated_memory, raw):
     """界面承诺按原文保存：输入什么落盘什么（镜像复验探针的五种输入形状）。"""
-    from src.ui.task_panel import EditConstraintsDialog
     user(sess, "keep literal arguments")
     plan()
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        dialog.editor.setPlainText(raw)
-        dialog._on_save()
-        assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == [raw]
-    finally:
-        dialog.close()
+    dialog = Editing(sess)
+    dialog.save(raw)
+    assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == [raw]
 
 
-def test_dialog_edit_existing_multi_symbol_prefix_keeps_all_characters(sess, app, isolated_memory):
+def test_dialog_edit_existing_multi_symbol_prefix_keeps_all_characters(sess, isolated_memory):
     """已存的"- * 参数"只改句尾再保存：所有字符原样保留（镜像复验探针）。"""
-    from src.ui.task_panel import EditConstraintsDialog
     user(sess, "keep literal arguments")
     plan()
     raw = "- * 这两个参数必须按顺序原样传入"
     sess.current_task["pinned_constraints"] = [raw]
     memory.save_session(session=sess)
-    dialog = EditConstraintsDialog(None, sess)
-    try:
-        assert dialog.editor.toPlainText() == raw
-        edited = raw + "，包括导入命令"
-        dialog.editor.setPlainText(edited)
-        dialog._on_save()
-        assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == [edited]
-    finally:
-        dialog.close()
+    dialog = Editing(sess)
+    assert dialog.text == raw
+    edited = raw + "，包括导入命令"
+    dialog.save(edited)
+    assert saved_json(isolated_memory)["progress"]["task"]["pinned_constraints"] == [edited]
 
 
 # ── 12.3 任务上下文硬预算：固定限制完整、目标来源可见 ──

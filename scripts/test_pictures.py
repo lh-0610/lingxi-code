@@ -1,8 +1,6 @@
-"""图片（src/pictures.py）：不碰 Qt，读不了的不抛，怪格式也缩得了。"""
+"""图片（src/pictures.py）：读不了的不抛，怪格式也缩得了。"""
 import base64
 import io
-import subprocess
-import sys
 
 import pytest
 from PIL import Image
@@ -65,9 +63,3 @@ def test_the_file_is_let_go(tmp_path):
     path.write_bytes(png(300, 200))
     pictures.size(str(path)), pictures.cover(str(path), 5, 5), pictures.shrink(str(path), 5), pictures.as_it_is(str(path), 900, 900)
     path.unlink()
-
-
-def test_no_qt():
-    done = subprocess.run([sys.executable, "-c", "import sys\nfrom src import pictures\nprint(any(m.startswith('PySide6') for m in sys.modules))"], stdin=subprocess.DEVNULL, capture_output=True,
-                          cwd=__file__.rsplit("scripts", 1)[0])
-    assert done.stdout.strip() == b"False", done.stderr[-300:]

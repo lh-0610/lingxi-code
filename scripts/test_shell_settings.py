@@ -472,17 +472,6 @@ def test_about_is_plain_words_and_a_button(ui, answer, cfg):  # noqa: F811
     assert "版本：" in a.views[1]["text"] and "<" not in a.views[1]["text"] and ui.wire.told("open") == [sf.SOURCE_URL]
 
 
-# ── 重启 ──
-
-@pytest.mark.parametrize("how, restarts", [("立即重启", 1), ("稍后", 0), ("页面没了", 0)])
-def test_the_title_bar_needs_a_restart(ui, answer, cfg, monkeypatch, how, restarts):  # noqa: F811
-    asked = []
-    monkeypatch.setattr(ui, "restart", lambda: asked.append(1))
-    a = answer(save(ui, native_title_bar=True), (lambda _p: GONE["页面崩了"](ui)) if how == "页面没了" else click(ui, how))
-    ui._open_settings_menu()
-    assert "标题栏" in a.views[1]["text"] and len(asked) == restarts and disk(cfg)["native_title_bar"] is True
-
-
 # ── 开着的时候别的事照来 ──
 
 def test_a_card_that_comes_while_it_is_open(ui, answer, cfg):  # noqa: F811

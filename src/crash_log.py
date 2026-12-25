@@ -1,6 +1,6 @@
 """进程崩溃（访问违例这类 Python 接不住的错）时把所有线程的 Python 堆栈写进 logs/crash_*.log。
 
-起因：一次在 PySide6 里的访问违例（锁屏几分钟后），Windows 的转储只看得到 C++ 栈、看不到
+起因：一次在界面库里的访问违例（锁屏几分钟后），Windows 的转储只看得到 C++ 栈、看不到
 是哪行 Python 代码。faulthandler 在崩溃那一刻把每个线程的 Python 调用栈写出来。
 
 每次启动开一个 crash_<时间>_<pid>.log 交给 faulthandler（它要求事先打开好的文件）；正常退出时
@@ -69,7 +69,7 @@ def enable(log_dir: str) -> str | None:
 # ══════════════════════════════════════
 # 起因（2026-12-02）：/help 一回车就抛 AttributeError，界面上「按了没反应」，日志里一个字没有——
 # 槽函数 / 事件过滤器里没接住的异常，Python 打到标准错误，pythonw 启动没有标准错误，就悄悄没了。
-# 这里接管 sys.excepthook（主线程：Qt 的槽、事件处理）和 threading.excepthook（后台线程），
+# 这里接管 sys.excepthook（主线程：界面线程上排着的活）和 threading.excepthook（后台线程），
 # 把完整报错写进日志，再交给原来的钩子（有控制台时照旧打印）。
 # 同一处（异常类型 + 出错的文件和行）反复抛的——比如每次重绘都错——只记前 FULL_REPEATS 次完整堆栈，
 # 之后每 EVERY_N 次记一行计数，日志不会被刷爆。

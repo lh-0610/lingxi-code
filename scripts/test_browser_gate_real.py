@@ -1,8 +1,8 @@
-"""复审第一批（安全 1–5）的真实执行链回归：真 WebEngine + 双端口服务器 + POST 记录。
+"""复审第一批（安全 1–5）的真实执行链回归：真网页（只有浏览器的小外壳，shell_browser_host.py）+ 双端口服务器 + POST 记录。
 
 断言"工具返回 == 确认卡内容 == 页面/服务器实际效果"，不只断言工具返回字符串。
 127.0.0.1 → security 归 localhost；127.0.0.2 → 归 public（不出外网）。
-页面含撒谎脚本（改写 MainWorld 的 window.__lx）：隔离世界后这些改写必须失效。
+页面含撒谎脚本（改写 MainWorld 的 window.__lx）：隔离世界后这些改写必须失效。没有 electron.exe 就跳过。
 """
 import http.server
 import re
@@ -13,13 +13,14 @@ from types import SimpleNamespace
 
 import pytest
 
+import shell_browser_host
 from src import permission_modes as pm
 from src import session as _session
 from src import state
 from src import tools_browser as tb
 from src.browser import bridge as bridge_mod
-from src.browser import page as page_mod
 from src.browser import security as sec
+from src.loop import loop as thread
 
 SECRET = "sk-realchain-1a2b3c4d5e6f"
 
@@ -174,15 +175,12 @@ class H(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.fixture(scope="module")
-def qapp():
-    import os
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
+def host(tmp_path_factory):
+    yield from shell_browser_host.start(tmp_path_factory.mktemp("host"))
 
 
 @pytest.fixture(scope="module")
-def servers(qapp):
+def servers():
     srv_l = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     srv_p = http.server.ThreadingHTTPServer(("127.0.0.2", 0), H)
     local = f"http://127.0.0.1:{srv_l.server_address[1]}"
@@ -208,7 +206,7 @@ class UI:
         return True, ""
 
 
-def _run(app, fn, *a, **kw):
+def _run(_host, fn, *a, **kw):
     box = {}
 
     def w():
@@ -221,16 +219,17 @@ def _run(app, fn, *a, **kw):
     t.start()
     end = time.time() + 60
     while t.is_alive() and time.time() < end:
-        app.processEvents()
+        thread.spin_once()
         time.sleep(0.005)
     t.join(timeout=2)
+    thread.spin_once()                           # 发给界面线程的信号排着队，做完再转一圈才都到
     return box.get("r", "TIMEOUT")
 
 
-def _pump(app, sec_):
+def _pump(_host, sec_):
     end = time.time() + sec_
     while time.time() < end:
-        app.processEvents()
+        thread.spin_once()
         time.sleep(0.005)
 
 
@@ -245,7 +244,7 @@ def _ref_of(text, name):
 
 
 @pytest.fixture
-def env(qapp, servers, monkeypatch):
+def env(host, servers, monkeypatch):
     local, public = servers
     sess = _session.current_session()
     pm.apply(sess, "manual")
@@ -257,9 +256,10 @@ def env(qapp, servers, monkeypatch):
     monkeypatch.setattr("src.secret_mask.collect_secrets",
                         lambda *a, **k: {SECRET: ("REPRO_API_KEY", False)})
     POSTED.clear()
-    yield SimpleNamespace(app=qapp, local=local, public=public, sess=sess, ui=ui)
-    _run(qapp, bridge_mod.get_bridge().call, "close", timeout=10)
-    _pump(qapp, 0.3)
+    yield SimpleNamespace(app=host, local=local, public=public, sess=sess, ui=ui)
+    _run(host, bridge_mod.get_bridge().call, "close", timeout=10)
+    host.engine.place(None)
+    _pump(host, 0.3)
 
 
 def test_label_for_submit_asks_and_no_post_before_approval(env, monkeypatch):
@@ -432,17 +432,10 @@ def test_click_at_in_a_public_iframe_asks_by_its_origin(env):
     env.sess.browser_origin_allowlist.add(sec.parse_origin(env.local))
     _run(env.app, tb.browser_open.func, env.local + "/canvas_top.html")
     _pump(env.app, 1.2)
-    v = page_mod.get_browser().view
-    v.resize(800, 600)
-    v.show()
-    v.activateWindow()
-    v.setFocus()
+    env.app.show(800, 600)
     end = time.time() + 3
-    while time.time() < end:
-        if _js(env.app, "document.visibilityState + '/' + document.hasFocus()") == "visible/true":
-            break
-        v.activateWindow()
-        v.setFocus()
+    while _js(env.app, "document.visibilityState + '/' + document.hasFocus()") != "visible/true":
+        assert time.time() < end, "网页没露出来"
         _pump(env.app, 0.05)
     asked = len(env.ui.asked)
     r = _run(env.app, tb.browser_click_at.func, 80, 80)
@@ -552,7 +545,10 @@ def test_console_channel_merged_and_capped(env):
     assert "missing.js" in res or "nope.png" in res, "资源失败要进通道"
     err = _run(env.app, tb.browser_console.func, level="error")
     assert "资源加载失败" in err
-    assert len(page_mod._browser.console_sink) <= 200
+    assert env.app.run("for (let i = 0; i < 500; i++) browser.tab.web.executeJavaScript(`console.log('刷屏 ${i}')`); return 1")
+    _pump(env.app, 1.0)
+    kept = env.app.run("return browser.tab.sink")
+    assert 0 < len(kept) <= 200, "网页一直刷屏也只留最后一截"
 
 # ── 复审第二批：6 diff 假阴性 / 9 select / 11 多 article / frame 列表 ─────
 
@@ -561,8 +557,8 @@ def test_diff_async_render_detected(env):
     pm.apply(env.sess, "auto")
     env.sess.browser_origin_allowlist.add(sec.parse_origin(env.local))
     out = _run(env.app, tb.browser_open.func, env.local + "/delta_async.html")
-    # 无面板时 view hidden 会节流定时器；真实应用面板开着 view 可见，这里模拟可见
-    page_mod._browser.view.show()
+    # 面板收着时网页的定时器会被节流：这里当作面板开着
+    env.app.show()
     _pump(env.app, 0.3)
     res = _run(env.app, tb.browser_click.func, _ref_of(out, "异步加行"))
     assert "新行" in res, res

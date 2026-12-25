@@ -3,64 +3,24 @@
 键盘、输入法事件发给网页那层控件，和真按键走同一条路（中文选词的候选框在哪只能人看）。剪贴板用假的：
 测试不能动用户的系统剪贴板。发送 / 排队 / 准入的规则在 test_chat_control.py，这里只看网页和窗口接得对不对。
 """
-import gc
-import json
+import io
 import os
 import threading
 import time
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
-from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QInputMethodEvent, QKeyEvent
-from PySide6.QtWidgets import QApplication
+from PIL import Image
 
+from live_page import click, ime, js, middle, open_window, press, select_words, spin, texts, typing  # noqa: F401 - 别的文件也从这里拿
 from src import agent, input_queue, memory, permission_modes, run_records, session, state
 from src.agent_result import AgentResult
-
-
-def spin(until, ms=8000, what=""):
-    """转事件循环，直到 until() 为真。"""
-    end = time.monotonic() + ms / 1000
-    while not until():
-        assert time.monotonic() < end, f"等不到：{what or until}"
-        loop = QEventLoop()
-        QTimer.singleShot(5, loop.quit)
-        loop.exec()
+from src.ui import shell_clipboard, web_popups
 
 
 @pytest.fixture(scope="module")
 def window():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    app = QApplication.instance() or QApplication([])
-    mp = pytest.MonkeyPatch()
-    from src import mcp_client, models, tools
-    from src.ui.chat_window import ChatUI
-
-    def _forbidden(*a, **k):
-        raise AssertionError("测试不许调用真实模型")
-    mp.setenv("LINGXI_WEB_CHAT", "1")
-    mp.setattr(models, "_create_llm", _forbidden)
-    mp.setattr(mcp_client, "init_mcp", lambda: None)
-    mp.setattr(tools, "get_mcp_tools", lambda: [])
-    mp.setattr(agent, "_BOUND_LLM_CACHE", {})
-    mp.setattr(ChatUI, "_show_current_model_config_warning", lambda self: None)
-    w = ChatUI()
-    w.resize(1100, 760)
-    w.show()
-    w.activateWindow()
-    spin(lambda: w.chat_area._ready, 30000, "页面加载")
-    w.toasts = []
-    w._show_toast = lambda text, duration=1500: w.toasts.append(str(text))
-    yield w
-    if state.ui_ref is w:
-        state.ui_ref = None
-    w.close()
-    w.deleteLater()
-    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    app.processEvents()
-    gc.collect()
-    mp.undo()
+    yield from open_window()
 
 
 @pytest.fixture()
@@ -103,28 +63,11 @@ def ui(window, monkeypatch, isolated_memory):
     spin(lambda: not session.get_active().is_generating, what="收尾")
 
 
-def js(w, code):
-    """等发过去的操作画完、网页报的事件都处理完，再在页面里算一个值。"""
-    view, painted, out = w.chat_area, [], []
-
-    def ask():
-        view.find_text_async("\u0001", False, lambda *_: painted.append(1))
-        return view._find_cb
-    mine = ask()
-    while not painted:
-        if view._find_cb is not mine:                # 中途清过消息区（发出第一条消息就会）：回执没了，再问一次
-            mine = ask()
-        spin(lambda: painted or view._find_cb is not mine, what=f"画完，再算 {code}")
-    view._page.runJavaScript(f"JSON.stringify({code})", lambda r: out.append(r))
-    spin(lambda: out, what=code)
-    return json.loads(out[0]) if out[0] else None
-
-
 CHAT = "document.getElementById('chat').getBoundingClientRect()"
 
 
 def laid_out(w, ms=3000):
-    """网页铺满窗口，对话区只占一块：等它和 Qt 布局里占位的那块一样大。"""
+    """网页铺满窗口，对话区只占一块：等它和占位的那块一样大。"""
     a = w.chat_area
     spin(lambda: js(w, f"(r => [r.width, r.height].map(Math.round))({CHAT})") == [a.width(), a.height()], ms, "对话区到位")
 
@@ -133,10 +76,6 @@ def finish_run(w):
     """放行正在跑的这一轮（下一轮用新的闸）。"""
     gate, w.gate = w.gate, threading.Event()
     gate.set()
-
-
-def texts(w, selector):
-    return js(w, f"[...document.querySelectorAll({selector!r})].map(e => e.textContent)")
 
 
 def value(w):
@@ -150,77 +89,28 @@ def text(w):
     return shown
 
 
-def press(w, key, chars="", mods=Qt.KeyboardModifier.NoModifier):
-    target = w.chat_area.view.focusProxy()
-    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-        QApplication.sendEvent(target, QKeyEvent(kind, key, mods, chars))
-
-
-def typing(w, chars, wait=True):
-    """打字。按键和操作不走同一条路，打完等两个来回：第一个等字报上来（可能还问了列表），第二个等回答画好。"""
-    for ch in chars:
-        press(w, Qt.Key.Key_Return if ch == "\n" else Qt.Key(ord(ch.upper())), ch,
-              Qt.KeyboardModifier.ShiftModifier if ch == "\n" else Qt.KeyboardModifier.NoModifier)
-    if wait:
-        js(w, "1")
-        js(w, "1")
-
-
-def ime(w, preedit="", commit=""):
-    e = QInputMethodEvent(preedit, [])
-    if commit:
-        e.setCommitString(commit)
-    QApplication.sendEvent(w.chat_area.view.focusProxy(), e)
-
-
-def click(w, selector):
-    """像真点击一样：先按下（会不会抢焦点看这一步）再松开、点击。"""
-    js(w, f"""(e => {{ const o = {{bubbles: true, cancelable: true, button: 0}};
-        if (e.dispatchEvent(new MouseEvent('mousedown', o))) e.focus();
-        e.dispatchEvent(new MouseEvent('mouseup', o)); e.click(); return 1; }})(document.querySelector({selector!r}))""")
-    js(w, "1")
-
-
 def button(w):
     return js(w, "(b => [b.className, b.disabled])(document.getElementById('send'))")
 
 
-class FakeClipboard:
-    def __init__(self, mime):
-        self._mime = mime
-
-    def mimeData(self):
-        return self._mime
-
-    def image(self):
-        return QImage(self._mime.imageData()) if self._mime.hasImage() else QImage()
-
-    def text(self):
-        return self._mime.text()
+def paste(w, text="", picture=None, files=()):
+    """系统剪贴板里是这些，按 Ctrl+V。"""
+    shell_clipboard.board.put(text, picture, [os.path.normpath(str(f)) for f in files])
+    press(w, "Control+v")
+    js(w, "1")
 
 
-def paste(w, monkeypatch, mime):
-    with monkeypatch.context() as m:
-        m.setattr(QApplication, "clipboard", staticmethod(lambda: FakeClipboard(mime)))
-        press(w, Qt.Key.Key_V, "\x16", Qt.KeyboardModifier.ControlModifier)
-        js(w, "1")
-        js(w, "1")
-
-
-def urls(*paths):
-    mime = QMimeData()
-    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
-    mime.setText("\n".join(QUrl.fromLocalFile(str(p)).toString() for p in paths))
-    return mime
+def png(width, height, color="red") -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(out, "PNG")
+    return out.getvalue()
 
 
 @pytest.fixture()
 def files(tmp_path):
     (tmp_path / "报告.pdf").write_bytes(b"%PDF-1.4 fake")
     (tmp_path / "notes.py").write_text("print('hi')\n", encoding="utf-8")
-    img = QImage(40, 30, QImage.Format.Format_RGB32)
-    img.fill(Qt.GlobalColor.red)
-    img.save(str(tmp_path / "截图.png"))
+    (tmp_path / "截图.png").write_bytes(png(40, 30))
     return tmp_path
 
 
@@ -234,8 +124,7 @@ class TestTyping:
     def test_enter_sends_and_empties_the_box(self, ui):
         typing(ui, "hello")
         assert text(ui) == "hello" and button(ui) == ["enabled", False]
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert sent() == ["hello"] and text(ui) == ""
         assert button(ui) == ["stop", False]
 
@@ -244,7 +133,7 @@ class TestTyping:
         assert text(ui) == "a\nb" and sent() == []
 
     def test_enter_does_nothing_when_empty(self, ui):
-        press(ui, Qt.Key.Key_Return, "\r")
+        press(ui, "Enter")
         assert text(ui) == "" and sent() == []
         assert button(ui) == ["disabled", True]
 
@@ -264,10 +153,10 @@ class TestTyping:
         typing(ui, "one")
         click(ui, "#send")
         assert js(ui, "document.activeElement.id") == "input"
-        press(ui, Qt.Key.Key_Space, " ")
+        press(ui, "Space")
         js(ui, "1")
         assert session.get_active().is_generating and value(ui) == " "
-        press(ui, Qt.Key.Key_Backspace)
+        press(ui, "Backspace")
         assert button(ui) == ["stop", False]
         click(ui, "#send")
         assert not session.get_active().is_generating
@@ -294,47 +183,35 @@ class TestTyping:
 
     def test_tab_types_a_tab(self, ui):
         typing(ui, "a")
-        press(ui, Qt.Key.Key_Tab, "\t")
+        press(ui, "Tab")
         typing(ui, "b")
         assert text(ui) == "a\tb" and js(ui, "document.activeElement.id") == "input"
 
     def test_escape_stops_the_run(self, ui):
         typing(ui, "one")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert session.get_active().is_generating
-        press(ui, Qt.Key.Key_Escape, "\x1b")           # 真键盘的 Esc 带着这个控制字符，QtWebEngine 不把这种往外传
+        press(ui, "Escape")
         spin(lambda: not session.get_active().is_generating, 2000, "Esc 停止")
-
-    def test_typing_is_noted_so_the_browser_gives_the_focus_back(self, ui, monkeypatch):
-        from src.browser import page
-        monkeypatch.setattr(page, "_user_typed_at", 0.0)
-        time.sleep(0.35)
-        typing(ui, "a")
-        js(ui, "1")
-        assert page.user_typing_recently()
 
     def test_a_very_long_draft_is_complete_when_sent(self, ui):
         """长文字不一字一报：点发送之前要先补报。"""
         ui.entry.setPlainText("x" * 30000)
         js(ui, "1")
         typing(ui, "yz")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert len(sent()) == 1 and sent()[0] == "x" * 30000 + "yz"
 
 
 class TestInputMethod:
     def test_enter_while_choosing_a_word_does_not_send(self, ui):
         ime(ui, "ni")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert sent() == [] and ui.entry.toPlainText() == "", "还没选定的拼音不算打了字"
         ime(ui, "", "你")
         js(ui, "1")
         assert text(ui) == "你" and sent() == []
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert sent() == ["你"]
 
     def test_words_are_committed_one_after_another(self, ui):
@@ -359,12 +236,8 @@ class TestInputMethod:
 # ── 粘贴、拖放 ──
 
 class TestPaste:
-    def test_image_becomes_a_thumbnail_and_can_be_removed(self, ui, monkeypatch):
-        mime = QMimeData()
-        img = QImage(600, 400, QImage.Format.Format_RGB32)
-        img.fill(Qt.GlobalColor.blue)
-        mime.setImageData(img)
-        paste(ui, monkeypatch, mime)
+    def test_image_becomes_a_thumbnail_and_can_be_removed(self, ui):
+        paste(ui, picture=png(600, 400, "blue"))
         assert len(ui._pending_images) == 1 and text(ui) == ""
         assert js(ui, "document.querySelectorAll('.attach').length") == 1
         assert button(ui) == ["enabled", False], "只有图片也能发"
@@ -376,77 +249,61 @@ class TestPaste:
         """清图片不会触发输入框的变化：发送键要自己重画，不然停在「排队发送」的箭头上。"""
         monkeypatch.setattr(agent, "current_model_supports_vision", lambda *a: True)
         ui._add_pending_image(str(files / "截图.png"))
-        press(ui, Qt.Key.Key_Return, "\r")
+        press(ui, "Enter")
         spin(lambda: ui._pending_images == [], 3000, "图片发出去")
         assert button(ui) == ["stop", False] and texts(ui, ".attach") == []
 
-    def test_files_go_in_like_dropped_ones(self, ui, files, monkeypatch):
+    def test_files_go_in_like_dropped_ones(self, ui, files):
         typing(ui, "look")
-        paste(ui, monkeypatch, urls(files / "报告.pdf", files / "notes.py", files / "截图.png"))
+        paste(ui, files=(files / "报告.pdf", files / "notes.py", files / "截图.png"))
         lines = text(ui).splitlines()
         assert lines[:2] == ["look", os.path.normpath(str(files / "报告.pdf"))]
         assert lines[2:4] == ["[File: notes.py]", "print('hi')"]
         assert [os.path.basename(p) for p, _ in ui._pending_images] == ["截图.png"]
 
-    def test_rich_text_is_pasted_plain_and_can_be_undone(self, ui, monkeypatch):
-        mime = QMimeData()
-        mime.setHtml("<b style='color:red'>红字</b>")
-        mime.setText("红字\n<b>第二行</b>")
+    def test_text_is_pasted_plain_and_can_be_undone(self, ui):
         typing(ui, "ab")
-        press(ui, Qt.Key.Key_Left)
-        paste(ui, monkeypatch, mime)
+        press(ui, "ArrowLeft")
+        paste(ui, "红字\n<b>第二行</b>")
         assert text(ui) == "a红字\n<b>第二行</b>b", "贴在光标处"
-        press(ui, Qt.Key.Key_Z, "\x1a", Qt.KeyboardModifier.ControlModifier)
+        press(ui, "Control+z")
         assert text(ui) == "ab"
 
 
 class TestContextMenu:
     def _choose(self, ui, monkeypatch, wanted, selector="#input"):
         """在框上点右键，选 wanted 那一项；返回整份菜单 [(文字, 能不能点)]。"""
-        from src.ui import context_menus
-        seen, real = [], context_menus.make_menu
+        seen = []
 
-        def make(parent):
-            menu = real(parent)
-
-            def pick(*_a):                       # 真的 exec 会停在那儿等人点
-                for a in menu.actions():
-                    if a.text():
-                        seen.append((a.text().split("\t")[0], a.isEnabled()))
-                        if seen[-1] == (wanted, True):
-                            a.trigger()
-            menu.exec = pick
-            return menu
-        monkeypatch.setattr(context_menus, "make_menu", make)
+        def pick(menu, *_at):                    # 真的 exec 会停在那儿等人点
+            for item in filter(None, menu.items):
+                seen.append((item.text, item.enabled))
+                if seen[-1] == (wanted, True):
+                    item.run()
+        monkeypatch.setattr(web_popups.WebMenu, "exec", pick)
         js(ui, f"(document.querySelector({selector!r}).dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true, clientX: 50, clientY: 50}})), 1)")
         for _ in range(3):
             js(ui, "1")
         return dict(seen)
 
-    def test_same_items_as_the_qt_box_and_they_work(self, ui, monkeypatch, files):
+    def test_the_items_and_they_work(self, ui, monkeypatch, files):
         typing(ui, "ab")
         items = self._choose(ui, monkeypatch, "全选")
         assert list(items) == ["撤销", "重做", "剪切", "复制", "粘贴", "全选"] and not items["复制"] and not items["剪切"]
         assert js(ui, "(e => e.selectionEnd - e.selectionStart)(document.getElementById('input'))") == 2
-        monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: FakeClipboard(urls(files / "截图.png"))))
+        shell_clipboard.board.put(files=[str(files / "截图.png")])
         self._choose(ui, monkeypatch, "粘贴")
         assert len(ui._pending_images) == 1 and text(ui) == "ab", "右键粘贴和 Ctrl+V 走同一条路"
 
 
 class TestDrop:
-    def _drop(self, ui, mime):
-        """从窗口最外层进来，和系统拖放同一条路：落在网页上的也要由主窗口接。"""
-        top = ui.windowHandle()
-        at = QPointF(ui.chat_area.mapTo(ui, QPoint(300, ui.chat_area.height() - 60)))
-        args = (Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
-        QApplication.sendEvent(top, QDragEnterEvent(at.toPoint(), *args))
-        QApplication.sendEvent(top, QDropEvent(at, *args))
-
     def test_dropping_on_the_page_reaches_the_window(self, ui, files):
         typing(ui, "ab")
-        press(ui, Qt.Key.Key_Left)
+        press(ui, "ArrowLeft")
         js(ui, "1")
-        self._drop(ui, urls(files / "报告.pdf", files / "截图.png"))
+        x, y = middle(ui, "#scroll")
+        ui.live.act({"drop": {"x": x, "y": y, "files": [str(files / "报告.pdf"), str(files / "截图.png")]}})
+        spin(lambda: ui._pending_images, what="拖进来的到了")
         js(ui, "1")
         assert text(ui).splitlines() == ["ab", os.path.normpath(str(files / "报告.pdf"))], "拖进来的接在最后"
         assert len(ui._pending_images) == 1
@@ -467,8 +324,7 @@ class TestDraft:
             real()
         ui._send_message = slow
         try:
-            press(ui, Qt.Key.Key_Return, "\r")
-            js(ui, "1")
+            press(ui, "Enter")
         finally:
             del ui._send_message
         assert sent() == ["one"] and text(ui) == " two"
@@ -520,26 +376,24 @@ class TestCommands:
         typing(ui, "/")
         assert texts(ui, ".cname")[:3] == ["/compact", "/clear", "/plan"] and "/review" in texts(ui, ".cname")
         assert "看改动 <b>" in texts(ui, ".cdesc") and texts(ui, ".cgroup") == ["内置", "我的命令"]
-        press(ui, Qt.Key.Key_Escape)
+        press(ui, "Escape")
         assert texts(ui, ".cname") == [] and text(ui) == "/"
 
     def test_escape_on_the_list_does_not_stop_the_run(self, ui):
         typing(ui, "one")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         typing(ui, "/")
         assert texts(ui, ".cname")
-        press(ui, Qt.Key.Key_Escape)
+        press(ui, "Escape")
         js(ui, "1")
         assert session.get_active().is_generating
-        press(ui, Qt.Key.Key_Escape)
+        press(ui, "Escape")
         spin(lambda: not session.get_active().is_generating, 2000, "列表收起以后 Esc 才是停止")
 
     def test_typing_fast_still_runs_the_command(self, ui):
         """列表要问 Python，打得快时 Enter 比回答先到：不能把 /pl 当成消息发出去。"""
         typing(ui, "/pl", wait=False)
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         js(ui, "1")
         assert session.get_active().agent_mode == "plan" and sent() == [] and text(ui) == ""
         assert texts(ui, "#mode") == ["计划"]
@@ -547,39 +401,33 @@ class TestCommands:
     def test_picking_one_that_takes_arguments_waits_for_them(self, ui, isolated_memory):
         self._write(isolated_memory, "review", "检查 $ARGUMENTS")
         typing(ui, "/rev")
-        press(ui, Qt.Key.Key_Return, "\r")
+        press(ui, "Enter")
         spin(lambda: value(ui) == "/review ", 3000, "选上这条命令")          # 列表还没回来时按的 Enter 先记着，回来了才算：机器忙时不止一个来回
         assert text(ui) == "/review " and sent() == []
         typing(ui, "a.py")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert sent() == ["检查 a.py"] and texts(ui, ".cmd b") == ["/review"]
 
     def test_unknown_command_goes_out_as_typed(self, ui):
         typing(ui, "/zzz")
         assert texts(ui, ".cnone") == ["没有叫 /zzz 的命令，Enter 照原样发出去"]
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert sent() == ["/zzz"]
 
     def test_help_and_clear_run_locally(self, ui):
         first = session.get_active()
         typing(ui, "/help")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert "/compact" in texts(ui, ".notice")[-1] and text(ui) == "" and sent() == []
         typing(ui, "/clear")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert session.get_active() is not first and text(ui) == "" and texts(ui, ".notice") == []
 
     def test_compact_waits_for_the_run_and_keeps_what_was_typed(self, ui):
         typing(ui, "one")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         typing(ui, "/compact")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert text(ui) == "/compact" and "这一轮做完再 /compact" in ui.toasts[-1]
         assert session.get_active().input_queue["items"] == [], "内置命令不进排队"
 
@@ -610,23 +458,22 @@ class TestFiles:
         assert texts(ui, ".fname") == ["src", "README.md"], "文件夹在前，node_modules 不列"
         typing(ui, "s")
         assert texts(ui, ".fname") == ["src"]
-        press(ui, Qt.Key.Key_Return, "\r")
+        press(ui, "Enter")
         assert texts(ui, ".fname") == ["..", "ui", "app.py", "utils.py"]
         typing(ui, "ut")
         assert texts(ui, ".fname") == ["..", "utils.py"], "进了文件夹重新筛选"
-        press(ui, Qt.Key.Key_Tab, "\t")
+        press(ui, "Tab")
         js(ui, "1")
         assert text(ui) == "look @src/utils.py " and sent() == []
         assert texts(ui, ".behind mark") == ["@src/utils.py"]
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert sent()[0].startswith("look @src/utils.py") and "read_file" in sent()[0]
 
     def test_back_up_one_level(self, ui, project):
         typing(ui, "@")
-        press(ui, Qt.Key.Key_Return, "\r")
+        press(ui, "Enter")
         assert texts(ui, ".fname")[0] == ".."
-        press(ui, Qt.Key.Key_Return, "\r")
+        press(ui, "Enter")
         assert texts(ui, ".fname") == ["src", "README.md"]
 
     def test_list_follows_the_at_sign(self, ui, project):
@@ -656,7 +503,7 @@ class TestMenus:
         typing(ui, "hi")
         click(ui, "#model")
         assert texts(ui, ".mrow .mtext > span") == ["A 模型", "B 模型"] and texts(ui, ".mcheck") == ["✓"]
-        press(ui, Qt.Key.Key_2, "2")
+        press(ui, "2")
         js(ui, "1")
         assert session.get_active().current_model_index == 1 and texts(ui, "#model") == ["B 模型"]
         assert text(ui) == "hi", "数字键选菜单，不打进输入框"
@@ -677,7 +524,7 @@ class TestMenus:
         click(ui, ".mrow:nth-of-type(3)")
         js(ui, "1")
         assert texts(ui, ".mtitle") == ["思考强度"] and texts(ui, ".mrow .mtext > span") == ["关", "开"]
-        press(ui, Qt.Key.Key_1, "1")
+        press(ui, "1")
         js(ui, "1")
         assert sess.reasoning_effort == "off" and texts(ui, "#model") == ["能想的 · 关"]
         click(ui, "#model")
@@ -691,7 +538,7 @@ class TestMenus:
         monkeypatch.setattr(ui, "_confirm_bypass_mode", lambda: asked.append(1) or len(asked) > 1)
         click(ui, "#mode")
         assert texts(ui, ".mrow .mtext > span") == ["自动", "手动", "接受编辑", "计划", "跳过权限确认"]
-        press(ui, Qt.Key.Key_5, "5")
+        press(ui, "5")
         js(ui, "1")
         assert asked == [1] and permission_modes.current(session.get_active()) != "bypass", "取消就不切"
         click(ui, "#mode")
@@ -701,9 +548,9 @@ class TestMenus:
 
     def test_escape_on_a_menu_does_not_stop_the_run(self, ui):
         typing(ui, "one")
-        press(ui, Qt.Key.Key_Return, "\r")
+        press(ui, "Enter")
         click(ui, "#mode")
-        press(ui, Qt.Key.Key_Escape)
+        press(ui, "Escape")
         assert texts(ui, ".menu") == [] and session.get_active().is_generating
 
     def test_plus_menu(self, ui, monkeypatch):
@@ -737,14 +584,12 @@ class TestQuotes:
             click(ui, ".qcard .x")
         assert texts(ui, ".qtext") == ["第 3 段", "第 4 段"] and button(ui) == ["enabled", False]
         typing(ui, "why")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert sent() == ["> 第 3 段\n\n> 第 4 段\n\nwhy"] and texts(ui, ".qtext") == []
 
     def test_quote_button_on_the_selection_adds_a_card(self, ui):
         ui.chat_area.finalize_markdown("<p>要引用的话</p>")
-        js(ui, "(getSelection().selectAllChildren(document.querySelector('.md p')),"
-               " document.querySelector('.md p').dispatchEvent(new MouseEvent('mouseup', {bubbles: true, button: 0})), 1)")
+        select_words(ui, ".md p")
         spin(lambda: js(ui, "!!document.getElementById('bar')"), 2000, "浮条")
         click(ui, "#bar button")
         assert texts(ui, ".qtext") == ["要引用的话"]
@@ -760,8 +605,7 @@ class TestWelcome:
         assert len(tips) == 4
         click(ui, ".tip")
         assert text(ui) == tips[0] and button(ui) == ["enabled", False]
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert texts(ui, ".welcome") == [] and texts(ui, ".bubble") == [tips[0]]
 
     def test_without_a_model_it_points_to_the_settings(self, ui, monkeypatch):
@@ -776,11 +620,9 @@ class TestWelcome:
         assert opened == [1]
 
     def test_lists_open_over_the_welcome_page(self, ui):
-        """空白页原来是盖在网页上面的 Qt 控件，会挡住从输入框弹上来的列表。"""
         ui._show_empty_state()
         typing(ui, "/")
         assert js(ui, "(r => !!document.elementFromPoint(r.left + 20, r.top + 20).closest('.commands'))(document.querySelector('.commands').getBoundingClientRect())")
-        assert not hasattr(ui, "empty_state")
 
 
 class TestSessions:
@@ -791,7 +633,7 @@ class TestSessions:
         return s.current_session_id
 
     def test_the_draft_stays_when_switching_sessions(self, ui, files):
-        """草稿、引用、图片是输入框的，不跟着会话走（和 Qt 版一样）。"""
+        """草稿、引用、图片是输入框的，不跟着会话走。"""
         other = self._saved("另一个")
         typing(ui, "draft")
         ui.context_menu_quote("引用")
@@ -833,12 +675,10 @@ class TestSessions:
 class TestQueuePanel:
     def _queue(self, ui, *more):
         typing(ui, "one")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         for t in more:
             ui.entry.setPlainText(t)
-            press(ui, Qt.Key.Key_Return, "\r")
-            js(ui, "1")
+            press(ui, "Enter")
         return session.get_active().input_queue["items"]
 
     def _action(self, ui, row, name):
@@ -862,7 +702,7 @@ class TestQueuePanel:
         js(ui, "1")
         assert sent() == ["one"], "正在改的这条不能按原文发出去"
         typing(ui, "!")
-        press(ui, Qt.Key.Key_Return, "\r")
+        press(ui, "Enter")
         spin(lambda: sent() == ["one", "two!"], 5000, "改过的发出去")
         assert js(ui, "document.activeElement.id") == "input"
 
@@ -889,7 +729,7 @@ class TestQueuePanel:
 
     def test_paused_queue_goes_on_after_resume(self, ui):
         self._queue(ui, "two")
-        press(ui, Qt.Key.Key_Escape)
+        press(ui, "Escape")
         spin(lambda: not session.get_active().is_generating, 2000, "Esc 停止")
         finish_run(ui)
         spin(lambda: texts(ui, ".qhead b") == ["已暂停"], 5000, "停止后暂停")
@@ -899,12 +739,10 @@ class TestQueuePanel:
 
     def test_a_broken_attachment_can_be_retried(self, ui, files):
         typing(ui, "one")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         ui._add_pending_image(str(files / "截图.png"))
         typing(ui, "pic")
-        press(ui, Qt.Key.Key_Return, "\r")
-        js(ui, "1")
+        press(ui, "Enter")
         assert texts(ui, ".qbody") == ["pic　图片 ×1"] and texts(ui, ".attach") == []
         (files / "截图.png").unlink()
         finish_run(ui)
@@ -936,7 +774,6 @@ class TestAround:
         assert js(ui, "!!document.getElementById('toEnd')") is False
         js(ui, "(s => { s.scrollTop = 0; s.dispatchEvent(new Event('scroll')); return 1; })(document.getElementById('scroll'))")
         spin(lambda: js(ui, "!!document.getElementById('toEnd')"), 2000, "往上翻了露出来")
-        assert not ui.scroll_bottom_btn.isVisible(), "Qt 那个不再出来，免得盖住列表"
         click(ui, "#toEnd")
         spin(lambda: not js(ui, "!!document.getElementById('toEnd')"), 2000, "回到底部")
 
@@ -955,14 +792,15 @@ class TestAround:
         q = session.get_active().input_queue
         q["items"] += [input_queue.new_queue_item(f"第 {i} 条", []) for i in range(4)]
         ui._refresh_queue_panel()
+        ui.entry.setPlainText("很多行\n" * 30)
         full = js(ui, "document.querySelector('.queue').offsetHeight")
-        ui.chat_area.setMaximumHeight(200)
+        ui.resize(1100, 410)
         try:
             laid_out(ui)
             frame = js(ui, f"((r, c) => [r.top - c.top, r.bottom - c.top])(document.querySelector('.frame').getBoundingClientRect(), {CHAT})")
-            assert frame[0] >= 0 and frame[1] <= 200 and js(ui, "document.querySelector('.queue').offsetHeight") < full
+            assert frame[0] >= 0 and frame[1] <= ui.chat_area.height() and js(ui, "document.querySelector('.queue').offsetHeight") < full
         finally:
-            ui.chat_area.setMaximumHeight(16777215)
+            ui.resize(1100, 760)
 
     def test_theme_reaches_the_box(self, ui):
         from src.ui.theme import THEMES

@@ -3,7 +3,7 @@
 只换掉模型（假模型按脚本吐回复 / 工具调用），主循环、工具、完成闸门、运行记录、权限判定都是真的。
 覆盖：三种输出格式、需要确认的操作被拒绝且原因交给模型、ask_user / propose_plan、退出码、
 Ctrl+C 干净停下（停后台命令、关浏览器、写运行记录）、不动会话列表、不导入窗口代码、
-没有 Electron 时用到浏览器才建 QApplication（有 Electron 的在 test_headless_electron.py），以及同一个评测用例 CLI 和评测脚本跑出一样的结果。
+没有 Electron 时别的照常（有 Electron 的在 test_headless_electron.py），以及同一个评测用例 CLI 和评测脚本跑出一样的结果。
 """
 import _thread
 import io
@@ -402,7 +402,7 @@ def test_ctrl_c_during_the_cleanup_does_not_break_it(env, monkeypatch):
 
 
 # ══════════════════════════════════════
-# 不导入窗口代码；没有 Electron 时，用到浏览器才建 QApplication（子进程里量，测试进程早就导入了 Qt）
+# 不导入窗口代码；没有 Electron 时别的照常，用到那一步说明用不了
 # ══════════════════════════════════════
 
 _PROBE = r"""
@@ -419,22 +419,16 @@ m = M()
 agent.resolve_bound_llm = lambda sess: (m, m)
 name = next(x[0] for x in models.MODEL_LIST if x[1] not in ("claude-code", "ollama"))
 code = cli.main(["-p", "hi", "--project", os.environ["LX_PROJECT"], "--model", name, "--output", "json"])
-loaded = sorted(k for k in sys.modules if k.startswith("src.ui") or k in ("PySide6.QtWidgets", "src.browser.page"))
-from src import headless
-got = headless.run_in_worker(lambda: headless.request_qt_app() is not None)
-from PySide6.QtWidgets import QApplication
-app = QApplication.instance()
-print("PROBE" + json.dumps({"code": code, "loaded": loaded, "worker_got_app": got,
-                            "platform": app.platformName() if app else None}))
+loaded = sorted(k for k in sys.modules if k.startswith("src.ui") or k.startswith("src.shell") or k.split(".")[0] in ("PySide6", "shiboken6")
+                or k in ("src.browser.page", "src.electron_app"))
+print("PROBE" + json.dumps({"code": code, "loaded": loaded}))
 """
 
 
-def test_no_window_code_and_qt_only_on_demand(tmp_path):
+def test_no_window_code_and_no_browser_when_not_needed(tmp_path):
     env = {**os.environ, "LX_ROOT": ROOT, "LX_PROJECT": str(tmp_path),
            "LINGXI_DATA_DIR": str(tmp_path / "data"), "LINGXI_LOG_DIR": str(tmp_path / "logs"),
            "LINGXI_CONFIG_PATH": str(tmp_path / "none.json"), "PYTHONIOENCODING": "utf-8"}
-    env.pop("QT_QPA_PLATFORM", None)
-    env["LINGXI_ELECTRON"] = str(tmp_path / "没有.exe")          # 没有 Electron：照旧走 Qt
     r = subprocess.run([sys.executable, "-c", _PROBE], env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=240, stdin=subprocess.DEVNULL)
     line = next((ln for ln in r.stdout.splitlines() if ln.startswith("PROBE")), None)
@@ -442,11 +436,30 @@ def test_no_window_code_and_qt_only_on_demand(tmp_path):
     probe = json.loads(line[len("PROBE"):])
     assert probe["code"] == 0
     assert probe["loaded"] == []                       # 跑完任务也没碰窗口代码 / 浏览器
-    assert probe["worker_got_app"] is True             # worker 要浏览器时主线程现建
-    assert probe["platform"] == "offscreen"
 
 
-def test_main_py_dispatches_before_qt(tmp_path):
+def test_without_electron_only_the_steps_that_need_it_fail(env, tmp_path, monkeypatch):
+    """没有 Electron：开网页、出 PDF 那一步跟模型说清楚用不了，也不留半份文件；前后的事照常做完。"""
+    from src import electron_app
+    from src.browser import bridge, page
+    monkeypatch.setenv("LINGXI_ELECTRON", str(tmp_path / "没有.exe"))
+    monkeypatch.setattr(electron_app, "_over", False)
+    monkeypatch.setattr(electron_app, "_App", lambda exe: pytest.fail("没有还去起"))
+    monkeypatch.setattr(bridge, "_bridge", None)
+    monkeypatch.setattr(page, "_browser", None)
+    run, use_model, project, _ = env
+    model = use_model([tool("browser_open", {"url": "http://127.0.0.1:1/"}, "b1"),
+                       tool("write_document", {"path": "out.pdf", "content": "# 报告"}, "p1"),
+                       tool("write_document", {"path": "out.docx", "content": "# 报告"}, "d1"),
+                       tool("read_file", {"path": "out.docx"}, "r1"), say("网页和 PDF 用不了，Word 做好了。")])
+    code, out, _ = run("--mode", "bypass")
+    opened, pdf, docx, read = [m.content for m in _tool_messages(model)]
+    assert "没有能用的 Electron" in opened and "没有能用的 Electron" in pdf, (opened, pdf)
+    assert not (project / "out.pdf").exists() and (project / "out.docx").is_file() and "报告" in read, docx
+    assert code == 0 and _result(out)["status"] == "completed"
+
+
+def test_main_py_dispatches_before_the_window(tmp_path):
     """main.py 认出 -p 就走 CLI：参数错了也是 CLI 的报错，不会先去开窗口。"""
     env = {**os.environ, "LINGXI_DATA_DIR": str(tmp_path / "data"), "LINGXI_LOG_DIR": str(tmp_path / "logs"),
            "LINGXI_CONFIG_PATH": str(tmp_path / "none.json"), "PYTHONIOENCODING": "utf-8"}

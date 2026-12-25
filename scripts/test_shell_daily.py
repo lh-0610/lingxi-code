@@ -274,7 +274,7 @@ def test_the_backend_dies_while_tucked_away(make):
     s.wait(lambda: "窗口藏着，没算数：newChat" in s.log(), "新起的后台也知道窗口是藏着的")
     s.ask("tray")
 
-    # 设置里的「立即重启」：有任务在跑先问，答应了才换一个
+    # 要求重启：有任务在跑先问，答应了才换一个
     s.say("跑命令 echo x> never.txt")
     s.ask("out", how="restart")
     s.until("!!document.querySelector('#popups .pcard')")
@@ -361,19 +361,18 @@ def test_clicking_the_icon_while_it_is_still_leaving(make):
 HOLDER = """
     import sys, time
     sys.path.insert(0, {root!r})
-    from PySide6.QtCore import QCoreApplication
-    app = QCoreApplication([])
     from src import single_instance as si
+    from src.loop import loop
     assert si.acquire(si.server_name({data!r}), lambda: print('show', flush=True))
     print('held', flush=True)
     if {deaf}: time.sleep(60)
-    app.exec()
+    loop.run()
 """
 
 
 @pytest.mark.parametrize("deaf", [False, True])
-def test_the_qt_version_already_has_this_data(make, tmp_path, deaf):
-    """Qt 版占着同一份数据：把它的窗口叫出来，自己退；叫不应就说清楚。绝不两个一起用。"""
+def test_another_one_already_has_this_data(make, tmp_path, deaf):
+    """别的灵犀（比如装着的旧版）占着同一份数据：把它的窗口叫出来，自己退；叫不应就说清楚。绝不两个一起用。"""
     data = str(tmp_path / "data")
     code = textwrap.dedent(HOLDER.format(root=run_shell.ROOT, data=data, deaf=deaf))
     holder = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

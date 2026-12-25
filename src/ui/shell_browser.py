@@ -102,8 +102,6 @@ class ShellFilePanel(WebFilePanel):
             view["wants"] = self._bviews[tab_id][0].wants
         return view
 
-    def _icon(self, icon):
-        return icon                              # SitePane.tab_icon 给的已经是能用的了
 
     def sync(self):
         super().sync()
@@ -214,7 +212,7 @@ class ShellFilePanel(WebFilePanel):
             pane.open_row(row)
 
     def _got_siteHalt(self, key):
-        """状态卡上的「停止」：停的是正在用浏览器的那个会话（ChatUI._stop_browser_driver）。"""
+        """状态卡上的「停止」：停的是正在用浏览器的那个会话（窗口的 _stop_browser_driver）。"""
         pane = self._at(key)
         if pane is not None and pane.model_active:
             pane._stopping = True

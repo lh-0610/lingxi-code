@@ -998,7 +998,7 @@
   // ── 真实鼠标点击（复审 #9）──────────────────────────────────
   // 合成的 el.click() 只发一个 click：靠 mousedown / pointerdown 打开的组件（antd Select、
   // Radix 菜单）点不开，还报「样式都没有变化」；被全屏遮罩盖住的按钮也能点中（真人点不到）；
-  // 打开的新窗口在 Qt 看来不算用户发起。改成工具层往 view 发真实鼠标事件，这里负责：
+  // 打开的新窗口在浏览器内核看来不算用户发起。改成工具层往 view 发真实鼠标事件，这里负责：
   // 滚到可见、算点击坐标、命中检测（点下去落在谁身上）、确认事件真的到了。
   const arrival = { el: null, down: false, click: false };
 
@@ -1420,9 +1420,9 @@
     return { ok: true, docId, results };
   }
 
-  // console 通道：隔离世界拦不到页面 console.*（那些走 Python javaScriptConsoleMessage）。
+  // console 通道：隔离世界拦不到页面 console.*（那些由 electron/browser_tab.js 听 console-message 送来）。
   // 这里只收资源加载失败（捕获 phase 的 error 事件，img/script/link/iframe）——
-  // Qt 不暴露响应状态码，只记失败 URL（设计文档已知限制）。
+  // 只记失败的网址，不记状态码。
   const consoleBuf = [];
   const push = (level, text) => {
     consoleBuf.push({ level, text: String(text).slice(0, 2000), t: Date.now() });
@@ -1654,7 +1654,7 @@
 
   // ── iframe 换算 / 按键 / 拖拽 / 局部截图 ──────────────────────
   // 本文档里各个 iframe 内容区（去掉边框和内边距）在本视口里的位置：iframe 里的坐标加上它
-  // 才是外层的坐标。工具层按 Qt 那边的 frame 尺寸把 iframe 对上号（跨域的 iframe 里拿不到
+  // 才是外层的坐标。工具层按浏览器内核那边的 frame 尺寸把 iframe 对上号（跨域的 iframe 里拿不到
   // frameElement，只能从外层量）
   function frameBoxes() {
     const out = [];

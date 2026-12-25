@@ -1,7 +1,7 @@
-"""打包并做安装程序：PyInstaller 打出 dist/灵犀Code/，Inno Setup 再包成 dist/LingxiCode-Setup-<版本>.exe。
+"""打包并做安装程序：build_shell.py 拼出 dist/灵犀Code/（外壳 + PyInstaller 打的后台），Inno Setup 再包成 dist/LingxiCode-Setup-<版本>.exe。
 
 在项目根目录运行：python installer/build.py
-要先装好：python -m pip install pyinstaller；Inno Setup 6（winget install JRSoftware.InnoSetup）。
+要先装好：python -m pip install pyinstaller；python scripts/get_electron.py；Inno Setup 6（winget install JRSoftware.InnoSetup）。
 版本号取 src/__init__.py 的 __version__，发新版改那一处就行。
 """
 import os
@@ -43,7 +43,7 @@ def main():
     version = app_version()
     check_web()
     iscc = find_iscc()           # 先找齐工具再开始打包：PyInstaller 一跑好几分钟，最后才发现缺东西白等
-    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "lingxi.spec"], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, os.path.join("installer", "build_shell.py")], cwd=ROOT, check=True)
     subprocess.run([iscc, f"/DAppVersion={version}", os.path.join("installer", "lingxi.iss")],
                    cwd=ROOT, check=True)
     print(f"安装程序：{os.path.join(ROOT, 'dist', f'LingxiCode-Setup-{version}.exe')}")

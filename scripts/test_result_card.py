@@ -1,4 +1,4 @@
-"""运行结果卡：证据采集、结论判定、信号隔离与 Qt 渲染（B06）。
+"""运行结果卡：证据采集、结论判定、信号隔离，和发给网页画的那份（B06）。
 
 这一批要回答的是"用户看到的结论有没有依据"。贯穿全文的取舍：
 
@@ -18,7 +18,10 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from src import config, memory, result_view, run_records, session, tools, verification
 from src.agent_result import AgentResult
-from src.ui.layouts import layout_widgets, sub_layouts
+from test_shell_view import post, spin, ui, window  # noqa: F401 - 夹具
+
+# 用例参数与导入同名是 pytest 夹具的正常写法
+# ruff: noqa: F811
 
 
 # ══════════════════════════════════════════════════════════════
@@ -506,69 +509,57 @@ class TestPersistence:
 
 
 # ══════════════════════════════════════════════════════════════
-# 信号隔离（真实 Qt 队列）
+# 信号隔离：结果在 worker 线程里投，界面线程里画
 # ══════════════════════════════════════════════════════════════
 
 @pytest.fixture()
-def qt_host(monkeypatch, isolated_memory):
-    """用生产的槽方法搭一个最小宿主，走真实 Qt 队列，不建整窗口、不调模型。"""
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from unittest.mock import Mock
-    from src import mcp_client, models
-    fake_llm = Mock()
-    fake_llm.bind_tools.return_value = fake_llm
-    fake_llm.stream.side_effect = AssertionError("unexpected model call")
-    fake_llm.invoke.side_effect = AssertionError("unexpected model call")
-    monkeypatch.setattr(models, "_create_llm", lambda *a: fake_llm)
-    monkeypatch.setattr(mcp_client, "init_mcp", lambda: None)
+def host(ui, monkeypatch):
+    """真窗口（不起 Electron）。.cards()：画出来的卡；.refreshed：侧栏刷了几次；.deliver(…)：worker 线程里投一份结果。"""
+    import threading
+    ui.chat_area.clear()
+    ui._rendered_result_run_id = ""
+    monkeypatch.setattr(ui, "refreshed", 0, raising=False)
+    monkeypatch.setattr(ui, "_refresh_session_list", lambda *a, **k: setattr(ui, "refreshed", ui.refreshed + 1), raising=False)
 
-    from PySide6.QtCore import QObject, Qt
-    from PySide6.QtWidgets import QApplication
-    from src.ui.chat_window import ChatUI
-    from src.ui.widgets import SignalBridge
+    def cards():
+        ui.chat_area._flush()
+        return [op[2] for op in ui.wire.ops("card")]
 
-    app = QApplication.instance() or QApplication([])
+    def deliver(sess, snapshot):
+        t = threading.Thread(target=ui.deliver_run_result, args=(sess, snapshot["run_id"], snapshot))
+        t.start()
+        t.join()
+    monkeypatch.setattr(ui, "cards", cards, raising=False)
+    monkeypatch.setattr(ui, "deliver", deliver, raising=False)
+    yield ui
+    ui.chat_area.clear()
+    ui._rendered_result_run_id = ""
 
-    class Host(QObject):
-        deliver_run_result = ChatUI.deliver_run_result
-        _on_run_result = ChatUI._on_run_result
 
-        def __init__(self):
-            super().__init__()
-            self.rendered = []
-            self.refreshed = 0
-            self._rendered_result_run_id = ""
-            self.bridge = SignalBridge()
-            self.bridge.run_result.connect(self._on_run_result, Qt.QueuedConnection)
+def _settle():
+    from src.loop import loop
+    loop.spin_once()
 
-        def _render_result_card(self, snapshot):
-            self.rendered.append(snapshot)
-            self._rendered_result_run_id = snapshot.get("run_id") or ""
 
-        def _refresh_session_list(self):
-            self.refreshed += 1
-
-    host = Host()
-    yield host, app
-    app.processEvents()
+def _run_ids(host):
+    """画出来的是哪几轮的卡。"""
+    return [card.view["run_id"] for card in host.chat_area._cards.values()]
 
 
 class TestSignalRouting:
-    def test_result_reaches_the_card_through_the_real_queue(self, qt_host):
-        host, app = qt_host
+    def test_result_reaches_the_card_through_the_queue(self, host):
         sess = _new_session()
         _saved(sess)
         session.set_active(sess)
         run_records.begin_run(sess)
-        snapshot = _finish(sess, "completed")
+        snapshot = _finish(sess, "failed")
 
-        host.deliver_run_result(sess, snapshot["run_id"], snapshot)
-        assert host.rendered == [], "必须经过队列，不能同步直达"
-        app.processEvents()
-        assert [s["run_id"] for s in host.rendered] == [snapshot["run_id"]]
+        host.deliver(sess, snapshot)
+        assert _run_ids(host) == [], "必须经过队列，不能在 worker 线程里直接画"
+        _settle()
+        assert _run_ids(host) == [snapshot["run_id"]]
 
-    def test_background_session_result_does_not_enter_the_foreground(self, qt_host):
-        host, app = qt_host
+    def test_background_session_result_does_not_enter_the_foreground(self, host):
         background = _new_session()
         _saved(background)
         foreground = _new_session()
@@ -578,15 +569,14 @@ class TestSignalRouting:
 
         run_records.begin_run(background)
         snapshot = _finish(background, "failed")
-        host.deliver_run_result(background, snapshot["run_id"], snapshot)
-        app.processEvents()
+        host.deliver(background, snapshot)
+        _settle()
 
-        assert host.rendered == [], "后台会话的结果不能插进前台会话"
+        assert _run_ids(host) == [], "后台会话的结果不能插进前台会话"
         assert background.needs_redraw is True
         assert host.refreshed >= 1
 
-    def test_late_result_from_an_old_run_does_not_overwrite(self, qt_host):
-        host, app = qt_host
+    def test_late_result_from_an_old_run_does_not_overwrite(self, host):
         sess = _new_session()
         _saved(sess)
         session.set_active(sess)
@@ -594,30 +584,28 @@ class TestSignalRouting:
         run_records.begin_run(sess)
         old = _finish(sess, "cancelled")
         run_records.begin_run(sess)
-        new = _finish(sess, "completed")
+        new = _finish(sess, "failed")
 
-        host.deliver_run_result(sess, new["run_id"], new)
-        app.processEvents()
-        host.deliver_run_result(sess, old["run_id"], old)   # 迟到
-        app.processEvents()
+        host.deliver(sess, new)
+        _settle()
+        host.deliver(sess, old)   # 迟到
+        _settle()
 
-        assert [s["run_id"] for s in host.rendered] == [new["run_id"]]
+        assert _run_ids(host) == [new["run_id"]]
 
-    def test_duplicate_signal_renders_only_one_card(self, qt_host):
-        host, app = qt_host
+    def test_duplicate_signal_renders_only_one_card(self, host):
         sess = _new_session()
         _saved(sess)
         session.set_active(sess)
         run_records.begin_run(sess)
-        snapshot = _finish(sess, "completed")
+        snapshot = _finish(sess, "failed")
 
         for _ in range(3):
-            host.deliver_run_result(sess, snapshot["run_id"], snapshot)
-        app.processEvents()
-        assert len(host.rendered) == 1
+            host.deliver(sess, snapshot)
+        _settle()
+        assert _run_ids(host) == [snapshot["run_id"]]
 
-    def test_two_sessions_finishing_interleaved_keep_their_own_results(self, qt_host):
-        host, app = qt_host
+    def test_two_sessions_finishing_interleaved_keep_their_own_results(self, host):
         first = _new_session()
         _saved(first)
         second = _new_session()
@@ -628,308 +616,103 @@ class TestSignalRouting:
         run_records.begin_run(first)
         run_records.begin_run(second)
         snap_second = _finish(second, "failed")
-        snap_first = _finish(first, "completed")
+        snap_first = _finish(first, "limit_reached")
 
-        host.deliver_run_result(second, snap_second["run_id"], snap_second)
-        host.deliver_run_result(first, snap_first["run_id"], snap_first)
-        app.processEvents()
+        host.deliver(second, snap_second)
+        host.deliver(first, snap_first)
+        _settle()
 
-        assert [s["run_id"] for s in host.rendered] == [snap_first["run_id"]]
+        assert _run_ids(host) == [snap_first["run_id"]]
         assert second.last_result["outcome"] == "failed"
-        assert first.last_result["outcome"] == "completed"
+        assert first.last_result["outcome"] == "limit_reached"
 
 
 class TestFinishedGuard:
-    def test_stale_finished_does_not_re_enable_the_button(self, monkeypatch, isolated_memory):
+    def test_stale_finished_does_not_re_enable_the_button(self, host, monkeypatch):
         """旧 worker 的迟到 finished 不能把新一轮正在用的按钮恢复成可发送。"""
-        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtWidgets import QApplication
-        from src.ui.chat_window import ChatUI
-        QApplication.instance() or QApplication([])
-
         sess = _new_session()
         session.set_active(sess)
         old_token, new_token = object(), object()
         sess.worker_token = new_token          # 新 worker 已经起来了
+        states = []
+        host.entry.setPlainText("写了一半的下一句")
+        monkeypatch.setattr(host, "_update_btn_state", states.append, raising=False)
+        try:
+            host._on_finished_sess(sess, old_token)
+            assert states == [], "旧 worker 不该动按钮"
+            assert host.refreshed == 1, "侧栏照刷（旧那轮的状态确实变了）"
 
-        class Host:
-            _on_finished_sess = ChatUI._on_finished_sess
-            _settle_resume_card = ChatUI._settle_resume_card    # B04：finished 顺带收拾继续按钮
-            _resume_cards_by_session = ChatUI._resume_cards_by_session
-            _desktop_notify = lambda self, *a, **k: False       # 桌面通知不在本用例范围
-            # B09a/B09b：finished 收尾会尝试接纳待启动请求、给队列条目记终态并
-            # 评估自动推进——借入真实实现（本用例无队列，推进评估空转返回）
-            _admit_pending_run_for = ChatUI._admit_pending_run_for
-            _settle_finished_queue_item = ChatUI._settle_finished_queue_item
-            _maybe_auto_advance_queue = ChatUI._maybe_auto_advance_queue
-            _persist_queue_change = ChatUI._persist_queue_change
-            _queue_scene = ChatUI._queue_scene
-            _refresh_queue_panel = ChatUI._refresh_queue_panel
-            _queue_begin_dispatch = ChatUI._queue_begin_dispatch
-            _admit_queue_dispatch = ChatUI._admit_queue_dispatch
-            _queue_dispatch_aborted = ChatUI._queue_dispatch_aborted
-            _queue_hold_and_save = ChatUI._queue_hold_and_save
-            _worker_alive = ChatUI._worker_alive
-            _admit_pending_run = ChatUI._admit_pending_run
-            _pending_wait_tick = ChatUI._pending_wait_tick
-            _pending_runs_by_session = ChatUI._pending_runs_by_session
-            _pending_run_for = ChatUI._pending_run_for
-            _worker_alive = ChatUI._worker_alive
-            _pending_invalid_reason = ChatUI._pending_invalid_reason
-            _notify_remote_unaccepted = ChatUI._notify_remote_unaccepted
-            _clear_sent_input = ChatUI._clear_sent_input
-
-            def __init__(self):
-                self.btn_states = []
-                self.refreshed = 0
-                self._has_input = True
-
-            def _update_btn_state(self, state):
-                self.btn_states.append(state)
-
-            def _refresh_session_list(self):
-                self.refreshed += 1
-
-        host = Host()
-        host._on_finished_sess(sess, old_token)
-        assert host.btn_states == [], "旧 worker 不该动按钮"
-        assert host.refreshed == 1, "侧栏照刷（旧那轮的状态确实变了）"
-
-        host._on_finished_sess(sess, new_token)
-        assert host.btn_states == ["enabled"], "当前 worker 的 finished 才收尾"
+            host._on_finished_sess(sess, new_token)
+            assert states == ["enabled"], "当前 worker 的 finished 才收尾"
+        finally:
+            host.entry.clear()
 
 
 # ══════════════════════════════════════════════════════════════
-# 真实 Qt 渲染
+# 发给网页的那份（怎么摆、收起展开在 test_message_flow_tidy.py）
 # ══════════════════════════════════════════════════════════════
 
-@pytest.fixture()
-def qt_app(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
-
-def _card_text(widget):
-    from PySide6.QtWidgets import QLabel
-    return "\n".join(w.text() for w in widget.findChildren(QLabel))
-
-
-class TestQtRendering:
-    def test_card_renders_real_widgets(self, qt_app, isolated_memory):
-        from src.ui.result_card import ResultCard
+class TestCardOnThePage:
+    def test_the_card_says_everything(self, host):
         sess = _new_session()
         _saved(sess)
+        session.set_active(sess)
         run_records.begin_run(sess)
         verification.mark_dirty(sess.verification, "src/a.py")
         verification.record_evidence(sess.verification, kind="tests", checker="pytest",
                                      status="failed", exit_code=1, argv=["py", "-m", "pytest"],
                                      summary="1 failed", cwd="D:/p")
-        view = _describe(_finish(sess, "unverified", "测试仍有失败项"))
-
-        card = ResultCard(view)
-        card.resize(560, 400)
-        card.show()
-        qt_app.processEvents()
-
-        text = _card_text(card)
-        assert "仍有未验证事项" in text, "收成一行用短标题"
-        assert card.title_label.toolTip() == "本轮结束，仍有未验证事项", "完整标题在悬停提示里"
-        assert card.is_open(), "未验证的卡默认展开：这时正需要看清楚"
-        assert "src/a.py" in text
-        assert "pytest" in text and "失败" in text
-        assert "退出码 1" in text
-        card.close()
-
-    def test_no_child_demands_an_absurd_minimum_width(self, qt_app, isolated_memory):
-        """长路径 / 长错误不能把卡片顶出可视区。
-
-        判据放在**每个子控件的 minimumSizeHint 宽度**上：滚动区 widgetResizable=True，
-        内容会被压到视口宽度，压不下去的只有最小宽度，所以真正撑破可视区的就是它。
-        （容器整体的 sizeHint 比视口大是正常的，不代表显示出问题——实测中它和肉眼
-        看到的结果并不一致，所以这里钉的是机制，视觉验收另外用截图做。）
-        """
-        from PySide6.QtWidgets import QLabel
-        from src.ui.result_card import ResultCard
-        long_path = "src/" + "/".join(f"very_long_segment_{i}" for i in range(12)) + ".py"
-        sess = _new_session()
-        _saved(sess)
-        run_records.begin_run(sess)
-        verification.mark_dirty(sess.verification, long_path)
-        verification.record_evidence(sess.verification, kind="check", checker="check_command",
-                                     status="error", exit_code=None, path=long_path,
-                                     summary="X" * 600, reason="Y" * 600)
-        card = ResultCard(_describe(_finish(sess, "failed", "Z" * 800)))
-        qt_app.processEvents()
-
-        widest = max((lab.minimumSizeHint().width(), lab.text()[:50])
-                     for lab in card.findChildren(QLabel))
-        assert widest[0] <= 520, f"有控件的最小宽度到了 {widest[0]}px：{widest[1]}"
-        card.close()
-
-    def test_renders_at_several_widths_without_error(self, qt_app, isolated_memory):
-        from src.ui.message_view import MessageView
-        from src.ui.result_card import ResultCard
-        sess = _new_session()
-        _saved(sess)
-        run_records.begin_run(sess)
-        verification.mark_dirty(sess.verification, "src/a.py")
-        verification.record_evidence(sess.verification, kind="tests", checker="pytest",
-                                     status="failed", exit_code=1, argv=["py", "-m", "pytest"])
-        view = _describe(_finish(sess, "unverified"))
-        for width in (420, 620, 980, 1400):
-            mv = MessageView()
-            mv.resize(width, 700)
-            card = mv.add_result_card(ResultCard(view))
-            mv.show()
-            for _ in range(2):
-                qt_app.processEvents()
-            assert card.isVisible() and card.height() > 0
-            mv.close()
-
-    def test_no_single_line_is_absurdly_long(self, qt_app, isolated_memory):
-        """每一行都要有上限：等宽字体的长行是把卡片撑宽的元凶。"""
-        from PySide6.QtWidgets import QLabel
-        from src.ui.result_card import ResultCard
-        sess = _new_session()
-        _saved(sess)
-        run_records.begin_run(sess)
-        verification.mark_dirty(sess.verification, "src/" + "x" * 400 + ".py")
-        verification.record_evidence(sess.verification, kind="tests", checker="pytest",
-                                     status="failed", exit_code=1, summary="E" * 900)
-        card = ResultCard(_describe(_finish(sess, "failed")))
-        for lab in card.findChildren(QLabel):
-            for line in lab.text().splitlines():
-                assert len(line) <= 100, f"有一行长到 {len(line)} 字符：{line[:60]}"
-        card.close()
-
-    def test_plain_question_card_has_no_check_section(self, qt_app, isolated_memory):
-        from src.ui.result_card import ResultCard
-        sess = _new_session()
-        _saved(sess)
-        run_records.begin_run(sess)
-        view = _describe(_finish(sess, "completed"))
-
-        card = ResultCard(view)
-        card.show()
-        qt_app.processEvents()
-        text = _card_text(card)
-        assert "实际执行的检查" not in text
-        assert "通过" not in text
-        card.close()
-
-    def test_continue_button_only_where_continuing_makes_sense(self, qt_app, isolated_memory):
-        """B04 接上了继续入口：没做完的轮次给按钮，正常完成的不给（B06 时一律不放）。"""
-        from PySide6.QtWidgets import QPushButton
-        from src.ui.result_card import ResultCard
-        sess = _new_session()
-        _saved(sess)
-        sess.project = "D:/proj"
-        run_records.begin_run(sess)
-        unfinished = ResultCard(_describe(_finish(sess, "limit_reached")))
-        assert "继续任务" in [b.text() for b in unfinished.findChildren(QPushButton)]
-        unfinished.close()
-
-        run_records.begin_run(sess)
-        done = ResultCard(_describe(_finish(sess, "completed")))
-        assert "继续任务" not in [b.text() for b in done.findChildren(QPushButton)]
-        done.close()
-
-    def test_continue_comes_before_the_check_list(self, qt_app, isolated_memory):
-        """没做完的卡先给「继续任务」，长长的检查清单放后面——跑满轮数时不用往下翻找按钮。"""
-        from PySide6.QtWidgets import QLabel, QPushButton
-        from src.ui.result_card import ResultCard
-        sess = _new_session()
-        _saved(sess)
-        sess.project = "D:/proj"
-        run_records.begin_run(sess)
-        for i in range(6):
-            verification.record_evidence(sess.verification, kind="static", checker="ruff",
-                                         status="passed", exit_code=0, argv=["ruff", f"f{i}.py"])
-        card = ResultCard(_describe(_finish(sess, "limit_reached")))
-
-        def _position(match):
-            col = card.body.layout()             # 详情都在展开区里（那一行之下）
-            groups = [(col.indexOf(w), [w]) for w in layout_widgets(col)]
-            groups += [(col.indexOf(sub), layout_widgets(sub)) for sub in sub_layouts(col)]
-            return next((i for i, widgets in sorted(groups, key=lambda g: g[0]) if any(map(match, widgets))), None)
-
-        continue_at = _position(lambda w: isinstance(w, QPushButton) and w.text() == "继续任务")
-        checks_at = _position(lambda w: isinstance(w, QLabel) and w.text() == "实际执行的检查")
-        assert continue_at is not None and checks_at is not None
-        assert continue_at < checks_at
-        card.close()
-
-    def test_buttons_carry_their_own_card_identity(self, qt_app, isolated_memory):
-        """按钮带着**这张卡自己的**归属走，不去读当前前台会话。"""
-        from PySide6.QtWidgets import QPushButton
-        from src.ui.result_card import ResultCard
-        sess = _new_session()
-        _saved(sess)
-        sess.project = "D:/proj-of-this-card"
-        run_records.begin_run(sess)
-        verification.record_evidence(sess.verification, kind="tests", checker="pytest",
-                                     status="failed", exit_code=1, argv=["py"])
-        view = _describe(_finish(sess, "failed"))
-
-        card = ResultCard(view)
-        got = []
-        card.view_diff_requested.connect(got.append)
-        for btn in card.findChildren(QPushButton):
-            if btn.text() == "查看改动":
-                btn.click()
-        qt_app.processEvents()
-
-        assert got and got[0]["project"] == "D:/proj-of-this-card"
-        assert got[0]["run_id"] == view["run_id"]
-        card.close()
-
-    def test_card_renders_in_the_message_view(self, qt_app, isolated_memory):
-        from src.ui.message_view import MessageView
-        from src.ui.result_card import ResultCard
-        sess = _new_session()
-        _saved(sess)
-        run_records.begin_run(sess)
-        view = _describe(_finish(sess, "cancelled"))
-
-        mv = MessageView()
-        mv.resize(700, 500)
-        card = mv.add_result_card(ResultCard(view))
-        mv.show()
-        qt_app.processEvents()
-        assert card is not None and card.isVisible()
-        assert "已停止" in _card_text(mv)
-        mv.close()
-
-    def test_usage_row_renders_and_wraps_at_word_boundaries(self, qt_app, isolated_memory):
-        """用量行真的画出来；窄窗口下按词换行，不把"75.0%"劈成两半，也不撑宽卡片。"""
-        from PySide6.QtWidgets import QLabel
-        from src.ui.message_view import MessageView
-        from src.ui.result_card import ResultCard
-        sess = _new_session()
-        _saved(sess)
-        run_records.begin_run(sess)
         sess.run_ledger.record_usage({"input": 144639, "output": 9360, "total": 153999,
                                       "cache_read": 123018, "cache_write": 7200,
                                       "reasoning": 3540}, rounds=3)
-        view = _describe(_finish(sess))
-        assert view["usage_lines"] and "命中率 85.1%" in view["usage_lines"][0]
+        host._render_result_card(_finish(sess, "unverified", "测试仍有失败项"))
+        (card,) = host.cards()
+        assert card["short_title"] == "仍有未验证事项", "收成一行用短标题"
+        assert card["title"] == "本轮结束，仍有未验证事项", "完整标题在悬停提示里"
+        assert card["default_open"] is True, "未验证的卡默认展开：这时正需要看清楚"
+        assert card["files"] == ["src/a.py"] and card["reason"] == "测试仍有失败项"
+        (row,) = card["primary_rows"]
+        assert (row["checker"], row["label"], row["summary"]) == ("pytest", "失败", "1 failed") and "退出码 1" in row["detail"]
+        assert "命中率 85.1%" in card["usage_lines"][0]
 
-        for width in (420, 620):
-            mv = MessageView()
-            mv.resize(width, 700)
-            card = mv.add_result_card(ResultCard(view))
-            mv.show()
-            for _ in range(2):
-                qt_app.processEvents()
-            usage = [w for w in card.findChildren(QLabel) if w.text().startswith("用量：")]
-            assert usage, "用量行没画出来"
-            for lab in usage:
-                # 换行交给 Qt 按词做：文本里不该有强插的换行点（那会劈开数字）
-                assert "\n" not in lab.text()
-                assert lab.minimumSizeHint().width() <= width
-            assert card.height() > 0
-            mv.close()
+    def test_continue_button_only_where_continuing_makes_sense(self, host):
+        """B04 接上了继续入口：没做完的轮次给按钮，正常完成的不给（B06 时一律不放）。"""
+        sess = _new_session()
+        _saved(sess)
+        session.set_active(sess)
+        sess.project = "D:/proj"
+        for status, files in (("limit_reached", []), ("completed", ["a.py"])):
+            run_records.begin_run(sess)
+            for path in files:
+                verification.mark_dirty(sess.verification, path)
+            host._render_result_card(_finish(sess, status))
+        unfinished, done = host.cards()
+        assert unfinished["resumable"] is True and any("检查现场后继续" in line for line in unfinished["resume_lines"])
+        assert not done.get("resumable") and done["resume_lines"] == []
+
+    def test_buttons_carry_their_own_card_identity(self, host, monkeypatch):
+        """按钮带着**这张卡自己的**归属走，不去读当前前台会话。"""
+        got = []
+        for name in ("_on_result_view_diff", "_on_result_view_output"):
+            monkeypatch.setattr(host, name, got.append, raising=False)
+        monkeypatch.setattr(host, "_on_result_continue", lambda view, card=None: got.append(view), raising=False)
+        monkeypatch.setattr(host, "_open_file_in_panel", lambda path, work_dir=None: got.append(path), raising=False)
+        sess = _new_session()
+        _saved(sess)
+        session.set_active(sess)
+        sess.project = "D:/proj-of-this-card"
+        run_records.begin_run(sess)
+        verification.mark_dirty(sess.verification, "src/a.py")
+        _evidence(sess, status="failed", code=1)
+        snapshot = _finish(sess, "failed")
+        host._render_result_card(snapshot)
+        session.set_active(_new_session(project="D:/another"))
+        key = next(iter(host.chat_area._cards))
+        for action in ("diff", "output", "continue"):
+            post(host, t="card", key=key, action=action)
+        assert [(v["project"], v["run_id"]) for v in got] == [("D:/proj-of-this-card", snapshot["run_id"])] * 3
+        post(host, t="card", key=key, action="file", path="src/a.py")
+        assert got[-1] == "src/a.py"
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1165,128 +948,34 @@ class TestCompactView:
         verification.mark_dirty(sess.verification, "a.py")
         assert _describe(_finish(sess, "completed"))["quiet"] is False, "改了文件就出卡"
 
-    def test_quiet_run_renders_no_card(self, qt_app, isolated_memory):
-        from src.ui.message_view import MessageView
-        from src.ui.result_card import ResultCard
-        from src.ui.run_results import RunResultMixin
-
-        class Host(RunResultMixin):
-            def __init__(self):
-                self.chat_area = MessageView()
-                self._rendered_result_run_id = ""
-
-            def _on_result_view_diff(self, v):
-                pass
-
-            _on_result_view_output = _on_result_continue = _on_result_view_diff
-
-            def _open_file_in_panel(self, *a, **k):
-                pass
-
+    def test_quiet_run_renders_no_card(self, host):
         sess = _new_session()
         _saved(sess)
         session.set_active(sess)
         run_records.begin_run(sess)
-        host = Host()
         host._render_result_card(_finish(sess, "completed"))
-        assert host.chat_area.findChildren(ResultCard) == [], "纯问答不出卡"
+        assert host.cards() == [], "纯问答不出卡"
         run_records.begin_run(sess)
         verification.mark_dirty(sess.verification, "a.py")
         host._render_result_card(_finish(sess, "completed"))
-        assert len(host.chat_area.findChildren(ResultCard)) == 1
-        host.chat_area.close()
-
-    def test_card_folds_old_records_and_opens_files(self, qt_app, isolated_memory):
-        from PySide6.QtWidgets import QLabel, QPushButton
-        from src.ui.result_card import ResultCard
-        sess = _new_session(project="D:/proj")
-        _saved(sess)
-        run_records.begin_run(sess)
-        verification.mark_dirty(sess.verification, "src/app.js")
-        _evidence(sess, checker="pytest")
-        verification.mark_dirty(sess.verification, "src/app.js")
-        _evidence(sess, checker="ruff")
-        view = dict(_describe(_finish(sess, "completed")), default_open=False)
-        card = ResultCard(view)
-        card.resize(640, 400)
-        card.show()
-        qt_app.processEvents()
-        assert not card.is_open(), "干净的通过收成一行"
-        card.toggle()
-        assert card.is_open()
-        fold = next(b for b in card.findChildren(QPushButton) if "更早的检查记录" in b.text())
-        hidden = [w for w in card.findChildren(QLabel) if w.text() == "pytest"]
-        assert hidden and not hidden[0].isVisibleTo(card), "过期的旧记录先收着"
-        fold.click()
-        assert hidden[0].isVisibleTo(card)
-        opened = []
-        card.open_file_requested.connect(lambda v, p: opened.append(p))
-        link = next(w for w in card.findChildren(QLabel) if 'href="0"' in w.text())
-        link.linkActivated.emit("0")
-        assert opened == ["src/app.js"]
-        card.close()
-
-    def test_soft_wrap_does_not_split_words(self):
-        from src.ui.result_card import _soft_wrap
-        text = "代码文件被修改（app.js）但尚未运行测试。请先调用 run_tests 验证改动不会引入回归，本轮已有文件修改但尚未调用 git_diff 查看最终改动。"
-        lines = _soft_wrap(text).splitlines()
-        assert all(len(ln) <= 42 for ln in lines)
-        joined = "".join(lines)
-        assert "run_tests" in joined and "git_diff" in joined, "英文词不能被切开"
-        assert max(len(ln) for ln in _soft_wrap("Z" * 300).splitlines()) <= 42, "超长单词照样硬切"
+        assert len(host.cards()) == 1
 
 
-
-def test_redraw_while_the_run_is_going_draws_no_running_card(isolated_memory, monkeypatch):
+def test_redraw_while_the_run_is_going_draws_no_running_card(host):
     """切回正在生成的会话 / 生成中切主题都会重画：以前把还没跑完的这一轮画成一张空的
     「本轮仍在运行」卡（打着完成的勾、挂着「上次」）。现在不出卡，跑完时真正的卡照常画。"""
-    from PySide6.QtWidgets import QApplication
-    QApplication.instance() or QApplication([])
-    from src.ui import result_card as rc
-    from src.ui.run_results import RunResultMixin
-
-    class _Sig:
-        def connect(self, *a):
-            pass
-
-    class _Card:
-        def __init__(self, view):
-            self.view = view
-            self.view_diff_requested = self.view_output_requested = _Sig()
-            self.continue_requested = self.open_file_requested = _Sig()
-
-    monkeypatch.setattr(rc, "ResultCard", _Card)
-
-    class _Area:
-        def __init__(self):
-            self.cards = []
-
-        def add_result_card(self, card):
-            self.cards.append(card)
-
-    class Host(RunResultMixin):
-        def __init__(self):
-            self.chat_area = _Area()
-            self._rendered_result_run_id = ""
-
-        def __getattr__(self, name):          # 卡片信号要连的槽：这里用不到
-            if name.startswith("_on_result") or name == "_open_file_in_panel":
-                return lambda *a, **k: None
-            raise AttributeError(name)
-
     sess = _new_session()
     _saved(sess)
     session.set_active(sess)
     run_records.begin_run(sess)
     sess.is_generating = True
-    host = Host()
     try:
         host._redraw_result_card()
-        assert host.chat_area.cards == [], "还在跑的这一轮不该出卡"
+        assert host.cards() == [], "还在跑的这一轮不该出卡"
         assert host._rendered_result_run_id == "", "不能记成画过：跑完的卡会被当成重复信号挡掉"
         sess.is_generating = False
         snapshot = _finish(sess, "failed")      # 失败的一轮一定出卡（什么都没改的完成不出）
         host._on_run_result(sess, snapshot["run_id"], snapshot)
-        assert [c.view["run_id"] for c in host.chat_area.cards] == [snapshot["run_id"]]
+        assert _run_ids(host) == [snapshot["run_id"]]
     finally:
         sess.is_generating = False

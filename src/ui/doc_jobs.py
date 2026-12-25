@@ -1,4 +1,4 @@
-"""文档预览的两件后台活（转页面、对比「改动」）：开线程，结果回到界面线程。Qt 版（doc_preview.py）和网页版（web_docs.py）共用。"""
+"""文档预览的两件后台活（转页面、对比「改动」）：开线程，结果回到界面线程。"""
 import threading
 
 from ..control import doc_view

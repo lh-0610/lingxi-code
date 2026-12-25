@@ -1,8 +1,7 @@
 """
 tests/test_worktree.py — src/worktree.py 的单元测试
 
-使用真实临时 git 仓库测试 git worktree 创建/回收，
-mock 掉 PySide6 / Qt 依赖（测试环境无 GUI）。
+使用真实临时 git 仓库测试 git worktree 创建/回收，不需要界面。
 """
 
 import os

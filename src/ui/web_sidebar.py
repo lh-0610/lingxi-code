@@ -33,7 +33,7 @@ class WebSidebar(PagePart):
         self.show("searchBox", 0, "")
 
     def _icon(self) -> str:
-        """品牌图标：和 Qt 版一样从 .ico 里取最大的那张再缩。"""
+        """品牌图标：从 .ico 里取最大的那张再缩。"""
         return pictures.url(pictures.shrink(os.path.join(BASE_DIR, "icon.ico"), round(32 * self._view.devicePixelRatioF())))
 
     # ── 窗口要画的 ──
@@ -111,7 +111,7 @@ class WebSidebar(PagePart):
         self._w._open_background_panel()
 
     def _got_searchSessions(self, n, text, now):
-        """打字时不搜，停手 250 毫秒才搜（窗口的定时器，和 Qt 版同一个）；回车立刻搜。"""
+        """打字时不搜，停手 250 毫秒才搜（窗口的定时器）；回车立刻搜。"""
         if n != self._search_n:
             return
         self.search_text = text
@@ -147,12 +147,9 @@ class WebSidebar(PagePart):
         self._pop(group and self._w._project_header_menu(group["path"]), x, y)
 
     def _pop(self, menu, x, y):
-        """菜单和 Qt 版同一份，右上角贴着 (x, y)。收起后告诉网页：那一行的悬停样子一直留到这时。"""
+        """菜单右上角贴着 (x, y)。收起后告诉网页：那一行的悬停样子一直留到这时。"""
         if menu:
             at = self._view.view.mapToGlobal(Point(int(x), int(y)))
-            if self._view.popups is not None:
-                menu.exec(at, right=True)        # 多宽由网页画出来才知道
-            else:
-                menu.exec(at - Point(menu.sizeHint().width(), 0))
+            menu.exec(at, right=True)            # 多宽由网页画出来才知道
             menu.deleteLater()
         self._view._send("sideMenuClosed")

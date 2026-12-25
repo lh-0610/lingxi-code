@@ -1,4 +1,4 @@
-/** 截图：看得见的那块、元素附近一块、整页。交出去的都是页面像素（CSS 像素）大小，数和 Qt 版（bridge.py）一样。 */
+/** 截图：看得见的那块、元素附近一块、整页。交出去的都是页面像素（CSS 像素）大小。 */
 const { wait } = require('./browser_tab');
 
 const SURFACE = 16000;                               // 显卡一张画布最多这么长（物理像素）
@@ -47,7 +47,7 @@ async function grab(tab, { max_width: most = 1280, crop }) {
 
 /** 整页：先把横着滚的框展开，视口临时拉到整页那么大，截完原样收回。露着的时候画面会闪一下，不到一秒。
     js 是展开、收回、量高度那几段脚本；max 整页最多截多大，piece 切成的每段多大，settle 视口拉大以后等页面排好、懒加载的图片到。
-    都由后台给，和 Qt 版是同一份（bridge.py）。 */
+    都由后台给。 */
 async function grabFull(tab, { js, max: FULL, piece: PIECE, settle: SETTLE_MS }, job) {
   await tab.painted();
   const run = async code => (await tab.ask(tab.frame(), 'js', { code })).value;

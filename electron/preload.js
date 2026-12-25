@@ -20,7 +20,7 @@ addEventListener('drop', e => {
 // 键盘在侧栏浏览器的网页里（点进去了、在里面打字）：界面自己看不见，说一声（popup/keyboard.ts、composer/Cards.tsx）
 ipcRenderer.on('elsewhere', () => dispatchEvent(new Event('lx-elsewhere')));
 
-// 底下弹一句话：Qt 版的提示是盖在窗口上的控件，这里看不见它，由外壳画
+// 底下弹一句话：由外壳画
 let said, fade;
 ipcRenderer.on('toast', (_event, text, ms, { left, bottom, width, top }) => {
   said?.remove();

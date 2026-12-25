@@ -11,7 +11,7 @@ class QueueControl:
     """入队 / 编辑 / 删除 / 暂停 / 立即处理 / 逐项派发。"""
 
     # ── B09b 运行中输入队列：入队 / 编辑 / 删除 / 暂停 / 立即处理 / 逐项派发 ──
-    # 队列状态与持久化形状在 src/input_queue.py（纯状态，无 Qt）；这里负责处置：
+    # 队列状态与持久化形状在 src/input_queue.py（纯状态）；这里负责处置：
     # 每次变更先落盘、正文失败回滚内存，派发统一走 B09a 的闸与唯一启动出口。
 
     def queue_scene(self, sess):
@@ -328,17 +328,6 @@ class QueueControl:
         self.queue_begin_dispatch(sess, head["queue_item_id"])
 
     # ── 队列面板动作（主线程槽） ──
-
-    def on_queue_edit_requested(self, item_id):
-        """弹对话框编辑（对话框开着时界面照常处理事件）。页内编辑的界面分两步调下面两个方法。"""
-        item = self.begin_queue_edit(item_id)
-        if item is None:
-            return
-        new_text = None
-        try:
-            new_text = self.ui.ask_queue_text(item)
-        finally:
-            self.finish_queue_edit(new_text)
 
     def begin_queue_edit(self, item_id):
         """开始编辑一条排队消息：返回这条（正文给界面填进编辑框），不能编辑返回 None。
