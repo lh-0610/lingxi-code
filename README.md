@@ -12,7 +12,7 @@
 
 | 同类项目 | 灵犀 Code 的不同 |
 |---|---|
-| 多模型 chat（Electron / Web） | **Windows 原生 PySide6** 界面；只有侧栏浏览器用到 Chromium（Qt WebEngine），第一次打开网页时才加载 |
+| 多模型 chat（Electron / Web） | 也是 Electron 外壳 + React 界面，但干活的是本机的 **Python 后台**：读写文件、跑命令、操作侧栏浏览器，界面只负责画，能不能放行都由后台定 |
 | 纯聊天 App | **完整 Agent 工具调用**（文件 / 命令 / 代码导航 / 跑测试）；写盘/命令执行前**输入框上方弹内联确认卡**，松紧由五种权限模式决定 |
 | Cursor / Cline（绑定某家模型） | **模型无关**：MiMo / Qwen / DeepSeek-V4 / Claude / 自定义 OpenAI·Anthropic 协议任意切；含改完自检的**验证闭环** + LSP 代码导航 |
 | OpenAI / Claude 海外模型 | MiMo / Qwen / DeepSeek-V4 思考块解析 / 本地 **Claude Code CLI** 子进程模式 |
@@ -134,7 +134,7 @@
 pip install -r requirements.txt -c requirements.lock
 
 # 或者只装主程序依赖，可选功能按需补装（同样建议带上 -c requirements.lock）
-pip install -c requirements.lock langchain langchain-ollama langchain-openai langchain-anthropic langchain-google-genai PySide6 markdown requests pillow numpy chromadb
+pip install -c requirements.lock langchain langchain-ollama langchain-openai langchain-anthropic langchain-google-genai pypdfium2 markdown requests pillow numpy chromadb
 
 # MCP 客户端依赖（可选，没装则 MCP 功能静默跳过）
 pip install mcp
@@ -143,7 +143,15 @@ pip install mcp
 pip install jedi python-lsp-server   # 或 pip install pyright（需 Node）
 ```
 
-### 2. 填一个模型的 API Key
+### 2. 下载界面用的 Electron（只要一次）
+
+```bash
+python scripts/get_electron.py
+```
+
+从 Electron 官方发布页下载（约 140 MB），核对过校验值才解开，放在用户目录的 `.lingxi/electron/` 里。用安装包装的不用做这一步。
+
+### 3. 填一个模型的 API Key
 
 **最省事的方式**：先直接启动（见第 5 步）。没填 key 时主界面会提示「还没有可用模型」并给一个
 **「打开设置」按钮** → 在设置面板里填你手头某个模型的 key → 保存，立即生效，不用重启。
@@ -151,22 +159,22 @@ pip install jedi python-lsp-server   # 或 pip install pyright（需 Node）
 
 > 嫌点界面麻烦也可以手动：`cp config.example.json config.json`，在 `config.json` 里填 key（运行中改了也会自动重新读取）。
 
-### 3. （可选）启动 Ollama
+### 4. （可选）启动 Ollama
 
 ```bash
 ollama serve
 ollama pull qwen3.5:latest
 ```
 
-### 4. 运行
+### 5. 运行
 
 ```bash
 python main.py
 ```
 
-预期：弹出主聊天窗口。**首次没填 key 时**会显示「填个 API key 就能开始」引导 + 「打开设置」按钮，照着填完就能用。关闭窗口会收进系统托盘（点托盘图标可再唤起，右键 → 退出才真正关闭）。
+预期：弹出主聊天窗口。**首次没填 key 时**会显示「填个 API key 就能开始」引导 + 「打开设置」按钮，照着填完就能用。点 × 会问收进系统托盘还是退出（可以记住选择；收进托盘后点图标再唤起）。
 
-### 5.（可选）配置 MCP 工具扩展
+### 6.（可选）配置 MCP 工具扩展
 
 MCP（Model Context Protocol）让灵犀连接**外部工具服务器**，把它们的工具（读写文件 / 抓网页 / 查文档 / GitHub 等）动态加进 AI 的工具箱，**不改一行代码就能扩展能力**。
 
@@ -227,10 +235,13 @@ MCP（Model Context Protocol）让灵犀连接**外部工具服务器**，把它
 ## 文件结构
 
 ```
-main.py               主入口（高 DPI、Qt 应用、托盘；-p 走命令行）
+main.py               主入口（起外壳；-p 走命令行）
 src/                  主代码：对话主循环、工具、模型、会话、权限、验证、MCP、子 Agent ……
-src/ui/               界面（PySide6）
-src/browser/          侧栏浏览器
+src/control/          界面的规则：能不能发、要不要先问、卡上写什么
+src/ui/  src/shell/   窗口在 Python 这边的一半
+electron/             外壳：窗口、托盘、侧栏浏览器的网页
+web/                  界面页（React + TypeScript）
+src/browser/          侧栏浏览器的工具
 src/rag/              知识库
 scripts/              测试、评测和维护脚本
 roles/                角色卡（example.md 是模板）
@@ -332,7 +343,7 @@ python installer/build.py
 ```
 
 - `dist/LingxiCode-Setup-<版本>.exe`：安装程序。默认装到当前用户（`%LOCALAPPDATA%\Programs\灵犀Code`），不用管理员权限；装完有开始菜单入口和可选的桌面快捷方式，「设置 → 应用」里能卸载。配置和会话存在 `%APPDATA%\灵犀`，覆盖升级和卸载都不会动它们
-- `dist/灵犀Code/`：PyInstaller 打出的程序文件夹（`灵犀Code.exe` + `_internal/`），安装程序装的就是它，也可以直接打 zip 发
+- `dist/灵犀Code/`：Electron 外壳 + PyInstaller 打出的后台（`灵犀Code.exe` + `backend/`），安装程序装的就是它，也可以直接打 zip 发。要先跑过上面的 `python scripts/get_electron.py`
 - 版本号取 `src/__init__.py` 的 `__version__`
 - 安装程序没做代码签名：第一次运行时 Windows 会提示「已保护你的电脑」，点「更多信息 → 仍要运行」
 - 项目目录如果被沙箱工具（比如 Codex）打了低完整性标签（`icacls` 能看到 `Low Mandatory Level`），`dist/` 里的 exe 会以低权限运行，安装程序报「无法创建目录 …\Temp\is-….tmp，拒绝访问」：把安装程序复制到别处（比如桌面）再运行
@@ -341,8 +352,6 @@ python installer/build.py
 
 - **Python 3.14** 环境：旧版 LangChain API（如 `ConversationBufferMemory`）不可用，主程序已绕开
 - `config.json` 含 API 密钥，**已加入 `.gitignore`**，不要提交
-- Windows 高 DPI（125%/150%）下文字渲染由 `QT_ENABLE_HIGHDPI_SCALING` + `PassThrough` 策略处理
-- QTextBrowser 不支持 `<style>` 标签，Markdown HTML 必须使用内联样式
 - MiMo 模型通过 Anthropic 兼容接口调用
 
 ## License
@@ -352,7 +361,8 @@ python installer/build.py
 ## 致谢
 
 - [LangChain](https://github.com/langchain-ai/langchain)
-- [PySide6 / Qt for Python](https://wiki.qt.io/Qt_for_Python)
+- [Electron](https://www.electronjs.org/)
+- [React](https://react.dev/)
 
 ## 作者寄语
 
