@@ -6,9 +6,10 @@
 - **密钥**：已经存着的不发给网页，点了眼睛才单独给那一个（`formReveal`）；交上来的不进日志（web_message_view._on_post 认得 formSave）。
 - 命令、钩子、权限规则改了当场生效，不等「保存」；自定义模型和表单里的项点了「保存」才写。
 """
+import itertools
 import os
 
-from .. import __version__, hooks, paths
+from .. import __version__, hooks, paths, projects
 from .. import slash_commands as sc
 from ..control import edit_forms as ef
 from ..control import form_view as fv
@@ -18,6 +19,7 @@ from ..control.popups import Popup
 from ..control.settings_view import SettingsSheet
 from ..loop import Object
 from . import desktop, dialogs
+from .control_host import control_of
 from .desktop import FileDialog as QFileDialog
 
 NOT_SAVED = "还没有保存"
@@ -39,6 +41,46 @@ class Form:
         except (ValueError, OSError) as e:
             return str(e) or type(e).__name__
         return ""
+
+
+class FolderWindow(Form):
+    """项目的附加目录：加、移除当场生效，没有「保存」。"""
+
+    def __init__(self, host, project, name):
+        self._host, self._w, self.project = host, host._w, project
+        self._things = {}
+        self._n = itertools.count(1)
+        super().__init__("form", {
+            "title": "附加目录", "focus": "", "foot": f"最多 {projects.EXTRA_MAX} 个；隔离模式下不算在内",
+            "buttons": [{"key": "no", "text": "完成", "look": "primary"}],
+            "blocks": [{"kind": "note", "text": f"灵犀改这些文件夹里的文件，和改「{name}」里的一样对待：能改、能撤销、能看改动。"},
+                       {"kind": "list", "table": self._table()},
+                       {"kind": "buttons", "buttons": [{"what": "addFolder", "text": "＋ 添加文件夹…", "tip": "", "enabled": True}]}]})
+
+    def _table(self):
+        self._things.clear()                     # 重列一次编号就全换新的：晚到的点击落不到别的行上
+        return lists.view("folders", self._key, project=self.project)
+
+    def _key(self, path):
+        key = f"d{next(self._n)}"
+        self._things[key] = path
+        return key
+
+    def submit(self, values) -> str:
+        return ""
+
+    def do(self, what, key):
+        if what == "addFolder":
+            path = QFileDialog.getExistingDirectory(self._w, "选择要附加的文件夹", os.path.dirname(self.project))
+            if path and (why := control_of(self._w).add_extra_folder(self.project, path)):
+                dialogs.warning(self._w, "没加上", why + "。", detail=path, detail_label="选择的文件夹")
+        elif what == "dropFolder" and key in self._things:
+            if not control_of(self._w).drop_extra_folder(self.project, self._things[key]):
+                dialogs.warning(self._w, "没移除成", "名单没能写进文件（磁盘或权限问题），它还在生效。")
+        else:
+            return
+        if not self.popup.done:
+            self._host.send("settingsList", self.popup.id, self._table())
 
 
 class SettingsWindow(Form):
@@ -280,6 +322,10 @@ class WebSettings(Object):
                 "fields": fields, "swaps": swaps}
         return saved[-1] if self._run(Form("form", view, fields=fields, save=lambda v: saved.append(ef.save_hook(v, project, editing)))) else ""
 
+    def edit_folders(self, project, name):
+        """管理项目的附加目录。"""
+        self._run(FolderWindow(self, project, name))
+
     def card_waits(self, on):
         """有没有要点的卡在等（ShellCards 说的）。"""
         said = WAITING if on else ""
@@ -300,6 +346,6 @@ class WebSettings(Object):
             self.send("formSecret", id, key, form.secrets[key])
 
     def _got_settingsDo(self, id, what, key=""):
-        w = self.window
-        if w is not None and id == w.popup.id and self._popups.desk.counts(id):
+        w = self._open.get(id)
+        if hasattr(w, "do") and self._popups.desk.counts(id):
             w.do(what, key)

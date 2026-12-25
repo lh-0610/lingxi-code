@@ -638,7 +638,7 @@ export interface FieldPatch {
 }
 
 export interface SetButton {
-  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about";
+  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder";
   text: string;
   tip: string;
   enabled: boolean;
@@ -664,7 +664,7 @@ export interface SetGroup {
 }
 
 export interface SetList {
-  name: "models" | "rules" | "commands" | "hooks";
+  name: "models" | "rules" | "commands" | "hooks" | "folders";
   errors: string[];
   empty: string;
   groups: SetGroup[];
@@ -687,7 +687,7 @@ export interface SetPage {
 }
 
 export interface SetLink {
-  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about";
+  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder";
   text: string;
   icon: string;
   tip: string;
@@ -721,6 +721,7 @@ export interface PopupView {
   right?: boolean;
   foot?: string;
   fields?: FormField[];
+  blocks?: SetBlock[];
   swaps?: Record<string, Record<string, Record<string, FieldPatch>>>;
   pages?: SetPage[];
   page?: number;
@@ -980,4 +981,4 @@ export type OuterEvent =
   | { t: "debug" }
   | { t: "formSave"; id: string; values: Record<string, string | boolean> }
   | { t: "formReveal"; id: string; key: string }
-  | { t: "settingsDo"; id: string; what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about"; key?: string };
+  | { t: "settingsDo"; id: string; what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "hookOn" | "hookOff" | "openMyHooks" | "openProjectHooks" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder"; key?: string };

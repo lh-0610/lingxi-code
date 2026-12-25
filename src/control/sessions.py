@@ -332,6 +332,19 @@ class SessionControl:
         else:
             self.ui.warn("添加失败", "该项目已存在或路径无效。", path, "选择的目录")
 
+    def add_extra_folder(self, project, path) -> str:
+        """给项目加一个附加目录（用户在弹窗里选的）。返回没加成的原因，加上了是空串。"""
+        why = _projects.add_extra_dir(project, path)
+        if not why:
+            self.ui.refresh_project()
+        return why
+
+    def drop_extra_folder(self, project, path) -> bool:
+        done = _projects.remove_extra_dir(project, path)
+        if done:
+            self.ui.refresh_project()
+        return done
+
     def remove_current_project(self):
         current = _projects.get_current()
         if current and self._remove_project(_projects.get_current_name(), current):

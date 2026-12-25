@@ -3,6 +3,8 @@
 
 窗口（shell/app.py 的 ShellApp）的 mixin；方法里的 self 就是窗口。
 """
+import os
+
 from ..control import panels, task_view
 from . import desktop
 from .control_host import control_of
@@ -135,11 +137,13 @@ class SidePanelsMixin:
             else:
                 self.open_link_in_system(href)
             return
-        from .markdown_render import parse_file_link
+        from .markdown_render import in_extra_folder, parse_file_link
         target = parse_file_link(href)
         if target is None:
             return
         rel_path, line = target
+        if os.path.isabs(rel_path) and not in_extra_folder(rel_path):
+            return                       # 正文里只有附加目录里的文件才写完整路径；别处的不开
         self._open_file_in_panel(rel_path, line=line)
         self._settle_file_panel()
 

@@ -142,10 +142,3 @@ export function Frame({ view: v, note, form, cls, first, children }: {
     </footer>
   </div>;
 }
-
-export function FormBox({ view: v, note }: { view: PopupView; note: Note }) {
-  const form = useForm(v.id, v.fields!, v.swaps);
-  return <Frame view={v} note={note} form={form} cls="small" first={el => el.querySelector<HTMLElement>(`[data-field="${v.focus}"]`)}>
-    <div className="fbody">{v.fields!.map(f => <Field key={f.key} f={f} form={form} />)}</div>
-  </Frame>;
-}

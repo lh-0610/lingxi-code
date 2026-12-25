@@ -12,7 +12,8 @@ from .settings_form import model_name
 EMPTY = {"rules": "（还没有记住任何权限——在确认卡上点「允许并记住」后会出现在这里）",
          "commands": "（还没有自己的命令——点「新建命令」，或在发过的消息上点「存成命令」）",
          "hooks": "（还没有钩子——点「新建钩子」，或直接写配置文件）",
-         "models": "（还没有自定义模型，点下面的按钮添加）"}
+         "models": "（还没有自定义模型，点下面的按钮添加）",
+         "folders": "（还没有附加目录）"}
 NO_PROJECT = "现在没有打开项目"
 REVOKE_TIP = "撤销后立即恢复询问，本次运行中的会话也一样"
 SWITCH_TIP = "开着才会运行"
@@ -136,6 +137,16 @@ def _row(key, name, text, buttons, **more) -> dict:
             "buttons": buttons, **more}
 
 
+def folder_rows(project, row_key) -> list:
+    """附加目录一行一个。现在用不了的照样列出来说一声，不悄悄不见。"""
+    rows = []
+    for path in projects.extra_dirs(project):
+        ok = bool(projects.usable_root(path))
+        rows.append(_row(row_key(path), os.path.basename(path.rstrip("/")) or path, path.replace("/", "\\"), [_button("dropFolder", "移除", "只从名单里拿掉，不动里面的文件")],
+                         tip=path, state="" if ok else "找不到了" if not os.path.isdir(path) else "已经不是当初加的那个了", bad=not ok))
+    return rows
+
+
 def view(name, row_key, *, project=None, models=()) -> dict:
     errors, groups = [], []
     if name == "rules":
@@ -156,6 +167,8 @@ def view(name, row_key, *, project=None, models=()) -> dict:
                 rows.append(_row(row_key(h), h.label, hook_command(h), [_button("editHook", "编辑"), _button("deleteHook", "删除")], tip=h.path,
                                  where=where(h.scope), state=state, bad=bad, on=h.enabled))
             groups.append((title, rows))
+    elif name == "folders":
+        groups = [("", folder_rows(project, row_key))]
     else:
         groups = [("", [_row(row_key(m), model_name(m[1]), " · ".join(f"{head}: {word}" if head else word for head, word in model_parts(m[1])),
                              [_button("editModel", "编辑"), _button("deleteModel", "删除")]) for m in models])]

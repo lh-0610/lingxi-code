@@ -776,7 +776,32 @@ def _git_text(cwd: str, args: list[str], timeout: float = 5) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def place_of(cwd: str, path: str) -> tuple[str, str]:
+    """界面要看 path 时到哪个目录里看、在那里叫什么。相对路径、在 cwd 里的就是 cwd；别处的（附加目录里的、用户批准过写在
+    项目外的）到它自己那个文件夹里看——交给 cwd 的 git 会报「不在仓库里」。"""
+    if not os.path.isabs(path):
+        return cwd, path
+    full = os.path.normpath(path)
+    try:
+        inside = os.path.relpath(full, cwd) if cwd else ".."
+    except ValueError:              # 不在同一个盘
+        inside = ".."
+    if inside == ".." or inside.startswith(".." + os.sep):
+        return os.path.dirname(full), os.path.basename(full)
+    return cwd, inside.replace("\\", "/")
+
+
 def diff_numstat(cwd: str, rel_paths: list[str]) -> dict | None:
+    """这些文件相对上次提交的增删行数：{路径: (增, 删, 是否新文件)}。不在 cwd 里的到它自己那边去问；一处都问不出来返回 None。"""
+    groups = {}
+    for path in rel_paths:
+        at, name = place_of(cwd, path)
+        groups.setdefault(at, {})[name] = path
+    told = [({names[k]: v for k, v in got.items()}) for at, names in groups.items() if (got := _numstat(at, list(names))) is not None]
+    return {k: v for part in told for k, v in part.items()} if told else None
+
+
+def _numstat(cwd: str, rel_paths: list[str]) -> dict | None:
     """这些文件相对上次提交的增删行数：{相对路径: (增, 删, 是否新文件)}。
 
     工作区对比 HEAD（暂存过的也算进去）；二进制文件的行数是 None；git 还没跟踪的新文件
@@ -848,6 +873,7 @@ def _whole_text(cwd: str, rel_path: str, max_chars: int) -> str | None:
 
 def _file_diff_raw(cwd: str, rel_path: str, max_chars: int = 20000) -> str:
     """一个文件此刻相对上次提交的差异（只读，不记"已审阅"）。新文件 / 没有差异给出当前内容。"""
+    cwd, rel_path = place_of(cwd, rel_path)
     if not _git_available():
         return "git 未安装或不在 PATH 中，无法查看差异。"
     if not cwd or not _is_inside_git_repo(cwd):
@@ -961,8 +987,9 @@ def doc_diff_lines(cwd: str, rel_path: str, session_id: str = "") -> list[tuple]
     except OSError as e:
         return [(None, "note", f"读不了这个文件：{e}")]
     old, since = None, "上次提交"
-    if cwd and _git_available() and _is_inside_git_repo(cwd):
-        old = _git_bytes(cwd, "HEAD:./" + rel_path.replace("\\", "/"))
+    at, name = place_of(cwd, rel_path)
+    if at and _git_available() and _is_inside_git_repo(at):
+        old = _git_bytes(at, "HEAD:./" + name.replace("\\", "/"))
     created = False
     if old is None:
         old, known = _fh.session_baseline(session_id, cwd, full)

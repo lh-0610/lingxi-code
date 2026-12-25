@@ -374,7 +374,8 @@ def test_a_rule_that_could_not_be_taken_back_is_said(ui, answer, cfg, monkeypatc
 def test_the_page_cannot_add_a_rule_or_trust_a_hook():
     """设置里只有撤销和 Qt 版那几样，没有放行、信任的口子。"""
     acts = {n.removeprefix("_do_") for n in vars(web_settings.SettingsWindow) if n.startswith("_do_")}
-    assert acts == set(typing.get_args(web_protocol.SetAction)) == {
+    folders = {"addFolder", "dropFolder"}            # 附加目录那个小框的：加哪个是用户在系统的对话框里选的，网页给不了路径（test_extra_folders_ui.py）
+    assert not acts & folders and acts == set(typing.get_args(web_protocol.SetAction)) - folders == {
         "addModel", "editModel", "deleteModel", "revoke", "newCommand", "editCommand", "deleteCommand", "openMyCommands", "openProjectCommands", "newHook", "editHook",
         "deleteHook", "hookOn", "hookOff", "openMyHooks", "openProjectHooks", "browse", "roles", "logs", "config", "about"}
 

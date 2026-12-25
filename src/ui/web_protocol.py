@@ -984,7 +984,7 @@ class FieldPatch(TypedDict, total=False):
 
 SetAction = Literal[
     "addModel", "editModel", "deleteModel", "revoke", "newCommand", "editCommand", "deleteCommand", "openMyCommands", "openProjectCommands",
-    "newHook", "editHook", "deleteHook", "hookOn", "hookOff", "openMyHooks", "openProjectHooks", "browse", "roles", "logs", "config", "about"]
+    "newHook", "editHook", "deleteHook", "hookOn", "hookOff", "openMyHooks", "openProjectHooks", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder"]
 
 
 class SetButton(TypedDict):
@@ -1015,7 +1015,7 @@ class SetGroup(TypedDict):
 
 
 class SetList(TypedDict):
-    name: Literal["models", "rules", "commands", "hooks"]
+    name: Literal["models", "rules", "commands", "hooks", "folders"]
     errors: list[str]
     empty: str                               # 一行都没有时的话
     groups: list[SetGroup]
@@ -1075,6 +1075,7 @@ class PopupView(TypedDict):
     # 表单
     foot: NotRequired[str]                   # 底栏左边那行说明；note 有字时换成 note
     fields: NotRequired[list[FormField]]     # form
+    blocks: NotRequired[list[SetBlock]]      # form：不是一栏栏的框，是说明、列表和按钮（附加目录）
     swaps: NotRequired[dict[str, dict[str, dict[str, FieldPatch]]]]      # 哪一项 → 选了什么 → 别的哪几项换成什么样
     pages: NotRequired[list[SetPage]]        # settings
     page: NotRequired[int]                   # 打开时在第几页

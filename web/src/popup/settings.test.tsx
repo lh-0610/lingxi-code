@@ -347,3 +347,25 @@ describe('键盘', () => {
     expect(told).toEqual([{ t: 'popupClose', id: 's' }]);
   });
 });
+
+describe('附加目录', () => {
+  const folder = (key: string, name: string, over: Partial<SetRow> = {}) => row({ key, name, text: `D:/work/${name}`, buttons: [{ what: 'dropFolder', text: '移除', tip: '', enabled: true }], ...over });
+  const list = (rows: SetRow[]): SetList => ({ name: 'folders', errors: [], empty: rows.length ? '' : '（还没有附加目录）', groups: rows.length ? [{ title: '', rows }] : [] });
+  const view = (rows: SetRow[]): PopupView => ({ id: 'f', kind: 'form', title: '附加目录', focus: '', foot: '最多 5 个', buttons: [{ key: 'no', text: '完成', look: 'primary' }],
+    blocks: [{ kind: 'note', text: '一样对待' }, { kind: 'list', table: list(rows) }, { kind: 'buttons', buttons: [{ what: 'addFolder', text: '＋ 添加文件夹…', tip: '', enabled: true }] }] });
+
+  it('没有框也画得出来：说明、列表、按钮；点了报是哪一行，列表整份换', () => {
+    open(view([folder('d1', 'api'), folder('d2', 'types', { state: '找不到了', bad: true })]));
+    expect($$('.stext').map(el => el.textContent)).toEqual(['D:/work/api', 'D:/work/types']);
+    expect($('.srow .bad').textContent).toBe('找不到了');
+    expect(document.activeElement).toBe(button('完成'));
+    press($$('.srow button')[1]!);
+    press(button('＋ 添加文件夹…'));
+    expect(said('settingsDo')).toEqual([{ t: 'settingsDo', id: 'f', what: 'dropFolder', key: 'd2' }, { t: 'settingsDo', id: 'f', what: 'addFolder', key: '' }]);
+    apply(['settingsList', 'f', list([])]);
+    expect($$('.srow')).toEqual([]);
+    expect($('.stable').textContent).toBe('（还没有附加目录）');
+    press(button('完成'));
+    expect(said('popupPress')).toEqual([{ t: 'popupPress', id: 'f', key: 'no', text: '' }]);
+  });
+});

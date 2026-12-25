@@ -318,9 +318,11 @@ def _file_link_target(text: str, root: str, real_root: str = ""):
         return None
     rel, line = m.group("path"), int(m.group("line") or 0)
     rel = rel.replace("\\", "/")
-    # 绝对路径 / 家目录 / 盘符都不是项目内的写法
-    if not rel or rel.startswith(("/", "~")) or _DRIVE.match(rel):
+    # 绝对路径 / 家目录 / 盘符都不是项目内的写法；附加目录里的文件例外，它们只有完整路径这一种写法
+    if not rel or rel.startswith(("/", "~")):
         return None
+    if _DRIVE.match(rel):
+        return (rel, line) if in_extra_folder(rel) and os.path.isfile(rel) else None
     parts = [p for p in rel.split("/") if p not in ("", ".")]
     if not parts or ".." in parts or not all(_PATH_PART.fullmatch(p) for p in parts):
         return None
@@ -335,6 +337,23 @@ def _file_link_target(text: str, root: str, real_root: str = ""):
     if cache is not None:
         cache[key] = found
     return (found, line) if found else None
+
+
+def in_extra_folder(path: str) -> bool:
+    """这个完整路径在当前会话的附加目录里（按真实位置）。"""
+    from .. import session
+    from ..tools_common import _path_inside
+    return any(_path_inside(path, root) for root in _extra_roots(session))
+
+
+def _extra_roots(session) -> list:
+    cache = _path_cache
+    if cache is not None and ("extra",) in cache:
+        return cache[("extra",)]
+    roots = session.extra_roots()
+    if cache is not None:
+        cache[("extra",)] = roots
+    return roots
 
 
 def _project_file(root: str, parts: list, real_root: str = "") -> str:

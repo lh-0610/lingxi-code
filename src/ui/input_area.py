@@ -53,6 +53,11 @@ class InputAreaMixin:
             return
         if current:
             display = self._abbreviate_path(current, max_chars=60)
+            # 附加目录：+几个；悬停看是哪几个。隔离模式下不算在内，就不写
+            extra = _sess.extra_roots(active) if active.project in (current, _sess._UNSET) else []
+            if extra:
+                display += f"　+{len(extra)}"
+            also = "".join(f"\n附加目录：{root}" for root in extra)
             if is_isolated:
                 self.project_btn.setText(f"当前项目 {display}")
                 self.project_btn.setToolTip(
@@ -61,7 +66,7 @@ class InputAreaMixin:
                 )
             else:
                 self.project_btn.setText(f"当前项目 {display}")
-                self.project_btn.setToolTip(f"当前项目：{current}\n（点击切换 / 添加 / 移除项目）")
+                self.project_btn.setToolTip(f"当前项目：{current}{also}\n（点击切换 / 添加 / 移除项目）")
         else:
             self.project_btn.setText("无项目 · 全局工作区")
             self.project_btn.setToolTip("当前不在任何项目中\n（点击选择 / 添加项目）")

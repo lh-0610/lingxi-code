@@ -89,7 +89,8 @@ class _Files:
     def pick(self, name):
         """选了一项：是文件就返回它相对项目根的路径，是文件夹就进去、返回空串；不在这一层里返回 None。"""
         if name == ".." and self.dir:
-            self.dir = os.path.dirname(self.dir)
+            # 附加目录进去的第一层就是它的完整路径：再往上是项目根，不是它外面那个文件夹
+            self.dir = "" if self.dir in dict(self._list("")) else os.path.dirname(self.dir)
             return ""
         folder = dict(self._list(self.dir)).get(name)
         if folder is None:

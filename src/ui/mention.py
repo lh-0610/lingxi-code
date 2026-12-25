@@ -33,6 +33,10 @@ class MentionMixin:
             is_dir = os.path.isdir(os.path.join(target, n))
             out.append((n, is_dir))
         out.sort(key=lambda t: (not t[1], t[0].lower()))  # 文件夹优先，再按名
+        if not rel_dir:
+            # 最上面一层也列附加目录，写完整路径（进去以后每一层都从它开始）。带空格的写不进 @，不列
+            from .. import session
+            out += [(root.replace("\\", "/"), True) for root in session.extra_roots() if not any(ch.isspace() or ch == "@" for ch in root)]
         return out
 
 

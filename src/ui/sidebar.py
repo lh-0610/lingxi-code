@@ -86,6 +86,8 @@ class SidebarMixin:
             return None
         from .context_menus import add_item, make_menu
         menu = make_menu()
+        self._add_folders_item(menu, project_path)
+        menu.addSeparator()
         add_item(menu, "从列表移除此项目", lambda: self._remove_listed_project(project_path), icon="trash_lucide.svg", danger=True,
                  )
         return menu
@@ -168,8 +170,26 @@ class SidebarMixin:
         menu.addSeparator()
         add_item(menu, "添加项目...", self._add_project, icon="plus_lucide.svg")
         if current is not None:
+            self._add_folders_item(menu, current)
             add_item(menu, "从列表移除当前项目", self._remove_current_project, icon="trash_lucide.svg")
         menu.exec(self._project_menu_spot())
+
+    def _add_folders_item(self, menu, project):
+        """「附加目录…」：除了自己的文件夹，还有哪几个也算这个项目的。没登记在列表里的项目没地方存，不给。"""
+        from .. import projects as _projects
+        from .context_menus import add_item
+        found = next((p for p in _projects.list_projects() if p["path"] == project), None)
+        if found is None:
+            return
+        n = len(_projects.extra_dirs(project))
+        add_item(menu, f"附加目录（{n}）..." if n else "附加目录...", lambda: self.web_popups.settings.edit_folders(project, found["name"]), icon="folder_plus_lucide.svg",
+                 tip="前端、后端分在两个文件夹时，把另一个也加进来")
+
+    def _add_extra_folder(self, project, path) -> str:
+        return ChatControl.add_extra_folder(control_of(self), project, path)
+
+    def _drop_extra_folder(self, project, path) -> bool:
+        return ChatControl.drop_extra_folder(control_of(self), project, path)
 
     def _switch_project(self, path):
         ChatControl.switch_project(control_of(self), path)
