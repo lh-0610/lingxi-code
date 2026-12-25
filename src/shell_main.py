@@ -112,15 +112,19 @@ def _clean_up(single_instance):
     from .paths import logger
     single_instance.release()
 
+    unsure = []                             # 哪几步不敢说收干净了
+
     def quietly(step):
         try:
             step()
         except Exception:
+            unsure.append(step.__name__)
             logger.exception("退出收尾有一步没做成")
 
     def background():
         from .tools import stop_all_background
-        stop_all_background(shutdown=True)
+        if any(s["running"] is not False or s["tree_error"] for s in stop_all_background(shutdown=True)):
+            unsure.append("background")
 
     def office():
         if "src.office_host" in sys.modules:
@@ -145,7 +149,9 @@ def _clean_up(single_instance):
     until = time.monotonic() + 3
     for w in workers:
         w.join(max(0, until - time.monotonic()))
-    if not any(w.is_alive() for w in workers):
+    if unsure or any(w.is_alive() for w in workers):
+        logger.warning(f"没能确认都收干净了，剩下的由系统跟着这个进程一起结束：{unsure}")
+    else:
         win_job.let_go()
 
 

@@ -220,7 +220,7 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
 - **每加载一次页面换一个编号**，点击带着它；旧页面、上一个后台的迟到点击不收
 - **没有人能点就是没同意**，没有备用的 Qt 卡（`ShellCards.give_up`）：页面崩了、被换成 about:blank（内核不问就跳，实测）、八秒没画出来、反复崩，等着的卡都放掉，之后来的也当场放掉，直到页面回来。和 `--web-chat` 不同：那边页面回来会把卡再画一遍
 - **断线、真的退出**（`ShellApp.close_down` → `CardDesk.shut`）：显示着的、停靠在各会话上的、之后才到的一律没同意；都停下、收掉子进程；十秒退不完直接结束自己
-- **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
+- **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的；正常退出先逐个停，**有一步没能确认收干净就不撤这条规矩**；都停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
 - **打包**（`installer/build_shell.py`）：Electron ＋ 页面 ＋ PyInstaller 打的后台拼成一个文件夹，双击就能用。和现在的安装程序不相干，还没换成默认的。`electron/where.js` 分清是源码跑还是打好的包：**包不听 `LX_SHELL`、不给人接调试口**，`RunAsNode`、`NODE_OPTIONS`、`--inspect` 在 exe 里关掉，遥控（`drive.js`）只进 `--check` 的包。改了 `electron/` 里按文件名加载的东西，`test_shell_package.py` 会核对包里有没有带上
 - **排 PDF 由外壳做**（`electron/print.js`、`shell_print.py`）：后台里没有 Qt，所以 `write_document` 出 PDF 走 `pdf_web.outside`。不露面的窗口、单独不落盘的会话，不跑脚本、只放本地文件和 `data:`、嵌的网页不加载；HTML 和 PDF 都走临时文件夹，不经过界面页。做不成就报错，不退回简易排版（那个要 Qt）
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束

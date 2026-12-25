@@ -363,7 +363,7 @@ def list_snapshots(*, owner_id=None):
 def _kill_proc_tree(proc, timeout=3.0):
     """终止请求的回执，退出仍需另行核对。前台命令也共用此助手。
 
-    Windows 先 taskkill /T，失败时只尝试 kill 主进程并保留树错误。
+    Windows 先 taskkill /T；它没跑成（机器忙时几秒都不够）就自己收整棵树（win_tree），再不行只 kill 主进程并保留树错误。
     Unix 只 kill 主进程；这里不承诺进程组/树的完整终止。
     """
     result = {"request_sent": False, "tree_error": "", "error": ""}
@@ -390,6 +390,9 @@ def _kill_proc_tree(proc, timeout=3.0):
                                         _decode_chunk(killed.stdout or b""))[:1000]
             except Exception as exc:
                 result["tree_error"] = f"taskkill 请求失败: {type(exc).__name__}: {exc}"[:1000]
+            from . import win_tree
+            if win_tree.kill(proc):
+                return {"request_sent": True, "tree_error": "", "error": ""}
         else:
             result["tree_error"] = "此平台只请求终止主进程，未终止完整进程树"
         # 再核对一次，避免对已经退出的 Popen 继续按 PID 发请求。
