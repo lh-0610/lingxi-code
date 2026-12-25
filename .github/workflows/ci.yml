@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   lint-test:
-    # 灵犀是 Windows 桌面应用（taskkill / Windows Job Object / PySide6），CI 也跑 Windows 对齐真机
+    # 灵犀是 Windows 桌面应用（taskkill / Windows Job Object / Electron），CI 也跑 Windows 对齐真机
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,8 +52,17 @@ jobs:
       # 2026-10-28 起 CI 一直红、而开发机全绿。缺依赖时的降级路径由各自测试打桩覆盖，不靠少装。
       - name: Install deps
         run: pip install -r requirements-dev.txt -c requirements.lock
+      # 开真网页的用例（侧栏浏览器的安全规矩、确认卡的键盘……）要 Electron，没有就整份跳过，等于没人守着。
+      # 官方发布包，脚本里钉死版本和校验值
+      - name: Cache Electron
+        uses: actions/cache@v4
+        with:
+          path: ~/.lingxi/electron
+          key: electron-${{ runner.os }}-${{ hashFiles('src/electron_app.py', 'scripts/get_electron.py') }}
+      - name: Get Electron
+        run: python scripts/get_electron.py
       # 并行跑（pytest-xdist，在 requirements-dev 里）：串行要 32 分钟。按文件分给各进程，
       # 同一文件里的用例还在一个进程里，有共享夹具的不会被拆开。--capture=sys 不能省：默认按文件
-      # 描述符捕获输出，conftest 导入 PySide6 之后工作进程起不来（connection already closed）
+      # 描述符捕获输出，工作进程起不来（connection already closed）
       - name: Pytest
         run: python -m pytest scripts/ -q -n auto --dist loadfile --capture=sys
