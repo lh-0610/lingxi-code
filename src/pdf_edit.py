@@ -175,7 +175,8 @@ def _eight_bits(one):
     import numpy
     from PIL import Image
     dots = numpy.nan_to_num(numpy.asarray(one, dtype="float64"))
-    low, high = (0.0, 65535.0 if dots.max() > 255 else 255.0) if one.mode.startswith("I") else (dots.min(), dots.max())
+    # 整数的看最亮的点落在几位里：扫描仪、相机存的常是 10、12、14 位，按 16 位压就几乎全黑
+    low, high = (0.0, next((2.0 ** bits - 1 for bits in (8, 10, 12, 14) if dots.max() < 2 ** bits), 65535.0)) if one.mode.startswith("I") else (dots.min(), dots.max())
     return Image.fromarray(((dots - low) / ((high - low) or 1) * 255).clip(0, 255).astype("uint8"))
 
 
@@ -194,8 +195,8 @@ def from_image(name, data) -> bytes:
                     paper = Image.new("RGB", one.size, "white")
                     paper.paste(one, mask=one.getchannel("A"))
                     one = paper
-                elif one.mode not in ("RGB", "L", "1"):
-                    one = one.convert("RGB")
+                elif one.mode not in ("RGB", "L"):       # 1 位黑白的 Pillow 存不成 PDF
+                    one = one.convert("L" if one.mode == "1" else "RGB")
                 buf = io.BytesIO()
                 one.save(buf, "PDF", resolution=72, quality=92)
                 sheet = PdfReader(buf).pages[0]

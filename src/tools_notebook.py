@@ -18,7 +18,7 @@ import uuid
 
 from langchain_core.tools import tool
 
-from .tools_common import _mark_current_dirty, _resolve_path, _subagent_path_rejection
+from .tools_common import _mark_current_dirty, _find_path, _subagent_path_rejection
 
 _MODES = ("replace", "insert", "delete")
 _TYPES = ("code", "markdown", "raw")
@@ -152,7 +152,7 @@ def notebook_edit(path: str, cell: int, source: str = "", mode: str = "replace",
     except (TypeError, ValueError):
         return "cell 要是整数（从 1 数起）"
     try:
-        full = _resolve_path(path)
+        full = _find_path(path)
         if not full.lower().endswith(".ipynb"):
             return "notebook_edit 只改 .ipynb 文件；其它文件用 edit_file / write_file"
         reject = _subagent_path_rejection(full, "文件")

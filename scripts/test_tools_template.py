@@ -382,3 +382,17 @@ def test_looking_at_one_of_many_is_enough(people, workspace):  # noqa: F811
     assert V.gaps_from_state(v) == []
     tools.fill_template.invoke({**BATCH, "output": "出/{{姓名}}.docx"})
     assert V.gaps_from_state(v), "又写了一遍，要重新看"
+
+
+def test_one_changed_afterwards_has_to_be_looked_at_itself(people, workspace):  # noqa: F811
+    from src import session, verification as V
+    from src.tools_read import read_file
+    v = session.get_verification()
+    V.reset_verification(v)
+    tools.fill_template.invoke({**BATCH, "output": "出/{{姓名}}.docx"})
+    first, second, *_ = sorted((workspace / "出").glob("*.docx"))
+    tools.edit_document.invoke({"path": f"出/{second.name}", "changes": [{"op": "append", "content": "另外说一句"}]})
+    read_file.invoke({"path": f"出/{first.name}"})
+    assert V.gaps_from_state(v), "单独又改过的那份没人看过"
+    read_file.invoke({"path": f"出/{second.name}"})
+    assert V.gaps_from_state(v) == []

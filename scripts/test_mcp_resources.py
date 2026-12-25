@@ -79,9 +79,30 @@ def test_lists_that_come_in_pages():
         return SimpleNamespace(resources=[f"r{n}"], next_cursor=str(n + 1) if n < 2 else None)
 
     async def endless(params=None):
-        return SimpleNamespace(resources=["x"], nextCursor="again")
+        asked.append(0)
+        return SimpleNamespace(resources=[f"x{len(asked)}"], nextCursor=f"c{len(asked)}")
     assert asyncio.run(_every_page(ask, "resources")) == ["r0", "r1", "r2"] and asked == [0, 1, 2]
     assert len(asyncio.run(_every_page(endless, "resources"))) == 50
+
+
+def test_a_server_that_does_not_know_pages():
+    import asyncio
+    from types import SimpleNamespace
+    from src.mcp_client import _every_page
+
+    async def same(params=None):
+        return SimpleNamespace(resources=["a", "b"], next_cursor="x")
+
+    async def breaks(params=None):
+        if params:
+            raise RuntimeError("第二页坏了")
+        return SimpleNamespace(resources=["a"], next_cursor="x")
+
+    async def dead(params=None):
+        raise RuntimeError("连第一页都没有")
+    assert asyncio.run(_every_page(same, "resources")) == ["a", "b"] and asyncio.run(_every_page(breaks, "resources")) == ["a"]
+    with pytest.raises(RuntimeError):
+        asyncio.run(_every_page(dead, "resources"))
 
 
 def test_a_sub_agent_may_not_read(servers, workspace):  # noqa: F811

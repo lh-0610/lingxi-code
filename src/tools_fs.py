@@ -20,7 +20,7 @@ from langchain_core.tools import tool
 from . import file_history as _file_history
 from . import state
 from .tools_common import (
-    _resolve_path, _subagent_path_rejection, _mark_current_dirty, _path_inside,
+    _find_path, _resolve_path, _subagent_path_rejection, _mark_current_dirty, _path_inside,
     _current_subagent_worktree, root_of,
 )
 
@@ -87,7 +87,7 @@ def delete_path(path: str) -> str:
         path: 要删除的路径。
     """
     try:
-        full = _resolve_path(path)
+        full = _find_path(path)
         reject = _subagent_path_rejection(full, "文件")
         if reject:
             return reject
@@ -282,7 +282,7 @@ def _both_paths(source: str, destination: str, action: str = "复制"):
 
     移动的源和目标都必须在项目里（原文件要从原处挪走）；复制只读源，项目外的可以复制进来，
     复制到项目外由确认卡按"项目外写入"每次问。"""
-    src = _resolve_path(source)
+    src = _find_path(source)
     dst = _resolve_path(destination)
     for path in (src, dst):
         reject = _subagent_path_rejection(path, "文件")

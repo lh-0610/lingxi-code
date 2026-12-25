@@ -121,6 +121,16 @@ def test_very_short_names_are_not_looked_up_elsewhere(workspace):  # noqa: F811
     assert rename("me", "you", "a.py")[0].startswith("成功改名"), "只在这一个文件里的照样能改"
 
 
+def test_a_variable_inside_one_function_is_its_own(workspace, monkeypatch):  # noqa: F811
+    """函数里的局部变量：别的文件里有多少同名的都不相干，不能因为「太多」就不改。"""
+    monkeypatch.setattr(R, "JEDI_FILES", 1)
+    write(workspace, a_dot_py="def f():\n    df = 1\n    return df + 1\n\n\nclass C:\n    def g(self):\n        self.total = 1\n\n\ndef h():\n    global shared\n    shared = 2\n",
+          b_dot_py="df = 5\ntotal = df\nshared = 1\n")
+    assert rename("df", "frame", "a.py", line=2)[0].startswith("成功改名") and "df = 5" in (workspace / "b.py").read_text(encoding="utf-8")
+    for name, line in (("total", 8), ("shared", 13)):
+        assert "太多" in rename(name, "other", "a.py", line=line)[0], f"{name} 外面用得到"
+
+
 def test_built_ins_written_in_c_are_not_ours(workspace):  # noqa: F811
     write(workspace, a_dot_py="import math\n\nprint(math.sqrt(4))\n")
     out, ui = rename("sqrt", "root", "a.py")

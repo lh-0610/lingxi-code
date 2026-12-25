@@ -16,7 +16,7 @@ from . import state
 from . import file_history as _file_history
 from .paths import logger
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
-    _resolve_path, root_of, _subagent_path_rejection, _mark_current_dirty, _mark_current_check,
+    _find_path, _resolve_path, root_of, _subagent_path_rejection, _mark_current_dirty, _mark_current_check,
     _outside_project_refusal, _outside_project, approve_outside_write,
 )
 
@@ -604,7 +604,7 @@ def edit_file(path: str, old_string: str, new_string: str, replace_all: bool = F
     if old_string == new_string:
         return "失败：old_string 和 new_string 相同，不需要替换"
 
-    full = _resolve_path(path)
+    full = _find_path(path)
     reject = _subagent_path_rejection(full, "文件")
     if reject:
         return reject
@@ -815,7 +815,7 @@ def apply_patch(patch: str) -> str:
             errors.append(f"路径为空（{action} 操作）")
             continue
 
-        resolved = _resolve_path(path)
+        resolved = _resolve_path(path) if action == "add" else _find_path(path)
         if not root_of(resolved):
             errors.append(f"路径超出项目范围，不允许: {path}")
             continue

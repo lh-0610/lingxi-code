@@ -13,7 +13,7 @@ from . import doc_writers as _w
 from . import state
 from .doc_formats import OLD_FORMATS
 from .paths import logger
-from .tools_common import _mark_current_dirty, _resolve_path, _subagent_path_rejection
+from .tools_common import _mark_current_dirty, _find_path, _resolve_path, _subagent_path_rejection
 
 def _image_resolver(warnings_out):
     def resolve(src):
@@ -25,7 +25,7 @@ def _image_resolver(warnings_out):
             return None
         if src.startswith("file:///"):
             src = src[len("file:///"):]
-        full = _resolve_path(src)
+        full = _find_path(src)
         if _subagent_path_rejection(full, "文件"):
             return None
         return full
@@ -43,7 +43,7 @@ def _missing_package(e: ImportError) -> str:
 
 def _target(path, allowed, tool_name):
     """解析目标路径并核对扩展名。返回 (完整路径, 扩展名, 错误)。"""
-    full = _resolve_path(path)
+    full = (_find_path if tool_name.startswith("edit") else _resolve_path)(path)
     ext = os.path.splitext(full)[1].lower()
     if ext in OLD_FORMATS:
         return full, ext, f"{tool_name} 不写老格式 {ext}，请用 {OLD_FORMATS[ext]}"
@@ -160,7 +160,7 @@ def edit_excel(path: str, changes: list[dict]) -> str:
 
 
 def _read_template(path, ext) -> bytes:
-    full = _resolve_path(path)
+    full = _find_path(path)
     if reject := _subagent_path_rejection(full, "文件"):
         raise _w.DocError(reject)
     same = {".docx": (".docx", ".dotx"), ".pptx": (".pptx", ".potx")}.get(ext)

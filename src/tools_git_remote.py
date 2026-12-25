@@ -25,7 +25,7 @@ from .paths import logger
 from .tools_common import confined, fence, seen_from
 from .tools_git import _GIT, _git_available, _git_text, _is_inside_git_repo
 
-PUSH_S, GH_S = 180, 60
+PUSH_S, GH_S, SWITCH_S = 180, 60, 600
 HISTORY_BYTES = 40 * 1024 * 1024          # 找密钥时最多看这么多
 _shown = {}                      # 哪个仓库的确认卡上写的是什么：{目录: (分支, 远端, 地址…, 提交)}
 _lock = threading.Lock()
@@ -265,7 +265,8 @@ def _switch(branch, create, start, repo) -> str:
         raise _Refused(f"分支名不对：{branch!r}")
     if start.startswith("-"):
         raise _Refused(f"start 写错了：{start!r}")
-    code, out, err = _run([*_GIT, "switch", "--no-overwrite-ignore", *(["-c", branch, *([start] if start else [])] if create else [branch])], cwd, 60)
+    # 点了停止也让它做完：切到一半停掉，文件一半新一半旧，还留下一把锁，之后什么 git 命令都跑不了
+    code, out, err = _finish_switch(cwd, [*_GIT, "switch", "--no-overwrite-ignore", *(["-c", branch, *([start] if start else [])] if create else [branch])], cwd, SWITCH_S, stops=False)
     if code:
         why = (err or out).strip()
         if "already exists" in why:
@@ -277,6 +278,20 @@ def _switch(branch, create, start, repo) -> str:
     from .workspace_changes import files_replaced
     files_replaced(cwd)
     return f"{'新建并切到' if create else '切到'}分支 {branch}" + (f"\n{out.strip()}" if out.strip() else "")
+
+
+def _finish_switch(cwd, cmd, *how, **more) -> tuple:
+    began = time.time()
+    try:
+        return _run(cmd, *how, **more)
+    except _Cut as e:                                    # 十分钟都没切完
+        lock = os.path.join(_git(cwd, "rev-parse", "--absolute-git-dir"), "index.lock")
+        try:
+            if os.path.getmtime(lock) >= began - 2:      # 是刚才那个留下的才收拾，别人的不碰
+                os.remove(lock)
+        except OSError:
+            pass
+        raise _Refused(f"{e}。切到一半，文件可能有的换了有的没换：先看 git_status，再决定是接着切还是换回来") from None
 
 
 @tool(parse_docstring=True)
@@ -291,7 +306,7 @@ def git_push(repo: str = "") -> str:
 
 def _push(repo) -> str:
     cwd = _repo(repo)
-    branch, remote, *_urls, head = going = _going(cwd)
+    branch, remote, *urls, head = going = _going(cwd)
     with _lock:
         seen = _shown.pop(cwd, None)
     if seen is not None and seen != going:
@@ -302,7 +317,7 @@ def _push(repo) -> str:
         if not code:
             _run([*_GIT, "branch", f"--set-upstream-to={remote}/{branch}", branch], cwd, 10)          # 同 push -u；推的是提交不是分支名，-u 不管用
     except _Cut as e:
-        raise _Refused(f"{e}。{_landed(cwd, remote, branch, head)}") from None
+        raise _Refused(f"{e}。{_landed(cwd, urls, branch, head)}") from None
     text = f"{out}\n{err}".strip()
     if code:
         if "non-fast-forward" in text or "fetch first" in text:
@@ -318,15 +333,20 @@ def _push(repo) -> str:
     return f"已推送 {branch} → {remote}（{len(commits)} 个提交，到 {head[:8]}）" + (f"\n开 PR：用 create_pr，或者打开 {link}" if link else "")
 
 
-def _landed(cwd, remote, branch, head) -> str:
-    """推到一半停下了：到底上去没有，问远端，别猜。"""
-    try:
-        code, out, _err = _run([*_GIT, "ls-remote", "--heads", remote, f"refs/heads/{branch}"], cwd, 8, stops=False)
-    except _Refused:
-        code, out = 1, ""
-    if code:
-        return f"远端没有回话，不知道推上去没有。之后用 git ls-remote --heads {remote} {branch} 看一眼"
-    return f"但停下之前已经推上去了，远端的 {branch} 就是这次的提交" if out.startswith(head) else f"远端的 {branch} 没有变，这次没推上去"
+def _landed(cwd, urls, branch, head) -> str:
+    """推到一半停下了：到底上去没有，问远端，别猜。问的是推送的地址——它可以和取的地址不一样，也可以有好几个。"""
+    said = []
+    for url in urls:
+        try:
+            code, out, _err = _run([*_GIT, "ls-remote", "--heads", url, f"refs/heads/{branch}"], cwd, 8, stops=False)
+        except _Refused:
+            code, out = 1, ""
+        where = _safe_url(url) if len(urls) > 1 else "远端"
+        if code:
+            said.append(f"{where}没有回话，不知道推上去没有，之后用 git ls-remote --heads {_safe_url(url)} {branch} 看一眼")
+        else:
+            said.append(f"但停下之前已经推上去了，{where}的 {branch} 就是这次的提交" if out.startswith(head) else f"{where}的 {branch} 没有变，这次没推上去")
+    return "；".join(said)
 
 
 @tool(parse_docstring=True)

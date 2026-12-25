@@ -119,7 +119,7 @@ def fence(tag: str, text: str, about: str = "untrusted") -> str:
 
 def confined(path: str) -> tuple[str, str]:
     """只在「项目内」干活的工具用：(path 的完整路径, 围着它干活的目录)。不在项目和附加目录里时目录是空串；不给 path 就是项目根。"""
-    full = _resolve_path(path) if path else _project_cwd()
+    full = _find_path(path) if path else _project_cwd()
     return full, work_root(full) if not path or root_of(full) else ""
 
 
@@ -129,22 +129,34 @@ def seen_from(root: str) -> str:
 
 
 def _resolve_path(path: str) -> str:
-    """相对路径按当前项目根解析；绝对路径原样返回。
-
-    模型常在前面多写一层项目文件夹自己的名字（项目是 shop，写 shop/src/a.py）：项目里没有叫这个名字的子文件夹、去掉这一层又正好
-    有这个文件的，就是它。不去掉的话每次都要撞几回「文件不存在」（2026-12-26 本机模型六件事里有两件这样）。"""
+    """相对路径按当前项目根解析；绝对路径原样返回。读、改**已经有的**文件用 _find_path。"""
     if not path:
         return path
-    if os.path.isabs(path):
-        return _spaced(path)
+    return _spaced(path if os.path.isabs(path) else os.path.normpath(os.path.join(_project_cwd(), path)))
+
+
+def _find_path(path: str) -> str:
+    """要用一个已经有的文件或文件夹时，路径怎么解析。
+
+    模型常在前面多写一层项目文件夹自己的名字（项目是 shop，写 shop/src/a.py）：项目里没有叫这个名字的子文件夹、去掉这一层又正好
+    有这个文件的，就是它。不去掉的话每次都要撞几回「文件不存在」（2026-12-26 本机模型六件事里有两件这样）。
+    **新建、写到哪儿的那个路径不能用它**：在项目 shop 里新建包 shop/main.py，会变成盖掉根下的 main.py。"""
+    if not path or os.path.isabs(path):
+        return _resolve_path(path)
     root = _project_cwd()
-    full = os.path.normpath(os.path.join(root, path))
     first, _, rest = os.path.normpath(path).partition(os.sep)
     if rest and not os.path.lexists(os.path.join(root, first)):
         names = {os.path.basename(p.rstrip("\\/")).casefold() for p in (root, _session.current_project() or root)}          # 隔离区的文件夹是另一个名字
         if first.casefold() in names and os.path.lexists(inner := os.path.join(root, rest)):
             return inner
-    return _spaced(full)
+    return _resolve_path(path)
+
+
+def _shown_path(path: str) -> str:
+    """交给 git 的相对路径：多写了一层项目名的去掉，别的原样。"""
+    if not path or os.path.isabs(path) or os.path.normcase(found := _find_path(path)) == os.path.normcase(os.path.normpath(os.path.join(_project_cwd(), path))):
+        return path
+    return os.path.relpath(found, _project_cwd())
 
 
 _EDGE = re.compile(r"(?<=[\u3400-\u9fff]) (?=[A-Za-z0-9])|(?<=[A-Za-z0-9]) (?=[\u3400-\u9fff])")

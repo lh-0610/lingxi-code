@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from langchain_core.tools import tool
 
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
-    _path_inside, _project_cwd, _resolve_path, _subagent_path_rejection, seen_from, work_root,
+    _path_inside, _project_cwd, _find_path, _subagent_path_rejection, seen_from, work_root,
 )
 
 
@@ -79,12 +79,12 @@ def find_definition(name: str, path: str = "", line: int = 0) -> str:
         path: 从这个文件里的引用点去跟踪定义；留空在整个项目找。
         line: 符号所在行号（1 起，配合 path 更准）。
     """
-    proj_dir = work_root(_resolve_path(path)) if path else _project_cwd()
+    proj_dir = work_root(_find_path(path)) if path else _project_cwd()
 
     # ── 优先尝试 LSP ──
     _resolved = None
     if path:
-        _resolved = _resolve_path(path)
+        _resolved = _find_path(path)
         reject = _subagent_path_rejection(_resolved, "文件")
         if reject:
             return reject
@@ -125,7 +125,7 @@ def find_definition(name: str, path: str = "", line: int = 0) -> str:
     proj = jedi.Project(root)
     names = []
     if path:
-        full = _resolved if _resolved else _resolve_path(path)
+        full = _resolved if _resolved else _find_path(path)
         reject = _subagent_path_rejection(full, "文件")
         if reject:
             return reject
@@ -276,10 +276,10 @@ def _jedi_note(root, name) -> str:
 
 def _references(name, path, line):
     """([(完整路径, 第几行)], 谁查的, 根目录)；查不了是一句说明。"""
-    proj_dir = work_root(_resolve_path(path)) if path else _project_cwd()
+    proj_dir = work_root(_find_path(path)) if path else _project_cwd()
     resolved = src = None
     if path:
-        resolved = _resolve_path(path)
+        resolved = _find_path(path)
         if reject := _subagent_path_rejection(resolved, "文件"):
             return reject
         try:

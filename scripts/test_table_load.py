@@ -376,3 +376,15 @@ def test_a_day_is_a_day_even_when_some_have_a_time():
     """一列里有一格带时间，以前全写上 00:00:00：= '2026-01-31' 一行都查不到，<= 漏掉 31 日。"""
     t = tl.build("t", "t", list(enumerate([["日期"], ["2026-01-31"], ["2026-01-05 9:05"]], 1)))
     assert column(t, "日期") == ["2026-01-31", "2026-01-05 09:05:00"] and said(t, "date(", "按哪天比")
+
+
+def test_subtotals_in_a_csv_too():
+    """CSV 里的数读出来是字：以前不认，同一份表 xlsx 算 350、CSV 算 700。"""
+    rows = [["城市", "数"], ["北京", "1"], ["北京 汇总", "1"], ["East", "2"], ["East Total", "2"], ["总计", "3"]]
+    t = tl.build("t", "t", list(enumerate(rows, 1)))
+    assert column(t, "数") == [1, 2] and [r[0] for r in t.totals] == [3, 5, 6]
+
+
+def test_names_of_metrics_are_not_totals():
+    rows = [["指标", "值"], ["http_requests_total", 5], ["errors_total", 1], ["latency", 2]]
+    assert column(tl.build("t", "t", list(enumerate(rows, 1))), "值") == [5, 1, 2]

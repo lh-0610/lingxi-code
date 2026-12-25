@@ -146,6 +146,9 @@ def losses(before: bytes, after: bytes) -> tuple:
     return [(label, n, m) for label, (n, m) in lost.items()], small
 
 
+_NUMBER_CELL = re.compile(rb'<(?:\w+:)?c\b([^>]*[^/>])>\s*<(?:\w+:)?v>([^<]+)</')
+
+
 def numbers_not_dates(wb, data: bytes) -> None:
     """格式是日期、数大得不是日期的格子（格式设成日期、里面敲了 20260105），openpyxl 读成了 #VALUE!，存回去原来的数就没了。
     从原文件里把数找回来。"""
@@ -157,12 +160,12 @@ def numbers_not_dates(wb, data: bytes) -> None:
         for title, part in _sheet_parts(z).items():
             if title not in lost:
                 continue
-            text = z.read(part)
-            for cell in lost[title]:
-                m = re.search(rb'<(?:\w+:)?c\b(?=[^>]*\br="%s")([^>]*)>(?:(?!</(?:\w+:)?c>).)*?<(?:\w+:)?v>([^<]+)<' % cell.coordinate.encode(), text, re.S)
-                if m and not re.search(rb'\bt="(?!n")', m[1]):          # 有 t="e" 的是真的错误值
+            wanted = {cell.coordinate.encode(): cell for cell in lost[title]}
+            for m in _NUMBER_CELL.finditer(z.read(part)):            # 从头到尾扫一遍：一格一格去搜，几千格要搜半分钟
+                at = re.search(rb'\br="([^"]+)"', m[1])
+                if at and at[1] in wanted and not re.search(rb'\bt="(?!n")', m[1]):          # 有 t="e" 的是真的错误值
                     number = float(m[2])
-                    cell.value = int(number) if number.is_integer() else number
+                    wanted[at[1]].value = int(number) if number.is_integer() else number
 
 
 # ── 图表 ──────────────────────────────────────────────

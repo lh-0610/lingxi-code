@@ -338,3 +338,18 @@ def test_a_number_in_a_date_cell_stays():
     new = W.edit_xlsx(saved(wb), [{"op": "set", "cell": "B1", "value": "y"}])[0]
     text = zipfile.ZipFile(io.BytesIO(new)).read("xl/worksheets/sheet1.xml").decode()
     assert "<v>20260105</v>" in text and "1500000000" in text and "#VALUE!" not in text
+
+
+def test_many_such_cells_do_not_take_minutes():
+    """一格一格从头搜：5000 行要半分钟。"""
+    import time
+    from openpyxl.styles import NamedStyle
+    wb = openpyxl.Workbook()
+    wb.add_named_style(NamedStyle("d", number_format="yyyy/m/d"))
+    for i in range(6000):
+        wb.active.append([20260101 + i, i])
+        wb.active.cell(i + 1, 1).number_format = "yyyy/m/d"
+    data = saved(wb)
+    begin = time.monotonic()
+    ws = W._load_xlsx(data, ".xlsx").active
+    assert time.monotonic() - begin < 8 and [ws.cell(r, 1).value for r in (1, 6000)] == [20260101, 20266100] and ws["B2"].value == 1

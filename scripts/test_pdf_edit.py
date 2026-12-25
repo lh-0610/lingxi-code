@@ -318,3 +318,23 @@ def test_pages_left_out_are_said(workspace):  # noqa: F811
     (workspace / "b.pdf").write_bytes(B)
     out = tools.edit_pdf.invoke({"output": "c.pdf", "parts": [{"file": "a.pdf", "pages": "1"}, {"file": "b.pdf"}, {"file": "a.pdf", "pages": "3-4"}]})
     assert "a.pdf 一共 5 页，第 2、5 页没有用上" in out and "b.pdf 一共" not in out
+
+
+@pytest.mark.parametrize("top, darkest_white", [(4095, 230), (1023, 230), (60000, 200)])
+def test_scans_of_fewer_bits_are_not_black(top, darkest_white):
+    import numpy
+    from PIL import Image
+    dots = numpy.full((40, 40), top, dtype="uint16")
+    dots[:5] = 0
+    got = numpy.asarray(P._eight_bits(Image.fromarray(dots)))
+    assert got[20, 20] >= darkest_white and got[0, 0] == 0
+
+
+@pytest.mark.parametrize("kind", ["PNG", "TIFF"])
+def test_black_and_white_scans(kind):
+    from PIL import Image
+    picture = Image.new("1", (200, 300), 1)
+    picture.paste(0, (20, 20, 100, 100))
+    buf = io.BytesIO()
+    picture.save(buf, kind)
+    assert len(looks(P.from_image("扫描", buf.getvalue()))) == 1

@@ -23,6 +23,7 @@ _FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallba
 _PARTS = re.compile(r"word/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml|ppt/(?:slides|notesSlides)/[^/]+\.xml")
 _MERGE = re.compile(r'\s*MERGEFIELD\s+(?:"([^"]+)"|(\S+))', re.I)
 _MERGE_IN = re.compile(r"\bMERGEFIELD\b", re.I)
+_LOOSE = "\u2060"                 # 邮件合并域带来的格式：值对不上格式时照字写，不算错
 _MAX_PART = 64 * 1024 * 1024
 
 
@@ -225,7 +226,8 @@ def _plain_fields(tree, mark) -> None:
         if re.search(r"\\\*\s*(chinesenum|dbchar|dbnum)", code, re.I):
             raise DocError(f"「{m[1] or m[2]}」这个域要写成中文数字，换成 {a}{m[1] or m[2]}|大写{b} 再填")
         fmt = re.search(r'\\[#@]\s*(?:"([^"]*)"|(\S+))', code)            # 域自己带的数字、日期格式
-        return (m[1] or m[2]) + (f"|{fmt[1] or fmt[2]}" if fmt else "")
+        # 打个记号（_LOOSE）：域里的格式是给数和日期的，碰上「长期」「面议」照字写，Word 也是这样；Word 的 % 不乘 100
+        return (m[1] or m[2]) + (f"|{_LOOSE}{(fmt[1] or fmt[2]).replace('%', chr(34) + '%' + chr(34))}" if fmt else "")
     for field in list(tree.iter(_W + "fldSimple")):
         name = name_of(field.get(_W + "instr") or "")
         runs = field.findall(_W + "r")
@@ -268,8 +270,11 @@ def text_of(value, fmt="") -> str:
         value, own = value
     if value is None:
         return ""
+    loose, fmt = fmt.startswith(_LOOSE), fmt.removeprefix(_LOOSE)
     if fmt:
-        value = _typed(value, number_text.is_date(fmt))
+        plain, value = value, _typed(value, number_text.is_date(fmt))
+        if loose and isinstance(plain, str) and (isinstance(value, str) or number_text.is_date(fmt) != isinstance(value, (_dt.date, _dt.time, _dt.timedelta))):
+            return plain
         if fmt == "大写":
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise DocError(f"「{value}」不是数字，写不成大写金额")

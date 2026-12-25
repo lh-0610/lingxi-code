@@ -23,7 +23,7 @@ from langchain_core.tools import tool
 from . import session as _session
 from . import state
 from .paths import logger
-from .tools_common import _no_ui_refusal, _outside_project, _project_cwd, _resolve_path, _subagent_command_rejection, _subagent_path_rejection, work_root
+from .tools_common import _no_ui_refusal, _outside_project, _project_cwd, _find_path, _subagent_command_rejection, _subagent_path_rejection, work_root
 from .tools_notebook import _dump, _source_text
 
 MAX_SECONDS = 3600
@@ -251,7 +251,7 @@ def notebook_run(path: str, cell: int = 0, timeout: int = 600, save: bool = True
 
 def _run(path, upto, seconds, save) -> str:
     from .tools_check import _resolve_python
-    full = _resolve_path(path)
+    full = _find_path(path)
     if reject := _subagent_path_rejection(full, "文件"):
         raise _Refused(reject)
     if not full.lower().endswith(".ipynb") or not os.path.isfile(full):

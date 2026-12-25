@@ -176,16 +176,23 @@ class _Exchange:
                     break
                 size += len(chunk)
                 self.chunks.append(chunk)
-        except Exception as e:                # 喊停时连接是从外面关掉的，这里读出什么错都不要紧
+        except Exception as e:                # 喊停时连接是从外面断开的，这里读出什么错都不要紧
             self.error = e
         finally:
             self.done.set()
+            if self.resp is not None:
+                _safe_close(self.resp)
+            self._session.close()
 
     def stop(self):
+        """喊停。**不能从外面 close**：读的那边正拿着锁等下一个字节，close 要等它放锁，等于陪它一起等到超时。
+        把套接字断开，它马上读到头，自己收拾。"""
         self.over = True
-        if self.resp is not None:
-            _safe_close(self.resp)
-        self._session.close()
+        connection = getattr(getattr(self.resp, "raw", None), "_connection", None)
+        try:
+            connection.sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError):                # 已经收完放掉了，或者还没连上：等它自己到时间
+            pass
 
 
 def _proxies(url) -> dict:
@@ -208,11 +215,11 @@ def _send(method, url, headers, data, where, _address, timeout, max_chars) -> st
             if state.stop_flag:
                 cut = "用户停止了，只收了一部分"
             elif time.monotonic() - begin > timeout:
-                cut = f"{timeout} 秒到了还在发，只收了前面的"
+                cut = f"{timeout} 秒到了还没说完，只收了前面的"
             if cut:
                 break
     finally:
-        resp, e, raw = going.resp, None if cut else going.error, b"".join(going.chunks)          # 先看清楚再关：关了那边就会报错
+        resp, e, raw = going.resp, None if cut else going.error, b"".join(going.chunks)          # 先看清楚再断：断了那边就会报错
         going.stop()
     if resp is None:
         if cut:
@@ -225,6 +232,8 @@ def _send(method, url, headers, data, where, _address, timeout, max_chars) -> st
         raise _Bad(str(e)[:400])
     if len(raw) > MAX_BYTES:
         cut = f"内容超过 {MAX_BYTES // 1024 ** 2} MB，只收了前面的"
+    elif e is not None and "timed out" in str(e).lower():       # 连接自己的读超时先到了，和上面是一回事
+        cut = f"{timeout} 秒到了还没说完，只收了前面的"
     elif e is not None:
         cut = "没收完就断了" if raw else f"没收到内容（{type(e).__name__}）"
     spent = time.monotonic() - begin

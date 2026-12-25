@@ -138,7 +138,7 @@ def test_head_and_endless_streams(server):
     assert ask(server + "/", method="HEAD").startswith("200") and "没有内容" in ask(server + "/", method="HEAD")
     begin = time.monotonic()
     out = ask(server + "/stream", timeout=1)
-    assert "1 秒到了还在发" in out and "data: 0" in out and time.monotonic() - begin < 6
+    assert "1 秒到了还没说完" in out and "data: 0" in out and time.monotonic() - begin < 6
     state.stop_flag = True
     try:
         assert "用户停止了" in ask(server + "/stream")
@@ -185,6 +185,46 @@ def test_a_server_that_dribbles_can_be_stopped(server, dripping):
         finally:
             state.stop_flag = False
         assert time.monotonic() - begin < 5, url
+
+
+@pytest.fixture
+def silent():
+    """响应头到了就再也不出声，连接也不断：推送消息的接口（SSE）常这样。"""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(5)
+    kept = []
+
+    def serve():
+        while True:
+            try:
+                c = s.accept()[0]
+            except OSError:
+                return
+            c.recv(4096)
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: hi\n\n")
+            kept.append(c)
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"http://127.0.0.1:{s.getsockname()[1]}"
+    s.close()
+    for c in kept:
+        c.close()
+
+
+def test_a_server_that_goes_quiet_can_be_stopped(silent):
+    """从外面 close 会等读的那边放锁，等于陪它一起等到超时。"""
+    before = {t for t in threading.enumerate() if t.name == "http-request"}
+    begin = time.monotonic()
+    threading.Timer(.5, lambda: setattr(state, "stop_flag", True)).start()
+    try:
+        out = ask(silent, timeout=30)
+    finally:
+        state.stop_flag = False
+    assert "data: hi" in out and "用户停止了" in out and time.monotonic() - begin < 4
+    begin = time.monotonic()
+    assert "1 秒到了还没说完" in ask(silent, timeout=1) and time.monotonic() - begin < 4
+    time.sleep(1)
+    assert not {t for t in threading.enumerate() if t.name == "http-request"} - before, "读的线程也收了"
 
 
 def test_big_and_compressed_answers(server, monkeypatch):

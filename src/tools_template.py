@@ -13,7 +13,7 @@ from . import session as _session
 from . import state
 from .doc_writers import DocError, render_text
 from .paths import logger
-from .tools_common import _mark_current_dirty, _resolve_path, _subagent_path_rejection
+from .tools_common import _mark_current_dirty, _find_path, _resolve_path, _subagent_path_rejection
 
 MAX_DOCS = 500
 _MADE = {".docx": ".docx", ".dotx": ".docx", ".pptx": ".pptx", ".potx": ".pptx"}
@@ -105,7 +105,7 @@ def _fill(template, output, values, data, where, group_by, items, sheet, header_
 # ── 模板 ──────────────────────────────────────────────
 
 def _open_template(path, mark):
-    full = _resolve_path(path)
+    full = _find_path(path)
     if reject := _subagent_path_rejection(full, "文件"):
         raise DocError(reject)
     ext = os.path.splitext(full)[1].lower()

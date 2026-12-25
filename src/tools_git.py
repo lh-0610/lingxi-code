@@ -9,7 +9,7 @@ import subprocess
 from langchain_core.tools import tool
 
 from .limits import GIT_DIFF_OVERVIEW_MAX_CHARS
-from .tools_common import _project_cwd, _resolve_path, confined, seen_from, work_root
+from .tools_common import _project_cwd, _resolve_path, _shown_path, confined, seen_from, work_root
 from .verification import covers as _v_covers
 from .verification import mark_diff_reviewed as _v_mark_diff_reviewed
 from .verification import record_diff_files as _v_record_diff_files
@@ -510,6 +510,7 @@ def git_diff(path: str = "", staged: bool = False, max_chars: int = 8000) -> str
         staged: True 时看已暂存的改动。
         max_chars: 最多返回多少字。
     """
+    path = _shown_path(path)
     _full, root = confined(path)
     text = _git_diff(path, staged, max_chars)
     return (seen_from(root) if root else "") + text + ("" if path else _changes_in_extra_folders())
@@ -691,6 +692,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
         if not _shutil.which("git"):
             return "git 未安装或不在 PATH 中，无法查看 log。"
 
+        path = _shown_path(path)
         resolved, cwd = confined(path)
         if not cwd:
             return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
@@ -1108,7 +1110,7 @@ def _validate_git_paths(paths, root: str) -> tuple[list[str] | None, str]:
     for p in paths:
         if not isinstance(p, str) or not p.strip():
             return None, f"失败：路径无效（非空字符串）：{p!r}"
-        p_clean = p.strip()
+        p_clean = _shown_path(p.strip())
         # 拒绝通配符 / shell 危险字符。[ ] 是合法文件名（Next.js 的 [id].tsx），不拦：
         # git 那边用 --literal-pathspecs，不会当通配展开
         if "*" in p_clean or "?" in p_clean:

@@ -192,13 +192,21 @@ async def _list_tools(session, hello) -> list:
 async def _every_page(ask, snake, camel="") -> list:
     """清单可能分好几页给，要接着要。封顶 50 页：服务器一直说还有也不能没完。"""
     from mcp.types import PaginatedRequestParams
-    out, cursor = [], None
+    out, cursor, seen = [], None, set()
     for _ in range(50):
-        got = await (ask(params=PaginatedRequestParams(cursor=cursor)) if cursor else ask())
-        out += _field(got, snake, camel or snake) or []
-        cursor = _field(got, "next_cursor", "nextCursor")
-        if not cursor:
+        try:
+            got = await (ask(params=PaginatedRequestParams(cursor=cursor)) if cursor else ask())
+        except Exception as e:
+            if cursor is None:
+                raise
+            logger.warning(f"[MCP] 清单的后面几页没要到（{e}），先用要到的 {len(out)} 个")
             break
+        fresh = [one for one in _field(got, snake, camel or snake) or [] if one not in out]
+        out += fresh
+        cursor = _field(got, "next_cursor", "nextCursor")
+        if not cursor or cursor in seen or not fresh:    # 有的服务不认翻页，每次给的都是第一页
+            break
+        seen.add(cursor)
     return out
 
 

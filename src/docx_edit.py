@@ -393,7 +393,8 @@ def _add_rows(doc, ch, marks, _tools) -> str:
         raise DocError("add_rows 要给 rows：[[第一格, 第二格, …], …]")
     like = last = _row(doc, str(ch.get("anchor") or ""))
     cells = _kids(like, "tc")
-    after = next((tr for tr in like.itersiblings(_W + "tr")), None)
+    lines = _kids(next(like.iterancestors(_W + "tbl")), "tr")
+    after = next(iter(lines[lines.index(like) + 1:]), None)          # 下一行可能包在内容控件里，不是紧挨着的兄弟
     goes_on = {at for at, tc in _spans(after) if (m := tc.find(f"{_W}tcPr/{_W}vMerge")) is not None and m.get(_W + "val") != "restart"} if after is not None else set()
     for row in rows:
         if len(row) > len(cells):

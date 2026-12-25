@@ -18,7 +18,7 @@ import os
 
 from langchain_core.tools import tool
 
-from .tools_common import _resolve_path, _subagent_path_rejection
+from .tools_common import _find_path, _subagent_path_rejection
 
 # 只认视觉模型能直接吃的栅格图。SVG 是文本（XML）→ 交给 read_file 当文本读；
 # ico 各家支持不一，不收。mime 由 models._image_content_block_for_model 按扩展名推。
@@ -50,7 +50,7 @@ def read_image(path: str, question: str = "", pages: str = "") -> str:
         pages: 只对文档有用：看哪几页，如 "3" 或 "1-3"，一次最多 4 页。不写看前两页。Excel 一个工作表排成一页（行多的接着往下排），不写 pages 时另外带上图表的图。
     """
     try:
-        full = _resolve_path(path)
+        full = _find_path(path)
         reject = _subagent_path_rejection(full, "文件")
         if reject:
             return reject

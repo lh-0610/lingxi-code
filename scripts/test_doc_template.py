@@ -229,3 +229,15 @@ def test_the_format_a_merge_field_carries():
     assert [p.text for p in new.paragraphs] == ["应付1,234.50", "日期2026年1月5日"]
     with pytest.raises(DocError, match="中文数字"):
         D.Template(word(lambda doc: raw(doc.add_paragraph(""), _field(_code(" MERGEFIELD 金额 \\* CHINESENUM2 "), "x"))), ".docx")
+
+
+def test_merge_field_formats_the_way_word_does_them():
+    """Word 的百分号不乘 100；日期域碰上「长期」照字写，不能一份都不给。"""
+    data = word(lambda doc: [raw(doc.add_paragraph("涨"), _field(_code(' MERGEFIELD 涨幅 \\# "0.00%" '), "x")), raw(doc.add_paragraph("到"), _field(_code(' MERGEFIELD 到期 \\@ "yyyy-MM-dd" '), "x")),
+                             raw(doc.add_paragraph("付"), _field(_code(' MERGEFIELD 钱 \\# "#,##0.00" '), "x"))])
+    new = docx.Document(io.BytesIO(fill(data, {"涨幅": 12.5, "到期": "长期", "钱": "面议"})))
+    assert [p.text for p in new.paragraphs] == ["涨12.50%", "到长期", "付面议"]
+    new = docx.Document(io.BytesIO(fill(data, {"涨幅": "12.5", "到期": "2026/1/5", "钱": "1234.5"})))
+    assert [p.text for p in new.paragraphs] == ["涨12.50%", "到2026-01-05", "付1,234.50"]
+    with pytest.raises(DocError, match="不是日期"):
+        fill(word(lambda doc: doc.add_paragraph("{{到期|yyyy-mm-dd}}")), {"到期": "长期"})

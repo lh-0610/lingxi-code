@@ -7,7 +7,7 @@ from . import pdf_edit as _p
 from . import state
 from .doc_formats import OLD_FORMATS
 from .paths import logger
-from .tools_common import _mark_current_dirty, _resolve_path, _subagent_path_rejection
+from .tools_common import _mark_current_dirty, _find_path, _resolve_path, _subagent_path_rejection
 
 MAX_FILES = 200
 
@@ -42,7 +42,7 @@ def _edit(output, parts, split) -> str:
         raise _p.PdfEditError("拆成好几个时，output 的名字里要有 {n}，如 \"第{n}份.pdf\"" if asked else "output 里有 {n}，可是没说怎么拆（split）")
     notes, loaded, ready = [], {}, []
     for one in parts:
-        full = _resolve_path(str(one["file"]).strip())
+        full = _find_path(str(one["file"]).strip())
         if full not in loaded:
             loaded[full] = _load(full, notes)
         name, data, total = loaded[full]
@@ -51,7 +51,7 @@ def _edit(output, parts, split) -> str:
     if len(groups) > MAX_FILES:
         raise _p.PdfEditError(f"要拆成 {len(groups)} 个，一次最多 {MAX_FILES} 个")
     for full, (name, _data, total) in loaded.items():        # 只拿了一部分的说出来：「2 页，甲的第 1 页、乙的第 1 页」看着像是合并全了
-        used = {n for part, one in zip(ready, parts) if _resolve_path(str(one["file"]).strip()) == full for n in part.pages}
+        used = {n for part, one in zip(ready, parts) if _find_path(str(one["file"]).strip()) == full for n in part.pages}
         if rest := [n for n in range(1, total + 1) if n not in used]:
             notes.append(f"{name} 一共 {total} 页，第 {_p.short(rest)} 页没有用上")
     wide = len(str(len(groups)))

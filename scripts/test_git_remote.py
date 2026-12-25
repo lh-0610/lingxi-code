@@ -291,7 +291,44 @@ def test_a_push_cut_short_says_what_happened(repo, monkeypatch, really):
 
 def test_a_remote_that_does_not_answer_is_not_guessed(repo, monkeypatch):
     monkeypatch.setattr(R, "_run", lambda *a, **k: (128, "", "timed out"))
-    assert "不知道推上去没有" in R._landed(str(repo), "origin", "main", "abc")
+    assert "不知道推上去没有" in R._landed(str(repo), ["x"], "main", "abc")
+
+
+def test_stopping_does_not_leave_a_branch_half_switched(repo, monkeypatch):
+    """切到一半停掉：文件一半新一半旧，还留下一把锁，之后什么 git 命令都跑不了。点了停止也让它做完。"""
+    git(repo, "switch", "-c", "别的")
+    commit(repo, "b.py")
+    git(repo, "switch", "main")
+    monkeypatch.setattr(state, "stop_flag", True)
+    assert "切到分支 别的" in switch(branch="别的") and (repo / "b.py").exists() and not (repo / ".git" / "index.lock").exists()
+
+
+def test_a_switch_that_never_ends_cleans_up_after_itself(repo, monkeypatch):
+    lock = repo / ".git" / "index.lock"
+
+    def cut(cmd, *a, **k):
+        lock.write_text("", encoding="utf-8")
+        raise R._Cut("等了 600 秒没有结果，停下了")
+    monkeypatch.setattr(R, "_run", cut)
+    out = switch(branch="main")
+    assert "切到一半" in out and "git_status" in out and not lock.exists()
+    lock.write_text("", encoding="utf-8")
+    os.utime(lock, (1, 1))
+    monkeypatch.setattr(R, "_run", lambda *a, **k: (_ for _ in ()).throw(R._Cut("停下了")))
+    switch(branch="main")
+    assert lock.exists(), "不是刚才那个留下的，别人的不碰"
+
+
+def test_it_asks_the_place_that_was_pushed_to(repo, tmp_path):
+    """推到自己的 fork、从上游取：问上游当然没有，不能回「没推上去」。"""
+    git(tmp_path, "init", "--bare", "-b", "main", "fork.git")
+    fork = (tmp_path / "fork.git").as_posix()
+    git(repo, "push", fork, "main")
+    head = git(repo, "rev-parse", "HEAD")
+    commit(repo, "b.py")
+    assert "已经推上去了" in R._landed(str(repo), [fork], "main", head) and "没有变" in R._landed(str(repo), [fork], "main", git(repo, "rev-parse", "HEAD"))
+    both = R._landed(str(repo), [fork, (tmp_path / "没有.git").as_posix()], "main", head)
+    assert "fork.git的 main 就是这次的提交" in both and "没有.git没有回话" in both
 
 
 def test_ignored_files_are_not_overwritten(repo):

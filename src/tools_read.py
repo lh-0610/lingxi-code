@@ -8,7 +8,7 @@ from langchain_core.tools import tool
 
 from .tools_image import _IMAGE_EXTS
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
-    _project_cwd, _resolve_path, _subagent_path_rejection,
+    _project_cwd, _find_path, _subagent_path_rejection,
 )
 from .limits import (
     READ_FILE_DEFAULT_LIMIT,
@@ -71,7 +71,7 @@ def _read_many(paths, offset, limit):
 
 def _read_one(path, offset, limit, max_chars=READ_FILE_MAX_CHARS):
     try:
-        full = _resolve_path(path)
+        full = _find_path(path)
         reject = _subagent_path_rejection(full, "文件")
         if reject:
             return reject
@@ -270,7 +270,7 @@ def list_directory(path: str = ".") -> str:
         path: 目录路径，默认项目根。
     """
     try:
-        full = _resolve_path(path)
+        full = _find_path(path)
         reject = _subagent_path_rejection(full, "目录")
         if reject:
             return reject
@@ -344,7 +344,7 @@ def search_in_file(path: str, keyword: str, offset: int = 0, limit: int = SEARCH
     try:
         offset = max(0, int(offset or 0))
         limit = max(1, min(SEARCH_IN_FILE_MAX_LIMIT, int(limit or SEARCH_IN_FILE_DEFAULT_LIMIT)))
-        full = _resolve_path(path)
+        full = _find_path(path)
         reject = _subagent_path_rejection(full, "文件")
         if reject:
             return reject
@@ -413,7 +413,7 @@ def search_files(regex: str, path: str = ".", file_pattern: str = "*", max_resul
     except _re.error as e:
         return f"失败：正则不合法 — {e}"
 
-    full = _resolve_path(path) if path else _project_cwd()
+    full = _find_path(path) if path else _project_cwd()
     reject = _subagent_path_rejection(full, "路径")
     if reject:
         return reject

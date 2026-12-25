@@ -486,6 +486,14 @@ def test_rows_added_under_merged_cells_show_their_text():
     assert [r.cells[0].text.strip() for r in docx.Document(io.BytesIO(new)).tables[0].rows][1:4] == ["华东"] * 3
 
 
+def test_a_wrapped_row_below_still_counts_as_merged():
+    def build(doc):
+        merged(doc)
+        wrap(doc.tables[0].rows[2]._tr)
+    with pytest.raises(X.DocError, match="和上下几行是合并的"):
+        edit(make(build), {"op": "add_rows", "anchor": "甲", "rows": [["华北", "丙"]]})
+
+
 def test_a_page_number_put_in_by_word_is_replaced():
     def build(doc):
         doc.add_paragraph("x")

@@ -12,7 +12,7 @@ import re
 
 from langchain_core.tools import tool
 
-from .tools_common import _mark_current_dirty, _resolve_path, _subagent_path_rejection, root_of, seen_from, work_root
+from .tools_common import _mark_current_dirty, _find_path, _subagent_path_rejection, root_of, seen_from, work_root
 from .tools_nav import JEDI_FILES, _pick_symbol_pos, files_with, jedi_sees_all
 
 MAX_FILES = 300
@@ -42,7 +42,7 @@ def rename_symbol(name: str, new_name: str, path: str, line: int = 0) -> str:
 
 
 def _rename(name, new_name, path, line) -> str:
-    full = _resolve_path(path)
+    full = _find_path(path)
     if reject := _subagent_path_rejection(full, "文件"):
         raise _Refused(reject)
     if not os.path.isfile(full):
@@ -82,11 +82,14 @@ def _who_changes(full, python, line, col, name, new_name) -> tuple:
     except ImportError:
         raise _Refused("没装 jedi（pip install jedi）") from None
     root = work_root(full)
-    if (n := files_with(root, name)) > JEDI_FILES or len(name) <= 2 and n > 1:         # jedi 看不全：漏改几处比不改还糟
-        raise _Refused(f"{n} 个文件里写着 {name}，" + ("名字太短" if len(name) <= 2 else "太多") + "，算不全哪些是它。装 pyright（pip install pyright）再改名，或者用 search_files 找全了逐处改")
     script = jedi.Script(path=full, project=jedi.Project(root))
     try:
-        for d in script.goto(line, col, follow_imports=True, follow_builtin_imports=True):
+        found = script.goto(line, col, follow_imports=True, follow_builtin_imports=True)
+        if not (found and all(_local(d, name) for d in found)):          # 函数里自己用的变量，别的文件里的同名的和它没关系
+            n = files_with(root, name)
+            if n > JEDI_FILES or len(name) <= 2 and n > 1:               # jedi 看不全：漏改几处比不改还糟
+                raise _Refused(f"{n} 个文件里写着 {name}，" + ("名字太短" if len(name) <= 2 else "太多") + "，算不全哪些是它。装 pyright（pip install pyright）再改名，或者用 search_files 找全了逐处改")
+        for d in found:
             if d.module_path is None or not root_of(str(d.module_path)):         # C 写的内置函数没有源文件，光看要改哪些文件挡不住
                 raise _Refused(f"{name} 是装的包或标准库里的（{d.module_path or d.module_name or '内置'}），不能改")
         with jedi_sees_all():
@@ -107,6 +110,18 @@ def _who_changes(full, python, line, col, name, new_name) -> tuple:
     if not out:
         raise _Refused(f"第 {line} 行的 {name} 解析不出是什么（可能只是注释或字符串里的字）")
     return out, "jedi"
+
+
+def _local(d, name) -> bool:
+    """是不是只在一个函数里用的变量。`self.x = …` 也写在函数里，可外面用得到；声明了 global 的也是；参数能被按名字传，也不算。"""
+    try:
+        if d.type != "statement" or d.module_path is None or (home := d.parent()) is None or home.type != "function":
+            return False
+        with open(d.module_path, encoding="utf-8") as f:
+            text = f.read().split("\n")
+        return text[d.line - 1][:d.column].rstrip()[-1:] != "." and not re.search(rf"^\s*(global|nonlocal)\b.*\b{re.escape(name)}\b", "\n".join(text), re.M)
+    except Exception:                                    # 说不准就当成外面也用得到
+        return False
 
 
 def _write(name, new_name, changes, by, root) -> str:

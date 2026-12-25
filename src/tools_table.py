@@ -5,7 +5,7 @@ from langchain_core.tools import tool
 
 from . import state
 from .paths import logger
-from .tools_common import _resolve_path, _subagent_path_rejection
+from .tools_common import _find_path, _subagent_path_rejection
 
 _ELSEWHERE = {".xlsb": "请用户另存为 .xlsx", ".ods": "请用户另存为 .xlsx", ".et": "这是 WPS 表格，请用户另存为 .xlsx", ".numbers": "请用户导出成 .xlsx 或 .csv",
               ".json": "用 run_code 或 run_command 处理", ".parquet": "用 run_command 跑脚本处理"}
@@ -15,7 +15,7 @@ def table_file(path) -> tuple:
     """(完整路径, 编码或 None)。读不了的抛 TableError。"""
     from . import table_load
     from .tools_read import _text_encoding
-    full = _resolve_path(path)
+    full = _find_path(path)
     if reject := _subagent_path_rejection(full, "文件"):
         raise table_load.TableError(reject)
     if not os.path.isfile(full):

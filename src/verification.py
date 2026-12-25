@@ -173,6 +173,8 @@ def mark_dirty(v: dict, rel_path: str, *, abs_path: str | None = None, outside: 
         v["code_dirty_files"].append(rel_path)
     if abs_path:
         v.setdefault("dirty_abs", {})[rel_path] = _real(abs_path)
+        # 单独又改过的不再算「和同一批的一样」：要看它自己
+        v["batches"] = [[one for one in batch if not _same(one, _real(abs_path))] for batch in v.get("batches") or []]
     # 写入即失效：该文件的静态检查结果作废
     v["checks"].pop(rel_path, None)
     # 写入即失效：diff 需要重新审查
