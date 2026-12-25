@@ -13,6 +13,7 @@ from copy import copy
 
 from . import sheet_shift
 from .doc_writers import DocError, Unseen, _add_chart, _write_rows
+from .number_text import general
 from .sheet_shift import Area
 
 _MAX_CELLS = 300_000
@@ -276,7 +277,7 @@ def _shown(cell, value):
     if isinstance(value, bool):
         return str(value).upper()
     if isinstance(value, (int, float)) and cell.number_format in ("General", "0", "@"):
-        return f"{value:g}" if cell.number_format != "0" else f"{value:.0f}"
+        return general(value) if cell.number_format != "0" else f"{value:.0f}"          # :g 只留 6 位，1234567 和 1234568 就分不开了
     return str(value) if isinstance(value, str) else None
 
 
@@ -391,7 +392,7 @@ def _format(_wb, ws, ch, _ext):
         for r in range(top, bottom + 1):
             for c in range(left, right + 1):
                 cell = ws.cell(r, c)
-                before = tuple(cell._style)
+                before = tuple(cell._style or ())        # 从没写过的格子还没有样子
                 if before in done:
                     cell._style = copy(done[before])
                 else:

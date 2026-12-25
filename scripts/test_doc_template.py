@@ -201,3 +201,31 @@ def test_slides():
     assert [[c.text for c in r.cells] for r in table.rows] == [["项目", ""], ["跑", "9"], ["跳", "8"]]
     ids = re.findall(r'rowId [^>]*val="(\d+)"', out.element.xml if hasattr(out.element, "xml") else "")
     assert len(ids) == len(set(ids))
+
+
+# ── 审查出来的（2026-12-26）──
+
+def _field(code, shown):
+    return (f'<w:r><w:fldChar w:fldCharType="begin"/></w:r>{code}<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            f'<w:r><w:t>{shown}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>')
+
+
+def _code(text):
+    return f'<w:r><w:instrText xml:space="preserve">{text}</w:instrText></w:r>'
+
+
+def test_a_merge_field_inside_a_condition_is_not_ignored():
+    """以前不填也不说：给李女士的信，抬头还是模板里那个「先生」。"""
+    inner = _field(_code(" MERGEFIELD 性别 "), "男")
+    data = word(lambda doc: raw(doc.add_paragraph("尊敬的"), _field(_code(" IF ") + inner + _code(' = "女" "女士" "先生" '), "先生")))
+    with pytest.raises(DocError, match="条件域.*称呼"):
+        D.Template(data, ".docx")
+
+
+def test_the_format_a_merge_field_carries():
+    data = word(lambda doc: [raw(doc.add_paragraph("应付"), _field(_code(' MERGEFIELD 金额 \\# "#,##0.00" '), "1.00")),
+                             raw(doc.add_paragraph("日期"), _field(_code(' MERGEFIELD 日子 \\@ "yyyy年M月d日" \\* MERGEFORMAT '), "x"))])
+    new = docx.Document(io.BytesIO(fill(data, {"金额": 1234.5, "日子": dt.date(2026, 1, 5)})))
+    assert [p.text for p in new.paragraphs] == ["应付1,234.50", "日期2026年1月5日"]
+    with pytest.raises(DocError, match="中文数字"):
+        D.Template(word(lambda doc: raw(doc.add_paragraph(""), _field(_code(" MERGEFIELD 金额 \\* CHINESENUM2 "), "x"))), ".docx")

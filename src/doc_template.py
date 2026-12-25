@@ -22,6 +22,7 @@ _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 _FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 _PARTS = re.compile(r"word/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml|ppt/(?:slides|notesSlides)/[^/]+\.xml")
 _MERGE = re.compile(r'\s*MERGEFIELD\s+(?:"([^"]+)"|(\S+))', re.I)
+_MERGE_IN = re.compile(r"\bMERGEFIELD\b", re.I)
 _MAX_PART = 64 * 1024 * 1024
 
 
@@ -216,7 +217,15 @@ def _plain_fields(tree, mark) -> None:
 
     def name_of(code):
         m = _MERGE.match(code)
-        return (m[1] or m[2]) if m else None
+        if not m:
+            if _MERGE_IN.search(code):                   # { IF { MERGEFIELD 性别 } = "女" "女士" "先生" }：不会算，填出来每份都是模板里那个
+                raise DocError(f"模板里有条件域（{' '.join(code.split())[:80]}），这里算不了，填出来每一份都会是模板里原来那几个字。"
+                               f"把它换成 {a}称呼{b} 这样的字段，在名单里加一列写好")
+            return None
+        if re.search(r"\\\*\s*(chinesenum|dbchar|dbnum)", code, re.I):
+            raise DocError(f"「{m[1] or m[2]}」这个域要写成中文数字，换成 {a}{m[1] or m[2]}|大写{b} 再填")
+        fmt = re.search(r'\\[#@]\s*(?:"([^"]*)"|(\S+))', code)            # 域自己带的数字、日期格式
+        return (m[1] or m[2]) + (f"|{fmt[1] or fmt[2]}" if fmt else "")
     for field in list(tree.iter(_W + "fldSimple")):
         name = name_of(field.get(_W + "instr") or "")
         runs = field.findall(_W + "r")

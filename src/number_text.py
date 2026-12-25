@@ -250,8 +250,18 @@ _CONDITION = re.compile(r"(<=|>=|<>|<|>|=)(-?\d+(?:\.\d+)?)$")
 _TESTS = {"<": float.__lt__, "<=": float.__le__, ">": float.__gt__, ">=": float.__ge__, "=": float.__eq__, "<>": float.__ne__}
 
 
+def _local(fmt: str) -> str:
+    """跟着系统走的几种日期：文件里存的是英文写法，中文 Excel 显示的是另一回事（2026-12-26 问真 Excel 抄的）。
+    直接敲一个 2026/1/5，存的就是 mm-dd-yy 这种；照字面写成「01-05-26」没人看得懂是哪年。"""
+    if fmt.upper().startswith("[$-F800]"):
+        return 'yyyy"年"m"月"d"日"'
+    if fmt.upper().startswith("[$-F400]"):
+        return "h:mm:ss"
+    return {"mm-dd-yy": "yyyy/m/d", "m/d/yy h:mm": "yyyy/m/d h:mm"}.get(fmt.lower(), fmt)
+
+
 def show(value, fmt: str = "General") -> str:
-    fmt = fmt or "General"
+    fmt = _local(fmt or "General")
     if value is None:
         return ""
     if isinstance(value, bool):

@@ -373,7 +373,7 @@ def pick(paths, sheet, where, header_row, should_stop) -> tuple:
                 raise TableError(f"第 {line} 行的「{name}」是错误值 {value}，先把表改好")
             record[name] = value, fmt
         out.append(record)
-    notes = [text for _column, text in table.notes if "合计" in text or "没存算好的结果" in text]
+    notes = [text for _column, text in table.notes if "合计" in text or "没存算好的结果" in text or "藏起来" in text]
     return heads, out, notes
 
 

@@ -304,3 +304,37 @@ def test_the_tool_text_names_every_op():
 def test_whole_columns_can_be_cleared():
     ws = edit(book(), {"op": "clear", "range": "D:D"})[0]["数据"]
     assert [c.value for c in ws["D"]] == [None] * 5 and ws["C5"].value == 1
+
+
+# ── 审查出来的（2026-12-26）──
+
+def test_big_numbers_are_told_apart():
+    """以前只留 6 位数字比：筛 1234567，1234568 也留下了，存进文件的条件是 1.23457e+06。"""
+    wb = openpyxl.Workbook()
+    for v in ("编号", 1234567, 1234568, 0.1 + 0.2, 1e-7):
+        wb.active.append([v])
+    data = saved(wb)
+    ws = edit(data, {"op": "filter", "where": {"A": 1234567}})[0].active
+    assert [ws.row_dimensions[r].hidden for r in range(2, 6)] == [False, True, True, True]
+    assert [f for c in ws.auto_filter.filterColumn for f in c.filters.filter] == ["1234567"]
+    assert not edit(data, {"op": "filter", "where": {"A": 0.3}})[0].active.row_dimensions[4].hidden
+
+
+def test_formatting_cells_nobody_wrote_in():
+    wb = openpyxl.Workbook()
+    wb.active["A1"], wb.active["C3"] = "a", "b"
+    ws = edit(saved(wb), {"op": "format", "range": "A1:C3", "border": True}, {"op": "format", "range": "5:5", "bold": True})[0].active
+    assert ws["B2"].border.left.style == "thin" and ws["A1"].border.left.style == "thin"
+
+
+def test_a_number_in_a_date_cell_stays():
+    """格式设成日期、里面敲的是 20260105：读进来就成了 #VALUE!，改别的格子一存，原来的数就没了。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"], ws["A2"], ws["A3"], ws["B1"] = 20260105, 1.5e9, dt.datetime(2026, 1, 5), "x"
+    for c in ("A1", "A2"):
+        ws[c].number_format = "yyyy/m/d"
+    import zipfile
+    new = W.edit_xlsx(saved(wb), [{"op": "set", "cell": "B1", "value": "y"}])[0]
+    text = zipfile.ZipFile(io.BytesIO(new)).read("xl/worksheets/sheet1.xml").decode()
+    assert "<v>20260105</v>" in text and "1500000000" in text and "#VALUE!" not in text

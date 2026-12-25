@@ -130,7 +130,7 @@ def test_no_is_an_answer_in_a_column_of_words():
 
 @pytest.mark.parametrize("cells, want", [
     (["2026-1-5", "2026/01/20"], ["2026-01-05", "2026-01-20"]), (["2026年1月5日", "2026.1.20"], ["2026-01-05", "2026-01-20"]),
-    (["2026-1-5 9:05", "2026-01-20"], ["2026-01-05 09:05:00", "2026-01-20 00:00:00"]), (["2026-01-05T09:05:06Z", "2026-01-20T00:00:00"], ["2026-01-05 09:05:06", "2026-01-20 00:00:00"]),
+    (["2026-1-5 9:05", "2026-01-20"], ["2026-01-05 09:05:00", "2026-01-20"]), (["2026-01-05T09:05:06Z", "2026-01-20T00:00:00"], ["2026-01-05 09:05:06", "2026-01-20"]),
     (["20260105", "20260120"], ["2026-01-05", "2026-01-20"]), (["25/1/2026", "3/2/2026"], ["2026-01-25", "2026-02-03"]), (["1/25/2026", "3/2/2026"], ["2026-01-25", "2026-03-02"])])
 def test_dates_are_written_one_way(tmp_path, cells, want):
     t = text_table(tmp_path, "日期,名\n" + "".join(f"{c},x\n" for c in cells))
@@ -150,7 +150,7 @@ def test_eight_digits_are_only_a_date_when_the_head_says_so(tmp_path):
 def test_dates_in_excel(tmp_path):
     t = rows_of(["下单日期", "时刻", "名"], [dt.datetime(2026, 1, 5), dt.datetime(2026, 1, 5, 9, 30), "a"], ["2026/2/1", dt.datetime(2026, 2, 1), "b"], *[[dt.date(2026, 3, d), None, "c"] for d in range(1, 9)], ["待定", None, "d"])
     assert column(t, "下单日期")[:3] == ["2026-01-05", "2026-02-01", "2026-03-01"] and column(t, "下单日期")[-1] is None
-    assert column(t, "时刻")[:2] == ["2026-01-05 09:30:00", "2026-02-01 00:00:00"] and said(t, "不是日期", "待定")
+    assert column(t, "时刻")[:2] == ["2026-01-05 09:30:00", "2026-02-01"] and said(t, "不是日期", "待定")
 
 
 def test_months_sort_in_order(tmp_path):
@@ -355,3 +355,24 @@ def test_too_big_is_refused_not_cut(tmp_path, monkeypatch):
         text_table(tmp_path, "a,b\n" + "1,2\n" * 20)
     with pytest.raises(tl.TableError, match="没有查"):
         rows_of(["a", "b"], *[[1, 2]] * 20)
+
+
+# ── 审查出来的（2026-12-26）──
+
+def test_subtotals_the_way_excel_writes_them():
+    """Excel 的「分类汇总」写的是「北京 汇总」（问真 Excel 抄的），不认的话金额翻倍，还说合计行已经排除了。"""
+    rows = [["城市", "数"], ["北京", 1], ["北京", 2], ["北京 汇总", 3], ["上海", 3], ["上海小计", 3], ["总计", 6]]
+    t = tl.build("t", "t", list(enumerate(rows, 1)))
+    assert column(t, "数") == [1, 2, 3] and [r[0] for r in t.totals] == [4, 6, 7]
+
+
+def test_a_row_about_a_summary_is_still_a_row():
+    rows = [["报表", "负责人", "页数"], ["月度汇总", "张三", 3], ["年度总计", "李四", 5], ["季度小计", None, "没写"]]
+    t = tl.build("t", "t", list(enumerate(rows, 1)))
+    assert column(t, "报表") == ["月度汇总", "年度总计", "季度小计"] and not t.totals
+
+
+def test_a_day_is_a_day_even_when_some_have_a_time():
+    """一列里有一格带时间，以前全写上 00:00:00：= '2026-01-31' 一行都查不到，<= 漏掉 31 日。"""
+    t = tl.build("t", "t", list(enumerate([["日期"], ["2026-01-31"], ["2026-01-05 9:05"]], 1)))
+    assert column(t, "日期") == ["2026-01-31", "2026-01-05 09:05:00"] and said(t, "date(", "按哪天比")

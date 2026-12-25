@@ -529,6 +529,7 @@ def _load_xlsx(data: bytes, ext: str):
             # rich_text：一格里只有几个字加粗 / 变色的，照原样读写；默认会压成纯文字，局部格式全没了
             wb = openpyxl.load_workbook(io.BytesIO(data), keep_vba=(ext == ".xlsm"), rich_text=True)
             _collapse_spills(wb, sheet_formulas.dynamic_cells(data))
+            xlsx_keep.numbers_not_dates(wb, data)
             xlsx_keep.remember_charts(wb, data)
             xlsx_keep.remember_exts(wb, data)
             return wb
@@ -640,6 +641,11 @@ def _rename_refs(wb, old, new) -> int:
         for block in ws.conditional_formatting:
             for rule in block.rules:
                 rule.formula = [swap(f) for f in rule.formula]
+        for table in ws.tables.values():             # 表格的计算列：以后新增的行照它填
+            for column in table.tableColumns:
+                for formula in (column.calculatedColumnFormula, column.totalsRowFormula):
+                    if formula is not None and formula.attr_text:
+                        formula.attr_text = swap(formula.attr_text)
         for pivot in ws._pivots:
             source = getattr(getattr(pivot.cache, "cacheSource", None), "worksheetSource", None)
             if source is not None and (source.sheet or "").lower() == old.lower():

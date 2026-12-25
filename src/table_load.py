@@ -37,6 +37,7 @@ NUMBER, DATE, TEXT, BOOL = "数字", "日期", "文字", "是否（1 / 0）"
 _BLANKS = {"-", "--", "—", "——", "－", "/", "\\", "n/a", "na", "null", "none", "nan", "无", "暂无", "空", "未填"}
 _ERRORS = {"#N/A", "#DIV/0!", "#REF!", "#VALUE!", "#NAME?", "#NUM!", "#NULL!", "#SPILL!", "#CALC!", "#FIELD!", "#GETTING_DATA"}
 _TOTALS = {"合计", "总计", "小计", "总和", "汇总", "累计", "共计", "total", "totals", "subtotal", "grandtotal", "sum", "合計", "総計", "小計"}
+_ENDS_AS_TOTAL = re.compile(r"(汇总|合计|总计|小计|合計|総計|小計|total)$")
 _CODE_HEADS = re.compile(r"编号|編號|代码|编码|号码|番号|電話|电话|手机|身份证|邮编|工号|学号|单号|账号|帐号|卡号|条码|证号|(^|[\W_])(id|code|no|phone|tel|zip|sku|isbn)$", re.I)
 _DATE_HEADS = re.compile(r"日期|时间|日時|日付|年月|月份|(^|[\W_])(date|time|day|month|datetime|at)$", re.I)
 _NUM = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?:[eE][+-]\d+)?")
@@ -173,7 +174,10 @@ def _shape_column(table, name, cells, kept):
     dates = _as_dates(name, filled)
     if len(dates) >= MOSTLY * len(filled) and dates:
         col.kind, col.has_time = DATE, any(d.time() != _dt.time(0) for d in dates.values())
-        out = [None if i not in dates else dates[i].isoformat(sep=" ", timespec="seconds") if col.has_time else dates[i].date().isoformat() for i in range(len(values))]
+        # 零点的只写日期：一列里只要有一格带时间就全写上 00:00:00 的话，= '2026-01-31'、<= '2026-01-31'、和别的表按日期连接都对不上
+        out = [None if i not in dates else dates[i].isoformat(sep=" ", timespec="seconds") if dates[i].time() != _dt.time(0) else dates[i].date().isoformat() for i in range(len(values))]
+        if col.has_time:
+            table.note(f"「{name}」有的带时间：按哪天比、按天分组要写 date(\"{name}\")", name)
         _keep_odd(table, name, "日期", filled, dates, lines, kept, len(values))
         return col, out
 
@@ -331,7 +335,10 @@ def _names(heads, width, letters) -> tuple:
 
 def _is_total(cells) -> bool:
     words = [re.sub(r"[\s:：]", "", v).lower() for v in cells if _is_text(v)]
-    return any(w in _TOTALS for w in words[:3])
+    if any(w in _TOTALS for w in words[:3]):
+        return True
+    # 「北京 汇总」（Excel 分类汇总写的）、「华东小计」：以这些词结尾、整行别的都是数，才算。还有别的字的是正经一行（「月度汇总」表、负责人…）
+    return len(words) == 1 and any(isinstance(v, (int, float)) and not isinstance(v, bool) for v in cells) and bool(_ENDS_AS_TOTAL.search(words[0]))
 
 
 def build(name, source, rows, *, header_row=0, merges=(), hidden=(), no_result=()) -> Table:

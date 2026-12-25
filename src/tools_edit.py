@@ -170,6 +170,34 @@ def _confirm_many_writes(paths, preview: str, label: str):
     return allowed, refusal
 
 
+def _put_bytes(full: str, data: bytes, before) -> None:
+    """整个换成 data，写不成就把原来的放回去。
+
+    不用 "wb"：那是先清空再写，文件被别的程序按字节锁着（杀毒、同步盘、另一个编辑器）时，清空成了、写不成，用户的文件就只剩
+    0 字节。也不用临时文件换名：会丢掉文件自己的权限设置、断开硬链接。"""
+    try:
+        f = open(full, "r+b", buffering=0)               # 不缓冲：哪一步没成当场就知道
+    except FileNotFoundError:
+        f = open(full, "xb", buffering=0)
+
+    def put(raw):
+        f.seek(0)
+        rest = memoryview(raw)
+        while rest:
+            rest = rest[f.write(rest):]
+        f.truncate(len(raw))
+    with f:
+        try:
+            put(data)
+        except OSError:
+            if isinstance(before, bytes):
+                try:
+                    put(before)
+                except OSError:
+                    logger.error(f"{full} 没写成，也没能还原", exc_info=True)
+            raise
+
+
 def _locked_write(tool_name: str, full: str, pre_raw, new_text, action: str,
                   *, append_mode: bool = False, new_bytes: bytes | None = None):
     """用户允许写入之后的实际写入段（B11a）：与撤销共用同一把锁。
@@ -208,10 +236,12 @@ def _locked_write(tool_name: str, full: str, pre_raw, new_text, action: str,
                 with open(full, "ab") as f:
                     f.write(tail)
             else:
-                with open(full, "wb") as f:
-                    f.write(expected)
+                _put_bytes(full, expected, pre_raw)
         except Exception as e:
-            return False, _write_failure_result(prep, e, expected, action)
+            said = _write_failure_result(prep, e, expected, action)
+            if isinstance(pre_raw, bytes) and _read_pre_raw(full) == pre_raw:
+                said = f"{action}失败: {e}\n文件没有动，还是原来的内容（可能正被别的程序占着）。"
+            return False, said
         return True, _undo_note(prep, expected)
 
 

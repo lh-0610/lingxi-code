@@ -146,6 +146,25 @@ def losses(before: bytes, after: bytes) -> tuple:
     return [(label, n, m) for label, (n, m) in lost.items()], small
 
 
+def numbers_not_dates(wb, data: bytes) -> None:
+    """格式是日期、数大得不是日期的格子（格式设成日期、里面敲了 20260105），openpyxl 读成了 #VALUE!，存回去原来的数就没了。
+    从原文件里把数找回来。"""
+    from .sheet_formulas import _sheet_parts
+    lost = {ws.title: cells for ws in wb.worksheets if (cells := [c for c in ws._cells.values() if c.data_type == "e" and c.value == "#VALUE!"])}
+    if not lost:
+        return
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for title, part in _sheet_parts(z).items():
+            if title not in lost:
+                continue
+            text = z.read(part)
+            for cell in lost[title]:
+                m = re.search(rb'<(?:\w+:)?c\b(?=[^>]*\br="%s")([^>]*)>(?:(?!</(?:\w+:)?c>).)*?<(?:\w+:)?v>([^<]+)<' % cell.coordinate.encode(), text, re.S)
+                if m and not re.search(rb'\bt="(?!n")', m[1]):          # 有 t="e" 的是真的错误值
+                    number = float(m[2])
+                    cell.value = int(number) if number.is_integer() else number
+
+
 # ── 图表 ──────────────────────────────────────────────
 
 def remember_charts(wb, data: bytes) -> None:

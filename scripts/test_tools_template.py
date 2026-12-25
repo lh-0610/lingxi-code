@@ -341,3 +341,18 @@ def test_below_follows_the_column_when_cells_are_merged():
 def test_when_the_label_does_not_decide(change, words):
     with pytest.raises(W.DocError, match=words):
         docx_edit.edit_docx(form(["甲", "甲"], ["a", "尾"]), [{"op": "fill_cell", "text": "x", **change}], None)
+
+
+def test_people_filtered_out_are_mentioned(workspace):  # noqa: F811
+    """名单里筛掉的行照样生成了一份，以前没说。"""
+    import openpyxl
+    wb = openpyxl.Workbook()
+    for row in (["姓名"], ["张三"], ["李四"]):
+        wb.active.append(row)
+    wb.active.row_dimensions[3].hidden = True
+    wb.save(workspace / "名单.xlsx")
+    doc = docx.Document()
+    doc.add_paragraph("{{姓名}}")
+    doc.save(workspace / "模板.docx")
+    out = tools.fill_template.invoke({"template": "模板.docx", "data": "名单.xlsx", "output": "出/{{姓名}}.docx"})
+    assert "2 份" in out and "藏起来或筛掉" in out and "第 3 行" in out

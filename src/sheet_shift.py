@@ -333,6 +333,7 @@ def apply(wb, ws, op: Op) -> list:
     _rules(wb, ws, op, side)
     _extras(wb, ws, op, side)
     _view(ws, op)
+    _others(wb, ws, op)
     where[0] = "图表"
     _pictures(wb, ws, op, edge)
     if beside:
@@ -531,15 +532,9 @@ def _view(ws, op):
         f.ref = new or None
         if f.sortState is not None:
             f.sortState = None                           # 上次按哪列排的，只是个记号
-    if ws.freeze_panes:
-        area = Area(ws.freeze_panes)
-        frozen = getattr(area, op.axis)[0] - 1           # 冻住了前几行：当成一段 1–n 来挪
-        got = op.span(1, frozen) if frozen else None
-        value = (got[1] if got else min(frozen, 1)) + 1  # 冻住的全删了，Excel 也还留一行
-        setattr(area, op.axis, (value, value))
-        ws.freeze_panes = str(area) if str(area) != "A1" else None
+    _frozen(ws.sheet_view, op)
     if ws.print_area:
-        areas = ws.print_area if isinstance(ws.print_area, list) else str(ws.print_area).split(",")
+        areas = ws.print_area if isinstance(ws.print_area, list) else _NAMED.sub("", str(ws.print_area)).split(",")          # 表名里可能有逗号，先去掉
         new = [t for a in areas if (t := _area(a.rpartition("!")[2].replace("$", ""), op))]
         ws.print_area = ",".join(new) if new else None
     title = "print_title_rows" if op.axis == "row" else "print_title_cols"
@@ -557,6 +552,54 @@ def _view(ws, op):
         table.ref = _area(table.ref, op)
         if table.autoFilter is not None and table.autoFilter.ref:
             table.autoFilter.ref = _area(table.autoFilter.ref, op)
+
+
+def _frozen(view, op):
+    """冻住了几行看 ySplit，不看 topLeftCell：那是下面那块现在滚到了哪，冻一行、滚到第 50 行存的表两个差得远。"""
+    pane = view.pane
+    if pane is None or pane.state not in ("frozen", "frozenSplit"):
+        return
+    side = "ySplit" if op.axis == "row" else "xSplit"
+    count = int(getattr(pane, side) or 0)
+    first = getattr(Area(view.topLeftCell or "A1"), op.axis)[0]          # 冻的时候上面有几行没露出来的，从露出来的那行算
+    if count:
+        got = op.span(first, first + count - 1) if first > 1 else op.span(1, count)
+        kept = 1 if got is None else got[1] - (got[0] if first > 1 else 1) + 1          # 冻住的全删了，Excel 也还留一行
+        if first > 1 and got is not None:
+            corner = Area(view.topLeftCell)
+            setattr(corner, op.axis, (got[0], got[0]))
+            view.topLeftCell = str(corner)
+            first = got[0]
+        setattr(pane, side, kept)
+        count = kept
+    if pane.topLeftCell:
+        corner = Area(pane.topLeftCell)
+        at = getattr(corner, op.axis)[0]
+        at = max(op.one(at) or op.at, first + count)
+        setattr(corner, op.axis, (at, at))
+        pane.topLeftCell = str(corner)
+
+
+_NAMED = re.compile(r"(?:'(?:[^']|'')*'|[^'!,]+)!")
+
+
+def _others(wb, ws, op):
+    """不在格子里、但也指着这张表的：表格的计算列和汇总行公式（以后新增的行照它填）、别的表上透视表的数据来源。"""
+    done = set()
+    for sheet in wb.worksheets:
+        here = sheet is ws
+        for table in sheet.tables.values():
+            for column in table.tableColumns:
+                for name in ("calculatedColumnFormula", "totalsRowFormula"):
+                    formula = getattr(column, name)
+                    if formula is not None and formula.attr_text:
+                        formula.attr_text = shift_formula(formula.attr_text, op, ws.title, here)
+        for pivot in getattr(sheet, "_pivots", None) or []:
+            source = getattr(getattr(pivot.cache, "cacheSource", None), "worksheetSource", None)
+            if source is None or id(source) in done or not source.ref or (source.sheet or "").casefold() != ws.title.casefold():
+                continue
+            done.add(id(source))                         # 几个透视表可以共用一份来源
+            source.ref = _area(source.ref, op) or source.ref
 
 
 def _pictures(wb, ws, op, seen):

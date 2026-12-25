@@ -290,3 +290,21 @@ def test_a_signature_is_mentioned(folder):
 def test_it_is_known_as_a_writing_tool():
     assert "edit_pdf" in hooks.EDIT_TOOLS and "edit_pdf" in run_records._FILE_ONLY_TOOLS and "edit_pdf" not in streaming.PLAN_MODE_READONLY_TOOLS and "edit_pdf" in tools.TOOL_DISPLAY_NAMES
     assert "a.pdf、b.pdf → o.pdf" in str(streaming.describe_tool_call("edit_pdf", {"output": "o.pdf", "parts": [{"file": "x/a.pdf"}, {"file": "b.pdf"}, {"file": "x/a.pdf"}]}))
+
+
+@pytest.mark.parametrize("kind", ["I;16", "I", "F"])
+def test_scans_with_more_than_eight_bits(kind):
+    """16 位灰度的扫描件：以前 255 以上全当白的，整页空白，还报成功。"""
+    import numpy
+    from PIL import Image
+    ramp = numpy.tile(numpy.linspace(0, 65535, 300), (400, 1))
+    picture = Image.fromarray(ramp.astype({"I;16": "uint16", "I": "int32", "F": "float32"}[kind]))
+    assert picture.mode == kind
+    got = numpy.asarray(P._eight_bits(picture))
+    assert got.dtype == numpy.uint8 and got[0, 0] == 0 and got[0, -1] == 255 and 120 < got[0, 150] < 136
+    buf = io.BytesIO()
+    if kind == "I;16":
+        picture.save(buf, "PNG")
+        import pypdfium2
+        page = pypdfium2.PdfDocument(P.from_image("扫描.png", buf.getvalue()))[0].render().to_numpy()
+        assert page[page.shape[0] // 2].min() < 40, "真的画出来了"

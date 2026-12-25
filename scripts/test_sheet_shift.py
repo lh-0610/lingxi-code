@@ -5,6 +5,7 @@ import pytest
 
 from src import doc_writers as W
 from src import sheet_shift as S
+from test_sheet_ops import saved
 
 openpyxl = pytest.importorskip("openpyxl")
 INS1, INS2 = S.Op("row", 5, 1), S.Op("row", 5, 2)
@@ -266,3 +267,70 @@ def test_wrong_arguments_say_so(change, words):
     with pytest.raises(W.DocError, match=words) as e:
         W.edit_xlsx(book(), [change])
     assert "第 1 个改动" in str(e.value)
+
+
+# ── 审查出来的（2026-12-26）──
+
+def test_how_much_is_frozen_is_not_where_it_was_scrolled_to():
+    """冻一行、滚到第 50 行存的表：以前插一行，就变成冻住 50 行，屏幕上只剩冻住的，滚不动了。"""
+    from openpyxl.worksheet.views import Pane
+
+    def frozen(*changes, top=None, **pane):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        for r in range(1, 80):
+            ws.append([r])
+        ws.sheet_view.pane = Pane(state="frozen", activePane="bottomLeft", **pane)
+        if top:
+            ws.sheet_view.topLeftCell = top
+        got = openpyxl.load_workbook(io.BytesIO(W.edit_xlsx(saved(wb), list(changes))[0])).active.sheet_view
+        return got.pane.ySplit, got.pane.topLeftCell, got.topLeftCell
+    add, drop = {"op": "insert_rows", "row": 5}, {"op": "delete_rows", "row": 1}
+    assert frozen(add, ySplit=1, topLeftCell="A50") == (1, "A51", None)
+    assert frozen({"op": "insert_rows", "row": 1}, ySplit=2, topLeftCell="A3") == (3, "A4", None)
+    assert frozen(drop, ySplit=1, topLeftCell="A2") == (1, "A2", None), "冻住的那行删了，Excel 也还冻一行"
+    assert frozen(add, ySplit=2, topLeftCell="A40", top="A10") == (2, "A41", "A11"), "冻的时候上面有几行没露出来"
+
+
+def test_print_areas_of_a_sheet_with_a_comma_in_its_name():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "一,二"
+    ws.append([1])
+    ws.print_area = "A1:B2,D1:E5"
+    got = openpyxl.load_workbook(io.BytesIO(W.edit_xlsx(saved(wb), [{"op": "insert_rows", "row": 2}])[0])).active.print_area
+    assert str(got).replace("'一,二'!", "").replace("$", "") == "A1:B3,D1:E6"
+
+
+def test_what_new_rows_of_a_table_will_be_filled_with():
+    """表格的计算列公式存在表格自己那里：不跟着挪、不跟着改名，格子里看着对，以后新加的行就算错。"""
+    from openpyxl.worksheet.table import Table, TableFormula
+    wb = openpyxl.Workbook()
+    ws, far = wb.active, wb.create_sheet("参数")
+    ws.title = "表"
+    for row in (["a", "b"], [1, "=参数!$B$5*A2"], [2, "=参数!$B$5*A3"]):
+        ws.append(row)
+    far["B5"] = 3
+    t = Table(displayName="T1", ref="A1:B3")
+    t._initialise_columns()
+    for column, name in zip(t.tableColumns, ("a", "b")):
+        column.name = name
+    t.tableColumns[1].calculatedColumnFormula = TableFormula(attr_text="参数!$B$5*T1[[#This Row],[a]]")
+    ws.add_table(t)
+    new = openpyxl.load_workbook(io.BytesIO(W.edit_xlsx(saved(wb), [{"op": "insert_rows", "sheet": "参数", "row": 2}, {"op": "rename_sheet", "sheet": "参数", "new_name": "配置"}])[0]))
+    assert new["表"].tables["T1"].tableColumns[1].calculatedColumnFormula.attr_text == "配置!$B$6*T1[[#This Row],[a]]" and new["表"]["B2"].value == "=配置!$B$6*A2"
+
+
+def test_pivot_tables_on_other_sheets_keep_their_source():
+    """在数据表里插一行，别的表上的透视表还指着老范围：刷新一次就漏掉最后一行。"""
+    from types import SimpleNamespace as N
+    wb = openpyxl.Workbook()
+    data = wb.active
+    data.title = "数据"
+    data.append([1])
+    source = N(ref="A1:B4", sheet="数据", name=None)
+    other = N(ref="A1:B4", sheet="别的", name=None)
+    pivots = [N(cache=N(cacheSource=N(worksheetSource=s))) for s in (source, source, other, N(ref=None, sheet=None, name="T1"))]
+    wb.create_sheet("透视")._pivots = pivots
+    S._others(wb, data, S.Op("row", 3, 1, False))
+    assert source.ref == "A1:B5" and other.ref == "A1:B4", "几个共用一份来源的只挪一次"

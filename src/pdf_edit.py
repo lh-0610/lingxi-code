@@ -168,6 +168,17 @@ def split(parts: list, by) -> list:
     return out
 
 
+def _eight_bits(one):
+    """16 位、浮点的灰度图（扫描仪、医学影像、显微镜的）压到 8 位：直接 convert("RGB") 会把 255 以上全当成白的。"""
+    if not one.mode.startswith(("I", "F")):
+        return one
+    import numpy
+    from PIL import Image
+    dots = numpy.nan_to_num(numpy.asarray(one, dtype="float64"))
+    low, high = (0.0, 65535.0 if dots.max() > 255 else 255.0) if one.mode.startswith("I") else (dots.min(), dots.max())
+    return Image.fromarray(((dots - low) / ((high - low) or 1) * 255).clip(0, 255).astype("uint8"))
+
+
 def from_image(name, data) -> bytes:
     """一张照片（多页 TIFF 是几张）→ PDF，放到 A4 上，横的放横页。本来就是 A4 比例的扫描件铺满，不留边。"""
     from PIL import Image, ImageOps
@@ -177,7 +188,7 @@ def from_image(name, data) -> bytes:
         with Image.open(io.BytesIO(data)) as picture:
             for i in range(getattr(picture, "n_frames", 1)):
                 picture.seek(i)
-                one = ImageOps.exif_transpose(picture)   # 手机竖着拍的，方向记在照片信息里
+                one = _eight_bits(ImageOps.exif_transpose(picture))   # 手机竖着拍的，方向记在照片信息里
                 if one.mode in ("RGBA", "LA", "P", "PA"):
                     one = one.convert("RGBA")
                     paper = Image.new("RGB", one.size, "white")

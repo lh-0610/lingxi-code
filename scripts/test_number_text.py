@@ -42,3 +42,11 @@ def test_words():
 def test_amounts_in_capitals(value, text):
     """例子有几个是《支付结算办法》里的。"""
     assert T.amount(value) == text
+
+
+@pytest.mark.parametrize("fmt, text", [
+    ("mm-dd-yy", "2026/1/5"), ("m/d/yy h:mm", "2026/1/5 15:04"), ("[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy", "2026年1月5日"), ("[$-F400]h:mm:ss\\ AM/PM", "15:04:05"),
+    ("m/d/yyyy", "1/5/2026"), ("d-mmm-yy", "5-Jan-26")])
+def test_dates_that_follow_the_system(fmt, text):
+    """直接敲一个日期，存的就是第一种。显示成什么是 2026-12-26 问这台机器上的真 Excel 抄的。以前合同里填出来是「01-05-26」。"""
+    assert T.show(dt.datetime(2026, 1, 5, 15, 4, 5), fmt) == text
