@@ -100,6 +100,7 @@ src/                     # 主代码
   sheet_shift.py / sheet_ops.py   # 插删行列时全工作簿的引用照 Excel 的规矩挪 / edit_excel 的排序、筛选、格式、合并、冻结、加图表
   number_text.py         # 一格数按它的数字格式显示成什么字（和 Excel 看到的一样）；人民币大写
   doc_template.py / tools_template.py   # fill_template：往 Word / PPT 模板里填字段、重复明细行 / 从表格一行出一份，一张卡问一次
+  pdf_edit.py / tools_pdf.py   # edit_pdf：挑页、排顺序、旋转、合并、拆分；Word / 图片先转再拼
   sheet_widths.py        # 写表格时数字放不下（会显示成 ####）的列加宽：按数、数字格式、字体估，改已有表格时只管这次改动造成的
   doc_upgrade.py         # 老格式 .doc / .xls / .ppt → 新格式：Office 自带的隔离转换器（不联网、不跑宏）/ 看不见的 PowerPoint / LibreOffice；read_file、read_image、预览共用
   rag/                   # RAG 知识库引擎（详见 subsystems.md「RAG 知识库检索」节）

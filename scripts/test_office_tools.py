@@ -618,7 +618,7 @@ class TestTools:
         assert len(_prs((workspace / "r.pptx").read_bytes()).slides) == 3
 
     @pytest.mark.parametrize("tool, args, words", [
-        ("edit_document", {"path": "x.pdf", "changes": [{"op": "replace", "find": "a", "with": "b"}]}, "PDF 改不了"),
+        ("edit_document", {"path": "x.pdf", "changes": [{"op": "replace", "find": "a", "with": "b"}]}, "PDF 里的字改不了"),
         ("edit_document", {"path": "none.docx", "changes": [{"op": "append", "content": "a"}]}, "文件不存在"),
         ("edit_excel", {"path": "none.xlsx", "changes": [{"op": "set", "cell": "A1", "value": 1}]}, "新建用 write_excel"),
         ("write_excel", {"path": "a.xls", "sheets": [{"name": "a", "rows": [[1]]}]}, "老格式"),

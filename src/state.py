@@ -134,6 +134,7 @@ _LEDGER_FILE_OPS = {
     "write_document": "已生成（文档）",
     "edit_document": "已修改（文档）",
     "fill_template": "已生成（套模板）",
+    "edit_pdf": "已生成（PDF）",
     "write_file": "已创建/覆盖",
     "append_file": "已追加",
     "delete_path": "已删除",
@@ -170,7 +171,7 @@ def record_tool_in_ledger(ledger: dict, name: str, args: dict, result) -> None:
             targets = [a.get("source"), a.get("destination")]
         elif name == "copy_path":
             targets = [a.get("destination")]
-        elif name == "fill_template":
+        elif name in ("fill_template", "edit_pdf"):
             targets = [a.get("output")]
         else:
             targets = [a.get("path")]

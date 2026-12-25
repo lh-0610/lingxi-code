@@ -74,6 +74,9 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = f"{args.get('path', '')}" + (f" · {n} 处改动" if n else "")
     elif name == "fill_template":
         detail = " → ".join(str(args[k]) for k in ("template", "output") if args.get(k)) + (f" · 数据 {args['data']}" if args.get("data") else "")
+    elif name == "edit_pdf":
+        files = list(dict.fromkeys(os.path.basename(str(p.get("file", ""))) for p in args.get("parts") or [] if isinstance(p, dict)))
+        detail = "、".join(files[:4]) + ("…" if len(files) > 4 else "") + f" → {args.get('output', '')}"
     elif name == "read_image":
         detail = args.get("path", "")
         if str(args.get("pages") or "").strip():

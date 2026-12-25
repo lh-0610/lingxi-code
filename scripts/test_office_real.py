@@ -1257,3 +1257,32 @@ def test_filled_and_company_documents_open_in_office(tmp_path):
     (tmp_path / "新.pptx").write_bytes(W.build_pptx("# 甲\n\n副\n\n---\n\n# 乙\n\n- 一条", lambda src: None, cut.read_bytes())[0])
     office_host.run("PowerPoint", titles, 60)
     assert seen["页"] == ["甲", "乙"]
+
+
+def test_word_excel_and_a_photo_joined_into_one_pdf(tmp_path, monkeypatch):
+    """edit_pdf 把 Word、Excel、照片拼成一份：每页和单独转出来的一模一样，字还能选。"""
+    import docx
+    from PIL import Image, ImageChops, ImageStat
+    from pypdf import PdfReader
+
+    from src import doc_convert, tools_pdf
+    from src.pdf_pages import Pdf
+    monkeypatch.chdir(tmp_path)
+    doc = docx.Document()
+    doc.add_paragraph("合同正文 第一页")
+    doc.add_page_break()
+    doc.add_paragraph("合同正文 第二页")
+    doc.save(tmp_path / "合同.docx")
+    wb = openpyxl.Workbook()
+    wb.active.append(["附件", 123])
+    wb.save(tmp_path / "附件.xlsx")
+    Image.new("RGB", (800, 600), "red").save(tmp_path / "照片.jpg")
+    out = tmp_path / "合.pdf"
+    said = tools_pdf.edit_pdf.invoke({"output": str(out), "parts": [{"file": str(tmp_path / n)} for n in ("合同.docx", "附件.xlsx", "照片.jpg")]})
+    assert "由 Word 排版" in said and "由 Excel 排版" in said, said
+    reader = PdfReader(out)
+    assert len(reader.pages) == 4 and "第二页" in reader.pages[1].extract_text() and "123" in reader.pages[2].extract_text() and [x.title for x in reader.outline if not isinstance(x, list)][:3] == ["合同", "附件", "照片"]
+    with Pdf(str(out)) as all_pages, Pdf(doc_convert.convert(str(tmp_path / "合同.docx")).pdf) as word:
+        for n in (1, 2):
+            pair = [pdf.draw(n, 400, 566).convert("RGB") for pdf in (all_pages, word)]
+            assert max(ImageStat.Stat(ImageChops.difference(*pair)).mean) < .5

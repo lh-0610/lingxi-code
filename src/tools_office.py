@@ -210,7 +210,7 @@ def write_document(path: str, content: str, css: str = "", template: str = "") -
 
 @tool(parse_docstring=True)
 def edit_document(path: str, changes: list[dict]) -> str:
-    """修改已有的 Word（.docx）或 PPT（.pptx）：替换文字（保留原格式）、插入或删除段落、加删改挪幻灯片。PDF 改不了，用 write_document 重新生成。改之前先 read_file 看清原文和页码。
+    """修改已有的 Word（.docx）或 PPT（.pptx）：替换文字（保留原格式）、插入或删除段落、加删改挪幻灯片。PDF 里的字改不了，用 write_document 重新生成；合并、拆分、旋转 PDF 用 edit_pdf。改之前先 read_file 看清原文和页码。
 
     Args:
         path: 文件路径（.docx / .pptx）。
@@ -221,7 +221,7 @@ def edit_document(path: str, changes: list[dict]) -> str:
         if err:
             return err
         if ext == ".pdf":
-            return "PDF 改不了：用 write_document 按新内容重新生成一份（要保留原文就先 read_file 读出来再改）。"
+            return "PDF 里的字改不了：用 write_document 按新内容重新生成一份（要保留原文就先 read_file 读出来再改）。合并、拆分、抽页、旋转用 edit_pdf。"
         pre_raw, err = _read_existing(full, "edit_document")
         if err:
             return err
