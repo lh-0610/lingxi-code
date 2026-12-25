@@ -136,7 +136,7 @@ class Session:
         "background_owner_id", "replay_pending",
         "hooks_declined", "hooks_started", "hook_session_context", "hook_turn_context", "hook_stop",
         "child_agents", "parent_inbox",
-        "headless", "ephemeral",
+        "headless", "also_reads", "ephemeral",
     )
 
     # 旧的布尔开关保留为派生视图（不是存储字段）：读 = 档位不是 off；写 = 开→high、关→off。
@@ -236,6 +236,8 @@ class Session:
         # 命令行无界面运行（main.py -p，见 cli.py）：照常写运行记录、走权限闸门，但不起标题、
         # 不推完成通知、不改"上次用的模型"（那是给界面下次打开用的）
         self.headless = False
+        # 探索子代理（只有读和搜的工具）除了自己的根还能读的目录：派它的那个会话的附加目录
+        self.also_reads = ()
         # 不落盘、不进会话列表（命令行没加 --save）：save_session 跳过，和子 Agent 一样
         self.ephemeral = False
         # 本轮生成开始时冻结的角色卡快照（roles.capture_active_role() 的返回 dict）。

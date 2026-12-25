@@ -171,9 +171,11 @@ thorough——把相关入口、分支、测试都找全
 1500 字以内；只写查到的事实，推测要标明是推测。"""
 
 
-def get_explore_system_prompt(project_root) -> str:
+def get_explore_system_prompt(project_root, also=()) -> str:
     """只读探索子代理的系统提示词：探索规则 + 项目根 + 项目指令（CLAUDE.md 等常写着架构说明，探索最用得上）。"""
     base = EXPLORE_SYSTEM_PROMPT + f"\n\n# 项目\n根目录：`{project_root}`，报告里的路径相对它写。"
+    if also:
+        base += "也能读这些附加目录，里面的文件写完整路径：" + "、".join(f"`{root}`" for root in also) + "。"
     if project_root and os.path.isdir(project_root):
         rule_sources = read_rule_sources(project_root)
         if rule_sources:
@@ -468,7 +470,9 @@ def get_external_agent_context() -> str:
     # 当前项目根 + 分层项目规则
     project_root = _session.current_project()
     if project_root and os.path.isdir(project_root):
-        parts.append(f"# 项目\n当前项目根目录: `{project_root}`")
+        extra = _session.extra_roots()
+        parts.append(f"# 项目\n当前项目根目录: `{project_root}`"
+                     + "".join(f"\n附加目录（用户也算进了这个项目）: `{root}`" for root in extra))
         rules = load_project_rules(project_root)
         if rules:
             parts.append(

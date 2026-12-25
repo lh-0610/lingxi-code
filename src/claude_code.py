@@ -52,7 +52,7 @@ def _kill_proc_tree(proc):
 _CLI_MODES = {"plan": "plan", "manual": "default", "accept_edits": "acceptEdits", "auto": "auto"}
 
 
-def _build_claude_cmd(*, mode, skip_permissions, model, system_prompt_file):
+def _build_claude_cmd(*, mode, skip_permissions, model, system_prompt_file, extra_dirs=()):
     """构造 claude CLI 参数列表（纯函数，便于测权限映射）。
 
     mode 是会话现在的权限模式（permission_modes.current）。以前除了计划一律给 acceptEdits：手动模式
@@ -78,6 +78,8 @@ def _build_claude_cmd(*, mode, skip_permissions, model, system_prompt_file):
         cmd += ["--model", model]
     if system_prompt_file:
         cmd += ["--append-system-prompt-file", system_prompt_file]
+    if extra_dirs:
+        cmd += ["--add-dir", *extra_dirs]
     # 用户 prompt 不作位置参数，由调用方写进 stdin（claude -p 默认从 stdin 读文本 prompt）。
     return cmd
 
@@ -196,6 +198,7 @@ def claude_code_loop(ui) -> AgentResult:
             skip_permissions=config.CLAUDE_CODE_SKIP_PERMISSIONS,
             model=config.CLAUDE_CODE_MODEL,
             system_prompt_file=sys_prompt_file,
+            extra_dirs=_session.extra_roots(),
         )
         stdin_data = full_prompt   # 用户 prompt 一律走 stdin，绝不进命令行
 

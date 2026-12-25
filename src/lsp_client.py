@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -85,8 +86,26 @@ _servers: dict[str, "_LspServer"] = {}
 _server_lock = threading.Lock()
 
 
+_there = threading.local()
+
+
+@contextmanager
+def _rooted_for(full: str):
+    """查附加目录里的文件：这一次以那个附加目录为根（它自己的依赖、配置），项目那台服务器不动。"""
+    from . import session
+    from .tools_common import _path_inside
+    before = getattr(_there, "root", None)
+    _there.root = next((root for root in session.extra_roots() if _path_inside(full, root)), None)
+    try:
+        yield
+    finally:
+        _there.root = before
+
+
 def _get_project_root() -> Path:
     """当前项目根目录（兼容打包/开发）。"""
+    if getattr(_there, "root", None):
+        return Path(_there.root)
     try:
         from . import state
         proj = getattr(state, "current_project", None)
@@ -184,6 +203,8 @@ def _ls_uri_to_rel(uri: str) -> str:
     if not uri:
         return uri
     raw = _uri_to_path(uri)
+    if getattr(_there, "root", None):
+        return raw                      # 附加目录里的给完整路径，不然会被当成项目里的
     try:
         return str(Path(raw).relative_to(_get_project_root()))
     except Exception:
@@ -468,7 +489,9 @@ def get_server(group: str = "python") -> _LspServer | None:
     """
     with _server_lock:
         cur_root = str(_get_project_root())
-        srv = _servers.get(group)
+        # 附加目录各用各的，不和项目抢一台：根一变就重启，来回查会一直在重启
+        key = f"{group} {cur_root}" if getattr(_there, "root", None) else group
+        srv = _servers.get(key)
         if srv is not None and srv.running and srv.root == cur_root:
             return srv
         # 旧服务器死了 / 根变了 → 清掉
@@ -477,7 +500,7 @@ def get_server(group: str = "python") -> _LspServer | None:
                 srv.shutdown()
             except Exception:
                 pass
-            _servers.pop(group, None)
+            _servers.pop(key, None)
         cmd = _find_server() if group == "python" else _find_server_for(group)
         if cmd is None:
             logger.info("[LSP] 未安装 %s 语言服务器，代码导航降级到 jedi / search", group)
@@ -485,7 +508,7 @@ def get_server(group: str = "python") -> _LspServer | None:
         srv = _LspServer(cmd, group)
         if srv.running and srv._initialized:
             logger.info("[LSP] 服务器就绪: %s (group=%s, PID=%s)", cmd, group, srv._proc.pid)
-            _servers[group] = srv
+            _servers[key] = srv
             return srv
         try:
             srv.shutdown()
@@ -536,16 +559,16 @@ def definition(name: str, path: str, line: int, col: int = 0, timeout: float = 1
     group = language_group_for_path(full)
     if group is None:
         return None
-    srv = get_server(group)
-    if srv is None:
-        return None
-    try:
-        res = srv.definition(full, line - 1, max(col, 0), timeout=timeout)
-    except Exception as e:
-        logger.debug("[LSP] definition 调用失败: %s", e)
-        return None
-    locs = _locations_from_result(res)
-    return locs or None
+    with _rooted_for(full):
+        srv = get_server(group)
+        if srv is None:
+            return None
+        try:
+            res = srv.definition(full, line - 1, max(col, 0), timeout=timeout)
+        except Exception as e:
+            logger.debug("[LSP] definition 调用失败: %s", e)
+            return None
+        return _locations_from_result(res) or None
 
 
 def references(name: str, path: str, line: int, col: int = 0, timeout: float = 10.0):
@@ -554,13 +577,13 @@ def references(name: str, path: str, line: int, col: int = 0, timeout: float = 1
     group = language_group_for_path(full)
     if group is None:
         return None
-    srv = get_server(group)
-    if srv is None:
-        return None
-    try:
-        res = srv.references(full, line - 1, max(col, 0), timeout=timeout)
-    except Exception as e:
-        logger.debug("[LSP] references 调用失败: %s", e)
-        return None
-    locs = _locations_from_result(res)
-    return locs or None
+    with _rooted_for(full):
+        srv = get_server(group)
+        if srv is None:
+            return None
+        try:
+            res = srv.references(full, line - 1, max(col, 0), timeout=timeout)
+        except Exception as e:
+            logger.debug("[LSP] references 调用失败: %s", e)
+            return None
+        return _locations_from_result(res) or None

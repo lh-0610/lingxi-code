@@ -3,6 +3,7 @@
 算「项目内」就少问很多次，所以分量在**绕不绕得过去**：旁边名字相近的文件夹、`..`、链接、加完以后被换成链接、隔离模式、子 Agent、别的项目的、
 系统和灵犀自己的文件夹。写入走 `streaming._execute_tool`（真实入口），确认卡是假的，记下弹了几张、什么样的。
 """
+import contextlib
 import json
 import os
 import subprocess
@@ -14,6 +15,7 @@ from src import file_history as fh
 from src import paths, projects, session, state, workspace_changes
 from src import permission_modes as pm
 from src import tools_common as tc
+from src.claude_code import claude_code_loop as REAL_LOOP
 from test_tools_fs import _CardUI, _drive, _no_real_models, bound, workspace  # noqa: F401
 
 
@@ -376,3 +378,248 @@ def test_its_hooks_do_not_run(api, bound):  # noqa: F811
     assert hooks.project_path(bound.project) != hooks.project_path(str(api))
     out = write(api / "a.txt", _CardUI())
     assert "成功" in out and "钩子" not in out
+
+
+# ── 工具：路径落在哪个目录，就在哪个目录里干活 ──
+
+def git(at, *args):
+    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *args], cwd=at, capture_output=True, text=True,
+                          encoding="utf-8", stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+@pytest.fixture
+def repos(api, bound, workspace):  # noqa: F811
+    """项目和附加目录各是一个仓库，里面都有 app.py。"""
+    for at in (workspace, api):
+        (at / "app.py").write_text(f"where = '{at.name}'\n", encoding="utf-8")
+        git(at, "init", "-q")
+        git(at, "config", "user.name", "t")
+        git(at, "config", "user.email", "t@t")
+        git(at, "add", ".")
+        git(at, "commit", "-q", "-m", f"{at.name} 的第一次提交")
+    return workspace, api
+
+
+def call(tool, **args):
+    return _drive(tool, args, _CardUI())[0]
+
+
+def test_diff_and_log_run_in_the_folder_the_path_is_in(repos, bound):  # noqa: F811
+    ws, api = repos
+    (api / "app.py").write_text("changed = 1\n", encoding="utf-8")
+    (api / "new.py").write_text("n = 1\n", encoding="utf-8")
+    for path in (str(api), str(api / "app.py"), str(api).upper()):
+        out = call("git_diff", path=path)
+        assert "+changed = 1" in out and out.startswith("（下面的路径从附加目录"), out
+    both = call("git_diff")
+    assert both.startswith("工作区干净") and f"`{os.path.realpath(api)}`（2 个文件）" in both, "项目这边干净，但不能让模型以为都看过了"
+    assert "api 的第一次提交" in call("git_log", path=str(api)) and "ws 的第一次提交" in call("git_log")
+    assert "超出项目范围" in call("git_diff", path=str(api.parent)) and "超出项目范围" in call("git_log", path=str(api) + "/..")
+
+
+def test_reading_the_diff_there_settles_only_there(repos, bound):  # noqa: F811
+    from src import verification
+    ws, api = repos
+    v = bound.verification
+    for at in (ws, api):
+        write(at / "app.py", _CardUI(), "x = 2\n")
+    call("git_diff")
+    waiting = lambda: [p for p in ("app.py", str(os.path.realpath(api / "app.py")).replace("\\", "/"))  # noqa: E731
+                       if not any(verification.covers(r, v["dirty_abs"][p]) for r in v["diff_roots"])]
+    assert waiting() == [str(os.path.realpath(api / "app.py")).replace("\\", "/")]
+    call("git_diff", path=str(api / "app.py"))
+    assert waiting() == []
+
+
+def test_hints_name_the_file_there_not_the_projects(repos, bound):  # noqa: F811
+    ws, api = repos
+    (api / "big.py").write_text("x = 1\n" * 5000, encoding="utf-8")
+    out = call("git_diff", path=str(api))
+    want = os.path.realpath(api / "big.py").replace("\\", "/")
+    assert f'git_diff(path="{want}"' in out and call("git_diff", path=want, max_chars=60000).count("+x = 1") == 5000
+
+
+def test_status_lists_every_one(repos, bound, tmp_path):  # noqa: F811
+    ws, api = repos
+    (api / "new.py").write_text("n")
+    plain = tmp_path / "不是仓库"
+    plain.mkdir()
+    projects.add_extra_dir(bound.project, str(plain))
+    out = call("git_status")
+    assert out.count("## ") >= 2 and "?? new.py" in out.split("══")[2] and "?? new.py" not in out.split("══")[0] and out.rstrip().endswith("不是 git 仓库。")
+
+
+def test_staging_and_committing_there(repos, bound, monkeypatch):  # noqa: F811
+    from src.tools_git import build_git_write_confirmation as card
+    from src.tools_git import git_commit, git_stage, git_unstage
+    ws, api = repos
+    for at in (ws, api):
+        (at / "app.py").write_text("x = 9\n")
+    both = git_stage.invoke({"paths": [str(api / "app.py"), "app.py"]})
+    assert "分开来做" in both and git(api, "diff", "--cached", "--name-only") == git(ws, "diff", "--cached", "--name-only") == ""
+    there = {"paths": [str(api / "app.py")]}
+    assert f"仓库：{os.path.realpath(api)}（附加目录）" in card("git_stage", there) and "仓库：" not in card("git_stage", {"paths": ["app.py"]})
+    git_stage.invoke(there)
+    git_unstage.invoke(there)
+    assert git(api, "diff", "--cached", "--name-only") == ""
+    git_stage.invoke(there)
+    asked = card("git_commit", {"message": "改接口", "repo": str(api)})
+    assert f"仓库：{os.path.realpath(api)}（附加目录）" in asked and "app.py" in asked
+    assert "暂存区为空" in git_commit.invoke({"message": "改接口"}), "没说在哪提交就是项目"
+    git_commit.invoke({"message": "改接口", "repo": str(api)})
+    assert "改接口" in git(api, "log", "--oneline") and "改接口" not in git(ws, "log", "--oneline") and git(ws, "status", "--short").strip() == "M app.py"
+    for repo in (str(api.parent), str(api) + "/..", "C:\\"):
+        assert "只能在项目或附加目录里提交" in git_commit.invoke({"message": "别处", "repo": repo}) and "暂存区为空" in card("git_commit", {"message": "别处", "repo": repo})
+
+
+def test_code_map_and_friends(repos, bound):  # noqa: F811
+    ws, api = repos
+    (api / "svc").mkdir()
+    (api / "svc" / "pay.py").write_text("def charge():\n    return 1\n", encoding="utf-8")
+    (api / "tests").mkdir()
+    (api / "tests" / "test_pay.py").write_text("from svc.pay import charge\n\n\ndef test_charge():\n    assert charge() == 1\n", encoding="utf-8")
+    out = call("code_map", path=str(api))
+    assert "svc/pay.py" in out and "charge" in out and "附加目录" in out and "svc/pay.py" not in call("code_map")
+    found = call("find_tests", path=str(api / "svc" / "pay.py"))
+    assert f'run_tests("{os.path.realpath(api)}/tests/test_pay.py")'.replace("\\", "/") in found
+    assert "test_pay.py" in call("related_files", path=str(api / "svc" / "pay.py"))
+    for tool in ("code_map", "find_tests", "related_files", "check_code"):
+        assert "超出项目范围" in call(tool, path=str(api) + "2") and "超出项目范围" in call(tool, path=str(api.parent)), tool
+
+
+def test_tests_run_over_there(repos, bound):  # noqa: F811
+    """在那边跑：导入、配置都是那边的；义务也记在那边。"""
+    ws, api = repos
+    for at, ok in ((ws, True), (api, True)):
+        (at / "pytest.ini").write_text("[pytest]\n")
+        (at / "test_app.py").write_text(f"import os, app\n\n\ndef test_where():\n    assert app.where == '{at.name}' == os.path.basename(os.getcwd())\n")
+    v = bound.verification
+    assert "1 " in call("run_tests", path=str(api / "test_app.py")) and v["tests_roots"] == [os.path.realpath(api)] and v["tests_passed"] is True
+    assert "1 " in call("run_tests", path="test_app.py") and os.path.realpath(ws) in v["tests_roots"] and v["tests_passed"] is True
+    assert "分开跑" in call("run_tests", path=f"test_app.py {api / 'test_app.py'}")
+    assert "超出项目范围" in call("run_tests", path=str(api.parent))
+    state.shell_cwd = str(api)                        # cd 过去以后不带路径
+    try:
+        call("run_tests")
+        assert v["evidence"][-1]["cwd"] == os.path.realpath(api) or os.path.samefile(v["evidence"][-1]["cwd"], api)
+        call("run_tests", path="test_app.py")          # 指到项目里的，回项目跑
+        assert os.path.samefile(v["evidence"][-1]["cwd"], ws) and v["tests_passed"] is True
+    finally:
+        state.shell_cwd = None
+
+
+def test_the_record_before_a_tool_runs_says_where(repos, bound):  # noqa: F811
+    ws, api = repos
+    there, here = os.path.realpath(api), str(tc._project_cwd())
+    for tool, args, want in (("write_file", {"path": str(api / "a")}, there), ("write_file", {"path": "a"}, here), ("run_tests", {"path": str(api)}, there),
+                             ("git_stage", {"paths": [str(api / "a")]}, there), ("git_commit", {"message": "x", "repo": str(api)}, there),
+                             ("git_commit", {"message": "x"}, here), ("run_command", {"command": f"echo {api}"}, here), ("write_file", {"path": None}, here),
+                             ("git_stage", {"paths": [None]}, here), ("x", None, here)):
+        assert tc.tool_work_root(tool, args) == want, (tool, args)
+
+
+def test_definitions_there_use_its_own_server(repos, bound, monkeypatch):  # noqa: F811
+    """附加目录里的文件交给以那边为根的语言服务器；项目那台不重启。"""
+    from src import lsp_client as lsp
+    ws, api = repos
+    made = []
+
+    class Server:
+        running = _initialized = True
+
+        def __init__(self, cmd, group):
+            self.root, self._proc = str(lsp._get_project_root()), type("P", (), {"pid": 1})
+            made.append(self.root)
+
+        def definition(self, full, line, col, timeout):
+            return [{"uri": "file:///" + full.replace("\\", "/"), "range": {"start": {"line": 0, "character": 0}}}]
+
+        def shutdown(self):
+            made.append("关了")
+    monkeypatch.setattr(lsp, "_servers", {})
+    monkeypatch.setattr(lsp, "_LspServer", Server)
+    monkeypatch.setattr(lsp, "_find_server", lambda: "x")
+    for _ in range(2):
+        assert lsp.definition("where", str(ws / "app.py"), 1)[0]["file"] == "app.py"
+        assert os.path.samefile(lsp.definition("where", str(api / "app.py"), 1)[0]["file"], api / "app.py")
+    assert [os.path.normcase(m) for m in made] == [os.path.normcase(str(ws)), os.path.normcase(os.path.realpath(api))]
+
+
+def test_explorers_can_read_there_but_nobody_can_write(repos, bound, tmp_path):  # noqa: F811
+    ws, api = repos
+    child = session.Session()
+    child.is_subagent, child.project, child.worktree = True, str(ws), str(ws)
+    child.also_reads = tuple(session.extra_roots(bound))
+    session.bind_thread(child)
+    try:
+        assert tc._subagent_path_rejection(str(api / "app.py")) == "" and tc._subagent_path_rejection(str(tmp_path / "x")) and session.extra_roots() == []
+        child.also_reads = ()
+        assert tc._subagent_path_rejection(str(api / "app.py"))
+    finally:
+        session.bind_thread(bound)
+    from src.tools_explore import EXPLORE_TOOL_NAMES
+    assert not {"write_file", "edit_file", "apply_patch", "run_command", "delete_path", "move_path", "copy_path", "make_directory"} & set(EXPLORE_TOOL_NAMES)
+    assert str(api) in roles.get_explore_system_prompt(str(ws), (str(api),))
+
+
+def test_claude_code_gets_them(repos, bound):  # noqa: F811
+    from src import claude_code
+    ws, api = repos
+    base = {"mode": "manual", "skip_permissions": False, "model": "", "system_prompt_file": ""}
+    assert claude_code._build_claude_cmd(**base, extra_dirs=session.extra_roots())[-2:] == ["--add-dir", os.path.realpath(api)]
+    assert "--add-dir" not in claude_code._build_claude_cmd(**base) and str(os.path.realpath(api)) in roles.get_external_agent_context()
+
+
+def test_a_path_written_from_the_project_still_lands_there(repos, bound):  # noqa: F811
+    """../api/app.py：从项目根算是对的，原样交给那边的 git 就错了。"""
+    ws, api = repos
+    (api / "app.py").write_text("changed = 1\n", encoding="utf-8")
+    assert "+changed = 1" in call("git_diff", path="../api/app.py") and "api 的第一次提交" in call("git_log", path="../api/app.py")
+
+
+def test_definitions_without_a_server(repos, bound, monkeypatch):  # noqa: F811
+    pytest.importorskip("jedi")
+    from src import lsp_client as lsp
+    ws, api = repos
+    monkeypatch.setattr(lsp, "_servers", {})
+    monkeypatch.setattr(lsp, "_find_server", lambda: None)
+    (api / "svc").mkdir()
+    (api / "svc" / "pay.py").write_text("def charge():\n    return 1\n", encoding="utf-8")
+    (api / "deep" / "er").mkdir(parents=True)
+    (api / "deep" / "er" / "use.py").write_text("from svc.pay import charge\n\ncharge()\n", encoding="utf-8")
+    assert "pay.py" in call("find_definition", name="charge", path=str(api / "deep" / "er" / "use.py"))
+
+
+def test_the_record_on_disk_says_where(repos, bound):  # noqa: F811
+    from src import run_records
+    ws, api = repos
+    bound.active_run_id = "run-x"
+    run_records.begin_operation(bound, tool="write_file", tool_call_id="c1", args={"path": str(api / "a.txt")})
+    files = [os.path.join(base, n) for base, _d, names in os.walk(paths.memory_dir()) for n in names if "inflight" in os.path.join(base, n)]
+    ops = [op for f in files for op in json.loads(open(f, encoding="utf-8").read())["operations"]]
+    assert [op["work_root"] for op in ops if op["tool_call_id"] == "c1"] == [os.path.realpath(api)]
+
+
+def test_the_ones_started_from_here_are_told(repos, bound, monkeypatch):  # noqa: F811
+    from src import agent, claude_code
+    from src.agent_result import AgentResult
+    from src.tools_explore import explore
+    seen, there = {}, os.path.realpath(repos[1])
+
+    def loop(ui):
+        child = session.current_session()
+        seen["explore"] = (tuple(child.also_reads), there in child.system_prompt_override)
+        return AgentResult("completed")
+    monkeypatch.setattr(agent, "agent_loop", loop)
+    explore.invoke({"question": "后端在哪收款"})
+    assert seen["explore"] == ((there,), True)
+
+    def build(**given):
+        seen["claude"] = given["extra_dirs"]
+        raise RuntimeError("到这里就够了")
+    monkeypatch.setattr(claude_code, "_build_claude_cmd", build)
+    with contextlib.suppress(Exception):
+        REAL_LOOP(_CardUI())
+    assert seen["claude"] == [there]

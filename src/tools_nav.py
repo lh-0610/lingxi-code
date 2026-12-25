@@ -6,7 +6,7 @@ import os
 from langchain_core.tools import tool
 
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
-    _project_cwd, _resolve_path, _subagent_path_rejection,
+    _project_cwd, _resolve_path, _subagent_path_rejection, work_root,
 )
 
 
@@ -75,7 +75,7 @@ def find_definition(name: str, path: str = "", line: int = 0) -> str:
         path: 从这个文件里的引用点去跟踪定义；留空在整个项目找。
         line: 符号所在行号（1 起，配合 path 更准）。
     """
-    proj_dir = _project_cwd()
+    proj_dir = work_root(_resolve_path(path)) if path else _project_cwd()
 
     # ── 优先尝试 LSP ──
     _resolved = None
@@ -155,7 +155,7 @@ def find_references(name: str, path: str = "", line: int = 0) -> str:
         path: 符号所在文件；留空先定位定义再找引用。
         line: 符号所在行号（1 起，配合 path 更准）。
     """
-    proj_dir = _project_cwd()
+    proj_dir = work_root(_resolve_path(path)) if path else _project_cwd()
 
     # ── 优先尝试 LSP ──
     _resolved = None

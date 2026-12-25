@@ -104,8 +104,22 @@ def root_of(full: str) -> str:
 
 def work_root(full: str) -> str:
     """围着 full 干活（看改动、跑测试、读规则）该在哪个目录里：附加目录里的就是那个附加目录，其余都是项目根。"""
-    root = root_of(full) if full else ""
-    return root if root in _session.extra_roots() else _project_cwd()
+    return _extra_root_of(full) or _project_cwd()
+
+
+def _extra_root_of(full: str) -> str:
+    return next((root for root in _session.extra_roots() if _path_inside(full, root)), "") if full else ""
+
+
+def confined(path: str) -> tuple[str, str]:
+    """只在「项目内」干活的工具用：(path 的完整路径, 围着它干活的目录)。不在项目和附加目录里时目录是空串；不给 path 就是项目根。"""
+    full = _resolve_path(path) if path else _project_cwd()
+    return full, work_root(full) if not path or root_of(full) else ""
+
+
+def seen_from(root: str) -> str:
+    """工具结果里的路径是相对 root 写的。root 是附加目录时在最前面说一声，不然模型会拿到项目里去找。"""
+    return f"（下面的路径从附加目录 `{root}` 算；交给别的工具时写完整路径）\n" if _extra_root_of(root) else ""
 
 
 def _resolve_path(path: str) -> str:
@@ -147,7 +161,8 @@ def _subagent_path_rejection(path: str, target: str = "path") -> str:
         return ""
     if not root:
         return "拒绝：子 Agent 没有有效 worktree，不能访问文件系统。"
-    if not _path_inside(path, root):
+    if not _path_inside(path, root) and not any(
+            _path_inside(path, r) for r in getattr(_session.current_session(), "also_reads", ())):
         return f"拒绝：子 Agent 只能访问自己的 worktree，不能访问此{target}: {path}"
     return ""
 
@@ -240,8 +255,13 @@ def _shell_cwd() -> str:
 SHELL_CWD_TOOLS = frozenset({"run_command", "run_tests", "check_code"})
 
 
-def tool_work_root(tool: str) -> str:
-    """工具 `tool` 这次会在哪个目录执行。"""
+def tool_work_root(tool: str, args: dict | None = None) -> str:
+    """工具 `tool` 这次会在哪个目录执行。参数里的路径指到附加目录里的，就在那边。"""
+    args = args if isinstance(args, dict) else {}
+    paths = args.get("paths")
+    at = args.get("path") or args.get("repo") or args.get("destination") or (paths[0] if isinstance(paths, list) and paths else "")
+    if isinstance(at, str) and at and (extra := _extra_root_of(_resolve_path(at))):
+        return extra
     return _shell_cwd() if tool in SHELL_CWD_TOOLS else _project_cwd()
 
 

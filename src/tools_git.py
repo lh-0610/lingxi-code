@@ -9,7 +9,7 @@ import subprocess
 from langchain_core.tools import tool
 
 from .limits import GIT_DIFF_OVERVIEW_MAX_CHARS
-from .tools_common import _project_cwd, _resolve_path
+from .tools_common import _project_cwd, _resolve_path, confined, seen_from, work_root
 from .verification import covers as _v_covers
 from .verification import mark_diff_reviewed as _v_mark_diff_reviewed
 from .verification import record_diff_files as _v_record_diff_files
@@ -262,6 +262,11 @@ def _uncovered_changes(cwd):
 _NEW_FILES_MAX = 10
 
 
+def _as_arg(cwd: str, rel: str) -> str:
+    """让模型再查一次时 path 该写什么：项目里的写相对路径；附加目录里的写完整路径，不然会查到项目里同名的。"""
+    return f"{cwd}/{rel}".replace("\\", "/") if seen_from(cwd) else rel
+
+
 def _untracked_as_diff(cwd, path, max_chars):
     """范围内（path 为空 = 整个项目）未跟踪的新文件，写成"整文件新增"的 diff。
 
@@ -281,7 +286,7 @@ def _untracked_as_diff(cwd, path, max_chars):
                 continue
             if len(content) > max_chars:
                 parts.append(f"{head}\n（文件超过 {max_chars} 字，这次没展示。"
-                             f"单独看：git_diff(path=\"{rel}\", max_chars=30000)）")
+                             f"单独看：git_diff(path=\"{_as_arg(cwd, rel)}\", max_chars=30000)）")
                 continue
             parts.append(f"diff --git a/{rel} b/{rel}\nnew file (git 还没跟踪)\n" + content.rstrip("\n"))
             shown.append(rel)
@@ -295,7 +300,7 @@ def _untracked_as_diff(cwd, path, max_chars):
             # 读不全就不算"整份给出了"：这份记录后面要用来判目录是不是看全了，
             # 半截内容混进去等于把没看过的改动记成看过。
             parts.append(f"{head}\n（文件超过 {max_chars} 字，这次没展示。"
-                         f"单独看：git_diff(path=\"{rel}\", max_chars=30000)）")
+                         f"单独看：git_diff(path=\"{_as_arg(cwd, rel)}\", max_chars=30000)）")
             continue
         if "\x00" in content:
             parts.append(f"{head}\n（二进制文件，不显示内容）")
@@ -505,13 +510,31 @@ def git_diff(path: str = "", staged: bool = False, max_chars: int = 8000) -> str
         staged: True 时看已暂存的改动。
         max_chars: 最多返回多少字。
     """
+    _full, root = confined(path)
+    text = _git_diff(path, staged, max_chars)
+    return (seen_from(root) if root else "") + text + ("" if path else _changes_in_extra_folders())
+
+
+def _changes_in_extra_folders() -> str:
+    """不带 path 只看项目自己。附加目录里也有没提交的改动时说一声去哪儿看，不然「工作区干净」会被当成都看过了。"""
+    from . import session as _session
+    found = []
+    for root in _session.extra_roots():
+        files = _changed_in_dir(root, "") if _is_inside_git_repo(root) else [
+            f for f in (_session.get_verification().get("dirty_files") or []) if work_root(_resolve_path(f)) == root]
+        if files:
+            found.append(f'- `{root}`（{len(files)} 个文件）：用 git_diff(path="{root.replace(chr(92), "/")}") 看')
+    return "\n\n附加目录里也有改动，不在上面：\n" + "\n".join(found) if found else ""
+
+
+def _git_diff(path: str, staged: bool, max_chars: int) -> str:
     try:
         import shutil as _shutil
         max_chars, single = _diff_char_limit(path, max_chars)
         if not _shutil.which("git"):
             return _review_without_git(path, max_chars, "没有找到 git，")
 
-        cwd = _project_cwd()
+        resolved, cwd = confined(path)
         # --relative：路径相对**项目根**而不是仓库根。项目根是仓库子目录时（monorepo 里
         # 只打开 backend/），默认输出给的是 backend/src/a.py，按项目根拼就成了
         # backend/backend/src/a.py——审阅记录指向不存在的路径，按文件记和目录反判全失效。
@@ -522,16 +545,13 @@ def git_diff(path: str = "", staged: bool = False, max_chars: int = 8000) -> str
             cmd.append("--staged")
 
         if path:
-            resolved = _resolve_path(path)
-            root = _project_cwd()
-            if _changed_outside_project(resolved):
-                # 本轮改过的项目外文件（用户批准过的）：git 管不到，按写前备份对比展示
-                return _review_without_git(path, max_chars, "这个文件在当前项目外（git 管不到），")
-            try:
-                if os.path.commonpath([os.path.realpath(resolved), os.path.realpath(root)]) != os.path.realpath(root):
-                    return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-            except ValueError:
+            if not cwd:
+                if _changed_outside_project(resolved):
+                    # 本轮改过的项目外文件（用户批准过的）：git 管不到，按写前备份对比展示
+                    return _review_without_git(path, max_chars, "这个文件在当前项目外（git 管不到），")
                 return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
+            if seen_from(cwd):
+                path = os.path.realpath(resolved)     # 相对路径是从项目根算的，到附加目录里跑要给完整的
             cmd.extend(["--", path])
 
         result = subprocess.run(
@@ -671,7 +691,9 @@ def git_log(path: str = "", limit: int = 15) -> str:
         if not _shutil.which("git"):
             return "git 未安装或不在 PATH 中，无法查看 log。"
 
-        cwd = _project_cwd()
+        resolved, cwd = confined(path)
+        if not cwd:
+            return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
         cmd = [
             *_GIT, "log",
             "-n", str(limit),
@@ -681,14 +703,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
         ]
 
         if path:
-            resolved = _resolve_path(path)
-            root = _project_cwd()
-            try:
-                if os.path.commonpath([os.path.realpath(resolved), os.path.realpath(root)]) != os.path.realpath(root):
-                    return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-            except ValueError:
-                return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-            cmd.extend(["--", path])
+            cmd.extend(["--", os.path.realpath(resolved) if seen_from(cwd) else path])
 
         result = subprocess.run(
             cmd, cwd=cwd,
@@ -710,7 +725,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
 
         if len(output) > 8000:
             output = output[:8000] + "\n\n... [输出已截断，可减小 limit 或用 path 限定查看]"
-        return output
+        return seen_from(cwd) + output
 
     except FileNotFoundError:
         return "git 未安装或不在 PATH 中，无法查看 log。"
@@ -999,9 +1014,9 @@ def build_git_write_confirmation(name: str, args: dict | None = None) -> str:
     args = args or {}
     if name == "git_commit":
         message = str(args.get("message", "") or "").strip()
-        cwd = _project_cwd()
+        cwd = confined(str(args.get("repo") or ""))[1]
         staged = ""
-        if _git_available() and _is_inside_git_repo(cwd):
+        if cwd and _git_available() and _is_inside_git_repo(cwd):
             try:
                 result = subprocess.run(
                     [*_GIT, "diff", "--cached", "--name-status"],
@@ -1015,7 +1030,8 @@ def build_git_write_confirmation(name: str, args: dict | None = None) -> str:
         staged_text = staged or "（暂存区为空，工具会拒绝提交）"
         return (
             "将执行 Git 写操作：创建本地提交\n\n"
-            f"提交信息：{message or '（空）'}\n\n"
+            + (f"仓库：{cwd}（附加目录）\n\n" if cwd and seen_from(cwd) else "")
+            + f"提交信息：{message or '（空）'}\n\n"
             "将提交当前暂存区的全部内容：\n"
             f"{staged_text}\n\n"
             "不会自动暂存其它文件，也不会 push。是否允许？"
@@ -1032,11 +1048,19 @@ def build_git_write_confirmation(name: str, args: dict | None = None) -> str:
         if name == "git_stage"
         else "只修改 Git 暂存区，工作区文件内容保持不变。"
     )
+    where = _repo_of(paths)
     return (
         f"将执行 Git 写操作：{action}\n\n"
+        + (f"仓库：{where}（附加目录）\n\n" if seen_from(where) else "") +
         f"目标路径：\n{path_text}\n\n"
         f"{effect}\n是否允许？"
     )
+
+
+def _repo_of(paths) -> str:
+    """这些路径该在哪个目录里跑 git：看第一个。后面的不在同一个目录里，由 _validate_git_paths 拒绝。"""
+    first = paths[0] if isinstance(paths, list) and paths else ""
+    return work_root(_resolve_path(first.strip())) if isinstance(first, str) and first.strip() else _project_cwd()
 
 
 def _validate_git_paths(paths, root: str) -> tuple[list[str] | None, str]:
@@ -1066,6 +1090,8 @@ def _validate_git_paths(paths, root: str) -> tuple[list[str] | None, str]:
         abs_real = os.path.realpath(resolved)
         try:
             if os.path.commonpath([abs_real, root_real]) != root_real:
+                if confined(p_clean)[1]:
+                    return None, f"失败：{p_clean} 和前面的不在同一个文件夹里（项目和附加目录各是各的仓库），分开来做。"
                 return None, f"失败：路径超出项目范围：{p_clean}"
         except ValueError:
             return None, f"失败：路径超出项目范围：{p_clean}"
@@ -1084,12 +1110,19 @@ def git_status(max_chars: int = 12000) -> str:
     Args:
         max_chars: 最多返回多少字。
     """
+    from . import session as _session
+    text = _git_status(_project_cwd(), max_chars)
+    for root in _session.extra_roots():
+        text += f"\n\n══ 附加目录 `{root}` ══\n" + _git_status(root, max_chars)
+    return text
+
+
+def _git_status(cwd: str, max_chars: int) -> str:
     try:
         if not _git_available():
             return "git 未安装或不在 PATH 中。"
-        cwd = _project_cwd()
         if not _is_inside_git_repo(cwd):
-            return "当前项目不是 git 仓库。"
+            return "当前项目不是 git 仓库。" if not seen_from(cwd) else "不是 git 仓库。"
 
         result = subprocess.run(
             [*_GIT, "status", "--short", "--branch"],
@@ -1156,7 +1189,7 @@ def git_stage(paths: list[str]) -> str:
     try:
         if not _git_available():
             return "git 未安装或不在 PATH 中。"
-        cwd = _project_cwd()
+        cwd = _repo_of(paths)
         if not _is_inside_git_repo(cwd):
             return "当前项目不是 git 仓库。"
 
@@ -1207,7 +1240,7 @@ def git_unstage(paths: list[str]) -> str:
     try:
         if not _git_available():
             return "git 未安装或不在 PATH 中。"
-        cwd = _project_cwd()
+        cwd = _repo_of(paths)
         if not _is_inside_git_repo(cwd):
             return "当前项目不是 git 仓库。"
 
@@ -1260,16 +1293,19 @@ def git_unstage(paths: list[str]) -> str:
 
 
 @tool(parse_docstring=True)
-def git_commit(message: str) -> str:
+def git_commit(message: str, repo: str = "") -> str:
     """用当前暂存区创建一个本地提交。不会自动暂存、不会 push。提交前先 git_stage 只暂存相关文件，再 git_diff(staged=True) 看一遍。
 
     Args:
         message: 提交信息。
+        repo: 要在附加目录里提交时写那个目录，留空是项目。
     """
     try:
         if not _git_available():
             return "git 未安装或不在 PATH 中。"
-        cwd = _project_cwd()
+        cwd = confined(repo)[1]
+        if not cwd:
+            return "失败：只能在项目或附加目录里提交。"
         if not _is_inside_git_repo(cwd):
             return "当前项目不是 git 仓库。"
 

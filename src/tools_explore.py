@@ -105,9 +105,10 @@ def explore(question: str, thoroughness: str = "medium") -> str:
     child.reasoning_effort = "off" if depth == "quick" else parent.reasoning_effort
     child.project = project_root
     child.worktree = project_root       # 子代理沙箱以它为界：只能读项目里的文件
+    child.also_reads = tuple(_session.extra_roots(parent))      # 和附加目录里的
     child.allowed_tools = set(EXPLORE_TOOL_NAMES)
     child.max_rounds = max_rounds
-    child.system_prompt_override = get_explore_system_prompt(project_root)
+    child.system_prompt_override = get_explore_system_prompt(project_root, child.also_reads)
     child.chat_history = [
         SystemMessage(content=child.system_prompt_override),
         HumanMessage(content=f"{question}\n\n（彻底程度：{depth}）"),

@@ -12,7 +12,7 @@ import fnmatch
 from langchain_core.tools import tool
 
 from .tools_common import (
-    _project_cwd, _resolve_path, _SEARCH_IGNORE_DIRS, _SEARCH_MAX_FILE_SIZE,
+    confined, seen_from, _SEARCH_IGNORE_DIRS, _SEARCH_MAX_FILE_SIZE,
 )
 
 
@@ -27,13 +27,8 @@ def code_map(path: str = "", max_chars: int = 8000) -> str:
     from . import code_graph, codeintel
 
     # ── 路径起点 ──
-    base = _resolve_path(path) if path else _project_cwd()
-    # 安全：不允许 .. 逃出项目根（防扫到项目外 / 敏感目录）
-    root = _project_cwd()
-    try:
-        if os.path.commonpath([os.path.realpath(base), os.path.realpath(root)]) != os.path.realpath(root):
-            return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-    except ValueError:  # 不同盘符（Windows）→ 必然越界
+    base, root = confined(path)
+    if not root:        # 防扫到项目外 / 敏感目录
         return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
     # 给的是文件就只列这一个（以前报"目录不存在"，文件明明在，模型只好换别的办法再来一轮）
     single = os.path.isfile(base)
@@ -63,7 +58,7 @@ def code_map(path: str = "", max_chars: int = 8000) -> str:
         return (f"{base} 里没有认出类或函数" if single
                 else f"在 {base} 下未找到可扫描的源文件")
 
-    result = "\n".join(output_lines)
+    result = seen_from(root) + "\n".join(output_lines)
     if len(result) > max_chars:
         result = (
             result[:max_chars]
@@ -349,20 +344,14 @@ def find_tests(path: str = "", symbol: str = "", max_results: int = 20) -> str:
         max_results: 最多返回多少条（1–50）。
     """
     max_results = max(1, min(50, max_results))
-    root = _project_cwd()
-
-    # 路径解析和安全校验
-    if path:
-        full = _resolve_path(path)
-        try:
-            if os.path.commonpath([os.path.realpath(full), os.path.realpath(root)]) != os.path.realpath(root):
-                return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-        except ValueError:
-            return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-        if not os.path.exists(full):
-            return f"失败：路径不存在 {path}"
-    else:
-        full = root
+    full, root = confined(path)
+    if not root:
+        return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
+    if path and not os.path.exists(full):
+        return f"失败：路径不存在 {path}"
+    # 写给模型照抄的路径：附加目录里的要写完整，不然会到项目里去找
+    def _arg(rel):
+        return f"{root}/{rel}".replace("\\", "/") if seen_from(root) else rel
 
     # 确定目标文件名和模块名
     if os.path.isfile(full):
@@ -394,7 +383,7 @@ def find_tests(path: str = "", symbol: str = "", max_results: int = 20) -> str:
                 "建议：检查项目是否有 tests/ 或 scripts/ 目录，或手动运行 run_tests() 跑全量测试。")
 
     # 输出
-    lines = [f"为 `{path or '项目根'}` 找到的测试候选（共 {len(scored)} 个，显示前 {max_results}）："]
+    lines = [seen_from(root) + f"为 `{path or '项目根'}` 找到的测试候选（共 {len(scored)} 个，显示前 {max_results}）："]
     if symbol:
         lines.append(f"符号过滤: `{symbol}`")
     lines.append("")
@@ -417,12 +406,12 @@ def find_tests(path: str = "", symbol: str = "", max_results: int = 20) -> str:
             except Exception:
                 has_test_fn = False
             if has_test_fn:
-                lines.append(f'run_tests("{top_file}", k="{symbol}")')
+                lines.append(f'run_tests("{_arg(top_file)}", k="{symbol}")')
             else:
-                lines.append(f'run_tests("{top_file}")')
+                lines.append(f'run_tests("{_arg(top_file)}")')
     else:
         for top_file in top_files:
-            lines.append(f'run_tests("{top_file}")')
+            lines.append(f'run_tests("{_arg(top_file)}")')
     if len(top_files) > 1:
         lines.append("（以上候选同分；可提供 symbol 进一步缩小范围。）")
 
@@ -438,14 +427,8 @@ def related_files(path: str, max_results: int = 30) -> str:
         max_results: 最多返回多少条（1–100）。
     """
     max_results = max(1, min(100, max_results))
-    root = _project_cwd()
-
-    # 路径解析和安全校验
-    full = _resolve_path(path)
-    try:
-        if os.path.commonpath([os.path.realpath(full), os.path.realpath(root)]) != os.path.realpath(root):
-            return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-    except ValueError:
+    full, root = confined(path)
+    if not root:
         return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
     if not os.path.isfile(full):
         return f"失败：文件不存在: {path}"

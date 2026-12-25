@@ -994,7 +994,7 @@ def begin_operation(sess, *, tool, tool_call_id, args=None, paths=None):
         task_id=task_id,
         source_message_id=_source_message_id(sess, run_id),
     )
-    work_root = _operation_root(sess, tool)
+    work_root = _operation_root(sess, tool, args)
     entry = {
         "operation_id": operation.operation_id,
         "run_id": operation.run_id,
@@ -1029,7 +1029,7 @@ def begin_operation(sess, *, tool, tool_call_id, args=None, paths=None):
     return operation
 
 
-def _operation_root(sess, tool):
+def _operation_root(sess, tool, args=None):
     """`sess` 的工具 `tool` 这次实际使用的工作目录（realpath）。拿不到返回空串。
 
     按**这个工具自己的目录规则**算（`tools_common.tool_work_root`）：命令类跟随 cd 用
@@ -1045,7 +1045,7 @@ def _operation_root(sess, tool):
         previous = _session_mod.get_bound()
         _session_mod.bind_thread(sess)
         try:
-            root = tool_work_root(tool)
+            root = tool_work_root(tool, args)
         finally:
             _session_mod.restore_bound(previous)
         return os.path.realpath(root) if root else ""

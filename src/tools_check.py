@@ -20,7 +20,7 @@ from . import background as _bg
 from .background import _kill_proc_tree
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
     _project_cwd, _resolve_path, _subagent_command_rejection,
-    _mark_current_check, _shell_cwd, _norm_vpath,
+    _mark_current_check, _shell_cwd, _norm_vpath, confined, work_root,
 )
 
 
@@ -144,13 +144,13 @@ def _parse_pytest_output(stdout: str, elapsed: float = 0.0) -> str:
     return "\n".join(parts)
 
 
-def _resolve_python():
+def _resolve_python(root: str = ""):
     """挑一个真 Python 解释器跑 pytest（不是裸 sys.executable）：
     ① 项目内 venv（.venv/venv/env）——最贴合被测项目的依赖
     ② 开发期（非 frozen）用 sys.executable（应用自己的 Python，跟项目同环境时正好）
     ③ 系统 PATH 上的 python/python3
     打包(frozen)后 sys.executable=灵犀.exe、`-m pytest` 跑不了，故 frozen 下跳过 ②。"""
-    root = _project_cwd()
+    root = root or _project_cwd()
     bindir = "Scripts" if os.name == "nt" else "bin"
     pyname = "python.exe" if os.name == "nt" else "python"
     for venv in (".venv", "venv", "env"):
@@ -317,22 +317,20 @@ def run_tests(path: str = "", k: str = "", timeout: int = 300) -> str:
     # ── path 安全校验：_resolve_path + commonpath 防逃逸（同 code_map） ──
     # 可以给多个路径（空格隔开）：模型常写 "a.py b.py"，整串当成一个路径交给 pytest 会找不到、
     # 退出码 4，结果卡还会把它记成一次失败。整串本身就是存在的路径（目录名带空格）时不拆。
-    paths = []
+    paths, root = [], work_root(run_cwd)       # cd 到附加目录里了，就在那边找测试
     if path:
-        root = os.path.realpath(_project_cwd())
         parts = [path] if os.path.exists(_resolve_path(path)) else path.split()
-        for part in parts:
-            resolved = _resolve_path(part)
-            try:
-                inside = os.path.commonpath([os.path.realpath(resolved), root]) == root
-            except ValueError:
-                inside = False
-            if not inside:
-                return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-            paths.append(resolved)
+        found = [confined(part) for part in parts]
+        if not all(at for _full, at in found):
+            return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
+        if len({at for _full, at in found}) > 1:
+            return "失败：这些测试不在同一个文件夹里（项目和附加目录要分开跑），一次只给一边的。"
+        paths = [full for full, _at in found]
+        if found[0][1] != root:                # 指到另一边：到那边去跑，配置、依赖都是那边的
+            root = run_cwd = found[0][1]
 
     # ── 认测试工具（frozen 下 sys.executable=exe 不能用，pytest 的解释器见 _resolve_python）──
-    runner, why = _tr.detect(run_cwd, _project_cwd(), paths, k, python=_resolve_python())
+    runner, why = _tr.detect(run_cwd, root, paths, k, python=_resolve_python(root))
     if runner is None:
         _record_run_evidence(kind="tests", checker="tests", argv=None, cwd=run_cwd,
                              started_at=_evidence_now(), t0=time.time(), exit_code=None,
@@ -579,6 +577,8 @@ def _run_code_check(full_path: str, *, record: bool = True):
     from .config import CHECK_COMMAND
     ext = os.path.splitext(full_path)[1].lower()
     cwd = _shell_cwd()
+    if work_root(full_path) != work_root(cwd):      # 附加目录里的文件，配置也在那边
+        cwd = work_root(full_path)
 
     def _finish(issues, checker, metas):
         if record:
@@ -823,12 +823,8 @@ def check_code(path: str) -> str:
     """
     if not path:
         return "请指定要检查的文件 path。"
-    resolved = _resolve_path(path)
-    root = _project_cwd()
-    try:
-        if os.path.commonpath([os.path.realpath(resolved), os.path.realpath(root)]) != os.path.realpath(root):
-            return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
-    except ValueError:
+    resolved, root = confined(path)
+    if not root:
         return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
     if not os.path.exists(resolved):
         return f"文件不存在: {resolved}"
@@ -860,7 +856,7 @@ def _check_with_project_tools(resolved: str) -> str:
     """check_code 的非 Python 分支：项目自己的编译 / 类型检查（static_checks），记进验证证据。
     只有这次改过的文件里的错误算没通过；别的文件里原来就有的错误照实说，但不拦着交差。"""
     from . import static_checks
-    root = _project_cwd()
+    root = work_root(resolved)
     try:
         with open(resolved, "r", encoding="utf-8", errors="replace") as f:
             syntax = static_checks.syntax_errors(f.read(), resolved)
@@ -879,7 +875,7 @@ def _check_with_project_tools(resolved: str) -> str:
     changed = []
     try:
         for rel in _session.get_verification().get("code_dirty_files") or []:
-            changed.append(rel if os.path.isabs(rel) else os.path.join(root, rel))
+            changed.append(rel if os.path.isabs(rel) else os.path.join(_project_cwd(), rel))
     except Exception:
         pass
     started = _evidence_now()
