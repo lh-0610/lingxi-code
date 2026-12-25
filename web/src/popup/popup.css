@@ -147,6 +147,9 @@
 #popups .models .srow { flex-wrap: wrap; } #popups .models .srow b { flex: 1; max-width: none; } #popups .models .stext { order: 1; flex: 0 0 100%; }
 #popups .models + .sbar .sbtn { flex: 1; min-height: 34px; border: 1.5px dashed var(--mv-chip-border); border-radius: 8px; font-size: 13px; }
 #popups .sdim { flex: none; max-width: 120px; font-size: 12px; line-height: 17px; color: var(--mv-text-sec); } #popups .sdim.bad { color: var(--mv-bad); }
+#popups .schedules .srow { flex-wrap: wrap; row-gap: 4px; } #popups .schedules .srow b { flex: 1; max-width: none; }      /* 三行：名字和按钮、什么时候、上次怎样 */
+#popups .schedules .stext { order: 1; flex: 1 1 60%; padding-left: 24px; } #popups .schedules .sdim { order: 1; max-width: none; }
+#popups .schedules .sstate { order: 2; flex: 0 0 100%; padding-left: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #popups .sbtn { flex: none; min-height: 28px; padding: 0 12px; border: 1px solid var(--mv-chip-border); border-radius: 6px; font-size: 12px; color: var(--mv-text-sec); } #popups .sbtn:disabled { opacity: .5; cursor: default; }
 @container (max-width: 460px) { #popups .stable .srow { flex-wrap: wrap; } #popups .stable .srow b { flex: 1; max-width: none; } #popups .stable .stext { order: 1; flex: 0 0 100%; } }      /* 窄窗口：说明换到下一行 */
 

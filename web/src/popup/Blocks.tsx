@@ -22,7 +22,7 @@ function Row({ r, id, act }: { r: SetRow; id: string; act: Act }) {
     <b data-pick>{r.name}</b>
     {r.text && <span className="stext" title={r.tip || undefined} data-pick>{r.text}</span>}
     {r.where && <span className="sdim" title={r.whereTip || undefined}>{r.where}</span>}
-    {r.state && <span className={`sdim ${r.bad ? 'bad' : ''}`}>{r.state}</span>}
+    {r.state && <span className={`sdim sstate ${r.bad ? 'bad' : ''}`} title={r.state} data-pick>{r.state}</span>}
     <Keys buttons={r.buttons} act={act} row={r.key} />
   </div>;
 }

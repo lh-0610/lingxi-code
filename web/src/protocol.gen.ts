@@ -632,6 +632,7 @@ export interface FormField {
   height?: number;
   mono?: boolean;
   off?: boolean;
+  gone?: boolean;
   filled?: boolean;
   tail?: string;
 }
@@ -641,6 +642,7 @@ export interface FieldPatch {
   hint?: string;
   note?: string;
   off?: boolean;
+  gone?: boolean;
 }
 
 export interface SetButton {

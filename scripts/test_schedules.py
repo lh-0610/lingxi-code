@@ -281,7 +281,7 @@ def test_rounds_never_unlimited(alone, monkeypatch):
 def desk(ui, tmp_path, monkeypatch):  # noqa: F811
     """窗口 + 假模型。desk.model([...]) 换脚本；desk.go(编号) 跑到完。"""
     monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: [])
-    monkeypatch.setattr(models, "last_model_index", lambda: next(i for i, m in enumerate(models.MODEL_LIST) if m[1] not in ("claude-code", "ollama")))
+    monkeypatch.setattr(agent, "_resolve_default_model_index", lambda: next(i for i, m in enumerate(models.MODEL_LIST) if m[1] not in ("claude-code", "ollama")))
     monkeypatch.setattr(state, "current_project", None)
     project = tmp_path / "店"
     project.mkdir()
@@ -420,6 +420,17 @@ def test_what_cannot_start_is_said_and_the_next_one_still_runs(desk, what, said)
     spin(lambda: (desk.last(good) or {}).get("status") == "done", 20000, "后面那个")
     assert desk.last(bad)["status"] == "failed" and said in desk.last(bad)["note"]
     assert len(session.live_sessions()) == before + 1, "没跑起来的不留一个空会话"
+
+
+def test_the_model_when_none_is_picked(monkeypatch):
+    """真窗口里跑出来的：还没用过任何模型时，跳过了设置里的默认模型，直接拿第一个填了 key 的。"""
+    names = [m[0] for m in models.MODEL_LIST if m[1] not in ("claude-code", "ollama")]
+    monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: [])
+    monkeypatch.setattr(models, "last_model_index", lambda: None)
+    for name in names[-2:]:
+        monkeypatch.setattr(config, "DEFAULT_MODEL_ID", name)
+        i, problem = schedule_runs.model_for({"model": ""})
+        assert (models.MODEL_LIST[i][0], problem) == (name, "")
 
 
 def test_a_thread_that_does_not_start_leaves_nothing_running(desk, monkeypatch):
@@ -566,8 +577,8 @@ def test_a_form_with_mistakes_stays_open(ui, answer, cfg):  # noqa: F811
 def test_the_form_follows_what_you_pick():
     fields, swaps = ef.schedule_fields(None, None)
     kinds = {f["key"]: f for f in fields}
-    assert kinds["access"]["value"] == "read" and kinds["weekday"]["off"] and kinds["day"]["off"], "默认只读"
-    assert swaps["repeat"]["weekly"]["weekday"] == {"off": False} and not swaps["repeat"]["once"]["day"]["off"]
+    assert kinds["access"]["value"] == "read" and kinds["weekday"]["gone"] and kinds["day"]["gone"], "默认只读"
+    assert swaps["repeat"]["weekly"]["weekday"] == {"gone": False} and not swaps["repeat"]["once"]["day"]["gone"]
     assert "Claude Code" not in [o["text"] for o in kinds["model"]["options"]]
     assert set(swaps["access"]) == set(schedules.ACCESS) and set(swaps["repeat"]) == set(schedules.REPEATS)
 

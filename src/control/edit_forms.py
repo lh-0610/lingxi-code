@@ -153,8 +153,8 @@ _DAY_LABELS = {schedules.MONTHLY: ("每月几号（没有这一天的月份算�
 
 
 def _day_patch(repeat) -> dict:
-    label, hint = _DAY_LABELS.get(repeat, ("几号 / 哪一天（每月一次、只一次才要填）", ""))
-    return {"label": label, "hint": hint, "off": repeat not in _DAY_LABELS}
+    label, hint = _DAY_LABELS.get(repeat, ("哪一天", ""))
+    return {"label": label, "hint": hint, "gone": repeat not in _DAY_LABELS}
 
 
 def schedule_fields(project, editing) -> tuple[list, dict]:
@@ -174,14 +174,14 @@ def schedule_fields(project, editing) -> tuple[list, dict]:
         fv.pick("access", "准它做什么", t["access"], _ACCESS_PICKS, note=_ACCESS_NOTES[t["access"]]),
         fv.pick("repeat", "多久一次", when["repeat"], _REPEATS),
         fv.pick("weekday", "星期几", str(when.get("weekday", now.weekday())), [(f"星期{w}", str(i)) for i, w in enumerate(schedules.WEEK)],
-                off=when["repeat"] != schedules.WEEKLY),
+                gone=when["repeat"] != schedules.WEEKLY),
         {**fv.text("day", "", str(when.get("day") or when.get("date") or "")), **_day_patch(when["repeat"])},
         fv.text("at", "几点（24 小时制）", when["at"], "09:00"),
         fv.pick("late", "到点时没开着", "run" if t["late"] else "ask", [("下次打开时问我", "ask"), ("下次打开时直接补跑一次", "run")]),
         fv.pick("model", "用哪个模型", t["model"], [("跟着上次用的", ""), *((n, n) for n in can)]),
     ]
     swaps = {"access": {a: {"access": {"note": note}} for a, note in _ACCESS_NOTES.items()},
-             "repeat": {r: {"weekday": {"off": r != schedules.WEEKLY}, "day": _day_patch(r)} for _text, r in _REPEATS}}
+             "repeat": {r: {"weekday": {"gone": r != schedules.WEEKLY}, "day": _day_patch(r)} for _text, r in _REPEATS}}
     return fields, swaps
 
 

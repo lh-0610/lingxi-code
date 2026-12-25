@@ -246,3 +246,41 @@ def test_it_dies_with_unsaved_changes(shell, what):
         s.gone()
     assert s.config() == s.before and NEW not in everywhere(s)
     assert [n for n in os.listdir(s.data) if n.startswith("config.json")] == ["config.json"]
+
+
+def test_a_scheduled_task_from_the_form_to_the_answer(shell):
+    """设置 → 定时：新建一个、现在跑一次；关了设置，左侧多出它的会话，点进去就是结果。"""
+    s, shots = shell, os.environ.get("LINGXI_SHOTS")                     # 给了文件夹就顺便存几张图
+
+    def shot(name):
+        if shots:
+            time.sleep(0.3)
+            s.ask("shot", path=os.path.join(shots, f"{name}.png"))
+
+    def pick(key, value):
+        s.js(f"(e => {{ e.value = {json.dumps(value)}; e.dispatchEvent(new Event('change', {{ bubbles: true }})); return 1; }})({s.field(key)})")
+    s.open()
+    s.button("定时")
+    s.button("＋ 新建定时任务")
+    s.until("!!document.querySelector('#popups .small')")
+    s.fill("name", "每周周报")
+    s.fill("prompt", "写周报")
+    assert s.js(f"!{s.field('weekday')} && !{s.field('day')}"), "每天跑的不用选星期几"
+    pick("repeat", "weekly")
+    s.until(f"!!{s.field('weekday')} && !{s.field('day')}")
+    pick("weekday", "4")
+    s.fill("at", "18:00")
+    shot("form")
+    s.button("保存", "#popups .small")
+    s.until("document.querySelector('#popups .stable.schedules')?.innerText.includes('每周五 18:00')")
+    s.button("现在跑一次")
+    s.until("/做完了|没跑完|没能/.test(document.querySelector('#popups .stable.schedules').innerText)", 20)
+    shot("list")
+    said = s.js("document.querySelector('#popups .stable.schedules').innerText")
+    assert "做完了" in said, said
+    assert s.js("(b => b.scrollWidth <= b.clientWidth)(document.querySelector('#popups .stable.schedules').parentElement)"), "一行太长，把按钮挤到外面去了"
+    s.button("取消")
+    s.gone()
+    s.hit("[...document.querySelectorAll('#side *')].filter(e => !e.children.length && e.textContent.startsWith('每周周报 · ')).at(-1)")
+    s.until("document.querySelector('#col').innerText.includes('写周报')")
+    shot("chat")

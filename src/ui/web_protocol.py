@@ -977,6 +977,7 @@ class FormField(TypedDict):
     height: NotRequired[int]
     mono: NotRequired[bool]
     off: NotRequired[bool]                   # 灰着，不能填
+    gone: NotRequired[bool]                  # 现在用不上，不画
     filled: NotRequired[bool]                # secret：已经填过
     tail: NotRequired[str]                   # secret：末四位；太短的不给看
 
@@ -987,6 +988,7 @@ class FieldPatch(TypedDict, total=False):
     hint: str
     note: str
     off: bool
+    gone: bool
 
 
 SetAction = Literal[

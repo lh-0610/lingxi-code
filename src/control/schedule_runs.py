@@ -41,9 +41,7 @@ def model_for(task) -> tuple[int, str]:
         if i < 0:
             return -1, f"找不到模型「{task['model']}」"
     else:
-        i = models.last_model_index()
-        if i is None:
-            i = models.fallback_model_index()
+        i = agent._resolve_default_model_index()             # 和打开灵犀时选的是同一个：上次用的 → 设置里默认的 → 能直接用的
     if models.MODEL_LIST[i][1] == "claude-code":
         return -1, "Claude Code 有自己的一套权限，管不住它，不能用来跑定时任务。换一个模型"
     return i, "；".join(models.get_model_config_issues(i))

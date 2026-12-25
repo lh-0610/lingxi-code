@@ -99,6 +99,7 @@ function Parts({ f, form }: { f: FormField; form: FormState }) {
 
 export function Field({ f: given, form, act }: { f: FormField; form: FormState; act?: (what: SetAction, key: string) => void }) {
   const f = form.drawn(given), now = form.now(f);
+  if (f.gone) return null;
   if (f.kind === 'bool') {
     return <div className="field"><label className="ftick"><input type="checkbox" data-field={f.key} checked={now as boolean} disabled={f.off}
       onChange={e => form.put(f, e.currentTarget.checked)} />{f.label}</label>{f.note && <div className="fnote">{f.note}</div>}</div>;
