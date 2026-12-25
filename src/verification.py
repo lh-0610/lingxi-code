@@ -35,6 +35,7 @@ def new_verification() -> dict:
     """创建一个全新的验证状态字典（Session.__init__ 调用）。"""
     return {
         "dirty_files": [],        # 相对路径列表（去重后）of 成功写入的文件
+        "batches": [],            # 同一个模板一次生成的那些文件（各一组，实际位置）：看过其中一份就算
         "outside_files": [],      # 其中在当前项目外的（用户批准过的项目外写入）：只要求看过，不要求测试
         "code_dirty_files": [],   # 需要代码验证的子集（代码文件）
         "checks": {},             # path -> {"passed": bool|None, "checker": str}
@@ -84,6 +85,7 @@ def new_verification() -> dict:
 def reset_verification(v: dict) -> None:
     """新用户消息开始时重置验证状态（agent_loop 开头调用）。"""
     v["dirty_files"] = []
+    v["batches"] = []
     v["outside_files"] = []
     v["code_dirty_files"] = []
     v["checks"] = {}
@@ -483,6 +485,10 @@ def note_full_read(v: dict, rel_path: str, *, abs_path: str | None = None) -> bo
     if not where:
         return False
     _add_root(v, "diff_roots", where)
+    for batch in v.get("batches") or []:         # 一百份通知不用一份份读：样子都是同一个模板来的
+        if any(_same(where, one) for one in batch):
+            for one in batch:
+                _add_root(v, "diff_roots", one)
     if v.get("code_dirty_files") or v.get("unknown_changes"):
         return True
     located = v.get("dirty_abs") or {}
@@ -622,7 +628,10 @@ def gaps_from_state(v: dict) -> list[str]:
     # 3. diff 未审查（有改动、或存在盲区时检查）
     if (has_any_changes or blind) and not v["diff_reviewed"]:
         _what = "本轮已有文件修改" if has_any_changes else "本轮可能有未被观察到的文件修改"
-        gaps.append(f"{_what}{_blind_note}，但尚未调用 git_diff 查看最终改动。")
+        if has_code_changes or blind:
+            gaps.append(f"{_what}{_blind_note}，但尚未调用 git_diff 查看最终改动。")
+        else:                            # 全是文档：叫它 git_diff，二进制文件看不出什么，弱一点的模型就直接放弃了
+            gaps.append(f"改过的 {_describe_places(v['dirty_files'])} 还没看过成品：用 read_file 读回来核对内容（版面用 read_image 看），文字文件也可以用 git_diff。")
 
     # 4. 检查必须落在义务所在的目录上（B04 复核）。义务按目录记着、放行却只看上面的全局标志的话，
     #    A 目录里的未知写入能被 B 目录的一次检查清掉——实测过：命令在 A 改了文件后中断，

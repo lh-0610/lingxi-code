@@ -308,3 +308,13 @@ def test_scans_with_more_than_eight_bits(kind):
         import pypdfium2
         page = pypdfium2.PdfDocument(P.from_image("扫描.png", buf.getvalue()))[0].render().to_numpy()
         assert page[page.shape[0] // 2].min() < 40, "真的画出来了"
+
+
+# ── 真模型用出来的（2026-12-26，本机 qwen3.5）──
+
+def test_pages_left_out_are_said(workspace):  # noqa: F811
+    """模型想合并两个文件，每个都只写了第 1 页：以前只说「共 2 页」，它就跟用户说合并好了。"""
+    (workspace / "a.pdf").write_bytes(A)
+    (workspace / "b.pdf").write_bytes(B)
+    out = tools.edit_pdf.invoke({"output": "c.pdf", "parts": [{"file": "a.pdf", "pages": "1"}, {"file": "b.pdf"}, {"file": "a.pdf", "pages": "3-4"}]})
+    assert "a.pdf 一共 5 页，第 2、5 页没有用上" in out and "b.pdf 一共" not in out

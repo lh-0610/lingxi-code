@@ -50,6 +50,10 @@ def _edit(output, parts, split) -> str:
     groups = _p.split(ready, split) if asked else [ready]
     if len(groups) > MAX_FILES:
         raise _p.PdfEditError(f"要拆成 {len(groups)} 个，一次最多 {MAX_FILES} 个")
+    for full, (name, _data, total) in loaded.items():        # 只拿了一部分的说出来：「2 页，甲的第 1 页、乙的第 1 页」看着像是合并全了
+        used = {n for part, one in zip(ready, parts) if _resolve_path(str(one["file"]).strip()) == full for n in part.pages}
+        if rest := [n for n in range(1, total + 1) if n not in used]:
+            notes.append(f"{name} 一共 {total} 页，第 {_p.short(rest)} 页没有用上")
     wide = len(str(len(groups)))
     made = []
     for n, group in enumerate(groups, 1):

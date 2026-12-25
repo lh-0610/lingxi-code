@@ -356,3 +356,29 @@ def test_people_filtered_out_are_mentioned(workspace):  # noqa: F811
     doc.save(workspace / "模板.docx")
     out = tools.fill_template.invoke({"template": "模板.docx", "data": "名单.xlsx", "output": "出/{{姓名}}.docx"})
     assert "2 份" in out and "藏起来或筛掉" in out and "第 3 行" in out
+
+
+# ── 真模型用出来的（2026-12-26，本机 qwen3.5）──
+
+@pytest.mark.parametrize("output", ["出/{{姓名}.docx", "出/{姓名}}.docx"])
+def test_a_field_written_wrong_in_the_name(people, output):
+    """少写一个括号：以前报「要带上字段，如 {{姓名}_{{姓名}}.docx」，例子自己都是错的，模型又原样试了一遍。"""
+    out = tools.fill_template.invoke({**BATCH, "output": output})
+    assert "字段没写对" in out and "{{" in out.split("如 ")[1] and out.count("}}") >= 1 and "_{{" not in out
+
+
+def test_looking_at_one_of_many_is_enough(people, workspace):  # noqa: F811
+    """一百份通知不用一份份读回来；还没看过时，说的也是「读回来看看」，不是对二进制文件没用的 git_diff。"""
+    from src import session, verification as V
+    from src.tools_read import read_file
+    v = session.get_verification()
+    V.reset_verification(v)
+    tools.fill_template.invoke({**BATCH, "output": "出/{{姓名}}.docx"})
+    made = sorted((workspace / "出").glob("*.docx"))
+    assert len(made) > 1 and len(v["dirty_files"]) == len(made)
+    [gap] = V.gaps_from_state(v)
+    assert "还没看过成品" in gap and "read_file" in gap
+    read_file.invoke({"path": f"出/{made[0].name}"})
+    assert V.gaps_from_state(v) == []
+    tools.fill_template.invoke({**BATCH, "output": "出/{{姓名}}.docx"})
+    assert V.gaps_from_state(v), "又写了一遍，要重新看"

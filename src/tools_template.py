@@ -9,6 +9,7 @@ import re
 from langchain_core.tools import tool
 
 from . import doc_template as _t
+from . import session as _session
 from . import state
 from .doc_writers import DocError, render_text
 from .paths import logger
@@ -77,6 +78,9 @@ def _fill(template, output, values, data, where, group_by, items, sheet, header_
         docs = [({}, items)]
     if len(docs) > MAX_DOCS:
         raise DocError(f"一共 {len(docs)} 份，一次最多 {MAX_DOCS} 份，用 where 分几次做")
+    a, b = mark[:len(mark) // 2], mark[len(mark) // 2:]
+    if not named and (a in output or b in output):
+        raise DocError(f"output 里的字段没写对：{output}。字段两边都要写全，如 {a}{(heads or ['姓名'])[0]}{b}{ext}")
     if len(docs) > 1 and not named:
         raise DocError(f"一共 {len(docs)} 份，output 的名字里要带上字段才能分开，如 \"{os.path.splitext(output)[0]}_{mark[:len(mark) // 2]}{(heads or ['姓名'])[0]}{mark[len(mark) // 2:]}{ext}\"")
     docs = [_with_numbers(first, rest, n, len(docs), values) for n, (first, rest) in enumerate(docs, 1)]
@@ -234,6 +238,8 @@ def _write(filled, ext, notes) -> str:
             break
         _mark_current_dirty(full)
         done.append((full, note))
+    if len(done) > 1:                                    # 一个模板出来的：看过其中一份就算看过（verification.note_full_read）
+        _session.get_verification().setdefault("batches", []).append([os.path.realpath(full) for full, _note in done])
     said = "".join(f"\n- {line}" for line in notes)
     if len(filled) == 1:
         return f"已生成 {kind}：{done[0][0]}{said}{done[0][1]}" if done else f"没有生成{tail}"
