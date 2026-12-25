@@ -74,6 +74,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = f"{args.get('path', '')}" + (f" · {n} 处改动" if n else "")
     elif name == "fill_template":
         detail = " → ".join(str(args[k]) for k in ("template", "output") if args.get(k)) + (f" · 数据 {args['data']}" if args.get("data") else "")
+    elif name == "rename_symbol":
+        detail = f"{args.get('name', '')} → {args.get('new_name', '')}（{args.get('path', '')}）"
     elif name == "http_request":
         detail = f"{str(args.get('method') or 'GET').upper()} {args.get('url', '')}"
     elif name == "edit_pdf":

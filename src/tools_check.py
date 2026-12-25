@@ -811,7 +811,24 @@ def _syntax_hint_suffix(full_path: str, before: str | None) -> str:
             after = f.read()
     except OSError:
         return ""
-    return static_checks.syntax_hints(full_path, before, after)
+    return static_checks.syntax_hints(full_path, before, after) or _server_hint(full_path, before, after)
+
+
+def _server_hint(full_path: str, before: str | None, after: str) -> str:
+    """语言服务器说这次改动新出现的错误（名字写错、参数不对）。和语法提示一样只提示，不记成检查结果。"""
+    from . import lsp_client
+    try:
+        got = lsp_client.fresh_errors(full_path, before, after)
+    except Exception as e:
+        logger.info(f"问语言服务器有没有错没成: {type(e).__name__}: {e}")
+        return ""
+    if not got:
+        return ""
+    server, errors = got
+    lines = [f"  第 {line} 行：{message[:300]}" for line, message in errors[:10]]
+    if len(errors) > 10:
+        lines.append(f"  …另有 {len(errors) - 10} 处")
+    return f"\n\n⚠️ 这次改动以后，{server} 新报了 {len(errors)} 处错误（改到一半、别处还没跟上的话是正常的）：\n" + "\n".join(lines)
 
 
 @tool(parse_docstring=True)

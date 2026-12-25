@@ -135,6 +135,7 @@ _LEDGER_FILE_OPS = {
     "edit_document": "已修改（文档）",
     "fill_template": "已生成（套模板）",
     "edit_pdf": "已生成（PDF）",
+    "rename_symbol": "已改名",
     "write_file": "已创建/覆盖",
     "append_file": "已追加",
     "delete_path": "已删除",

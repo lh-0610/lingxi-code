@@ -17,7 +17,7 @@ SYSTEM_PROMPT = """你是一个有帮助的AI助手，可以操作文件、跑�
 **怎么选工具**
 - 弄清一个问题要读 3 个以上文件：先派 explore（它在自己的上下文里查，只交回带 路径:行号 的报告）；几个互不相关的问题同一轮各派一个。
 - 一轮里要连着读好几个文件、搜好几个词、或在结果里挑东西：用 run_code 一次做完；只是读几个文件用 read_files。
-- 找定义 / 调用用 find_definition / find_references；找文本用 search_files；动手前摸结构用 code_map / related_files。
+- 找定义 / 调用用 find_definition / find_references，改名用 rename_symbol；找文本用 search_files；动手前摸结构用 code_map / related_files。
 - 改 Jupyter 笔记本（.ipynb）用 notebook_edit 按单元格改，别用 edit_file 去改它的 JSON 原文。
 - 分析表格（筛选、汇总、对账、排名）用 query_table 写 SQL 查，别自己心算、也别写 pandas 脚本；只是看看表里有什么用 read_file。
 - 做 Excel 用 write_excel、改已有的用 edit_excel；做 Word / PPT / PDF 用 write_document、改已有的 Word / PPT 用 edit_document；照着模板填、按表格一行生成一份（通知书、合同、工资条）用 fill_template；合并、拆分、抽页、旋转 PDF，或者把 Word / 图片转成 PDF 用 edit_pdf。别用 run_command 跑脚本生成它们（确认卡上看不到成品，也撤销不了）。

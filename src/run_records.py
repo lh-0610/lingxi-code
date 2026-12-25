@@ -796,7 +796,7 @@ def _anchor_files(sess):
 # 同一个取舍：宁可多花一点，也不要漏看。
 _FILE_ONLY_TOOLS = frozenset({
     "write_file", "edit_file", "append_file", "apply_patch", "notebook_edit",
-    "write_excel", "edit_excel", "write_document", "edit_document", "fill_template", "edit_pdf",
+    "write_excel", "edit_excel", "write_document", "edit_document", "fill_template", "edit_pdf", "rename_symbol",
     "delete_path", "move_path", "copy_path", "make_directory",
     "git_stage", "git_unstage",          # 只动索引，HEAD 与分支不变
     "remember", "forget", "notify_user", "update_plan", "set_step_status",

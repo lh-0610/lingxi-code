@@ -64,6 +64,7 @@ from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_f
 from .tools_rag import search_knowledge
 from .tools_notebook import notebook_edit
 from .tools_office import write_excel, edit_excel, write_document, edit_document
+from .tools_rename import rename_symbol
 from .tools_http import http_request
 from .tools_git_remote import git_switch, git_push, create_pr, read_pr
 from .tools_template import fill_template
@@ -89,7 +90,7 @@ ALL_TOOLS = [
     delete_path, move_path, copy_path, make_directory,
     list_directory, run_command,
     search_in_file, search_files,
-    find_definition, find_references,
+    find_definition, find_references, rename_symbol,
     find_tests, related_files,
     explore, run_code,
     read_image,
@@ -214,6 +215,7 @@ TOOL_DISPLAY_NAMES = {
     "search_files": "🌐 跨文件搜索",
     "find_definition": "🔎 跳转定义",
     "find_references": "🔗 查找引用",
+    "rename_symbol": "🏷️ 改名",
     "find_tests": "🧪 查找测试",
     "related_files": "📁 关联文件",
     "remember": "🧠 记住事实",

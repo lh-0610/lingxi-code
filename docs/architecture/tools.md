@@ -38,6 +38,7 @@
 | `search_in_file` | 单文件关键词（`offset`/`limit` 分页）；单行超过 300 字只显示匹配附近 |
 | `search_files` | 跨文件正则搜索，与 `code_map` 共用 `code_graph.project_files` 清单，**默认遵守 Git 忽略规则、包含未跟踪新文件**；`file_pattern` 按文件名筛选，支持 `*.{ts,tsx}`。非 Git 项目自动遍历；`include_ignored=True` 用于跨目录查被忽略的日志/会话/生成文件，仍跳过噪声目录。`path` 点名单文件时不受忽略规则、文件名筛选和大小上限影响；点名的子目录整个被忽略时才回退遍历该目录（普通子目录照旧遵守忽略规则），细则见下。**单行超过 300 字只显示匹配附近的一段、一次最多交回 8000 字**（按行截，说明列了几处、还剩几处） |
 | `find_definition` / `find_references` | 跳符号定义 / 找所有引用（LSP→jedi→search 降级链，比正则准；只读、Plan 放行）。LSP **多语言**：按扩展名选服务器（Python/TS/JS/Go/Rust/C-C++/Java），jedi 只兜 Python，非 Python 且无服务器时提示装服务器 / 用 search_files |
+| `rename_symbol` | 改名（`tools_rename.py`）：给函数 / 类 / 变量改名，全项目按真实绑定一起改，同名的别的东西不动。谁要改由语言服务器算（LSP rename），Python 没服务器用 jedi，别的语言没服务器就说明装哪个。给了行号而那一行没有这个名字就不改（行号过时时照第一处改会改错东西）；定义在标准库、装的包里的不改；原来就有新名字的文件点出来。一张卡列出全部改动，每个文件单独能撤销；中途写不成就把写好的还原。注释、字符串、文档里的旧名字不改，列出来。测试 `test_rename.py`（假语言服务器 `fake_lsp.py`，真 pylsp 和 jedi 各走一遍） |
 | `find_tests` / `related_files` | 找某源文件的相关测试 / 列出导入·被导入·相关测试（只读、Plan 放行） |
 | `remember` / `forget` | 长期记忆存取（本地安全操作，**不弹确认**，Plan 模式放行） |
 | `spawn_agents` | 并行派生子 Agent 处理独立子任务（各自隔离 worktree、跑完合并；写工具，Plan/遥控拦）。`wait=False` 派出即返回编号（a1、a2…），后台运行 |

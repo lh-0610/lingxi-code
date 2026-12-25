@@ -40,6 +40,12 @@
 - `related_files`：Python / JS / TS 按 import 语句；其余语言按引用图给"它用到的 / 用到它的"
 - 这些都是只读工具，进 `PLAN_MODE_READONLY_TOOLS`、不弹确认
 
+**改名、谁调用了它、新报的错**（2026-12-26）：
+
+- `lsp_client.rename` 只算出每个文件改后的全文，不写盘（写盘在 `tools_rename.py`）。**位置按 UTF-16 数**：表情这类字占两个，直接拿 Python 的列号会改错地方。服务器还想改文件名、建文件的不做。
+- `find_references` 标出每处在哪个函数里（`codeintel.file_symbols`，哪种语言都行）；`depth` 大于 1 时一层层往上追调用者。没用 LSP 的 callHierarchy：pylsp 不支持，jedi 也没有；「引用 + 在哪个函数里」效果一样，每个函数只展开一次，不会转圈。
+- `lsp_client.fresh_errors`：改完非 Python 文件后，和改之前的诊断比，**只说新出现的错误**（按说明文字比，行号会移动）。工程没配好时服务器本来就报一堆错（clangd 找不到头文件），当成这次改坏的，模型会去修没坏的东西。有的服务器先推语法、再推类型，安静半秒才算推完；最多等 4 秒，等不到就算了。只提示，不记成检查没通过。服务器没起来就在后台起、这次不报；Rust 和 Java 的要占一两个 G 内存，不为这个起。
+
 ## 持久化（memory.py 并发安全）
 - 所有读写 `chat_memory/` 的函数都被 `threading.RLock` 串行化（`save_session` / `_update_index` / `_write_session_title` / `load_session` / `list_sessions` / `delete_session` / `move_sessions_to_no_project` / `rename_session` / `_ensure_memory_dir`）。例外：`search_sessions` 只在读 index 时持锁，逐个读正文在锁外（见「会话重命名与跨会话搜索」）
 - save_session 必须在同一临界区内取得 ID/标题/历史快照并写 session/index、rekey；只锁写盘会让 UI 的旧快照覆盖 worker 的新回复。

@@ -8,6 +8,8 @@ clangd、jdtls），可用 config 的 lsp_servers（python）/ lsp_languages（�
     languageId 按**文件扩展名**给，不是写死 python）；打开过的文件改了补发 didChange
   - textDocument/definition
   - textDocument/references
+  - textDocument/rename（`rename`：只算出每个文件改后的全文，写盘在 tools_rename）
+  - 诊断（`fresh_errors`）：改完文件以后，和改之前比，只说新出现的错误
 
 实现要点：
   - **reader 线程**：守护线程阻塞读 stdout，按 id 分发到等待的调用方（Event + slot）。
@@ -19,6 +21,7 @@ clangd、jdtls），可用 config 的 lsp_servers（python）/ lsp_languages（�
 """
 from __future__ import annotations
 
+import collections
 import itertools
 import hashlib
 import json
@@ -27,6 +30,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -211,6 +215,11 @@ def _ls_uri_to_rel(uri: str) -> str:
         return raw
 
 
+def _doc_key(path: str) -> str:
+    """服务器回来的网址写法不一定和我们发的一样（盘符大小写、%3A）。"""
+    return os.path.normcase(os.path.abspath(path))
+
+
 def _disk_stamp(path: str) -> tuple:
     st = os.stat(path)
     return st.st_mtime_ns, st.st_size
@@ -232,6 +241,9 @@ class _LspServer:
         # 已经 didOpen 的文件 → [磁盘签名 (mtime_ns, size), 版本号, 正文]，改过就 didChange（见 _sync_open）
         self._opened: dict[str, list] = {}
         self._docs_lock = threading.Lock()     # 保护 _opened（两个会话可能同时查）
+        # 服务器主动推来的诊断：文件 → (第几版正文的, 诊断, 什么时候到的)
+        self._diags: dict[str, tuple] = {}
+        self._news = threading.Condition()
         self._lock = threading.Lock()          # 保护 _pending 读写 + stdin 写
 
         try:
@@ -313,8 +325,9 @@ class _LspServer:
                 self._respond_server_request(mid, method, msg.get("params"))
                 continue
             if method is not None:
-                # 通知（diagnostics / progress 等）M1 忽略
-                continue
+                if method == "textDocument/publishDiagnostics":
+                    self._took(msg.get("params") or {})
+                continue                                 # 其余通知（progress 等）不管
             # 否则是对我们某个请求的响应
             if mid is not None:
                 with self._lock:
@@ -346,8 +359,12 @@ class _LspServer:
 
     def _request(self, method: str, params: dict, timeout: float = 10.0):
         """发请求并等响应；返回 result 字段（无则 None）。超时/出错返回 None。"""
+        return self._ask(method, params, timeout)[0]
+
+    def _ask(self, method: str, params: dict, timeout: float = 10.0) -> tuple:
+        """(result, 出错的说明)。"""
         if not self.running:
-            return None
+            return None, "语言服务器没在运行"
         mid = next(self._ids)
         ev = threading.Event()
         slot: list = []
@@ -358,14 +375,14 @@ class _LspServer:
             except Exception:
                 self.running = False
                 self._pending.pop(mid, None)
-                return None
+                return None, "语言服务器断开了"
         if not ev.wait(timeout):
             with self._lock:
                 self._pending.pop(mid, None)
-            return None
+            return None, f"语言服务器 {timeout:g} 秒没有回应"
         if not slot:
-            return None
-        return slot[0].get("result")
+            return None, "语言服务器断开了"
+        return slot[0].get("result"), str((slot[0].get("error") or {}).get("message") or "")
 
     def _notify(self, method: str, params: dict) -> None:
         if not self.running:
@@ -386,7 +403,11 @@ class _LspServer:
                 "textDocument": {
                     "definition": {"dynamicRegistration": False},
                     "references": {"dynamicRegistration": False},
-                }
+                    "rename": {"dynamicRegistration": False},
+                    "publishDiagnostics": {"versionSupport": True},
+                    "synchronization": {"didSave": False},
+                },
+                "workspace": {"workspaceEdit": {"documentChanges": True}},
             },
         }, timeout=20.0)
         self._notify("initialized", {})
@@ -460,6 +481,77 @@ class _LspServer:
             "position": {"line": line0, "character": char0},
             "context": {"includeDeclaration": True},
         }, timeout=timeout)
+
+    def rename(self, full_path: str, line0: int, char0: int, new_name: str, timeout: float = 30.0) -> tuple:
+        """textDocument/rename → (WorkspaceEdit 或 None, 不行的说明)。"""
+        if not self._initialized:
+            return None, "语言服务器没起来"
+        self.ensure_open(full_path)
+        return self._ask("textDocument/rename", {
+            "textDocument": {"uri": _path_to_uri(full_path)},
+            "position": {"line": line0, "character": char0},
+            "newName": new_name,
+        }, timeout=timeout)
+
+    # ── 诊断 ──
+
+    def _took(self, params: dict) -> None:
+        with self._news:
+            self._diags[_doc_key(_uri_to_path(params.get("uri") or ""))] = (params.get("version"), params.get("diagnostics") or [], time.monotonic())
+            self._news.notify_all()
+
+    def _wait_diags(self, key: str, version: int, since: float, end: float):
+        """等这一版正文的诊断。有的服务器先报语法、再报类型，分几次推：安静半秒才算推完。一直没等到是 None。"""
+        with self._news:
+            while (now := time.monotonic()) < end:
+                got = self._diags.get(key)
+                fresh = got is not None and got[2] >= since and got[0] in (None, version)
+                if fresh and now - got[2] >= 0.5:
+                    return got[1]
+                self._news.wait(min(end - now, 0.5))
+            got = self._diags.get(key)
+            return got[1] if got is not None and got[2] >= since and got[0] in (None, version) else None
+
+    def fresh_errors(self, full_path: str, before: str, after: str, wait: float = 4.0):
+        """这次改动新出现的错误 [(第几行, 说明)]；等不到诊断是 None。
+
+        先让服务器看改之前的，再看改之后的，两次一比：工程没配好时（clangd 找不到头文件）原来就有一堆错，
+        当成这次改坏的报出去，模型会去修没坏的东西。"""
+        key, end = _doc_key(full_path), time.monotonic() + wait
+        with self._docs_lock:
+            doc = self._opened.get(full_path)
+            known = self._diags.get(key)
+            if doc is not None and doc[2] == before and known is not None and known[0] in (None, doc[1]):
+                old = known[1]
+            else:
+                began = time.monotonic()
+                self._put(full_path, before)
+                old = self._wait_diags(key, self._opened[full_path][1], began, time.monotonic() + wait / 2)
+            began = time.monotonic()
+            self._put(full_path, after)
+            new = self._wait_diags(key, self._opened[full_path][1], began, end) if old is not None else None
+        if new is None:
+            return None
+        had = collections.Counter(d.get("message") for d in old if d.get("severity", 1) == 1)
+        out = []
+        for d in new:
+            if d.get("severity", 1) != 1:
+                continue
+            if had[d.get("message")] > 0:                # 按说明比：行号会随改动移动
+                had[d.get("message")] -= 1
+            else:
+                out.append((int(((d.get("range") or {}).get("start") or {}).get("line", 0)) + 1, str(d.get("message") or "")))
+        return out
+
+    def _put(self, path: str, text: str) -> None:
+        """不看磁盘，直接让服务器认为这个文件现在是这个样子。要在 _docs_lock 内调。"""
+        doc = self._opened.get(path)
+        if doc is None:
+            self._notify("textDocument/didOpen", {"textDocument": {"uri": _path_to_uri(path), "languageId": _language_id_for_path(path), "version": 1, "text": text}})
+            self._opened[path] = [None, 1, text]         # 签名留空：下次同步一定会和磁盘比
+            return
+        doc[0], doc[1], doc[2] = None, doc[1] + 1, text
+        self._notify("textDocument/didChange", {"textDocument": {"uri": _path_to_uri(path), "version": doc[1]}, "contentChanges": [{"text": text}]})
 
     def shutdown(self) -> None:
         """shutdown 请求 + exit 通知，关闭子进程（幂等）。"""
@@ -587,3 +679,102 @@ def references(name: str, path: str, line: int, col: int = 0, timeout: float = 1
             logger.debug("[LSP] references 调用失败: %s", e)
             return None
         return _locations_from_result(res) or None
+
+
+def _u16(line: str, col: int) -> int:
+    """第 col 个字在 LSP 里是第几个：它按 UTF-16 数，表情这类字占两个。"""
+    return len(line[:col].encode("utf-16-le")) // 2
+
+
+def _from_u16(line: str, units: int) -> int:
+    return len(line.encode("utf-16-le")[:units * 2].decode("utf-16-le", "ignore"))
+
+
+def rename(path: str, line: int, col: int, new_name: str) -> tuple:
+    """改名会动哪些文件：({完整路径: 改后的全文}, 说明)。没有服务器是 (None, "")；服务器说不行是 (None, 原因)。
+
+    只算出来，不写盘。line 从 1 数，col 从 0 数。"""
+    group = language_group_for_path(path)
+    if group is None:
+        return None, ""
+    with _rooted_for(path):
+        srv = get_server(group)
+        if srv is None:
+            return None, ""
+        with open(path, encoding="utf-8") as f:
+            text = f.read().split("\n")
+        edit, why = srv.rename(path, line - 1, _u16(text[line - 1], col), new_name)
+    if not edit:
+        return None, why
+    changes = {_uri_to_path(uri): edits for uri, edits in (edit.get("changes") or {}).items()}
+    for one in edit.get("documentChanges") or []:
+        if "kind" in one:                                # 连文件也要改名、新建、删除
+            return None, "语言服务器还想动文件本身（改文件名之类），这里只改文件内容"
+        changes.setdefault(_uri_to_path(one["textDocument"]["uri"]), []).extend(one.get("edits") or [])
+    out = {}
+    for file, edits in changes.items():
+        with open(file, encoding="utf-8") as f:
+            before = f.read()
+        after = _apply_edits(before, edits)
+        if after != before:
+            out[file] = after
+    return (out or None), "" if out else why
+
+
+def _apply_edits(text: str, edits: list) -> str:
+    lines = text.split("\n")
+    starts = [0]
+    for one in lines:
+        starts.append(starts[-1] + len(one) + 1)
+
+    def at(pos):
+        n = min(int(pos["line"]), len(lines))
+        return len(text) if n == len(lines) else starts[n] + _from_u16(lines[n], int(pos["character"]))
+    spans = sorted(((at(e["range"]["start"]), at(e["range"]["end"]), e.get("newText", "")) for e in edits), reverse=True)
+    for start, end, new in spans:
+        text = text[:start] + new + text[end:]
+    return text
+
+
+_HEAVY = ("rust", "java")          # 起一个要占一两个 G 内存：只有查过定义、本来就开着才用
+
+
+def fresh_errors(path: str, before: str | None, after: str):
+    """改完一个文件以后，语言服务器新报的错误：(服务器名, [(第几行, 说明)])，没有是 None。
+
+    不为它干等：服务器没起来就在后台起，这次不报，下次改的时候就有了。"""
+    group = language_group_for_path(path)
+    if group in (None, "python"):                        # Python 有 ruff 和 mypy
+        return None
+    with _rooted_for(path):
+        key = f"{group} {_get_project_root()}" if getattr(_there, "root", None) else group
+        srv = _servers.get(key)
+        if srv is None or not srv.running or srv.root != str(_get_project_root()):
+            if group not in _HEAVY and _find_server_for(group):
+                _warm_up(path, group)
+            return None
+        found = srv.fresh_errors(path, before or "", after)
+        return (os.path.basename(srv.cmd), found) if found else None
+
+
+_warming = set()
+
+
+def _warm_up(path: str, group: str) -> None:
+    from . import session
+    sess, mark = session.current_session(), (group, str(_get_project_root()))
+    if mark in _warming:
+        return
+    _warming.add(mark)
+
+    def work():
+        session.bind_thread(sess)
+        try:
+            with _rooted_for(path):
+                get_server(group)
+        except Exception as e:
+            logger.info("[LSP] 后台启动 %s 没成: %s", group, e)
+        finally:
+            session.unbind_thread()
+            _warming.discard(mark)
+    threading.Thread(target=work, daemon=True, name=f"lsp-{group}").start()

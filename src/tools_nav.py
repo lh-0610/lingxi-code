@@ -6,7 +6,7 @@ import os
 from langchain_core.tools import tool
 
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
-    _project_cwd, _resolve_path, _subagent_path_rejection, work_root,
+    _path_inside, _project_cwd, _resolve_path, _subagent_path_rejection, seen_from, work_root,
 )
 
 
@@ -147,83 +147,134 @@ def find_definition(name: str, path: str = "", line: int = 0) -> str:
 
 
 @tool(parse_docstring=True)
-def find_references(name: str, path: str = "", line: int = 0) -> str:
-    """找符号的所有引用 / 调用处（谁用了它）。按真实绑定找，不误匹配同名。
+def find_references(name: str, path: str = "", line: int = 0, depth: int = 1) -> str:
+    """找符号的所有引用 / 调用处（谁用了它），标出在哪个函数里。按真实绑定找，不误匹配同名。
 
     Args:
         name: 符号名。
         path: 符号所在文件；留空先定位定义再找引用。
         line: 符号所在行号（1 起，配合 path 更准）。
+        depth: 往上追几层调用者：2 是连「用了它的函数」又被谁用了也列出来，最多 4。改一个函数之前看影响多大时用。
     """
-    proj_dir = work_root(_resolve_path(path)) if path else _project_cwd()
+    found = _references(name, path, line)
+    if isinstance(found, str):
+        return found
+    refs, by, root = found
+    if not refs:
+        return f"没找到 `{name}` 的引用。"
+    where = _Enclosing(root)
+    if depth <= 1:
+        lines = [f"  • {_shown(file, root)}:{at}{where.said(file, at)}" for file, at in refs[:100]]
+        return f"🔗 {name} 的引用（{by}，{len(refs)} 处）：\n" + "\n".join(lines) + ("\n  …只列了前 100 处" if len(refs) > 100 else "")
+    return f"🔗 {name} 的调用者（{by}，往上 {min(depth, 4)} 层）：\n" + "\n".join(_callers(refs, where, root, min(depth, 4)))
 
-    # ── 优先尝试 LSP ──
-    _resolved = None
+
+def _shown(file, root) -> str:
+    """项目里的写相对路径；附加目录里的、项目外的写完整路径，不然会被当成项目里同名的。"""
+    if seen_from(root) or not _path_inside(file, root):
+        return file.replace("\\", "/")
+    return os.path.relpath(file, root).replace("\\", "/")
+
+
+class _Enclosing:
+    """某个文件的某一行在哪个函数 / 类里。"""
+
+    def __init__(self, root):
+        self.root, self.known = root, {}
+
+    def of(self, file, line):
+        """最里面的那个：{name, line, …}；在最外层是 None。"""
+        if file not in self.known:
+            from .codeintel import file_symbols
+            try:
+                with open(file, encoding="utf-8", errors="replace") as f:
+                    self.known[file] = file_symbols(f.read(), file)
+            except OSError:
+                self.known[file] = []
+        inside = [s for s in self.known[file] if s["line"] <= line <= s.get("end_line", s["line"])]
+        return max(inside, key=lambda s: (s["line"], s.get("depth", 0)), default=None)
+
+    def said(self, file, line) -> str:
+        found = self.of(file, line)
+        if found is None:
+            return ""
+        return "（定义）" if found["line"] == line else f"（在 {found['name']} 里）"
+
+
+def _callers(refs, where, root, depth) -> list:
+    """一层层往上：用了它的函数，又被谁用了。每个函数只展开一次。"""
+    import time
+    out, seen, end = [], set(), time.monotonic() + 40
+
+    def walk(refs, level):
+        for file, at in refs:
+            if len(out) >= 200:
+                return
+            holder = where.of(file, at)
+            if holder is not None and holder["line"] == at:                  # 定义自己那一行
+                continue
+            again = holder is not None and (file, holder["line"]) in seen
+            out.append(f"{'  ' * level}• {_shown(file, root)}:{at}" + (f"（在 {holder['name']} 里{'，上面列过' if again and level < depth else ''}）" if holder else "（最外层）"))
+            if holder is None or again or level >= depth or holder["kind"] == "class":
+                continue
+            seen.add((file, holder["line"]))
+            if time.monotonic() > end:
+                out.append(f"{'  ' * (level + 1)}…（查得太久，不再往上追）")
+                return
+            up = _references(holder["name"], file, holder["line"])
+            if not isinstance(up, str):
+                walk(up[0], level + 1)
+    walk(refs, 1)
+    return out if len(out) < 200 else [*out, "  …太多了，只列到这里"]
+
+
+def _references(name, path, line):
+    """([(完整路径, 第几行)], 谁查的, 根目录)；查不了是一句说明。"""
+    proj_dir = work_root(_resolve_path(path)) if path else _project_cwd()
+    resolved = src = None
     if path:
-        _resolved = _resolve_path(path)
-        reject = _subagent_path_rejection(_resolved, "文件")
-        if reject:
+        resolved = _resolve_path(path)
+        if reject := _subagent_path_rejection(resolved, "文件"):
             return reject
         try:
-            with open(_resolved, encoding="utf-8") as _f:
-                src = _f.read()
-            file_ok = True
-        except Exception:
-            src = ""
-            file_ok = False
-        target_line, col = _pick_symbol_pos(src, name, line)
-        if file_ok and not target_line:
-            return (f"在 {path} 里未找到符号 `{name}`；"
-                    f"留空 path 可先在项目里定位定义再找引用。")
-        if target_line:
+            with open(resolved, encoding="utf-8") as f:
+                src = f.read()
+        except Exception as e:
+            src = None
+            failed = f"读取 {path} 失败: {e}"
+        at, col = _pick_symbol_pos(src or "", name, line)
+        if src is not None and not at:
+            return f"在 {path} 里未找到符号 `{name}`；留空 path 可先在项目里定位定义再找引用。"
+        if at:
             try:
                 from . import lsp_client
-                resp = lsp_client.references(name, _resolved, target_line, col)
-                if resp:
-                    return f"🔗 {name} 的引用（LSP，{len(resp)} 处）：\n" + "\n".join(
-                        f"  • {loc['file']}:{loc['line']}" for loc in resp)
+                if resp := lsp_client.references(name, resolved, at, col):
+                    return [(loc["file"] if os.path.isabs(loc["file"]) else os.path.join(proj_dir, loc["file"]), loc["line"]) for loc in resp], "LSP", proj_dir
             except Exception:
-                pass  # LSP 不可用，继续降级
-
-    # 非 Python 文件：LSP 没命中就别用 jedi 硬解析（它只懂 Python）
-    if path and os.path.splitext(path)[1].lower() not in (".py", ".pyw"):
-        return _non_python_nav_hint(path, "引用")
-
-    # ── 降级到 jedi ──
+                pass                                     # LSP 不可用，继续降级
+        # 非 Python 文件：LSP 没命中就别用 jedi 硬解析（它只懂 Python）
+        if os.path.splitext(path)[1].lower() not in (".py", ".pyw", ".pyi"):
+            return _non_python_nav_hint(path, "引用")
+        if src is None:
+            return failed
     try:
         import jedi
     except ImportError:
         return ("未安装 jedi（pip install jedi，或装 pyright/pylsp 启用精准代码导航）；"
                 "可改用 search_files 正则搜引用。")
-    root = proj_dir
-    proj = jedi.Project(root)
-    refs = []
+    proj, refs = jedi.Project(proj_dir), []
     if path:
-        full = _resolved if _resolved else _resolve_path(path)
-        reject = _subagent_path_rejection(full, "文件")
-        if reject:
-            return reject
-        try:
-            with open(full, encoding="utf-8") as f:
-                src = f.read()
-        except Exception as e:
-            return f"读取 {path} 失败: {e}"
-        script = jedi.Script(code=src, path=full, project=proj)
-        for ln, col in _locate_all_symbols(src, name):
-            refs = script.get_references(ln, col, include_builtins=False)
-            if refs:
+        script = jedi.Script(code=src, path=resolved, project=proj)
+        spots = _locate_all_symbols(src, name)
+        for ln, col in sorted(spots, key=lambda s: s[0] != line):        # 说了第几行的先试那一行
+            if refs := script.get_references(ln, col, include_builtins=False):
                 break
         if not refs:
-            return (f"在 {path} 里没找到 `{name}` 的可解析引用"
-                    f"（可能只是注释/字符串里提到它）；"
+            return (f"在 {path} 里没找到 `{name}` 的可解析引用（可能只是注释/字符串里提到它）；"
                     f"留空 path 可先在全项目定位定义再找引用。")
     else:
         defs = list(proj.search(name))
         if not defs:
             return f"项目里没找到符号 `{name}`，无引用可查。"
-        d = defs[0]
-        refs = jedi.Script(path=str(d.module_path), project=proj).get_references(
-            d.line, d.column, include_builtins=False)
-    if not refs:
-        return f"没找到 `{name}` 的引用。"
-    return f"`{name}` 的引用（jedi，{len(refs)} 处）：\n" + "\n".join(_fmt_jedi_name(n, root) for n in refs[:50])
+        refs = jedi.Script(path=str(defs[0].module_path), project=proj).get_references(defs[0].line, defs[0].column, include_builtins=False)
+    return [(str(r.module_path), r.line) for r in refs if r.module_path], "jedi", proj_dir
