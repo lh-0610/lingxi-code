@@ -84,6 +84,7 @@ def fresh(monkeypatch, _no_real_models):  # noqa: F811
         return _CONNECT(self, address)
     monkeypatch.setattr(socket.socket, "connect", connect)
     Handler.seen.clear()
+    monkeypatch.setattr(state, "ui_ref", None)                      # call() 会换上假的，用完放回去：留给后面的文件，它们写文件就都「被拒绝」了
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.setenv(k, "http://127.0.0.1:9")                  # 系统代理指着一个不通的地方：本机的请求不该走它
 
