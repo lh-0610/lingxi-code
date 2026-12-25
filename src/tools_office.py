@@ -81,7 +81,9 @@ def _save(tool_name, full, ext, pre_raw, new_bytes, head, lines):
     """确认 → 写盘 → 标记。返回给模型的结果。"""
     from .tools_edit import _confirm_file_write, _locked_write
     old_text = _w.render_text(pre_raw, ext) if isinstance(pre_raw, bytes) else ""
-    allowed, refusal = _confirm_file_write(full, old_text, _w.render_text(new_bytes, ext))
+    unseen = [line for line in lines if isinstance(line, _w.Unseen)]        # 只改了格式的，文字对比是空的，用户不知道在同意什么
+    new_text = _w.render_text(new_bytes, ext) + "".join(f"（文字里看不出来的改动）{line}\n" for line in unseen)
+    allowed, refusal = _confirm_file_write(full, old_text, new_text)
     if not allowed:
         return refusal
     os.makedirs(os.path.dirname(os.path.abspath(full)), exist_ok=True)
@@ -132,11 +134,11 @@ def write_excel(path: str, sheets: list[dict]) -> str:
 
 @tool(parse_docstring=True)
 def edit_excel(path: str, changes: list[dict]) -> str:
-    """修改已有的 Excel 文件（.xlsx / .xlsm）：改格子、追加行、增删改名工作表，其余内容和格式不动；所有公式会重新算一遍，结果一起写进文件。改之前先 read_file 看清行号和列字母。
+    """修改已有的 Excel 文件（.xlsx / .xlsm）：改格子、插删行列、排序、筛选、改格式和列宽、合并、加图表、增删工作表，其余内容和格式不动；所有公式会重新算一遍，结果一起写进文件。改之前先 read_file 看清行号和列字母。
 
     Args:
         path: 文件路径。
-        changes: 按顺序执行的改动，每项一个对象：{"op": "set", "sheet": 表名, "cell": "B3", "value": 值}（改一格；值的写法同 write_excel，null 是清空）；{"op": "set", "sheet": 表名, "cell": "A10", "rows": [[...], ...]}（从这格起写一块）；{"op": "append_rows", "sheet": 表名, "rows": [[...]]}（接在最后一行后面）；{"op": "clear", "sheet": 表名, "range": "A2:C9"}；{"op": "add_sheet", "name": 表名, "rows": [[...]]}（可带 write_excel 里工作表的那些可选项）；{"op": "delete_sheet", "sheet": 表名}；{"op": "rename_sheet", "sheet": 表名, "new_name": 新名}。只有一个工作表时 sheet 可以不写。
+        changes: 按顺序执行的改动（插删行列之后，后面的改动按新的行号列号写），每项一个对象，只有一个工作表时 sheet 可以不写。写内容：{"op": "set", "sheet": 表名, "cell": "B3", "value": 值}（改一格；值的写法同 write_excel，null 是清空）；{"op": "set", "sheet": 表名, "cell": "A10", "rows": [[...], ...]}（从这格起写一块）；{"op": "append_rows", "sheet": 表名, "rows": [[...]]}（接在最后一行后面）；{"op": "clear", "sheet": 表名, "range": "A2:C9"}；{"op": "add_sheet", "name": 表名, "rows": [[...]]}（可带 write_excel 里工作表的那些可选项）；{"op": "delete_sheet", "sheet": 表名}；{"op": "rename_sheet", "sheet": 表名, "new_name": 新名}。行列（公式、合并、图表里的引用会跟着改）：{"op": "insert_rows", "row": 5, "count": 2}（插在第 5 行前面，格式跟旁边的数据行；要顺便写内容就给 "rows": [[...]]）；{"op": "delete_rows", "row": 5, "count": 2}；{"op": "insert_cols", "col": "C", "count": 1}；{"op": "delete_cols", "col": "C", "count": 1}。排序筛选：{"op": "sort", "range": "A1:E20"（含表头，不含合计行）, "by": [{"col": "C", "desc": true}]}（没有表头加 "header": false）；{"op": "filter", "range": "A1:E20", "where": {"B": ["北京"]}}（不给 where 只加筛选按钮，range 为 null 是取消）。样子：{"op": "format", "range": "A1:E1"（整列 "B:B"、整行 "2:5" 也行）, 再加要改的几项 bold / italic / underline / strike（true / false）、size、font、color、fill（"FF0000"，null 是去掉）、align（left / center / right）、valign、wrap、number_format（"0.00%"）、border（true 是细框线）、width（列宽）、height（行高）、hidden}；{"op": "merge", "range": "A1:C1"}；{"op": "unmerge", "range": "A1:C1"}；{"op": "freeze", "cell": "B2"}（null 是取消）；{"op": "add_chart", "chart": {同 write_excel 的 charts 里的一项}}。
     """
     try:
         full, ext, err = _target(path, {".xlsx", ".xlsm"}, "edit_excel")

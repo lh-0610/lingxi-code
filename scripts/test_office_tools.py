@@ -146,7 +146,7 @@ class TestBuildXlsx:
 # ══════════════════════════════════════
 
 def _rich_xlsx(tmp_path):
-    """XlsxWriter 造一个带图片、文本框、迷你图的表：openpyxl 打开再保存会丢掉它们（实测）。"""
+    """XlsxWriter 造一个带图片、文本框、迷你图的表：前两样 openpyxl 打开再保存会丢掉（实测）；迷你图 xlsx_keep 会放回去。"""
     import xlsxwriter
     from PIL import Image
     img = tmp_path / "red.png"
@@ -218,11 +218,11 @@ class TestEditXlsx:
         with pytest.raises(W.XlsxLossError) as e:
             W.edit_xlsx(rich, [{"op": "set", "sheet": "数据", "cell": "A1", "value": "x"}])
         msg = str(e.value)
-        assert "图片" in msg and "文本框" in msg and "迷你图" in msg and msg.startswith("没有修改")
+        assert "图片" in msg and "文本框" in msg and "迷你图" not in msg and msg.startswith("没有修改")
 
     def test_loss_check_sees_each_kind(self, tmp_path):
         losses = {label for label, _n, _m in W.xlsx_round_trip_losses(_rich_xlsx(tmp_path))}
-        assert {"图片", "形状 / 文本框", "迷你图"} <= losses
+        assert losses == {"图片", "形状 / 文本框"}
 
     def test_own_files_with_charts_pass_the_loss_check(self):
         data, _ = W.build_xlsx(SALES)

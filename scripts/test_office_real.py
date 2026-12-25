@@ -990,3 +990,183 @@ def test_a_chart_drawn_in_excel_looks_the_same_afterwards(tmp_path, name, kind, 
     a, b = (Image.open(tmp_path / f"{at}.png").convert("RGB") for at in ("前", "后"))
     assert a.size == b.size and len(a.resize((60, 40)).getcolors(9999)) > 5, "真的画出来了"
     assert ImageChops.difference(a, b).getbbox() is None
+
+
+# ── 插删行列、排序：同一份表让真 Excel 也做一遍，逐项比（sheet_shift / sheet_ops）──
+
+SHIFT_FORMULAS = ["A5", "$A$5", "A4", "SUM(A2:A8)", "SUM(A5:A8)", "SUM(A5:A6)", "SUM(A6:A5)", "SUM(A:A)", "SUM(5:6)", "数据!A6", "SUM(数据!$A$2:$A$8)", "SUM(A1,A5:A6,A8)", "INDEX(A2:C8,3,1)",
+                  "SUM(A2:A8 A5:C5)", '"A5"&A5', "C6", "SUM(B2:C2)", "SUM($A2:A$8)", "SUM(B:C)", "SUM(数据:公式!A5)", "LOG10(A6)", 'SUMIFS(C2:C8,$A2:$A8,">"&A6)']
+
+
+def _shift_book():
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.comments import Comment
+    from openpyxl.formatting.rule import CellIsRule, FormulaRule
+    from openpyxl.styles import PatternFill
+    from openpyxl.workbook.defined_name import DefinedName
+    from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.worksheet.formula import ArrayFormula
+    from openpyxl.worksheet.pagebreak import Break
+    wb = openpyxl.Workbook()
+    ws, other = wb.active, wb.create_sheet("公式")
+    ws.title = "数据"
+    for r in range(1, 10):
+        for c in range(1, 6):
+            ws.cell(r, c, r * 10 + c)
+    for i, f in enumerate(SHIFT_FORMULAS):
+        other.cell(i + 1, 1).value = ws.cell(20 + i, 8).value = "=" + f
+    ws.merge_cells("B4:C6")
+    ws["J30"] = ArrayFormula("J30:J32", "=A6:A8*2")
+    ws["E7"].comment, ws["A9"].hyperlink = Comment("批注", "我"), "https://example.com/"
+    red = PatternFill("solid", bgColor="FF0000")
+    ws.conditional_formatting.add("A2:A8", FormulaRule(formula=["$A5>1"], fill=red))
+    ws.conditional_formatting.add("C2:C9", CellIsRule(operator="greaterThan", formula=["$C$7"], fill=red))
+    dv = DataValidation(type="list", formula1="$A$2:$A$8")
+    dv.add("D2:D8")
+    ws.add_data_validation(dv)
+    ws.auto_filter.ref = ws.print_area = "A1:E9"
+    ws.freeze_panes, ws.print_title_rows = "B6", "1:2"
+    ws.row_dimensions[6].height, ws.row_dimensions[4].height, ws.row_dimensions[8].hidden, ws.column_dimensions["C"].width = 40, 26, True, 30
+    ws.row_breaks.append(Break(id=7))
+    wb.defined_names["名字"] = DefinedName("名字", attr_text="数据!$A$5:$A$6")
+    chart = BarChart()
+    chart.add_data(Reference(ws, min_col=2, max_col=3, min_row=1, max_row=8), titles_from_data=True)
+    ws.add_chart(chart, "G12")
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _shift_facts(data):
+    """这份表里每样会跟着挪的东西现在在哪、指着哪。"""
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    ws, other = wb["数据"], wb["公式"]
+    out = {}
+    for name, sheet in (("数据", ws), ("公式", other)):
+        for row in sheet.iter_rows():
+            for c in row:
+                value = getattr(c.value, "text", c.value)
+                if str(value).startswith("=") or value is not None and c.row < 12 and c.column < 8:       # 数组公式算出来的数不比
+                    out[f"{name}!{c.coordinate}"] = str(value).replace("_xlfn.SINGLE(名字)", "名字"), getattr(c.value, "ref", None)
+                if c.comment or c.hyperlink:
+                    out[f"{name}!{c.coordinate} 附"] = bool(c.comment), c.hyperlink and c.hyperlink.ref
+    out["合并"] = sorted(str(m) for m in ws.merged_cells.ranges)
+    out["条件格式"] = sorted((str(b.sqref), tuple(r.formula), r.dxf.fill.bgColor.rgb[2:]) for b in ws.conditional_formatting for r in b.rules)
+    out["下拉"] = [(str(d.sqref), d.formula1) for d in ws.data_validations.dataValidation]
+    out["版面"] = ws.auto_filter.ref, ws.freeze_panes, str(ws.print_area), ws.print_title_rows, wb.defined_names["名字"].attr_text, [b.id for b in ws.row_breaks.brk]
+    out["行"] = {r: (d.height, d.hidden) for r, d in ws.row_dimensions.items() if d.height or d.hidden}
+    out["列"] = {k: d.width for k, d in ws.column_dimensions.items() if d.width and d.width > 20}
+    out["图"] = [(s.val.numRef.f.replace("'", ""), c.anchor._from.row, c.anchor._from.col) for c in ws._charts for s in c.series]
+    return out
+
+
+def test_inserting_and_deleting_does_what_excel_does(tmp_path):
+    cases = [("row", 5, 1, False), ("row", 5, 2, False), ("row", 1, 1, False), ("row", 5, 1, True), ("row", 5, 2, True), ("row", 2, 7, True), ("row", 1, 1, True), ("row", 9, 1, True),
+             ("col", 3, 1, False), ("col", 1, 2, False), ("col", 1, 1, True), ("col", 2, 2, True), ("col", 4, 1, True)]
+    src = tmp_path / "a.xlsx"
+    src.write_bytes(_shift_book())
+
+    def job(xl):
+        for i, (axis, at, n, gone) in enumerate(cases):
+            book = sheet_check.open_workbook(xl, str(src))
+            try:
+                a, b = (at, at + n - 1) if axis == "row" else ("ABCDEFG"[at - 1], "ABCDEFG"[at + n - 2])
+                book.get("Worksheets").get("Item", 1).get("Range", f"{a}:{b}").call("Delete" if gone else "Insert")
+                book.call("SaveAs", str(tmp_path / f"{i}.xlsx"), 51)
+            finally:
+                book.call("Close", False)
+    office_host.run("Excel", job, 100)
+    for i, (axis, at, n, gone) in enumerate(cases):
+        place = {"row": at} if axis == "row" else {"col": "ABCDEFG"[at - 1]}
+        mine, _ = W.edit_xlsx(src.read_bytes(), [{"op": f"{'delete' if gone else 'insert'}_{axis}s", "sheet": "数据", "count": n, **place}])
+        want, got = _shift_facts((tmp_path / f"{i}.xlsx").read_bytes()), _shift_facts(mine)
+        assert {k: (want.get(k), got.get(k)) for k in want.keys() | got.keys() if want.get(k) != got.get(k)} == {}, (axis, at, n, gone)
+
+
+def test_sorting_does_what_excel_does(tmp_path):
+    import datetime
+    import random
+    rnd = random.Random(7)
+    words = ["北京", "上海", "重庆", "张三", "李四", "阿里", "abc", "ABC", "Abd", "a-b", "ab", "a b", "a1", "a10", "a2", "Z", "é", "e", "1月", "10月", "2月", "３", "3x", "_x", "#x", "（一）", "(1)", "项目A", "项目a",
+             "co-op", "coop", "カ", "か", "ß", "ss", "ＡＢＣ", "你好", "你好吗", "你 好", " 前空", "鑫", "犇"]
+
+    def value():
+        return rnd.choice([*[lambda: rnd.choice(words)] * 5, *[lambda: rnd.choice([1, 2, -3, 2.5, 0, 1e6])] * 2, lambda: datetime.datetime(2026, 1, rnd.randint(1, 28)), lambda: rnd.random() < .5,
+                           lambda: rnd.choice(["#N/A", "#DIV/0!"]), lambda: None])()
+    ways = [[(1, bool(n % 2))] + ([(2, bool(n % 3))] if n % 4 else []) for n in range(8)]
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for n in range(len(ways)):
+        ws = wb.create_sheet(f"s{n}")
+        ws.append(["甲", "乙", "编号"])
+        for r in range(60):
+            ws.append([value(), value(), r])
+    src, out = tmp_path / "a.xlsx", tmp_path / "b.xlsx"
+    wb.save(src)
+
+    def job(xl):
+        book = sheet_check.open_workbook(xl, str(src))
+        try:
+            for n, way in enumerate(ways):
+                ws = book.get("Worksheets").get("Item", n + 1)
+                sort = ws.get("Sort")
+                for c, desc in way:
+                    sort.get("SortFields").call("Add", ws.get("Range", f"{'AB'[c - 1]}2:{'AB'[c - 1]}61"), 0, 2 if desc else 1)
+                sort.call("SetRange", ws.get("Range", "A1:C61"))
+                sort.put("Header", 1)
+                sort.call("Apply")
+            book.call("SaveAs", str(out), 51)
+        finally:
+            book.call("Close", False)
+    office_host.run("Excel", job, 60)
+    mine, _ = W.edit_xlsx(src.read_bytes(), [{"op": "sort", "sheet": f"s{n}", "by": [{"col": "AB"[c - 1], "desc": d} for c, d in way]} for n, way in enumerate(ways)])
+    want, got = openpyxl.load_workbook(out), openpyxl.load_workbook(io.BytesIO(mine))
+    for n, way in enumerate(ways):
+        assert [r[2].value for r in got[f"s{n}"].iter_rows()] == [r[2].value for r in want[f"s{n}"].iter_rows()], way
+
+
+def test_rules_kept_at_the_end_of_the_sheet_still_work(tmp_path):
+    """选项在别的表的下拉框、跨表的条件格式、数据条、星星、迷你图：Excel 存在扩展区。改完再让 Excel 看一遍，打印出来一模一样。"""
+    import pypdfium2
+    from PIL import ImageChops
+    rows = [[r, r * 3 % 7, r * 5 % 11] for r in range(1, 9)]
+
+    def make(book, ws):
+        extra = book.get("Worksheets").call("Add")
+        extra.put("Name", "选 项")
+        extra.get("Range", "A1").put("Value", "甲")
+        ws.get("Range", "D1:D8").get("Validation").call("Add", 3, 1, 1, "='选 项'!$A$1:$A$3")
+        ws.get("Range", "A1:A8").get("FormatConditions").call("Add", 2, 0, "=A1>'选 项'!$B$1+3").get("Interior").put("Color", 255)
+        ws.get("Range", "B1:B8").get("FormatConditions").call("AddDatabar")
+        ws.get("Range", "C1:C8").get("FormatConditions").call("AddIconSetCondition").put("IconSet", book.get("IconSets").get("Item", 18))
+        ws.get("Range", "E1:E8").get("SparklineGroups").call("Add", 1, "数据!A1:C8")
+    data = _save_with_excel(tmp_path, "规则", rows, make)
+    new, _ = W.edit_xlsx(data, [{"op": "insert_rows", "sheet": "数据", "row": 20}, {"op": "rename_sheet", "sheet": "选 项", "new_name": "list"}])
+    seen, pages = {}, {}
+    for at, source in (("前", data), ("后", new)):
+        def look(book, _ws, at=at):
+            ws = book.get("Worksheets").get("Item", "数据")
+            seen[at] = ws.get("Range", "D3").get("Validation").get("Formula1"), ws.get("Range", "E1:E8").get("SparklineGroups").get("Count"), ws.get("Range", "C2").get("FormatConditions").get("Count")
+            ws.call("ExportAsFixedFormat", 0, str(tmp_path / f"{at}.pdf"))
+        _save_with_excel(tmp_path, "看" + at, [], look, source=source)
+        with pypdfium2.PdfDocument(tmp_path / f"{at}.pdf") as pdf:
+            pages[at] = pdf[0].render(scale=2).to_pil().convert("RGB")
+    assert seen == {"前": ("='选 项'!$A$1:$A$3", 1, 1), "后": ("=list!$A$1:$A$3", 1, 1)}
+    assert len(pages["前"].getcolors(99999)) > 50 and ImageChops.difference(pages["前"], pages["后"]).getbbox() is None
+
+
+def test_every_other_change_opens_in_excel(tmp_path):
+    """格式、合并、筛选、冻结、图表一起改，真 Excel 打得开、读得到。"""
+    data = _save_with_excel(tmp_path, "原", [["城市", "量"], ["上海", 5], ["北京", 9], ["广州", 7]], lambda book, ws: None)
+    new, _ = W.edit_xlsx(data, [
+        {"op": "sort", "by": [{"col": "A"}]}, {"op": "format", "range": "A1:B1", "bold": True, "fill": "FFEE00", "color": "0000FF", "font": "黑体", "border": True, "align": "center"},
+        {"op": "format", "range": "B2:B4", "number_format": '0.0"件"'}, {"op": "format", "range": "A:A", "width": 25}, {"op": "merge", "range": "D1:E1"}, {"op": "freeze", "cell": "A2"},
+        {"op": "filter", "range": "A1:B4", "where": {"A": ["北京", "上海"]}}, {"op": "add_chart", "chart": {"type": "column", "data": "B1:B4", "categories": "A2:A4"}}])
+    seen = {}
+
+    def look(_book, ws):
+        cell = ws.get("Range", "A1")
+        seen.update(first=ws.get("Range", "A2").get("Value"), text=ws.get("Range", "B2").get("Text"), fill=cell.get("Interior").get("Color"), font=cell.get("Font").get("Name"), width=round(cell.get("ColumnWidth")),
+                    merged=ws.get("Range", "D1").get("MergeCells"), filtered=ws.get("FilterMode"), hidden=ws.get("Range", "A3").get("EntireRow").get("Hidden"), charts=ws.call("ChartObjects").get("Count"))
+    _save_with_excel(tmp_path, "再开", [], look, source=new)
+    assert seen == {"first": "北京", "text": "9.0件", "fill": 0x00EEFF, "font": "黑体", "width": 24, "merged": True, "filtered": True, "hidden": True, "charts": 1}

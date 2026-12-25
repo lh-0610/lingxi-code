@@ -18,7 +18,7 @@ Agent 工具调用 · 写盘确认闸门 · 改完自检的验证闭环 · RAG �
 | [tasks-and-input-queue.md](docs/architecture/tasks-and-input-queue.md) | 任务身份与要求/计划分离（B05）、统一退出屏障（B09a）、运行中输入队列（B09b） | `task_state.py` `control/task_view.py` `input_queue.py` `control/queue_view.py` `control/send.py` `control/admission.py` `control/queue_dispatch.py` `control/task_switch.py` |
 | [background.md](docs/architecture/background.md) | 后台进程管理（B10a）、后台任务面板（B10b，右侧停靠栏的「后台」标签） | `background.py` `control/background_view.py` |
 | [undo-and-verification.md](docs/architecture/undo-and-verification.md) | 文件改动的安全撤销（B11a）、验证闭环与自动修复 | `file_history.py` `file_transaction.py` `verification.py`，以及写盘工具 |
-| [tools.md](docs/architecture/tools.md) | 工具列表、文档看一眼（转页面图、核对表格）、老格式、公式结果写进文件、列宽、计划稳定性、改后自我校验 | `tools*.py`：新增或修改工具；`doc_convert.py` `office_host.py` `doc_sanitize.py` `sheet_check.py` `sheet_values.py` `sheet_formulas.py` `sheet_widths.py` `doc_upgrade.py` `pdf_web.py` `ui/web_docs.py` |
+| [tools.md](docs/architecture/tools.md) | 工具列表、文档看一眼（转页面图、核对表格）、老格式、公式结果写进文件、列宽、计划稳定性、改后自我校验 | `tools*.py`：新增或修改工具；`doc_convert.py` `office_host.py` `doc_sanitize.py` `sheet_check.py` `sheet_values.py` `sheet_formulas.py` `sheet_widths.py` `sheet_shift.py` `sheet_ops.py` `xlsx_keep.py` `doc_upgrade.py` `pdf_web.py` `ui/web_docs.py` |
 | [subsystems.md](docs/architecture/subsystems.md) | 子 Agent 与 worktree、代码导航、持久化、会话历史、角色卡、托盘、桌面通知、斜杠命令、钩子（Claude Code / Codex 同名事件、PreToolUse 决策、信任卡）、MCP、RAG、长期记忆、侧栏浏览器、弹窗和右键菜单、持久化文件清单 | `subagent.py` `worktree.py` `lsp_client.py` `codeintel.py` `memory*.py` `mcp_client.py` `rag/` `ui/desktop_notify.py` `slash_commands.py` `ui/slash_input.py` `hooks.py` `control/cards.py` `control/card_view.py` `control/card_forms.py` `control/remote_confirm.py` `ui/card_host.py`（确认卡） `browser/` `tools_browser.py` `electron/browser*.js` `ui/dialogs.py` `ui/context_menus.py` |
 | [web-ui.md](docs/architecture/web-ui.md) | 界面（Electron + React + TS）：工程和构建、消息协议、Python 和网页的分工、输入区、等用户点的卡、弹窗和设置、外壳（托盘 / 退出 / 重启 / 打包）、界面线程、不可信内容 | `web/` `electron/` `shell/` `shell_main.py` `open_shell.py` `loop.py` `box.py` `ui/web_*.py` `ui/shell_*.py` `scripts/web_build.py` `scripts/gen_web_protocol.py` |
 
@@ -83,7 +83,7 @@ python main.py -p "修好 test_calc.py 里失败的用例" --project D:\some\rep
 # 要开真网页的用例起不露面的 Electron，没装就自动跳过
 python -m pytest scripts -n 8 --dist loadfile --capture=sys
 # 真 Office 用例（起停真的 Word / Excel / PPT，约 1.5 分钟）并行时自动跳过，改了 doc_convert / office_host /
-# doc_sanitize / sheet_check / sheet_values / sheet_formulas / sheet_widths / doc_upgrade 之后要单独跑；没装 Office 也会跳过
+# doc_sanitize / sheet_check / sheet_values / sheet_formulas / sheet_widths / sheet_shift / sheet_ops / xlsx_keep / doc_upgrade 之后要单独跑；没装 Office 也会跳过
 python -m pytest scripts/test_office_real.py --capture=sys
 
 # 离线回放：改发送流程 / 工具输出 / 回收逻辑后跑一遍，看前缀稳定性和折算成本有没有退化

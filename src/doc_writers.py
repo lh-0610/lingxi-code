@@ -284,9 +284,17 @@ def _cell_value(value):
     return text, None
 
 
+class Unseen(str):
+    """一行说明，讲的是文字对比里看不出来的改动（格式、筛选、冻结……）：确认卡上要另外列出来。"""
+
+
 def _put(cell, raw):
     """把模型给的一格写进去。"""
     value, fmt = _cell_value(raw)
+    if type(cell).__name__ == "MergedCell":
+        if value is None:
+            return
+        raise DocError(f"{cell.parent.title}!{cell.coordinate} 在合并单元格里面，只能改合并区域左上角那一格")
     cell.value = value
     if fmt:
         cell.number_format = fmt
@@ -443,7 +451,7 @@ def _xlsx_bytes(wb) -> bytes:
     dynamic = _store_formulas(wb)
     buf = io.BytesIO()
     wb.save(buf)
-    out = xlsx_keep.put_charts_back(wb, buf.getvalue())
+    out = xlsx_keep.put_back(wb, buf.getvalue())
     return sheet_formulas.mark_dynamic(out, dynamic) if dynamic else out
 
 
@@ -522,6 +530,7 @@ def _load_xlsx(data: bytes, ext: str):
             wb = openpyxl.load_workbook(io.BytesIO(data), keep_vba=(ext == ".xlsm"), rich_text=True)
             _collapse_spills(wb, sheet_formulas.dynamic_cells(data))
             xlsx_keep.remember_charts(wb, data)
+            xlsx_keep.remember_exts(wb, data)
             return wb
     except Exception as e:
         raise DocError(f"打不开这个 Excel 文件（{type(e).__name__}: {e}）")
@@ -625,6 +634,7 @@ def _rename_refs(wb, old, new) -> int:
             holder.f = swap(holder.f)
         for chart in ws._charts:
             xlsx_keep.each_ref(chart, lambda f: pattern.sub(lambda _m: ref(new), f))
+        xlsx_keep.each_ref(ws, lambda f: pattern.sub(lambda _m: ref(new), f))
         for rule in ws.data_validations.dataValidation:
             rule.formula1, rule.formula2 = swap(rule.formula1), swap(rule.formula2)
         for block in ws.conditional_formatting:
@@ -671,8 +681,9 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
         raise XlsxLossError(
             f"没有修改：这个文件里有 openpyxl 保存时保不住的东西，改完保存会丢掉——{lost}。"
             "可以用 write_excel 另存一份新文件（原文件不动），或者请用户在 Excel / WPS 里手动改。")
+    from . import sheet_ops
     wb = _load_xlsx(data, ext)
-    summary, renamed = [], set()
+    summary, renamed, deleted = [], set(), set()
     for i, ch in enumerate(changes, 1):
         if not isinstance(ch, dict):
             raise DocError(f"第 {i} 个改动要写成对象，例：{{\"op\": \"set\", \"cell\": \"B3\", \"value\": 42}}")
@@ -690,10 +701,7 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
                 _write_rows(ws, rows, start_row=row, start_col=col)
                 summary.append(f"{ws.title}!{cell.upper()} 起写入 {len(rows)} 行")
             elif "value" in ch:
-                target = ws.cell(row=row, column=col)
-                if type(target).__name__ == "MergedCell":
-                    raise DocError(f"{ws.title}!{cell.upper()} 在合并单元格里面，只能改合并区域左上角那一格")
-                _put(target, ch["value"])
+                _put(ws.cell(row=row, column=col), ch["value"])
                 summary.append(f"{ws.title}!{cell.upper()} = {ch['value']!r}")
             else:
                 raise DocError(f"第 {i} 个改动（set）要给 value（一格）或 rows（从这格起写一块）")
@@ -711,8 +719,8 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
                 c1, r1, c2, r2 = range_boundaries(str(ch.get("range") or ""))
             except Exception:
                 raise DocError(f"第 {i} 个改动（clear）的 range 写错了：{ch.get('range')!r}（例：A2:C10）")
-            for r in range(r1, r2 + 1):
-                for c in range(c1, c2 + 1):
+            for r in range(r1 or 1, (r2 or ws.max_row) + 1):                 # 整列、整行的只到有内容的地方
+                for c in range(c1 or 1, (c2 or ws.max_column) + 1):
                     cell = ws.cell(row=r, column=c)
                     if type(cell).__name__ != "MergedCell":
                         cell.value = None
@@ -727,6 +735,7 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
             if len(wb.sheetnames) == 1:
                 raise DocError("不能删掉唯一的工作表")
             wb.remove(ws)
+            deleted.add(ws.title)
             summary.append(f"删除工作表 {ws.title}")
         elif op == "rename_sheet":
             ws = _find_sheet(wb, ch.get("sheet"))
@@ -736,14 +745,22 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
             n = _rename_refs(wb, old, ws.title)
             renamed.add(old)
             summary.append(f"工作表 {old} 改名为 {ws.title}" + (f"（顺带改了 {n} 处公式 / 图表等的引用）" if n else ""))
+        elif op in sheet_ops.OPS:
+            try:
+                summary += sheet_ops.run(wb, _find_sheet(wb, ch.get("sheet")), op, ch, ext)
+            except DocError as e:
+                raise DocError(f"第 {i} 个改动（{op}）做不了：{e}") from None
         else:
-            raise DocError(f"第 {i} 个改动的 op 不认识：{op}。可以用 set、append_rows、clear、add_sheet、delete_sheet、rename_sheet")
+            raise DocError(f"第 {i} 个改动的 op 不认识：{op}。可以用 set、append_rows、clear、add_sheet、delete_sheet、rename_sheet、{'、'.join(sheet_ops.OPS)}")
     out = _xlsx_bytes(wb)
     gone = [n for n in renamed if n.lower() not in {t.lower() for t in wb.sheetnames}]
     stale = _stale_sheet_refs(out, gone) if gone else []
     if stale:
         summary.append("还有引用指着改名前的表名，没能改到，要在 Excel 里手动改："
                        + "、".join(f"{part}（{n} 处）" for part, n in stale))
+    left = {t.lower() for t in wb.sheetnames}
+    if stale := _stale_sheet_refs(out, names) if (names := [n for n in deleted if n.lower() not in left]) else []:
+        summary.append("还有公式指着删掉的工作表，会显示 #REF!：" + "、".join(f"{part}（{n} 处）" for part, n in stale))
     return out, summary + small
 
 

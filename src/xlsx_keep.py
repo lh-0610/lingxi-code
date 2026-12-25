@@ -1,10 +1,12 @@
 """改已有的 Excel 时，openpyxl 保不住的东西怎么办。
 
-openpyxl 打开再保存，只认得一部分：图片、下拉框还在，切片器、瀑布图、文本框就没了，也不报错。两道：
+openpyxl 打开再保存，只认得一部分：图片、下拉框还在，切片器、瀑布图、文本框就没了，也不报错。三道：
 
 1. **图表原样放回去**（`remember_charts` / `put_charts_back`）。openpyxl 认得图表，但重写一遍会丢整张图的字体、删掉的标题、
    从单元格取的数据标签，直角变圆角。所以存完以后换回原来那份，只改里面引用的地址（`each_ref`）。
-2. **改之前先比**（`losses`）：什么都不改、读写一遍，少了什么。部件和标记**凡是少了的都算**，除非在「少了没关系」的名单上——
+2. **工作表末尾的扩展区**（`remember_exts` / 同一个 `put_back`）。选项放在别的工作表的下拉框、引用别的表的条件格式，Excel 存在这里，
+   openpyxl 整块不要：读的时候转成普通写法（Excel 照样认）。数据条、图标集、迷你图没有普通写法，原文带回去，引用跟着改。
+3. **改之前先比**（`losses`）：什么都不改、读写一遍，少了什么。部件和标记**凡是少了的都算**，除非在「少了没关系」的名单上——
    名单反过来列（只列会丢的）的话，没想到的东西丢了不会说，瀑布图以前就是这样悄悄没的。
 
 2026-12-26 用真 Excel 存的文件核对过：再普通的表，Excel 也会写进三个空标记（默认的切片器样式名之类）。以前这算「会丢东西」，
@@ -36,11 +38,11 @@ _FEATURES = [
     ("组合图形", rb"<xdr:grpSp[ >]"),
     ("图表", rb"<c:chart "),
     ("批注", rb"<comment "),
-    ("数据验证（下拉框等）", rb"<dataValidation "),
-    ("条件格式", rb"<conditionalFormatting"),
+    ("数据验证（下拉框等）", rb"<(?:\w+:)?dataValidation "),
+    ("条件格式", rb"<(?:\w+:)?cfRule "),
     ("超链接", rb"<hyperlink "),
     ("表格（套用表格格式）", rb"<tableParts"),
-    ("迷你图", rb"sparklineGroup "),
+    ("迷你图", rb"<(?:\w+:)?sparkline>"),
     ("合并单元格", rb"<mergeCell "),
     ("定义的名称", rb"<definedName "),
     ("数据透视表", rb"<pivotTableDefinition"),
@@ -62,9 +64,8 @@ _FINE_EXTS = {
     "{28A0092B-C50C-407E-A947-70E740481C1C}": rb"",                                       # 图片按什么分辨率显示
     "{504A1905-F514-4F6F-8877-14C23A59335A}": rb"\s*<x14:table\s*/>\s*",                   # 表格的替代文字，空的
 }
-_EXT_NAMES = {
-    "{78C0D931-6437-407D-A8EE-F0AAD7539E65}": "新式条件格式（数据条、图标集）", "{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}": "引用别的工作表的下拉框",
-    "{05C60535-1F16-4FD2-B633-F4F36F0B64E0}": "迷你图", "{A8765BA9-456A-4DAB-B4F3-ACF838C121DE}": "切片器", "{3A4CF648-6AED-40F4-86FF-DC5316D8AED3}": "切片器",
+_CF_EXT, _DV_EXT, _SPARK_EXT = "{78C0D931-6437-407D-A8EE-F0AAD7539E65}", "{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}", "{05C60535-1F16-4FD2-B633-F4F36F0B64E0}"
+_EXT_NAMES = {"{B025F937-C7B1-47D3-B67F-A62EFF666E3E}": "数据条的新式样子", "{A8765BA9-456A-4DAB-B4F3-ACF838C121DE}": "切片器", "{3A4CF648-6AED-40F4-86FF-DC5316D8AED3}": "切片器",
     "{7E03D99C-DC04-49D9-9315-930204A7B6E9}": "日程表",
 }
 _EXT = re.compile(rb'<(?:\w+:)?ext\b[^>]*?\buri="(\{[^"]+\})"[^>]*?(?:/>|>(.*?)</(?:\w+:)?ext>)', re.S)
@@ -97,6 +98,8 @@ def _odd_exts(parts: dict) -> dict:
             continue
         for uri, inside in _EXT.findall(text):
             uri = uri.decode().upper()
+            if uri in (_CF_EXT, _DV_EXT, _SPARK_EXT):        # 会转成别的写法，按里面有几条来比（_FEATURES）
+                continue
             fine = _FINE_EXTS.get(uri)
             if fine is None or fine and not re.fullmatch(fine, inside, re.S):
                 out.append(_EXT_NAMES.get(uri, "图表里的新式设置" if name.startswith("xl/charts/") else "新版 Excel 的扩展设置"))
@@ -177,19 +180,117 @@ def remember_charts(wb, data: bytes) -> None:
                         chart.source = xml
 
 
-def each_ref(chart, change) -> None:
-    """原来那份里引用的每个地址过一遍 change。"""
-    if xml := getattr(chart, "source", None):
-        chart.source = _REF.sub(lambda m: m[1] + escape(change(unescape(m[2])), quote=False) + m[3], xml)
+def _each_f(xml: str, change) -> str:
+    return _REF.sub(lambda m: m[1] + escape(change(unescape(m[2])), quote=False) + m[3], xml)
 
 
-def put_charts_back(wb, data: bytes) -> bytes:
-    """存好以后，没动过的图表换回原来那份。"""
+def each_ref(thing, change) -> None:
+    """图表或工作表：原样留着的那些里，引用的每个地址过一遍 change。"""
+    if xml := getattr(thing, "source", None):
+        thing.source = _each_f(xml, change)
+    if extras := getattr(thing, "extras", None):
+        thing.extras = [(kind, _each_f(xml, change)) for kind, xml in extras]
+
+
+# ── 工作表末尾的扩展区 ────────────────────────────────
+
+_X14, _XM = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main", "http://schemas.microsoft.com/office/excel/2006/main"
+# 编号要照 Excel 的大小写写：写成全大写它就不认，图标集和迷你图悄悄没了
+_WRAP = {"cf": ("{78C0D931-6437-407d-A8EE-F0AAD7539E65}", "conditionalFormattings"), "spark": ("{05C60535-1F16-4fd2-B633-F4F36F0B64E0}", "sparklineGroups")}
+
+
+def remember_exts(wb, data: bytes) -> None:
+    from .sheet_formulas import _sheet_parts
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for title, part in _sheet_parts(z).items():
+            if title not in wb.sheetnames or not hasattr(wb[title], "conditional_formatting"):
+                continue
+            xml = z.read(part)
+            tail = xml[xml.rfind(b"</sheetData>") + 1:]
+            _bar_links(wb[title], tail)
+            at = tail.rfind(b"<extLst")
+            if at < 0 or b"</conditionalFormatting>" in tail[at:]:
+                continue
+            root = re.search(rb"<worksheet\b[^>]*>", xml[:20000])
+            if root:
+                _take(wb[title], root[0].decode("utf-8"), tail[at:].decode("utf-8"))
+
+
+def _bar_links(ws, tail) -> None:
+    """数据条分两半写：普通的一半在前面，好看的一半在扩展区，靠编号连着。"""
+    ids = {}
+    for attrs, inside in re.findall(rb"<cfRule\b([^>]*[^/])>(.*?)</cfRule>", tail, re.S):
+        link, rank = re.search(rb"<x14:id>(\{[^<]+\})</x14:id>", inside), re.search(rb'\bpriority="(\d+)"', attrs)
+        if link and rank:
+            ids[int(rank[1])] = link[1].decode()
+    for block in ws.conditional_formatting:
+        for rule in block.rules:
+            if rule.priority in ids:
+                rule.link = ids[rule.priority]
+
+
+def _take(ws, root: str, text: str) -> None:
+    """读懂的转成普通写法，没有普通写法的留着原文。认不出的不管：losses 比出来会拦。"""
+    from openpyxl.formatting.rule import Rule
+    from openpyxl.styles.differential import DifferentialStyle
+    from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.xml.functions import fromstring
+    tree = fromstring(root + text)
+    x, m = "{%s}" % _X14, "{%s}" % _XM
+    for item in tree.iter(x + "dataValidation"):
+        ref = item.findtext(m + "sqref")
+        if ref:
+            fields = {k: v for k, v in item.attrib.items() if not k.startswith("{")}
+            ws.data_validations.append(DataValidation(**fields, sqref=ref, formula1=item.findtext(f"{x}formula1/{m}f"), formula2=item.findtext(f"{x}formula2/{m}f")))
+    raw = re.findall(r"<x14:conditionalFormatting\b.*?</x14:conditionalFormatting>", text, re.S)
+    blocks = list(tree.iter(x + "conditionalFormatting"))
+    ws.extras = []
+    for item, source in zip(blocks, raw if len(raw) == len(blocks) else []):
+        rules, ref = item.findall(x + "cfRule"), item.findtext(m + "sqref")
+        plain = [r for r in rules if r.find(x + "dataBar") is None and r.find(x + "iconSet") is None and r.find(x + "colorScale") is None]
+        if ref and len(plain) == len(rules):
+            for r in rules:
+                fields = {k: v for k, v in r.attrib.items() if not k.startswith("{") and k != "id"}
+                style = r.find(x + "dxf")
+                rule = Rule(**fields, formula=[f.text or "" for f in r.findall(m + "f")])
+                if style is not None:
+                    rule.dxf = DifferentialStyle.from_tree(style)
+                ws.conditional_formatting.add(ref, rule)
+        elif ref and not plain:
+            ws.extras.append(("cf", _alone(source)))
+    ws.extras += [("spark", _alone(source)) for source in re.findall(r"<x14:sparklineGroup\b.*?</x14:sparklineGroup>", text, re.S)]
+
+
+def _alone(xml: str) -> str:
+    """只管编号的 xr:uid 去掉：它的前缀是在整张表的开头声明的，搬走就不认得了。"""
+    return re.sub(r'\s(?:xmlns:)?xr\d*(?::\w+)?="[^"]*"', "", xml)
+
+
+def _with_exts(ws, xml: str) -> str:
+    for block in ws.conditional_formatting:
+        for rule in block.rules:
+            if link := getattr(rule, "link", None):
+                ext = f'<extLst><ext xmlns:x14="{_X14}" uri="{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}"><x14:id>{link}</x14:id></ext></extLst>'
+                xml = re.sub(rf'(<cfRule\b[^>]*\bpriority="{rule.priority}"[^>]*>(?:(?!</cfRule>).)*)(</cfRule>)', lambda m, e=ext: m[1] + e + m[2], xml, count=1, flags=re.S)
+    exts = ""
+    for kind, (uri, tag) in _WRAP.items():
+        inside = "".join(text for k, text in ws.extras if k == kind) if getattr(ws, "extras", None) else ""
+        if inside:
+            exts += f'<ext xmlns:x14="{_X14}" uri="{uri}"><x14:{tag} xmlns:xm="{_XM}">{inside}</x14:{tag}></ext>'
+    return xml.replace("</worksheet>", f"<extLst>{exts}</extLst></worksheet>") if exts else xml
+
+
+def put_back(wb, data: bytes) -> bytes:
+    """存好以后，图表换回原来那份，扩展区留着的放回去。"""
     keep = {chart.path.lstrip("/"): chart.source for ws in [*wb.worksheets, *wb.chartsheets] for chart in ws._charts if getattr(chart, "source", None)}
-    if not keep:
+    sheets = {ws.path.lstrip("/"): ws for ws in wb.worksheets
+              if getattr(ws, "extras", None) or any(getattr(r, "link", None) for block in ws.conditional_formatting for r in block.rules)}
+    if not keep and not sheets:
         return data
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
-            dst.writestr(info, keep[info.filename].encode("utf-8") if info.filename in keep else src.read(info.filename))
+            name = info.filename
+            text = keep[name].encode("utf-8") if name in keep else src.read(name)
+            dst.writestr(info, _with_exts(sheets[name], text.decode("utf-8")).encode("utf-8") if name in sheets else text)
     return out.getvalue()
