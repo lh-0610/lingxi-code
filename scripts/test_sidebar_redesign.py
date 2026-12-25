@@ -33,8 +33,8 @@ class TestSessionRow:
         w._refresh_session_list()
         newest, oldest = group(w, "无项目")["rows"]
         assert (oldest["mark"], newest["mark"]) == (state, "")
-        assert menu(w, monkeypatch, oldest) == {"重命名": True, "删除会话": False}
-        assert menu(w, monkeypatch, newest) == {"重命名": True, "删除会话": True}
+        assert menu(w, monkeypatch, oldest) == {"重命名": True, "导出…": True, "删除会话": False}
+        assert menu(w, monkeypatch, newest) == {"重命名": True, "导出…": True, "删除会话": True}
 
     def test_a_long_title_goes_out_whole(self, w):
         from langchain_core.messages import HumanMessage, SystemMessage

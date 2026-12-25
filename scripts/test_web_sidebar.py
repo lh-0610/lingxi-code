@@ -287,13 +287,13 @@ class TestMenu:
         ui._refresh_session_list()
         menu["during"] = lambda: menu.update(held=js(ui, "document.querySelector('.srow.held .sopen')?.textContent"))
         click_js(ui, f"{row('甲')}.querySelector('.smore')")
-        assert menu["items"] == [("重命名", True), ("删除会话", True)] and menu["held"] == "甲", "弹着的时候这一行保持悬停的样子"
+        assert menu["items"] == [("重命名", True), ("导出…", True), ("删除会话", True)] and menu["held"] == "甲", "弹着的时候这一行保持悬停的样子"
         right, bottom = js(ui, f"(r => [r.right, r.bottom])({row('甲')}.getBoundingClientRect())")
         assert menu["right"] and abs(menu["at"].x() - right) <= 1 and abs(menu["at"].y() - bottom) <= 1, "右上角贴着这一行"
         assert js(ui, "!document.querySelector('.held')")
         js(ui, f"({row('乙')}.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true}})), 1)")
         js(ui, "1")
-        assert menu["items"] == [("重命名", True), ("删除会话", False)], "右键是同一个菜单；生成中要先停再删"
+        assert menu["items"] == [("重命名", True), ("导出…", True), ("删除会话", False)], "右键是同一个菜单；生成中要先停再删"
 
     def test_renaming(self, ui, menu, monkeypatch):
         show(ui, ("1", "甲", None))
