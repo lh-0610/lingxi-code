@@ -122,6 +122,17 @@ def refresh_workspace_tracking(v):
     return changed
 
 
+def files_replaced(root) -> None:
+    """换了分支：项目里的文件是 git 换的，不是谁改的。重新记一份现在的样子，不算改动。"""
+    from . import session
+    snapshots = session.get_verification().get("workspace_snapshots") or {}
+    for known in [r for r in snapshots if os.path.normcase(os.path.realpath(r)) == os.path.normcase(os.path.realpath(root)) and snapshots[r] is not None]:
+        try:
+            snapshots[known] = _snapshot(known)
+        except (OSError, ValueError):
+            pass                                         # 量不出来就留着旧的：宁可多看一遍
+
+
 @contextmanager
 def track_workspace_changes(root):
     """追踪一次工具调用前后的文件变化，root 和会话的附加目录都看。yield 一个列表，退出时填上这次调用期间

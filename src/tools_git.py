@@ -1,5 +1,5 @@
 """Git 工具：只读（git_diff / git_log / git_status）+ 写操作（git_stage / git_unstage /
-git_commit，执行前强制弹确认卡、绝不 push）。从 tools.py 拆出的兄弟模块。
+git_commit，执行前强制弹确认卡）。推送、换分支、开 PR 在 tools_git_remote.py。从 tools.py 拆出的兄弟模块。
 
 build_git_write_confirmation 供 streaming 在执行 git 写工具前弹确认卡用（tools.py re-export）。
 """
@@ -1039,6 +1039,9 @@ def _diff_rows(text: str) -> list[tuple]:
 def build_git_write_confirmation(name: str, args: dict | None = None) -> str:
     """构造 Git 写操作确认文案；只读，不改变索引或工作区。"""
     args = args or {}
+    if name in ("git_switch", "git_push", "create_pr"):
+        from .tools_git_remote import confirmation
+        return confirmation(name, args)
     if name == "git_commit":
         message = str(args.get("message", "") or "").strip()
         cwd = confined(str(args.get("repo") or ""))[1]

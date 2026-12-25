@@ -40,7 +40,7 @@
 - **并行工具调用**：同一轮里多个只读工具（读文件 / 搜索 / 导航）并行执行，多文件场景明显提速
 - **LSP 代码导航**：`find_definition` 跳转定义、`find_references` 找全部引用，优先用语言服务器（pyright/pylsp，懂作用域/import/继承）→ 自动降级 jedi → 退回正则搜，比纯文本搜索准
 - **自我校验闭环**：`edit_file` / `write_file` 成功后自动跑 ruff（正确性）/ mypy（类型，抓臆造 API/参数错）/ 语法检查，把发现的问题**追加进同一条工具返回**，模型当轮就去修（不用你提醒）；长任务还有**上下文管理**（任务台账 + 按模型预算 + 大工具结果回收，长对话不丢"改过哪些文件/跑过什么测试"）
-- **更多编码工具**：`run_tests`（pytest）/ `check_code`（静态检查）/ `apply_patch`（多文件补丁，写入失败回滚）/ `git_diff`·`git_log`·`git_status`（只读）+ `git_stage`·`git_commit`（git 写，**执行前强制弹确认卡、无 push**）/ `fetch_url`·`web_search`（联网查资料）
+- **更多编码工具**：`run_tests`（pytest）/ `check_code`（静态检查）/ `apply_patch`（多文件补丁，写入失败回滚）/ `git_diff`·`git_log`·`git_status`（只读）+ `git_stage`·`git_commit`·`git_push`·`create_pr`（git 写，**执行前强制弹确认卡、不强推**）/ `fetch_url`·`web_search`（联网查资料）
 - **五种权限模式**（底栏切换，每个会话各自记着）：
 
   | 模式 | 改文件 | 跑命令 |
@@ -326,7 +326,7 @@ chat_memory/  logs/   运行时生成：会话、记忆、设置；日志
 | 办公文档 | `write_excel` `edit_excel` `write_document` `edit_document` `fill_template` `edit_pdf` |
 | 命令 | `run_command`（默认 5 分钟超时，`background=True` 转后台）`read_background_output` `list_background_commands` `stop_background_command` |
 | 检查 | `run_tests`（自动认 pytest / npm / Maven / Gradle / go / cargo / dotnet）`check_code` |
-| Git | `git_diff` `git_log` `git_status` `git_stage` `git_unstage` `git_commit`（**没有 push**） |
+| Git | `git_diff` `git_log` `git_status` `git_stage` `git_unstage` `git_commit` `git_switch` `git_push`（不强推） `create_pr` `read_pr` |
 | 子 Agent | `spawn_agents` `agent_status` `message_agent` `stop_agent` |
 | 计划和沟通 | `update_plan` `set_step_status` `propose_plan` `ask_user` `notify_user` |
 | 联网 | `web_search` `fetch_url` |

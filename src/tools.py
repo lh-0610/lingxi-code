@@ -64,6 +64,7 @@ from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_f
 from .tools_rag import search_knowledge
 from .tools_notebook import notebook_edit
 from .tools_office import write_excel, edit_excel, write_document, edit_document
+from .tools_git_remote import git_switch, git_push, create_pr, read_pr
 from .tools_template import fill_template
 from .tools_pdf import edit_pdf
 from .tools_table import query_table
@@ -102,7 +103,7 @@ ALL_TOOLS = [
     read_background_output, list_background_commands, stop_background_command,
     code_map,
     git_diff, git_log,
-    git_status, git_stage, git_unstage, git_commit,
+    git_status, git_stage, git_unstage, git_commit, git_switch, git_push, create_pr, read_pr,
     run_tests, check_code,
     apply_patch,
     fetch_url, web_search,
@@ -229,6 +230,10 @@ TOOL_DISPLAY_NAMES = {
     "git_stage": "➕ 暂存文件",
     "git_unstage": "➖ 取消暂存",
     "git_commit": "✅ 创建提交",
+    "git_switch": "🌿 切换分支",
+    "git_push": "⬆️ 推送",
+    "create_pr": "🔀 开 PR",
+    "read_pr": "🔀 查看 PR",
     "run_tests": "🧪 跑测试",
     "check_code": "🔎 代码检查",
     "apply_patch": "📦 批量补丁",

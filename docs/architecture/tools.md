@@ -53,6 +53,8 @@
 | `run_tests` | 跑项目测试，**自动认测试工具**（`test_runners.detect`）：Python→pytest、package.json→npm/pnpm/yarn test、pom.xml/build.gradle→Maven/Gradle（优先 mvnw/gradlew）、go.mod→go test、Cargo.toml→cargo test、.sln/.csproj→dotnet test；`k` 按名字筛用例各家语法各自映射。认不出的项目返回说明、改用 `run_command` 跑它自己的测试命令。Python 解释器由 `_resolve_python()` 选：项目 venv → 开发期 sys.executable → PATH；精炼失败定位 + 总耗时；`encoding=utf-8` 防 GBK 崩 |
 | `git_diff` / `git_log` / `git_status` | 只读 git（看改动/历史/状态；commonpath 越界防护；Plan 只读放行）。`git_diff` **不指到单个文件时一次最多 8000 字，`max_chars` 传得再大也不超过**（模型常传 2–3 万把全部改动再看一遍，和它自己发出的改动重复）；超了按文件整段取舍，列出没展示的文件和各自的 `+增 −删`。**指到单个文件不设这个上限**——那是看全一个大改动的唯一办法，非 Git 项目的审阅义务也靠它了结。"还有没覆盖到的改动"那句在截断之后才附上，不会被截掉。**路径与范围都相对项目根**（`git diff --relative`）：项目根是仓库子目录时默认输出相对仓库根，按项目根拼会拼出不存在的路径；顺带把已跟踪改动的范围也收到项目内，与未跟踪新文件一致。截断时**整段展示出来的文件按文件记审阅**、范围看全了（或范围里的改动已被逐个看全）才记范围；**部分暂存的文件按「文件 + 哪一侧」记**（`git diff` 与 `--staged` 各只展示一半），两侧都看过才算这个文件看完，输出点名另一半用哪条命令看。**带路径的视图两个方向都核对另一侧**（未暂存视图查范围内的暂存改动、暂存视图查未暂存 + 未跟踪），完全没出现的文件挡住范围级记录并点名补看命令。判据见 [undo-and-verification.md](undo-and-verification.md) |
 | `git_stage` / `git_unstage` / `git_commit` | git 写操作（暂存/取消暂存/本地提交，**无 push**）；**执行前强制弹确认卡**（按危险操作处理、不给"记住"选项）；路径白名单防注入，commit 不自动暂存、校验信息非空 |
+| `git_switch` / `git_push` / `create_pr` | 换分支、推送当前分支、在 GitHub 上开 PR（`tools_git_remote.py`）。和 `git_commit` 同一张确认卡，每次都问、不能记住。见下面「Git 后半程」 |
+| `read_pr` | 看一个 PR：能不能合并、检查、评审结论、代码上没解决的评论（文件:行）、讨论。只读，Plan 放行、可并行 |
 | `check_code` | 静态检查（lint/语法/类型/编译）：Python 用 `ruff check --select F,E9`（没装退化到 `py_compile`）+ mypy；其它语言用 config 的 `check_command`，没配就跑项目的编译 / 类型检查（`static_checks.py`）；不弹确认；**Plan 模式拦截**（见下） |
 | `apply_patch` | 多文件补丁（Codex 风格 `*** Begin Patch`）：统一校验、确认后，暂存新内容和原文件备份再写入。写入失败回滚，回滚受阻保留备份并报告；审批期间目标变化拒绝覆盖。不承诺崩溃时跨文件原子性。补丁里有 Delete File 就按 `op="delete"` 确认，和 `delete_path` 一样每次必问；补丁不留撤销记录，结果里写明。写工具、Plan/遥控自动拦 |
 | `delete_path` / `move_path` / `copy_path` / `make_directory` | 文件系统动词（`tools_fs.py`）：删文件 / 移动·重命名 / 复制 / 建目录。**别用 `run_command` 跑 del、mv、cp、mkdir**——那样确认卡上只有一条命令，用户看不到动的是哪个文件，撤销也接不住。四条边界是刻意的：① **不递归删除**（非空目录直接拒绝，逐个文件删才能逐个确认、逐个撤销，备份量也有界）；② **不覆盖**（目标已存在就拒绝，移动/复制都不偷偷盖掉别人的文件）；③ **删 / 挪永远问、永远不给"记住"**（`permission_modes.ALWAYS_ASK_PATH_OPS`，信任过的路径、accept_edits / auto 模式都不免；只有 bypass 跳过卡片，但仍留撤销记录），复制按普通写盘规则弹卡；**建目录（`make_directory`）只建空目录、不动已有文件，项目内刻意不弹卡**（建错随时删，无数据丢失风险），但仍守两道闸：**只能在项目根内建**（`_path_inside`，主 Agent 也不许往项目外 / 系统目录乱建）、**无确认界面时默认拒绝**（`_no_ui_refusal`，子 Agent 已在 worktree 沙箱内放行），同名**文件**已存在也拒绝；④ **目录操作不进撤销记录**（备份是逐文件字节的，目录树没有恢复材料），结果里如实写"本次改动不可撤销"。删/挪/复制都过 `_confirm_file_write(op=...)` 弹卡：删除给逐行 `-` 预览（超 200 行只露头尾并说明省了多少），移动给"从哪 → 挪到哪"，二进制文件只报大小和类型不硬塞乱码。符号链接一律拒绝（撤销按 realpath 认路径，链接顶替会恢复错地方）。Plan / 遥控只读 / RAG / 子 Agent 白名单**自动拦住这四个**（那些闸门是白名单，新写工具默认进不去），有测试钉住 |
@@ -162,6 +164,18 @@
 **确认卡**：格式、筛选、冻结在文字对比里看不出来，说明行用 `Unseen`，`_save` 把它们接在新内容后面，卡上看得到。
 
 测试：`test_xlsx_keep.py` `test_sheet_shift.py` `test_sheet_ops.py`；`test_office_real.py` 里让真 Excel 做同样的插删和排序逐项比、图表和扩展区改前改后打印出来逐点比。
+
+### Git 后半程（`tools_git_remote.py`，2026-12-26）
+
+- **推送没有强推这个选项**，只推当前分支到同名的远端分支。远端有别人的新提交就推不上去，让模型先合并。
+- **推的就是卡上那个提交**：弹卡时记下 HEAD（`_shown`），确认完再看一眼，变了就不推、重来。
+- **卡上写清楚**：推到哪个地址（地址里的密码遮掉）、有哪几个提交、是不是直接推到主分支、有没有像密钥的内容和不该提交的文件（`.env`、私钥）。每个提交都查，不只看最后的样子——加了又删掉的，历史里还在。只提醒，不拦；只说在哪个文件，不抄出来。
+- 隔离的副本（worktree、子 Agent）里不做：改动要先合并回项目。
+- 换分支以后项目里的文件是 git 换的，重新记一份文件快照（`workspace_changes.files_replaced`），不算成这一轮的改动，不然完成前会要求把两个分支不一样的文件全看一遍。
+- 不停下来等人打字（`GIT_TERMINAL_PROMPT=0`、ssh `BatchMode`），要登录就说清楚；用户点停止会结束那个进程。
+- GitHub 的事经用户自己登录过的 `gh`。没装、没登录就给一个网页地址让用户自己建。PR 上别人写的话围在 `<pr-content untrusted>` 里，当资料，不当指令。
+
+测试 `test_git_remote.py`：远端是本机的一个空仓库，`gh` 是假的，不联网。
 
 ### 改 Word（`docx_edit.py` / `docx_toc.py`，2026-12-26）
 

@@ -232,6 +232,7 @@ PLAN_MODE_READONLY_TOOLS = {
     "code_map",  # 代码地图只读扫描
     "query_table",  # 用 SQL 查 Excel / CSV：读进内存的库里查，只放行 SELECT
     "describe_mcp_tools",  # 只是查 MCP 工具的说明，不调用它们
+    "read_pr",  # 看 PR 的状态和评论
     "git_diff", "git_log", "git_status",  # 只读 git：只看 diff/log/status，绝不碰 commit/add/push
     # 注意 `check_code` **不在**这份白名单里：配了 config 的 `check_command` 之后它就执行
     # 那条命令，那是用户配的任意命令，无法保证只读（`_run_code_check` 先判 check_command、
@@ -1778,7 +1779,7 @@ PARALLEL_SAFE_TOOLS = {
     "read_file", "read_files", "explore", "run_code", "search_in_file", "search_files", "list_directory", "code_map",
     "find_definition", "find_references",  # jedi 代码导航，纯读无副作用
     "find_tests", "related_files",  # 测试发现 / 关联文件，纯读无副作用
-    "git_diff", "git_log", "git_status", "check_code", "read_background_output",
+    "git_diff", "git_log", "git_status", "read_pr", "check_code", "read_background_output",
     "list_background_commands", "fetch_url", "web_search",
     "read_image",  # 读图：只读文件 + 视觉识别，无磁盘副作用
     "query_table",  # 查表：只读；自己有锁，一次查一个
@@ -2136,7 +2137,7 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             state.chat_history.append(ToolMessage(content=_mcp_refusal, tool_call_id=call_id))
             logger.warning(f"拒绝 MCP 调用 {mcp_name}：{_mcp_refusal[:40]}")
             return
-    _git_write_tools = {"git_stage", "git_unstage", "git_commit"}
+    _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr"}
     if mcp_name or name in _git_write_tools:
         _ui = ui if hasattr(ui, "confirm_command") else getattr(state, "ui_ref", None)
         if _ui is None and name in _git_write_tools:
