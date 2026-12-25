@@ -243,6 +243,13 @@ export interface SiteSaved {
   ok: boolean;
 }
 
+export interface SiteFrame {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface SiteView {
   key: string;
   url: string;
@@ -261,6 +268,8 @@ export interface SiteView {
   saved: SiteSaved | null;
   tools: boolean;
   toolsHeight: number;
+  phone: boolean;
+  frame: SiteFrame | null;
 }
 
 export interface DiffRun {
@@ -915,7 +924,7 @@ export type PanelEvent =
   | { t: "docWant"; key: string; n: number; tiles: DocTile[] }
   | { t: "docFile"; key: string; what: "open" | "reveal" }
   | { t: "siteGo"; key: string; text: string }
-  | { t: "siteDo"; key: string; what: "back" | "forward" | "reload" | "stop" | "tools" | "popTools" | "background" | "proceed" | "leave" }
+  | { t: "siteDo"; key: string; what: "back" | "forward" | "reload" | "stop" | "phone" | "tools" | "popTools" | "background" | "proceed" | "leave" }
   | { t: "siteMore"; key: string; x: number; y: number }
   | { t: "siteOpen"; key: string; row: string }
   | { t: "siteHalt"; key: string }

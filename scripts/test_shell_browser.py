@@ -29,9 +29,12 @@ real = pytest.mark.skipif(not shell_browser_host.EXE, reason="没有 electron.ex
 
 class Handler(tools_pages._Handler):
     """test_browser_bridge.py 那套测试页，加几样这里要的。"""
+    agent = ""                                   # 最近一次来要网页的说自己是谁
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        if path != "/favicon.ico":
+            Handler.agent = self.headers["User-Agent"]
         if path == "/page":                       # /page?<网页内容>：现写一页
             from urllib.parse import unquote
             return self._give(unquote(self.path.split("?", 1)[1]))
@@ -1249,3 +1252,127 @@ def test_it_goes_away_with_the_backend(base, tmp_path):
         assert again.page_js("document.body.innerText") == "lx_probe=1"
     finally:
         again.end()
+
+
+# ── 手机版 ──
+
+AS_PHONE = "[innerWidth, screen.width, 'ontouchstart' in window, matchMedia('(pointer: coarse)').matches, !!navigator.userAgentData?.mobile, /Android.*Mobile/.test(navigator.userAgent)]"
+TOUCHY = ("<meta name=viewport content='width=device-width,initial-scale=1'><body style='margin:0;height:3000px'><script>window.L = []; for (const t of ['touchstart', 'touchmove', 'touchend', 'pointerdown', 'click', 'contextmenu'])"
+          " document.addEventListener(t, e => L.push(t + (e.pointerType ? ':' + e.pointerType : '')), true)</script>"
+          "<button style='position:absolute;left:100px;top:200px;width:120px;height:60px' onclick=\"this.textContent = '点到了'\">点我</button>")
+TAP = ["pointerdown:touch", "touchstart", "touchend", "click:touch"]
+
+
+def phone(web, on=True):
+    """当作用户点了「手机版」：外壳换好了报来，面板跟着摆成那么大。"""
+    nav = page._browser.current.nav
+    web.engine.drive("phone", page.current_tab_id(), size={"width": 390, "height": 844} if on else None)
+    until(lambda: page._browser.current.phone is on and page._browser.current.nav > nav and not page._browser.current.loading, what="换好、重新加载完")
+    show(web, 390 if on else 900, 700)
+
+
+def finger(web, *path):
+    """用户的真鼠标：给窗口发鼠标消息，不动系统的鼠标。"""
+    import ctypes
+    user = ctypes.windll.user32
+    user.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    was = user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))         # 不说的话系统替我们把坐标放大
+    hwnd = ctypes.c_void_p(web.run("return win.getNativeWindowHandle().readInt32LE(0)"))
+    say = lambda msg, held, x, y: (user.PostMessageW(hwnd, msg, held, (int(y) << 16) | int(x)), time.sleep(0.03))       # noqa: E731
+    say(0x200, 0, *path[0])
+    say(0x201, 1, *path[0])
+    for x, y in path[1:]:
+        say(0x200, 1, x, y)
+    say(0x202, 0, *path[-1])
+    user.SetThreadDpiAwarenessContext(ctypes.c_void_p(was))
+
+
+@real
+def test_the_phone_version(web, base):
+    """标识、屏幕、触摸都按手机报，网站的服务器也这么看；去别的网站还是；换回来干干净净。"""
+    write(web, base, TOUCHY)
+    show(web)
+    before = web.page_js(AS_PHONE)
+    assert before[2:] == [False] * 4
+    phone(web)
+    assert web.page_js(AS_PHONE) == [390, 390, True, True, True, True]
+    asked = Handler.agent
+    assert "Android" in asked and "Mobile" in asked and "Electron" not in asked
+    from urllib.parse import quote
+    go(web, f"{Handler.cross_base}/page?{quote(TOUCHY)}")
+    assert web.page_js(AS_PHONE) == [390, 390, True, True, True, True], "换了网站（另一个进程）还是手机"
+    phone(web, on=False)
+    assert web.page_js(AS_PHONE)[1:] == before[1:] and "Android" not in Handler.agent
+
+
+@real
+def test_lingxi_uses_a_finger_there(web, base):
+    """灵犀的点、拖在手机版里是触摸；之后用户的鼠标照样当手指用。"""
+    write(web, base, TOUCHY)
+    show(web)
+    phone(web)
+    for _ in range(2):
+        assert web.engine.call("mouse", x=160, y=230)["ok"]
+        until(lambda: events(web) == TAP, what="点到了")
+        web.page_js("(L.length = 0, 1)")
+    assert web.engine.call("drag", x1=50, y1=400, x2=250, y2=400, steps=5)["ok"]
+    got = until(lambda: "touchend" in events(web) and events(web), what="拖完")
+    assert got[:2] == ["pointerdown:touch", "touchstart"] and "touchmove" in got and "click:touch" not in got
+    web.page_js("(L.length = 0, 1)")
+    assert web.engine.call("mouse", x=160, y=230, button="right")["ok"]
+    until(lambda: "contextmenu:mouse" in events(web), what="右键没有卡住")
+    web.page_js("(L.length = 0, 1)")
+    finger(web, (160, 230))
+    until(lambda: events(web) == TAP, what="用户点的也是手指")
+    finger(web, *[(350, 600 - 40 * i) for i in range(10)])
+    until(lambda: web.page_js("scrollY") > 150, what="按住往上拖就是往下翻")
+
+
+@real
+def test_a_page_not_made_for_phones_shrinks(web, base):
+    """没写 viewport 的网页和手机上一样整页缩小：点得准，截图上的位置换得回来，滚多少还是多少，整页截完还是手机。"""
+    write(web, base, TOUCHY.replace("<meta name=viewport content='width=device-width,initial-scale=1'>", ""))
+    show(web)
+    phone(web)
+    assert web.page_js("[innerWidth, screen.width, visualViewport.scale < .5]") == [980, 390, True]
+    assert web.engine.call("mouse", x=160, y=230)["ok"]
+    assert web.page_js("[document.querySelector('button').textContent, L.at(-1)]") == ["点到了", "click:touch"], "回话的时候已经点完了"
+    got = web.engine.call("grab")
+    assert got["ok"] and abs(got["cssPerPx"] * got["width"] - 980) < 2
+    assert web.engine.call("wheel", x=900, y=600, dy=300)["ok"], "右边那半也算看得见"
+    until(lambda: abs(web.page_js("scrollY") - 300) < 5, what="滚 300")
+    full = web.engine.call("grab_full", timeout=30)
+    assert full["ok"] and full["fullHeight"] >= 3000, {k: v for k, v in full.items() if k != "segments"}
+    assert web.page_js("[innerWidth, screen.width, visualViewport.scale < .5]") == [980, 390, True] and abs(web.page_js("scrollY") - 300) < 5
+
+
+@real
+def test_switching_does_not_throw_away_what_was_typed(web, base):
+    """网页拦着不让走（有没保存的）：不重新加载，说一声；用户自己点刷新才走。"""
+    go(web, base + "/leave.html")
+    show(web)
+    web.run("browser.tab.web.executeJavaScript('1', true)")              # 当作用户在这页动过
+    said = []
+    web.engine.stopped.connect(lambda *a: said.append(a))
+    by_user(web, 30, 30)
+    web.engine.drive("phone", page.current_tab_id(), size={"width": 390, "height": 844})
+    until(lambda: said and page._browser.current.phone, what="拦下、说一声")
+    time.sleep(0.3)
+    assert said[0][0] == "confirm" and page._browser.current.url.endswith("/leave.html")
+    assert "Android" in web.page_js("navigator.userAgent"), "标识已经换了，刷新就是手机版"
+    nav = page._browser.current.nav
+    web.engine.drive("reload", page.current_tab_id())
+    until(lambda: page._browser.current.nav > nav and not page._browser.current.loading, what="刷新")
+
+
+@real
+def test_windows_the_phone_page_opens_are_phones_too(web, base):
+    write(web, base, "<meta name=viewport content='width=device-width'><a id=a href='/whoami' target=_blank style='position:absolute;left:50px;top:50px'>新窗口的链接</a>")
+    show(web)
+    phone(web)
+    finger(web, (70, 60))
+    until(lambda: len(page._browser.tabs) == 2 and page._browser.current.url.endswith("/whoami") and not page._browser.current.loading, what="用户点开的新标签")
+    assert page._browser.current.phone and web.page_js("/Android/.test(navigator.userAgent)") and "Android" in Handler.agent
+    web.engine.new_tab()
+    until(lambda: len(page._browser.tabs) == 3, what="自己开的空白标签")
+    assert page._browser.current.phone is False, "加号开的还是电脑版"

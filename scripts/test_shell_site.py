@@ -631,6 +631,46 @@ def test_the_dev_tools_share_the_space_under_the_page(browsing):
     assert drives(w)[-1] == {"drive": "poptools", "tab": 1} and spot(w)["tools"] is None
 
 
+# ── 手机版 ──
+
+def test_the_phone_version_sits_in_the_middle(browsing):
+    """点了只是跟外壳说，外壳换好报来才摆成手机那么大；周围和截图、柔光、右键菜单跟着那一框走。"""
+    from src.ui.shell_site import PHONE
+    w = browsing
+    w._set_browser_expanded(True)                                        # 面板够宽
+    spin(lambda: spot(w)["box"] == hole(w) and hole(w)[2] > 700, what="放大")
+    whole = hole(w)
+    assert view(w)["phone"] is False and view(w)["frame"] is None
+    post(w, t="siteDo", key="w1", what="phone")
+    assert drives(w)[-1] == {"drive": "phone", "tab": 1, "size": {"width": PHONE[0], "height": PHONE[1]}} and spot(w)["box"] == whole, "还没换好"
+    report(w, 1, current=1, phone=True)
+    at, frame = spot(w), view(w)["frame"]
+    wide, high = min(PHONE[0], whole[2]), min(PHONE[1], whole[3])
+    assert at["box"] == [whole[0] + (whole[2] - wide) // 2, whole[1] + (whole[3] - high) // 2, wide, high] == at["glow"]
+    assert at["page"] == [0, 0, wide, high] and at["room"] == whole[2:], "别的标签照原来那么大"
+    assert view(w)["phone"] and frame == {"left": at["box"][0] - whole[0], "top": at["box"][1] - whole[1], "width": wide, "height": high}
+    # 状态卡、开发者工具占掉一截：手机矮一点，不盖住
+    post(w, t="siteDo", key="w1", what="tools")
+    at = spot(w)
+    assert at["box"][2] == PHONE[0] and at["box"][1] + at["box"][3] <= at["tools"][1] - TOOLS_HEAD and view(w)["frame"]["height"] == at["page"][3]
+    post(w, t="siteDo", key="w1", what="tools")
+    # 键盘在网页里按 Ctrl+Shift+M：换回来
+    w.wire.site.hear({"press": [1, "phone"]})
+    thread.spin_once()
+    assert drives(w)[-1] == {"drive": "phone", "tab": 1}, "size 是空的：换回电脑"
+    report(w, 1, current=1, phone=False)
+    assert spot(w)["box"] == whole and view(w)["frame"] is None and view(w)["phone"] is False
+
+
+def test_a_narrow_panel_is_as_wide_as_the_phone_gets(browsing):
+    from src.box import Rect
+    w = browsing
+    report(w, 1, current=1, phone=True)
+    pane = w.file_panel._site()
+    at = pane.spot(Rect(500, 60, 330, 500), Rect(0, 0, 330, 500), lambda _area: False)
+    assert at["box"] == [500, 60 + shell_site.BAR, 330, 500 - shell_site.BAR] and pane.frame["left"] == pane.frame["top"] == 0
+
+
 def test_too_many_tabs(browsing, monkeypatch):
     w = browsing
     monkeypatch.setattr(page, "MAX_TABS", 1)

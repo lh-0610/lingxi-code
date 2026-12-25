@@ -27,7 +27,7 @@ async function grab(tab, { max_width: most = 1280, crop }) {
   await tab.painted();
   let image = await tab.web.capturePage();
   if (image.isEmpty()) return { ok: false, error: '截图失败（拿到空图）' };
-  const { width } = image.getSize(), view = tab.view.getBounds(), zoom = tab.web.getZoomFactor(), scale = zoom * width / view.width;
+  const { width } = image.getSize(), view = tab.view.getBounds(), zoom = await tab.scale(), scale = zoom * width / view.width;
   let x = 0, y = 0, wide = view.width / zoom;
   if (crop) {
     const at = { x: Math.max(0, Math.trunc(crop.x * scale)), y: Math.max(0, Math.trunc(crop.y * scale)) }, size = image.getSize();
@@ -51,16 +51,17 @@ async function grab(tab, { max_width: most = 1280, crop }) {
 async function grabFull(tab, { js, max: FULL, piece: PIECE, settle: SETTLE_MS }, job) {
   await tab.painted();
   const run = async code => (await tab.ask(tab.frame(), 'js', { code })).value;
-  const view = tab.view.getBounds(), zoom = tab.web.getZoomFactor(), dpr = await run('devicePixelRatio') / zoom;
+  const view = tab.view.getBounds(), zoom = await tab.scale(), dpr = await run('devicePixelRatio') / tab.web.getZoomFactor();
   let shot, info;
   try {
     const [boxes, wide, , left, top, inner] = JSON.parse(await run(js.unfold));
     info = { unfolded: boxes, fullWidth: Math.trunc(wide), cappedWidth: wide > FULL.width, left, top };
     // 宽度只往大里拉；拉宽以后会变高变矮，按新宽度再量一次
-    const width = wide > inner + 1 ? Math.round(view.width + (Math.min(wide, FULL.width) - inner) * zoom) : view.width;
+    // 手机版不拉宽：没为手机写的网页本来就整页缩在一屏宽里，视口一变宽它又不缩了
+    const width = wide > inner + 1 && !tab.phone ? Math.round(view.width + (Math.min(wide, FULL.width) - inner) * zoom) : view.width;
     const size = async high => {
       const height = Math.max(view.height, Math.round(Math.min(high, FULL.height) * zoom));
-      await tab.cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: Math.min(dpr, SURFACE / height), mobile: false });
+      await tab.screen({ width, height, deviceScaleFactor: Math.min(dpr, SURFACE / height) });
       return height;
     };
     let height = await size(Number(await run(js.height)));
@@ -72,7 +73,7 @@ async function grabFull(tab, { js, max: FULL, piece: PIECE, settle: SETTLE_MS },
     const css = Math.round(width / zoom);
     if (shot.getSize().width > css) shot = shot.resize({ width: css, quality: 'best' });
   } finally {
-    await tab.cdp('Emulation.clearDeviceMetricsOverride').catch(() => {});
+    await tab.screen().catch(() => {});
     await run(js.refold).catch(() => {});
     // 视口拉到整页高的时候滚动位置被压成 0：滚回原来那一屏才算完，下一个动作看到的要是它
     for (let n = 0; info && n < 20; n += 1) {

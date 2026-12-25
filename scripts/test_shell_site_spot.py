@@ -17,7 +17,7 @@ from test_shell_view import spin, ui, window  # noqa: F401 - 夹具
 def report(w, *tabs, current, **over):
     """外壳报来：开着这几个标签。over：改几样，每个标签都一样。"""
     rows = [{"id": t, "url": f"http://127.0.0.1/{t}", "title": f"第 {t} 页", "loading": False, "opener": None, "nav": 1, "failed": "", "crashed": False,
-             "going": "", "cert": None, "back": False, "forward": False, **over} for t in tabs]
+             "going": "", "cert": None, "back": False, "forward": False, "phone": False, **over} for t in tabs]
     w.wire.site.hear({"now": {"tabs": rows, "current": current, "seen": True}, "n": w.wire.site._n})
 
 
@@ -56,7 +56,7 @@ def out(w):
 
 def test_the_page_fills_the_hole_the_panel_left(browsing):
     w = browsing
-    assert spot(w) == {"tab": 1, "box": hole(w), "page": [0, 0, *hole(w)[2:]], "tools": None, "glow": hole(w), "under": False}
+    assert spot(w) == {"tab": 1, "box": hole(w), "page": [0, 0, *hole(w)[2:]], "room": hole(w)[2:], "tools": None, "glow": hole(w), "under": False}
     before = w.file_panel.width()
     w.web_panels._got_grabEdge("file", 500)
     w.web_panels._got_dragEdge("file", 540)

@@ -13,23 +13,36 @@ const bits = names => (names ?? []).reduce((all, name) => all | (MODS[name] ?? 0
 const mouse = (tab, type, x, y, more = {}) => tab.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'none', ...more });
 
 /** 落点在不在露出来的那块里。 */
-function inside(tab, x, y) {
-  const { width, height } = tab.view.getBounds(), zoom = tab.web.getZoomFactor();
+async function inside(tab, x, y) {
+  const { width, height } = tab.view.getBounds(), zoom = await tab.scale();
   return x >= 0 && y >= 0 && x * zoom < width && y * zoom < height;
 }
 
 async function click(tab, { x, y, button = 'left', double, modifiers, move_only: only }) {
-  if (!inside(tab, x, y)) return { ok: false, error: '点击点不在可见区域里' };
+  if (!await inside(tab, x, y)) return { ok: false, error: '点击点不在可见区域里' };
   await tab.painted();
   const modifiers_ = bits(modifiers), held = BUTTONS[button] ?? 1;
   await mouse(tab, 'mouseMoved', x, y, { modifiers: modifiers_ });
   if (only) return { ok: true };
   if (button === 'right') tab.modelMenuAt = Date.now();         // 网页的右键菜单照出；灵犀自己给用户的那个不弹
-  for (const clickCount of double ? [1, 2] : [1]) {
-    await mouse(tab, 'mousePressed', x, y, { button, buttons: held, clickCount, modifiers: modifiers_ });
-    await mouse(tab, 'mouseReleased', x, y, { button, clickCount, modifiers: modifiers_ });
+  if (tab.phone && held === 1 && !modifiers_) {
+    await tab.byHand(async () => { for (const _ of double ? [1, 2] : [1]) await swipe(tab, [[x, y]]); });
+    return { ok: true };
   }
+  await tab.byHand(async () => {
+    for (const clickCount of double ? [1, 2] : [1]) {
+      await mouse(tab, 'mousePressed', x, y, { button, buttons: held, clickCount, modifiers: modifiers_ });
+      await mouse(tab, 'mouseReleased', x, y, { button, clickCount, modifiers: modifiers_ });
+    }
+  });
   return { ok: true };
+}
+
+/** 手机版里用手指：按在第一点，一路移过去，抬起。只有一点就是点一下。叫停了也要抬起来。 */
+async function swipe(tab, path, job) {
+  const touch = (type, ...at) => tab.cdp('Input.dispatchTouchEvent', { type, touchPoints: at.map(([x, y]) => ({ x, y })) });
+  await touch('touchStart', path[0]);
+  try { for (const at of path.slice(1)) { await wait(STEP_MS); if (job?.over) break; await touch('touchMove', at); } } finally { await touch('touchEnd'); }
 }
 
 /** 复制、剪切、粘贴的按键。apart 时网页碰不到系统的剪贴板（browser_preload.js 拦着），由这里替它做，存在自己那一份里。 */
@@ -63,9 +76,14 @@ async function press(tab, { key, hold_ms: hold = 0 }, job) {
 /** 拖：移到起点、按下、分几步移过去、抬起。网页自己的拖放（draggable）本来要交给系统，那是跟着用户真鼠标走的，
     所以拦下来，在网页里替它走完。 */
 async function drag(tab, { x1, y1, x2, y2, steps }, job) {
-  if (!inside(tab, x1, y1) || !inside(tab, x2, y2)) return { ok: false, error: '起点或终点不在可见区域里' };
+  if (!await inside(tab, x1, y1) || !await inside(tab, x2, y2)) return { ok: false, error: '起点或终点不在可见区域里' };
   await tab.painted();
-  const n = Math.max(2, Math.min(Number(steps) || 12, 60)), held = { button: 'left', buttons: 1, clickCount: 1 };
+  const n = Math.max(2, Math.min(Number(steps) || 12, 60));
+  if (tab.phone) {
+    await tab.byHand(() => swipe(tab, Array.from({ length: n + 1 }, (_, i) => [x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n]), job));
+    return { ok: true };
+  }
+  const held = { button: 'left', buttons: 1, clickCount: 1 };
   let data = null, entered = false;
   const caught = (_e, name, params) => { if (name === 'Input.dragIntercepted') data = params.data; };
   const over = (type, x, y) => tab.cdp('Input.dispatchDragEvent', { type, x, y, data });
@@ -91,9 +109,10 @@ async function drag(tab, { x1, y1, x2, y2, steps }, job) {
 
 /** 真滚轮：dx / dy 是想让内容滚多少像素（正 = 向右 / 向下）。 */
 async function wheel(tab, { x, y, dx = 0, dy = 0 }) {
-  if (!inside(tab, x, y)) return { ok: false, error: '滚动落点不在可见区域里' };
+  if (!await inside(tab, x, y)) return { ok: false, error: '滚动落点不在可见区域里' };
   await tab.painted();
-  await mouse(tab, 'mouseWheel', x, y, { deltaX: Number(dx) || 0, deltaY: Number(dy) || 0 });
+  const shrunk = tab.lastScale / tab.web.getZoomFactor();
+  await mouse(tab, 'mouseWheel', x, y, { deltaX: (Number(dx) || 0) * shrunk, deltaY: (Number(dy) || 0) * shrunk });
   return { ok: true };
 }
 

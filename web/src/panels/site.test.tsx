@@ -17,7 +17,7 @@ const said = (t: string) => told.filter(e => e.t === t);
 
 const blank: SiteView = {
   key: 'w1', url: 'http://a.example/x', loading: false, back: true, forward: false, reload: true, chip: { text: '外部网站', tone: 'warn', tip: '说明' }, says: '', body: 'page',
-  services: [], recents: [], fail: null, ask: null, status: null, saved: null, tools: false, toolsHeight: 0,
+  services: [], recents: [], fail: null, ask: null, status: null, saved: null, tools: false, toolsHeight: 0, phone: false, frame: null,
 };
 const shell: FileShell = { tabs: [], web: true, expanded: false, banner: '', said: '', path: '', hint: '', body: 'site', at: 'w1' };
 const show = (over: Partial<SiteView> = {}) => apply(['fileShell', shell], ['site', { ...blank, ...over }]);
@@ -102,6 +102,24 @@ it('工具条：不能退、不能进时灰着；加载时刷新变成停止；�
   press(tool('开发者工具')!);
   expect(told).toEqual(['back', 'stop', 'tools'].map(what => ({ t: 'siteDo', key: 'w1', what })));
   expect($('[role=progressbar]')).not.toBeNull();
+});
+
+it('手机版：按钮亮着，网页那一框和垫着的截图摆在一处；Ctrl+Shift+M 一样', () => {
+  show();
+  expect(tool('手机版')!.getAttribute('aria-pressed')).toBe('false');
+  press(tool('手机版')!);
+  fireEvent.keyDown($('.saddr'), { key: 'M', ctrlKey: true, shiftKey: true });
+  expect(said('siteDo')).toEqual([{ t: 'siteDo', key: 'w1', what: 'phone' }, { t: 'siteDo', key: 'w1', what: 'phone' }]);
+  const frame = { left: 55, top: 0, width: 390, height: 700 };
+  show({ phone: true, frame });
+  apply(['siteStill', 'data:image/jpeg;base64,', '', 390]);
+  expect(tool('换回电脑版')!.getAttribute('aria-pressed')).toBe('true');
+  expect([$('.sphone').style.left, $('.sphone').style.width, $('.sstill').style.left, $('.sstill').style.width]).toEqual(['55px', '390px', '55px', '390px']);
+  told.length = 0;
+  show({ body: 'empty', url: '', reload: false });
+  expect(tool('手机版')!.disabled).toBe(true);
+  fireEvent.keyDown($('.saddr'), { key: 'M', ctrlKey: true, shiftKey: true });
+  expect(told).toEqual([]);
 });
 
 it('按 F12 是开发者工具，不往外传成「调试」', () => {

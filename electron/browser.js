@@ -143,14 +143,14 @@ class Browser {
 
   /** 灵犀正在操作哪个网页：柔光只画在它露着的时候。鼠标的位置是网页的坐标，按它的缩放换成窗口的。 */
   beam({ tab: id, cursor, ...rest }) {
-    const tab = this.tabs.get(id), zoom = tab && !tab.web.isDestroyed() ? tab.web.getZoomFactor() : 1;
+    const tab = this.tabs.get(id), zoom = tab && !tab.web.isDestroyed() ? (tab.phone && tab.lastScale) || tab.web.getZoomFactor() : 1;
     if (rest.on) this.beamed = id;
     this.halo.set({ ...rest, cursor: cursor && { ...cursor, x: cursor.x * zoom, y: cursor.y * zoom } });
     this.changed();
   }
 
   /** 用户在面板上点的：工具条、网页的右键菜单。不等结果，也不算灵犀动的手。 */
-  async drive({ drive: what, tab: id, url, x, y }) {
+  async drive({ drive: what, tab: id, url, x, y, size }) {
     const tab = this.tabs.get(id) ?? (what === 'go' ? this.tab ?? this.add() : null);
     if (!tab) return;
     await tab.ready;
@@ -159,6 +159,13 @@ class Browser {
     if (what === 'go') { this.modelAt = tab.activeAt = 0; if (topOk(url)) await tab.open(url, new Job(GO_S)); }
     else if (what === 'back') { if (history.canGoBack()) history.goBack(); }
     else if (what === 'forward') { if (history.canGoForward()) history.goForward(); }
+    else if (what === 'phone') {
+      await tab.setPhone(size ?? null);
+      if (tab.failed && topOk(tab.going)) return tab.open(tab.going, new Job(GO_S));
+      if (tab.url() === 'about:blank') return;
+      await tab.forget();
+      web.reloadIgnoringCache();        // 填了一半没保存的不替用户丢掉：网页拦着就留在原来那页，说一声（不叫 leaving）
+    }
     else if (what === 'reload') {
       if (tab.failed && topOk(tab.going)) return tab.open(tab.going, new Job(GO_S));       // 没打开的那一页：再开一次
       await tab.forget();
@@ -184,7 +191,7 @@ class Browser {
     this.tabs.set(tab.id, tab);
     if (front || this.current === null) this.current = tab.id;
     // 先露着量好大小再藏：一建出来就藏着的，页面以为自己是零乘零
-    const { width, height } = this.size ?? SIZE;
+    const room = this.size ?? SIZE, width = Math.min(room.width, tab.phone?.width ?? Infinity), height = Math.min(room.height, tab.phone?.height ?? Infinity);
     tab.box.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     tab.view.setBounds({ x: 0, y: 0, width, height });
     this.win.contentView.addChildView(tab.box);
@@ -214,6 +221,7 @@ class Browser {
 
   /** 键盘在网页（或者它的开发者工具）里时按的快捷键：右键菜单上写着的那几个。灵犀按的不算。 */
   shortcut(tab, web, event, { type, key, alt, control, shift, meta }) {
+    if (type === 'keyDown' && control && shift && !alt && !meta && key.toLowerCase() === 'm' && web.isFocused()) { event.preventDefault(); this.tell({ press: [tab.id, 'phone'] }); return; }        // 同 Chrome
     if (type !== 'keyDown' || control || shift || meta || !web.isFocused()) return;
     const what = alt ? { ArrowLeft: 'back', ArrowRight: 'forward' }[key] : { F5: 'reload', F12: 'tools' }[key];
     if (!what) return;
@@ -284,12 +292,12 @@ class Browser {
   // ── 露在哪 ──
 
   /** 只有一个标签露着，或者都不露。box：露出来的那块在窗口里的位置；page：整个网页在那块里的位置，比它大的裁掉、不重排；
-      tools：停靠的开发者工具在窗口里的位置；glow：柔光画在哪一圈；under：弹窗、菜单正盖着这一块，网页要收起来。 */
+      room：给网页留的地方多大（手机版的网页只占中间一块）；tools：停靠的开发者工具在窗口里的位置；glow：柔光画在哪一圈；under：弹窗、菜单正盖着这一块，网页要收起来。 */
   put(place) {
     const was = this.tabs.get(this.place?.tab), tab = this.tabs.get(place?.tab), under = !!this.place?.under;
     const had = was && (was !== tab || place.under) && was.focused();
     this.place = tab ? place : null;
-    if (tab) this.size = { width: place.page[2], height: place.page[3] };
+    if (tab) { const [width, height] = place.room ?? place.page.slice(2); this.size = { width, height }; }
     if (was && was !== tab) this.lay(was);
     if (tab) this.lay(tab);
     if (had) this.focused?.(was, false);
@@ -371,7 +379,7 @@ class Browser {
     const tabs = [...this.tabs.values()].filter(t => !t.web.isDestroyed()).map(t => ({
       id: t.id, url: t.url(), title: t.web.getTitle(), loading: t.loading, opener: t.opener, nav: t.nav,
       failed: t.failed && ![-3, -379].includes(t.failed.code) ? t.failed.text : '',            // 停下的、服务器回了 4xx 的不算打不开
-      crashed: !!t.failed?.crashed, going: t.going, cert: t.cert, back: t.web.navigationHistory.canGoBack(), forward: t.web.navigationHistory.canGoForward(),
+      crashed: !!t.failed?.crashed, going: t.going, cert: t.cert, back: t.web.navigationHistory.canGoBack(), forward: t.web.navigationHistory.canGoForward(), phone: !!t.phone,
     }));
     this.halo.follow(this.place?.tab === this.beamed && this.seen(this.tabs.get(this.beamed)) ? this.place.glow : null);
     const now = { tabs, current: this.current, seen: this.seen(this.tab) || (!!this.awake && this.awake === this.tab) }, said = JSON.stringify(now) + this.heard;

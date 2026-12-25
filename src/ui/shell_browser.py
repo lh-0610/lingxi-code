@@ -130,7 +130,10 @@ class ShellFilePanel(WebFilePanel):
         spot, content, pane = None, self.content, self._site()
         # 还没落过地的（面板刚开、界面没画到）先不露：那时的大小是控件的默认值，网页会照着它重排一遍
         if pane is not None and self._part._landed is not None and content.isVisible() and not content.geometry().isEmpty():
+            was = pane.frame
             spot = pane.spot(content.geometry(), self.stack.geometry(), self._covered)
+            if pane.frame != was:                # 手机版的那一框画在界面页上，跟着网页走
+                self._part.show("site", pane.view())
         if spot != self._spot:
             self._spot = spot
             engine.place(spot)

@@ -23,6 +23,12 @@ const UNCHOOSE = `function () {
 }`;
 const EMPTY_ERROR = 'ERR_HTTP_RESPONSE_CODE_FAILURE';         // 服务器回了 4xx / 5xx、什么内容也没给
 const GONE = Symbol('换了文档');
+// 手机版报的标识：安卓上的 Chrome，版本和内核对得上
+const CHROME = process.versions.chrome.split('.')[0];
+const PHONE = {
+  userAgent: `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME}.0.0.0 Mobile Safari/537.36`, acceptLanguage: 'zh-CN,zh', platform: 'Linux armv81',
+  userAgentMetadata: { brands: ['Chromium', 'Google Chrome'].map(brand => ({ brand, version: CHROME })), platform: 'Android', platformVersion: '10.0.0', architecture: '', model: 'K', mobile: true },
+};
 
 const wait = ms => new Promise(done => setTimeout(done, ms));
 
@@ -50,6 +56,7 @@ class Tab {
     this.leaveUntil = this.activeAt = 0;
     this.upload = null;                         // browser_upload 放好的文件：{ files, taken }
     this.tools = null;                          // 停靠在网页下面的开发者工具
+    this.phone = browser.tabs.get(opener)?.phone ?? null;       // 手机版：多大一块屏 { width, height }。网页自己开的新窗口跟着它（标识内核会带过去）
     this.going = '';
     this.idle = [];
     this.boxes = [];                            // 最近几个弹框是什么时候的
@@ -63,7 +70,8 @@ class Tab {
     const bug = this.web.debugger;
     bug.attach('1.3');
     bug.on('message', (_e, name, params, session) => this.heard(name, params, session));
-    await this.watch();
+    // 手机版先说：网页自己开的新窗口已经在加载了，它一上来就看「能不能触摸」
+    await Promise.all([this.phone && this.mimic(), this.watch()]);
   }
 
   /** session：跨站子框架自己的那条通道，没有就是网页本身（空串它不认）。 */
@@ -83,8 +91,57 @@ class Tab {
       this.subs.add(params.sessionId);
       this.watch(params.sessionId).catch(() => {});
       if (this.held) this.pretend(true, params.sessionId);
+      if (this.phone) this.mimic(params.sessionId).catch(() => {});
     } else if (name === 'Target.detachedFromTarget') this.subs.delete(params.sessionId);
     else if (name === 'Page.fileChooserOpened') this.choose(params, session);
+  }
+
+  // ── 手机版 ──
+
+  /** 换成手机版（size 是多大一块屏，后台给）、换回电脑（null）。标识、触摸、屏幕参数都按安卓手机报，和浏览器 F12 里的设备模拟一样；
+      网页实际多宽由后台摆（shell_site.spot）。网站多半是服务器那头就按标识分的，重新加载过才算换过来。 */
+  async setPhone(size) {
+    this.phone = size;
+    this.web.setUserAgent(size ? PHONE.userAgent : this.browser.session.getUserAgent());         // 跨站子框架接上调试协议之前先看见的是这个
+    await Promise.all([this.mimic(), ...[...this.subs].map(session => this.mimic(session).catch(() => {}))]);
+    this.browser.changed();
+  }
+
+  /** session：跨站子框架各要说一遍。屏幕和「鼠标当手指」只跟整个网页走。 */
+  async mimic(session) {
+    const on = !!this.phone;
+    await this.cdp('Emulation.setUserAgentOverride', on ? PHONE : { userAgent: '' }, session);
+    await this.cdp('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 }, session);
+    if (session) return;
+    await this.screen();
+    await this.finger(on);
+  }
+
+  /** 网页以为的屏幕。view：临时把视口拉到这么大（整页截图），不给就是它实际多大。 */
+  async screen(view) {
+    const phone = this.phone && { screenWidth: this.phone.width, screenHeight: this.phone.height };
+    // 拉大过的要先清掉：只说「宽高不管」，它还留着上次拉的那么大（实测）
+    const back = view ? null : this.cdp('Emulation.clearDeviceMetricsOverride');
+    if (view || phone) await this.cdp('Emulation.setDeviceMetricsOverride', { width: 0, height: 0, deviceScaleFactor: 0, mobile: !!phone, ...phone, ...view });
+    await back;
+  }
+
+  /** 用户的鼠标当手指用：按住拖就是滑。 */
+  finger(enabled) { return this.cdp('Emulation.setEmitTouchEventsForMouse', { enabled, configuration: 'mobile' }); }
+
+  /** 手机版里灵犀动手（点、拖）的时候，先别把鼠标当手指，做完再开：开着时从调试协议按鼠标一直没有回话；从那里发过触摸，用户的
+      鼠标又不再当手指了，要重新说（都是实测）。 */
+  async byHand(act) {
+    if (!this.phone) return act();
+    await this.finger(false);
+    try { return await act(); } finally { await this.finger(true).catch(() => {}); }
+  }
+
+  /** 页面上一个像素（CSS）在屏幕上多大。手机版里没为手机写的网页会整页缩小，和手机上一样。 */
+  async scale() {
+    const zoom = this.web.getZoomFactor() || 1;
+    const shrunk = this.phone ? Number((await this.ask(this.frame(), 'js', { code: 'visualViewport.scale' }))?.value) || 1 : 1;
+    return this.lastScale = zoom * shrunk;
   }
 
   // ── 导航 ──

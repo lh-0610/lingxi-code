@@ -23,6 +23,7 @@ from .theme import color
 # 各行多高，web/src/panels/site.css 照同样的数摆（test_shell_browser_ui 量着核对）
 BAR, SAYS, SAVED, STATUS, TOOLS_HEAD = 52, 36, 40, 74, 34
 TOOLS_MIN = 140                  # 开发者工具、网页各自最少留这么高
+PHONE = 390, 844                 # 手机版的一块屏：宽、高（页面像素）。面板没这么大就有多大用多大
 _LINGER_MS = 900                 # 两次动作之间的空当不收「操作中」，免得一闪一闪
 _SAYS_MS, _SAVED_MS, _SERVICES_MS = 3000, 8000, 2000
 _SETTLE_S = 0.45                 # 刚露出来的框，答应的那种点击不算（网页自己先挡 0.5 秒）
@@ -68,6 +69,7 @@ class SitePane(Box):
         self._saved = None                       # (存到哪, 成没成)
         self._asks = []
         self._docked, self._tools_h = False, 0   # 开发者工具停靠着没有；多高，0 是还没拖过
+        self.frame = None                       # 手机版的网页在留出来的那块里的哪儿
         self._rows, self._row_keys = {}, {}      # 空白页上的编号 ↔ (网址, 哪个会话起的)。编号不重用：列表刚变过，迟到的一下也落不到别的行上
         self._waved = None                       # 证书页点了「返回」又没处可回的那一次
         self._seen = ("", "")                    # 记进「最近打开」的
@@ -164,7 +166,7 @@ class SitePane(Box):
             "reload": not site_view.is_blank(url), "chip": None if said is None else dict(zip(("text", "tone", "tip"), said)), "says": self._says, "body": body,
             "services": services, "recents": recents, "fail": self._fail(t) if body == "fail" else None, "ask": self._asks[0].view() if self._asks else None,
             "status": self._status(), "saved": None if self._saved is None else {"text": site_view.saved_text(*self._saved), "ok": self._saved[1]},
-            "tools": self._docked, "toolsHeight": self._tools_h}
+            "tools": self._docked, "toolsHeight": self._tools_h, "phone": bool(t and t.phone), "frame": self.frame}
 
     def _status(self):
         if not self.model_active or self.body() != "page":
@@ -198,7 +200,7 @@ class SitePane(Box):
 
     def spot(self, content, inner, covered):
         """告诉外壳网页摆在哪（窗口坐标），不露是 None。content：面板给内容留的、没被任务面板的浮层压住的那块；inner：整块。"""
-        body = self.body()
+        body, self.frame = self.body(), None
         if body not in ("page", "ask"):
             return None
         left, top, wide = content.x() + inner.x(), content.y() + inner.y() + BAR + (SAYS if self._says else 0), inner.width()
@@ -208,15 +210,19 @@ class SitePane(Box):
             tall = max(TOOLS_MIN, min(self._tools_h or round(high * 0.42), high - TOOLS_MIN))
             high -= tall
             tools = Rect(left, top + high + TOOLS_HEAD, wide, tall - TOOLS_HEAD) & content
-        area = Rect(left, top, wide, high)
-        box = Rect(left, top, wide, high - (STATUS if self._status() else 0)) & content       # 状态卡垫在网页下面那一截：盖住、不重排
+        area = page_at = Rect(left, top, wide, high)
+        if self._tab().phone:                    # 手机那么大，摆在中间
+            w, h = min(PHONE[0], wide), min(PHONE[1], high)
+            page_at = Rect(left + (wide - w) // 2, top + (high - h) // 2, w, h)
+            self.frame = {"left": page_at.x() - left, "top": page_at.y() - top, "width": w, "height": h}
+        box = page_at & Rect(left, top, wide, high - (STATUS if self._status() else 0)) & content       # 状态卡垫在网页下面那一截：盖住、不重排
         if box.isEmpty():
             return None
 
         def four(r):
             return [r.x(), r.y(), r.width(), r.height()]
-        return {"tab": self.tab_id, "box": four(box), "page": [left - box.x(), top - box.y(), wide, high],
-                "tools": four(tools) if tools is not None and not tools.isEmpty() else None, "glow": four(area & content),
+        return {"tab": self.tab_id, "box": four(box), "page": [page_at.x() - box.x(), page_at.y() - box.y(), page_at.width(), page_at.height()], "room": [wide, high],
+                "tools": four(tools) if tools is not None and not tools.isEmpty() else None, "glow": four(page_at & content),
                 "under": body == "ask" or covered(area)}
 
     # ── 灵犀正在操作 ──
@@ -322,6 +328,8 @@ class SitePane(Box):
             return
         if what in ("back", "forward", "reload", "stop"):
             engine.drive(what, self.tab_id)
+        elif what == "phone":
+            engine.drive("phone", self.tab_id, size=None if t.phone else {"width": PHONE[0], "height": PHONE[1]})
         elif what == "tools":
             self.dock(not self._docked)
         elif what == "popTools":

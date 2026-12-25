@@ -36,6 +36,7 @@ class ShellTab:
         self.id = id
         self.url = self.title = self.failed = self.going = ""        # going：正要去、没去成的那个网址
         self.loading = self.crashed = self.back = self.forward = False
+        self.phone = False                       # 手机版
         self.cert = None                         # 证书不受信任，没打开：{url, desc}
         self.icon = b""                          # 网站给的图标，原样，不可信
         self.opener = None
@@ -467,7 +468,7 @@ class ShellBridge(Object):
         self.drive("go", tab_id, url=url)
 
     def drive(self, what, tab_id, **more):
-        """用户在面板上点的。what：go back forward reload stop / tools untools poptools inspect / undo redo cut copy paste selectAll。"""
+        """用户在面板上点的。what：go back forward reload stop / phone（size 是多大一块屏，None 换回电脑）/ tools untools poptools inspect / undo redo cut copy paste selectAll。"""
         self._tell({"drive": what, "tab": tab_id, **more})
 
     def new_tab(self):
@@ -475,7 +476,7 @@ class ShellBridge(Object):
         self._tell({"id": next(self._ids), "op": "tab_new", "args": {}, "secs": 10})
 
     def place(self, spot):
-        """网页露在哪：{tab, box, page, tools, glow, under}，见 electron/browser.js 的 put；None 都不露。"""
+        """网页露在哪：{tab, box, page, room, tools, glow, under}，见 electron/browser.js 的 put；None 都不露。"""
         self._tell({"place": spot})
 
     def halo(self, on, css=None, tab_id=None, cursor=None):

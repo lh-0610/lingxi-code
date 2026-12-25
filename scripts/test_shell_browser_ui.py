@@ -159,6 +159,19 @@ def test_using_the_browser_by_hand(shell):
     tap(s, "document.querySelectorAll('#file .stool')[1]")
     s.wait(lambda: s.site("return site.tab.url()").endswith(FORM), "前进")
 
+    # 手机版：网页摆成手机那么宽、在中间，界面页画的那一框对得上；菜单盖着时垫的截图也在那儿；换回来占满
+    phone = "[...document.querySelectorAll('#file .stool')].find(b => /手机版|电脑版/.test(b.title))"
+    s.site("win.setContentSize(1500, 860)")
+    s.wait(lambda: same_place(s), "窗口拉宽")
+    tap(s, phone)
+    s.wait(lambda: s.site("return site.tab.phone && !site.tab.loading && site.place.page[2] < site.place.room[0] ? site.place.page[2] : 0") == 390, "换成手机版")
+    frame = s.js("(r => [r.left, r.top, r.width, r.height])(document.querySelector('#file .sphone').getBoundingClientRect())")
+    place = s.site("return site.place")
+    assert all(abs(a - b) <= 1 for a, b in zip(frame, place["box"])), (frame, place)
+    s.wait(lambda: s.on_page("[screen.width, /Android/.test(navigator.userAgent)]") == [390, True], "网页也这么看")
+    tap(s, phone)
+    s.wait(lambda: not s.site("return !!site.tab.phone || site.tab.loading") and same_place(s) and not s.js("!!document.querySelector('#file .sphone')"), "换回电脑版")
+
     # 网站弹框的时候来了确认卡：两边各点各的
     by_hand("document.title = String(confirm('网站说的话'))")
     s.until("document.querySelector('#file .ssaid')?.textContent === '网站说的话'")

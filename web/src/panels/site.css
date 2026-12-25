@@ -14,6 +14,7 @@
 #file .sload.on::before { content: ""; display: block; height: 100%; transform-origin: left; background: var(--dlg-input-focus); animation: sload 12s cubic-bezier(.05, .8, .2, 1) both; } @keyframes sload { from { transform: scaleX(.08) } to { transform: scaleX(.94) } }
 #file .ssays { height: 36px; padding-bottom: 6px; } #file .ssays span { display: block; height: 30px; padding: 0 10px; border: 1px solid var(--dlg-warn-border); border-radius: 8px; font-size: 12px; line-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dlg-warn-text); background: var(--dlg-warn-bg); }
 #file .site > .smain { flex: 1; min-height: 0; display: flex; flex-direction: column; } #file .shole { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--mv-view-bg); }
+#file .sphone { position: absolute; box-shadow: 0 0 0 1px var(--dlg-secondary-border), 0 6px 24px rgb(15 23 42 / .12); } #file .shole:has(> .sphone) { background: var(--dlg-hover-bg); }
 #file .sstill { position: absolute; left: 0; top: 0; display: block; }
 #file .stools { flex: none; display: flex; flex-direction: column; height: 42%; min-height: 140px; max-height: calc(100% - 140px); }
 #file .sthead { position: relative; flex: none; display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 4px 0 10px; font-size: 12px; font-weight: 600; color: var(--mv-text-sec); background: var(--dlg-nav-bg); border: 1px solid var(--dlg-border); border-width: 1px 0; } #file .sthead span { flex: 1; }

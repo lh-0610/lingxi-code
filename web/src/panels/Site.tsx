@@ -10,7 +10,7 @@ import { send } from '../shared/bridge';
 import { Glyph, keepFocus, Tool } from './Shell';
 
 const BACK = 'M10 3L5 8l5 5', FORWARD = 'M6 3l5 5-5 5', RELOAD = 'M13 8a5 5 0 1 1-1.5-3.5M13 3v3h-3', CROSS = 'M4 4l8 8M12 4l-8 8', TOOLS = 'M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5',
-  POP = 'M9 3h4v4M13 3L8 8M11 9.5V13H3V5h3.5', PLUG = 'M6 4.7L2.7 8 6 11.3M10 4.7L13.3 8 10 11.3M8.9 3.3l-1.8 9.4', SHIELD = 'M8 1.8 2.8 3.8v4c0 3.3 2.3 5.3 5.2 6 2.9-.7 5.2-2.7 5.2-6v-4zM8 5.8v2.8M8 10.8h.01',
+  PHONE = 'M5.2 1.8h5.6a1.2 1.2 0 0 1 1.2 1.2v10a1.2 1.2 0 0 1-1.2 1.2H5.2A1.2 1.2 0 0 1 4 13V3a1.2 1.2 0 0 1 1.2-1.2zM7.2 12h1.6', POP = 'M9 3h4v4M13 3L8 8M11 9.5V13H3V5h3.5', PLUG = 'M6 4.7L2.7 8 6 11.3M10 4.7L13.3 8 10 11.3M8.9 3.3l-1.8 9.4', SHIELD = 'M8 1.8 2.8 3.8v4c0 3.3 2.3 5.3 5.2 6 2.9-.7 5.2-2.7 5.2-6v-4zM8 5.8v2.8M8 10.8h.01',
   DONE = 'M13 4.5 6.5 11 3 7.5', WARN = 'M8 4v5M8 11.5h.01', FILE = 'M9.3 2H4a1.3 1.3 0 0 0-1.3 1.3v9.4A1.3 1.3 0 0 0 4 14h8a1.3 1.3 0 0 0 1.3-1.3V6zM9.3 2v4h4';
 export const SETTLE_MS = 500;
 
@@ -57,6 +57,7 @@ function Bar({ view: v }: { view: SiteView }) {
     {v.loading ? <Tool cls="stool" tip="停止加载" run={act('stop')}><Glyph d={CROSS} width={1.7} /></Tool>
       : <Tool cls="stool" tip="刷新" off={!v.reload} run={act('reload')}><Glyph d={RELOAD} width={1.7} /></Tool>}
     <div className="spill">{v.chip && <span className={`schip ${v.chip.tone}`} title={v.chip.tip}>{v.chip.text}</span>}<Address view={v} /></div>
+    <Tool cls="stool" tip={v.phone ? '换回电脑版（Ctrl+Shift+M）' : '手机版（Ctrl+Shift+M）'} off={!v.reload} on={v.phone} run={act('phone')}><Glyph d={PHONE} width={1.5} /></Tool>
     <Tool cls="stool" tip="开发者工具（F12）" on={v.tools} run={act('tools')}><Glyph d={TOOLS} width={1.7} /></Tool>
     <span ref={more}><Tool cls="stool" tip="更多" run={open}><svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="12.5" cy="8" r="1.4" /></svg></Tool></span>
   </div>;
@@ -144,10 +145,11 @@ function ToolsHead({ view: v }: { view: SiteView }) {
 
 export function Site({ view: v, still }: { view: SiteView; still: Still }) {
   const keys = (e: KeyboardEvent) => {                 // 在这里按 F12 是开发者工具；别处是「调试」
-    if (e.key !== 'F12' || e.repeat) return;
+    const what = e.key === 'F12' ? 'tools' : e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm' && v.reload ? 'phone' : null;
+    if (!what || e.repeat) return;
     e.preventDefault();
     e.stopPropagation();
-    send({ t: 'siteDo', key: v.key, what: 'tools' });
+    send({ t: 'siteDo', key: v.key, what });
   };
   const live = v.body === 'page' || v.body === 'ask';
   return <div className="site" onKeyDown={keys}>
@@ -158,7 +160,8 @@ export function Site({ view: v, still }: { view: SiteView; still: Still }) {
       {v.body === 'empty' && <Empty view={v} />}
       {v.body === 'fail' && v.fail && <Fail at={v.key} fail={v.fail} />}
       {live && <div className="shole">
-        {still.page && <img className="sstill" src={still.page} style={{ width: still.width }} alt="" />}
+        {v.frame && <div className="sphone" style={v.frame} />}
+        {still.page && <img className="sstill" src={still.page} style={{ width: still.width, left: v.frame?.left, top: v.frame?.top }} alt="" />}
         {v.body === 'ask' && v.ask && <Ask key={v.ask.id} at={v.key} ask={v.ask} />}
         {v.status && <div className="sstatus"><div role="status"><i /><span><b>{v.status.title}</b><small>{v.status.sub}</small></span>
           <button type="button" title="停下模型这一轮（页面留着，你可以接手）" onMouseDown={keepFocus} onClick={() => send({ t: 'siteHalt', key: v.key })}>停止</button></div></div>}

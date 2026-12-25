@@ -407,6 +407,13 @@ class SiteSaved(TypedDict):
     ok: bool
 
 
+class SiteFrame(TypedDict):
+    left: int
+    top: int
+    width: int
+    height: int
+
+
 class SiteView(TypedDict):
     """正看着的那个网页标签：网页本身由外壳画在留出来的那一块上，其余都在这里。每一行多高和 shell_site.py 开头那几个数一致。"""
     key: str
@@ -426,6 +433,8 @@ class SiteView(TypedDict):
     saved: SiteSaved | None
     tools: bool                              # 开发者工具停靠着
     toolsHeight: int                         # 0：没拖过，占四成
+    phone: bool                              # 手机版
+    frame: SiteFrame | None                  # 手机版的网页摆在留出来的那块里的哪儿
 
 
 class DiffRun(TypedDict):
@@ -681,7 +690,7 @@ class PanelEvents:
     def docFile(key: str, what: Literal["open", "reveal"]): "用默认程序打开 / 在文件夹中显示"
     # 侧栏浏览器。key：哪个网页标签，不是正看着的那个就不算
     def siteGo(key: str, text: str): "地址栏里按了回车"
-    def siteDo(key: str, what: Literal["back", "forward", "reload", "stop", "tools", "popTools", "background", "proceed", "leave"]): ...
+    def siteDo(key: str, what: Literal["back", "forward", "reload", "stop", "phone", "tools", "popTools", "background", "proceed", "leave"]): ...
     def siteMore(key: str, x: int, y: int): "「更多」菜单，右上角贴着 (x, y)"
     def siteOpen(key: str, row: str): "空白页上点了一行"
     def siteHalt(key: str): "状态卡上的「停止」"
