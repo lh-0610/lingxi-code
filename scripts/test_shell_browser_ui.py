@@ -171,6 +171,7 @@ def test_using_the_browser_by_hand(shell):
     s.wait(lambda: s.on_page("[screen.width, /Android/.test(navigator.userAgent)]") == [390, True], "网页也这么看")
     tap(s, phone)
     s.wait(lambda: not s.site("return !!site.tab.phone || site.tab.loading") and same_place(s) and not s.js("!!document.querySelector('#file .sphone')"), "换回电脑版")
+    s.site("await site.tab.painted(); return 1")        # 第一帧还没画出来就弹框的话，截不到垫着的那张（刷新后也一样），框照样好用
 
     # 网站弹框的时候来了确认卡：两边各点各的
     by_hand("document.title = String(confirm('网站说的话'))")
