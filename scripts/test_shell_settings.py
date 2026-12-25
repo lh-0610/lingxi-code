@@ -5,13 +5,14 @@
 """
 import inspect
 import json
+import os
 import typing
 
 import pytest
 
 import gen_web_protocol
 from card_helpers import show
-from src import config, hooks, permission_rules, session
+from src import config, hooks, paths, permission_rules, session
 from src import slash_commands as sc
 from src.control import popups
 from src.control import settings_form as sf
@@ -448,6 +449,8 @@ def test_links_open_outside(ui, answer, cfg, what, ends):  # noqa: F811
     assert len(got) == 1 and got[0].endswith(ends)
     if what == "config":
         assert got[0].replace("/", "\\") == str(cfg.parent)
+    if what == "roles":
+        assert os.path.normpath(got[0]) == os.path.normpath(paths.roles_dir()), "用户自己的那份，不是程序目录里的"
 
 
 def test_without_a_project_its_buttons_do_nothing(ui, answer, cfg):  # noqa: F811

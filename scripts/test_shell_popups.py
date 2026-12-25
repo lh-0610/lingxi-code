@@ -11,7 +11,7 @@ import pytest
 
 import gen_web_protocol
 from card_helpers import ask_in_worker, show
-from src import loop, permission_modes, projects, session
+from src import loop, paths, permission_modes, projects, session
 from src.control import popups
 from src.loop import Timer
 from src.ui import context_menus as cm
@@ -445,6 +445,19 @@ def test_role_and_project_menus(ui, answer, monkeypatch, tmp_path):  # noqa: F81
     asked = ui.wire.told("pick")[0]
     assert asked["what"] == "open" and asked["title"] == "选择角色卡文件" and asked["filters"][0] == {"name": "Markdown 文件", "extensions": ["md"]}
     assert a.views[0]["x"] == 300 and a.views[0]["y"] == 50
+
+
+def test_the_role_menu_lists_the_cards_in_my_data(ui, answer, monkeypatch, tmp_path):  # noqa: F811
+    done = []
+    monkeypatch.setattr(ui, "_apply_role_card", done.append)
+    monkeypatch.setattr(paths, "APP_DIR", str(tmp_path))
+    (tmp_path / "roles").mkdir()
+    for name in ("example.md", "小夏.md"):
+        (tmp_path / "roles" / name).write_text("x", encoding="utf-8")
+    a = answer(click(ui, "小夏"))
+    ui.chat_area.header.refresh()
+    post(ui, t="headerClick", scene=ui.chat_area.header._scene, key="role", x=300, y=50)
+    assert done == [str(tmp_path / "roles" / "小夏.md")] and "example" not in str(a.views[0]["items"]), "模板不算一张能用的卡"
 
 
 def test_text_and_box_menus(ui, answer):  # noqa: F811

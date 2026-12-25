@@ -86,7 +86,7 @@
 - **移除项目时把它的会话批量改为"无项目"**，不会残留游离记录
 
 ### 角色卡
-- **Markdown 系统提示词**：放进 `roles/` 即可加载
+- **Markdown 系统提示词**：放进角色卡目录即可加载（设置 → 打开角色卡目录；安装版在 `%APPDATA%\灵犀\roles`，升级不会动它）
 - 内置一份角色卡模板（`roles/example.md`），照着结构填写即可
 - 启动时自动恢复上次激活的角色
 
@@ -276,8 +276,8 @@ chat_memory/  logs/   运行时生成：会话、记忆、设置；日志
 
 ### 角色卡
 
-- 切换角色：主界面 → 角色按钮 → 选择 `roles/` 下的 .md
-- 自定义：把 SillyTavern 的 Character Card V2 json 的 `description / personality / mes_example` 整理成 .md 放进 `roles/`
+- 切换角色：主界面 → 角色按钮 → 选一张；要加新的，放进角色卡目录（设置 → 打开角色卡目录）
+- 自定义：把 SillyTavern 的 Character Card V2 json 的 `description / personality / mes_example` 整理成 .md 放进去
 
 ## 配置项详解（`config.json`）
 

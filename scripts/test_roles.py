@@ -1,6 +1,16 @@
-"""角色提示词与项目规则注入测试。"""
+"""角色提示词与项目规则注入测试；角色卡放在哪、上次选的怎么找回来。"""
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
 import src.roles as roles
-from src import state
+from src import paths, state
+from src.control.sessions import role_choices
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class TestLingxiRules:
@@ -274,3 +284,57 @@ class TestSystemPromptLayered:
         assert "来自 CLAUDE.md / AGENTS.md / .lingxirules" in result
         assert "claude 全局指令" in result
         assert "lingxi 指令" in result
+
+
+class TestWhereCardsLive:
+    """角色卡在数据根下：程序目录换了，卡还在、上次选的也还在。"""
+
+    @pytest.fixture
+    def saved(self, isolated_memory, tmp_path, monkeypatch):
+        """上次选的卡记成 path，数据根下的 roles/ 是空的。返回 (记一笔, roles 目录)。"""
+        monkeypatch.setattr(paths, "APP_DIR", str(tmp_path / "数据"))
+        for name in ("_role_card_content", "_role_card_name", "_role_card_path"):
+            monkeypatch.setattr(roles, name, None)
+        here = tmp_path / "数据" / "roles"
+        here.mkdir(parents=True)
+
+        def save(path):
+            with open(paths.role_config(), "w", encoding="utf-8") as f:
+                json.dump({"name": "小夏", "path": path}, f)
+        return save, here
+
+    def test_the_last_card_is_found_after_the_program_moved(self, saved):
+        save, here = saved
+        (here / "小夏.md").write_text("# 灵犀助手 · 小夏", encoding="utf-8")
+        save(r"D:\早就没有了\_internal\roles\小夏.md")
+        roles.load_saved_role_card()
+        assert roles.capture_active_role() == {"content": "# 灵犀助手 · 小夏", "name": "小夏", "path": str(here / "小夏.md")}
+        assert role_choices(paths.roles_dir()) == [("小夏", str(here / "小夏.md"), True)], "菜单里打着勾"
+
+    def test_a_card_kept_elsewhere_is_left_where_it_is(self, saved, tmp_path):
+        save, here = saved
+        (here / "小夏.md").write_text("目录里同名的", encoding="utf-8")
+        mine = tmp_path / "小夏.md"
+        mine.write_text("我导入的", encoding="utf-8")
+        save(str(mine))
+        roles.load_saved_role_card()
+        assert roles.get_role_card_content() == "我导入的" and roles.get_current_role_path() == str(mine)
+
+    def test_a_card_that_is_gone_means_the_default(self, saved):
+        save, _here = saved
+        save(r"D:\没有\小夏.md")
+        roles.load_saved_role_card()
+        assert roles.get_role_card_content() is None and roles.get_current_role_name() is None
+
+    def test_the_first_start_puts_the_template_there_once(self, tmp_path):
+        """头一回启动抄一份模板；之后用户删掉的不再放回来，自己的卡不动。"""
+        data = tmp_path / "新数据根"
+        run = [sys.executable, "-c", "from src import paths; print(paths.roles_dir())"]
+        env = {**os.environ, "LINGXI_DATA_DIR": str(data), "PYTHONIOENCODING": "utf-8"}
+        got = subprocess.run(run, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=60)
+        assert got.stdout.strip() == str(data / "roles"), got.stderr
+        assert (data / "roles" / "example.md").is_file()
+        (data / "roles" / "example.md").unlink()
+        (data / "roles" / "小夏.md").write_text("我的", encoding="utf-8")
+        subprocess.run(run, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
+        assert os.listdir(data / "roles") == ["小夏.md"]

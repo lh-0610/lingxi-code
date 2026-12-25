@@ -499,9 +499,9 @@ def apply_now(written: dict):
 
 
 def folder(what: str) -> str:
-    """导航底下那几个目录。logs 和 config.json 是可写数据，不在只读的程序资源里。"""
+    """导航底下那几个目录。都是用户的东西，在数据根下，不在只读的程序资源里。"""
     from .. import paths
-    return {"roles": os.path.join(paths.RESOURCE_DIR, "roles"), "logs": paths.LOG_DIR, "config": os.path.dirname(os.path.abspath(paths.CONFIG_PATH))}[what]
+    return {"roles": paths.roles_dir(), "logs": paths.LOG_DIR, "config": os.path.dirname(os.path.abspath(paths.CONFIG_PATH))}[what]
 
 
 # ── 自定义模型 ─────────────────────────────────────────────

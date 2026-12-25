@@ -207,7 +207,7 @@ scripts/                 # pytest 测试套件 + conftest fixtures
     cases/*.json         #   任务 + 判定 + 预算；含防作弊（file_unchanged）与负面用例
     fixtures/            #   给 agent 修的素材（broken-calc 必须是坏的；已从 pytest 收集排除）
 
-roles/                   # 角色卡 .md（启动自动恢复上次激活）
+roles/                   # 角色卡 .md（启动自动恢复上次激活）；安装版在 %APPDATA%\灵犀\roles
   example.md             # 角色卡模板
 
 icons/                   # SVG 图标（Lucide 风格）

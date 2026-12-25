@@ -2,12 +2,9 @@
 
 窗口（shell/app.py 的 ShellApp）的 mixin；方法里的 self 就是窗口。
 """
-import os
-
-from .. import agent
+from .. import agent, paths
 from ..control import ChatControl
 from ..control.sessions import role_choices
-from ._base import BASE_DIR
 from .control_host import control_of
 from .desktop import FileDialog
 
@@ -106,7 +103,7 @@ class HeaderMixin:
     def _load_role_card(self, at):
         """角色菜单：roles/ 快捷切换 / 导入 / 恢复默认。at：弹在哪里。"""
         from .context_menus import add_item, make_menu
-        menu, choices = make_menu(), role_choices(os.path.join(BASE_DIR, "roles"))
+        menu, choices = make_menu(), role_choices(paths.roles_dir())
         roles = {add_item(menu, name, icon="id_card_lucide.svg", checked=on): path for name, path, on in choices}
         if choices:
             menu.addSeparator()

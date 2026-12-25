@@ -34,7 +34,7 @@ def _app_data_dir():
 
 
 def _resource_dir():
-    """**只读打包资源**根目录（icons / roles 等随包发布的文件）：
+    """**只读打包资源**根目录（icons、角色卡模板等随包发布的文件）：
     - 开发期：项目根（同 APP_DIR）
     - PyInstaller 打包后：sys._MEIPASS（onefile 解压的临时目录 / onedir 的 _internal）
       —— 注意这跟 APP_DIR（exe 目录）**不是同一个**，打包资源必须从这里读。
@@ -121,6 +121,13 @@ def permission_rules_file():
     return os.path.join(memory_dir(), "permission_rules.json")
 
 
+def roles_dir():
+    """角色卡目录。和配置一样是用户自己的东西，跟着数据根走：放在程序目录里的话，装新版会被一起换掉。
+
+    源码运行时数据根就是项目根，仍是项目里的 roles/。同 config.json，不按上下文分。"""
+    return os.path.join(APP_DIR, "roles")
+
+
 def rag_index_dir():
     """RAG 向量索引目录（按当前上下文）。存 embeddings.npy + meta.jsonl + 向量缓存。"""
     return os.path.join(memory_dir(), "rag_index")
@@ -152,6 +159,18 @@ if not _CONFIG_PATH_ENV and not os.path.exists(CONFIG_PATH):
             shutil.copyfile(_example, CONFIG_PATH)
         except Exception:
             pass
+
+
+def _seed_roles():
+    """头一回启动：把随程序带的角色卡模板抄到数据根下。之后这个目录归用户管，删掉的不再放回来。"""
+    try:
+        import shutil
+        shutil.copytree(os.path.join(RESOURCE_DIR, "roles"), roles_dir())       # 目录已经在就报错，什么也不动
+    except OSError:
+        pass
+
+
+_seed_roles()
 
 
 def _cleanup_old_logs(days=30):

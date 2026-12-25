@@ -1,7 +1,7 @@
 """UI 包内部共用的路径常量。
 
 区分两类目录（打包后它们不是同一个）：
-- BASE_DIR：**只读打包资源**（icons / roles 等），打包后 = sys._MEIPASS
+- BASE_DIR：**只读打包资源**（icons 等），打包后 = sys._MEIPASS
 - 可写数据（config.json / chat_memory）统一走 paths.py 的 APP_DIR
   —— 否则会出现"设置写到 _MEIPASS 临时目录、config.py 从 APP_DIR 读"的读写不一致，
   导致打包版设置存了重启不生效。

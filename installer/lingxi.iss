@@ -10,6 +10,7 @@
 #endif
 #define AppName "灵犀Code"
 #define AppExe "灵犀Code.exe"
+#define RolesDir "{userappdata}\灵犀\roles"
 
 [Setup]
 ; AppId 定了就不要再改：覆盖升级、卸载都靠它认出是同一个程序
@@ -49,6 +50,39 @@ Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\backend"
 Type: filesandordirs; Name: "{app}\resources"
 Type: filesandordirs; Name: "{app}\locales"
+
+[Code]
+// 用户自己的角色卡以前放在程序目录里，上面 [InstallDelete] 会连着清掉：动手之前先搬到数据目录（src/paths.py 的 roles_dir）。
+// 那边已经有同名的，以那边的为准。有一张搬不过去就不装，返回的话安装程序会显示出来。
+function KeepRoles(const From: String): String;
+var
+  Found: TFindRec;
+  Target: String;
+begin
+  Result := '';
+  if not FindFirst(From + '\*.md', Found) then
+    Exit;
+  try
+    Target := ExpandConstant('{#RolesDir}');
+    repeat
+      if not FileExists(Target + '\' + Found.Name) then
+        if not (ForceDirectories(Target) and CopyFile(From + '\' + Found.Name, Target + '\' + Found.Name, True)) then
+        begin
+          Result := '没能把角色卡「' + Found.Name + '」搬到 ' + Target + '，先不安装，免得它丢了。' + #13#10 + '原来的在 ' + From;
+          Exit;
+        end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := KeepRoles(ExpandConstant('{app}\backend\_internal\roles'));      // 1.0.0
+  if Result = '' then
+    Result := KeepRoles(ExpandConstant('{app}\_internal\roles'));              // 更早的 Qt 版
+end;
 
 [Files]
 Source: "..\dist\{#AppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

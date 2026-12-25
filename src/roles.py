@@ -9,7 +9,7 @@ import os
 import hashlib
 import json
 
-from .paths import logger, memory_dir, role_config
+from .paths import logger, memory_dir, role_config, roles_dir
 
 
 SYSTEM_PROMPT = """你是一个有帮助的AI助手，可以操作文件、跑命令、查代码、上网查资料、操作浏览器。每个工具怎么用见它自己的说明；下面是跨工具的选择策略。
@@ -1164,6 +1164,9 @@ def load_saved_role_card():
             cfg = json.load(f)
         path = cfg.get("path")
         name = cfg.get("name")
+        if path and not os.path.exists(path):
+            # 记的地方没有了：装过新版（以前的卡在程序目录里）、换过安装位置。按文件名到现在的目录里找
+            path = os.path.join(roles_dir(), os.path.basename(path))
         if path and os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
                 _role_card_content = f.read()
@@ -1171,5 +1174,7 @@ def load_saved_role_card():
             _role_card_name = _extract_character_name(_role_card_content, name)
             _role_card_path = path
             logger.info(f"自动加载角色卡: {_role_card_name}")
+        elif path:
+            logger.warning(f"上次用的角色卡找不到了，这次用默认的: {os.path.basename(path)}")
     except Exception as e:
         logger.warning(f"加载角色卡配置失败: {e}")

@@ -76,8 +76,11 @@
 - **搜索 UI 不卡主线程**：侧栏「历史记录」下的搜索框防抖 250ms（回车立即搜），扫描放 daemon worker，结果经 `SignalBridge.session_search_done(str, object)` 回主线程渲染。**worker 必须继承启动时刻的数据根**（`paths.get_data_dir()` → 线程内 `set_data_dir`，与 send worker 同套路）：`set_data_dir` 是线程本地的，不继承则 Web 多用户模式读到默认根（别人的数据）、测试读不到隔离目录。搜索态下 `_refresh_session_list` 改渲染扁平结果行（标题 + 项目名 + 命中预览，点击 `_load_session` 跳转）；过期结果（查询词已变）丢弃；切工作区（`switch_workspace`）清空搜索（kind 变了旧结果失效）。
 
 ## 角色卡
-- `roles/*.md` 直接作为 system prompt
-- 激活的角色记录在 `chat_memory/role_config.json`，启动时 `load_saved_role_card()` 自动恢复
+- 角色卡目录（`paths.roles_dir()`）里的 `*.md` 直接作为 system prompt；`example.md` 是模板，菜单里不列
+- **目录在数据根下，不在程序目录里**：源码运行时是项目里的 `roles/`，安装版是 `%APPDATA%\灵犀\roles`。1.0.0 和更早的安装版放在程序目录里，装新版时整个被换掉，用户自己的卡就没了。头一回启动把随包带的模板抄过去（`paths._seed_roles`），之后归用户管，删掉的不放回来
+- **装新版先搬卡再清旧目录**（`installer/lingxi.iss` 的 `PrepareToInstall`）：等新程序起来再搬就晚了，旧目录已经清掉。数据目录里已有同名的不覆盖；有一张搬不过去就不装。测试 `scripts/test_installer.py` 真编一个小安装包来装
+- **安装包只带模板**（`lingxi.spec`）：主目录的 `roles/` 里有没进仓库的私人卡，整个目录打进去就跟着公开的包出去了
+- 激活的角色记录在 `chat_memory/role_config.json`，启动时 `load_saved_role_card()` 自动恢复；记的路径不在了，按文件名到角色卡目录里找，还没有就用默认的并记日志
 - **换角色 / 恢复默认 = 开一段全新的 Session**（`header._start_chat_for_role` → `_new_chat`），不再用 `reset_history` 回收旧对象：停止是非阻塞的，旧 worker 可能还在等一个慢工具，回收的话它的结果和运行记录会写进新对话、旧会话永远停在「运行中」。选中了某个角色才停掉当前这一轮，打开菜单又取消不停。删除正在看的会话同理：换新 Session，被删的对象标成 `ephemeral`（迟到的存盘不会把它写回来）
 
 ## 确认卡：规则、跟着会话走、手机确认（src/control/cards.py，2026-12-16；2026-12-24 从 ui/ 搬出来）
