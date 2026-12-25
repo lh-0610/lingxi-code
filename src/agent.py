@@ -286,7 +286,8 @@ def agent_loop(ui, *, resume=None) -> AgentResult:
     if not getattr(sess, "is_subagent", False) and not getattr(sess, "headless", False):
         # 真开跑了才记：下次打开默认选这次用的模型（子 Agent 用的模型不算用户的选择）
         from .models import remember_last_model
-        remember_last_model(sess.current_model_index)
+        if not sess.unattended:         # 定时任务的模型是它自己定的，不是「用户上次选的」
+            remember_last_model(sess.current_model_index)
         # 新会话开头就起标题（首句说得清时）：长任务不用等半小时才有标题
         if not getattr(sess, "current_session_title", None):
             try:
@@ -449,7 +450,11 @@ def _post_run_notify(ui, result, clean_text):
     # 走 notify_long（尊重 NOTIFY 开关 / 分级 / 节流，用户可在设置里关 done 通知）。
     try:
         from .notify import notify_long as _notify_long
-        if result.status == "completed" and not state.stop_flag:
+        if alone := _title_sess.unattended:         # 定时任务：没跑成也说一声；每个任务各算各的节流
+            ok = result.status == "completed"
+            _notify_long("done" if ok else "error", f"定时任务：{alone['name']}" + ("" if ok else "（要看一眼）"),
+                         clean_text or result.reason or "(无文本回复)", f"schedule_{alone['id']}")
+        elif result.status == "completed" and not state.stop_flag:
             _notify_long("done", "灵犀回复", clean_text or "(无文本回复)", "agent_done")
     except Exception:
         pass

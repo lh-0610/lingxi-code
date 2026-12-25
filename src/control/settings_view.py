@@ -46,6 +46,8 @@ class SettingsSheet:
             return [table, {"kind": "buttons", "buttons": [_button("addModel", "+ 添加自定义模型")]}, {"kind": "note", "text": sf.MODEL_TIP}]
         if block.name == "rules":
             return [table]
+        if block.name == "schedules":
+            return [{"kind": "buttons", "buttons": [_button("newSchedule", "＋ 新建定时任务")]}, table]
         if block.name == "commands":
             words, mine, theirs = ("newCommand", "＋ 新建命令"), ("openMyCommands", "打开我的命令文件夹"), ("openProjectCommands", "打开本项目命令文件夹")
             there = bool(sc.project_dir(self.project))

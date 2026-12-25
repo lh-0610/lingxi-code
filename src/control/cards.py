@@ -19,6 +19,7 @@ from .. import config as _config
 from .. import permission_modes as _pm
 from .. import permission_rules as _rules
 from .. import session as _session
+from .. import unattended
 from ..paths import logger
 from . import card_view
 from .card_forms import new_form
@@ -127,6 +128,8 @@ class CardDesk:
         # 其余看模式、记住过的同类、持久规则。判定在 permission_modes，无界面运行（-p）共用同一份
         chk = _pm.check_command(sess, command, kind=kind, tool=tool, stdin=stdin,
                                 browser_consequential=browser_consequential)
+        if sess.unattended:                    # 定时任务：没有人会来点，不弹卡、不推手机
+            return unattended.command(sess, chk, command, kind)
         if chk.allowed:
             return True, ""
         # 携带发起会话（界面线程据此判断是否后台、把"记住"加对会话），以及卡片要的判定结果——
@@ -166,7 +169,10 @@ class CardDesk:
         sess = _session.current_session()       # 发起编辑确认的会话（worker 线程绑的）
         op = op if op in _pm.PATH_OPS else "edit"
         # 信任过的文件、持久规则、接受编辑 / 自动 / 跳过权限确认模式：不用问（判定与无界面运行共用）
-        if _pm.check_edit(sess, path, op):
+        allowed = _pm.check_edit(sess, path, op)
+        if sess.unattended:
+            return unattended.edit(sess, allowed, path, op)
+        if allowed:
             return True, ""
         from .. import hooks as _hooks
         # 携带发起会话与操作类型（同 confirm_command）；参数被钩子改写过的话卡片上标出来

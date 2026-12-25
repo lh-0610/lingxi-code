@@ -865,7 +865,8 @@ def _save_session_locked(*, session=None, started=None):
     # "跳过权限确认"不落盘（存成手动）：重开程序后不该有会话悄悄停在"什么都不问"的状态
     from .permission_modes import normalize as _normalize_permission
     permission_mode = _normalize_permission(getattr(sess, "permission_mode", "manual"))
-    if permission_mode == "bypass":
+    # 定时任务放开的那些也只管它自己跑的那一次：重开接着聊照旧先问
+    if permission_mode == "bypass" or getattr(sess, "unattended", None):
         permission_mode = "manual"
     # 思考强度跟着会话走：重开/"切回"时恢复用户当时选的档位。手改坏的值收成默认档。
     from .reasoning import normalize as _normalize_effort
@@ -875,7 +876,8 @@ def _save_session_locked(*, session=None, started=None):
         sess.project = None            # 清理可能残留的 project；rag 不锚代码项目
         current_project = None
     else:
-        if is_first_save or getattr(sess, "project", _session_mod._UNSET) is _session_mod._UNSET:
+        # 定时任务的项目是它自己定的，跟此刻界面开着哪个项目无关
+        if (is_first_save and not getattr(sess, "unattended", None)) or getattr(sess, "project", _session_mod._UNSET) is _session_mod._UNSET:
             sess.project = state.current_project
         current_project = sess.project
 

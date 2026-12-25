@@ -122,6 +122,8 @@ def _no_card_reason(method: str = "ask_user") -> str:
         return "你是子 Agent，没有界面"
     if getattr(_session.current_session(), "headless", False):
         return "这是命令行无界面运行（main.py -p），没有人能回答"
+    if getattr(_session.current_session(), "unattended", None):
+        return "这是定时任务，没有人能回答"
     if not hasattr(getattr(state, "ui_ref", None), method):
         return "当前没有界面"
     return ""

@@ -5,7 +5,7 @@ import threading
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from .. import agent, config, paths, roles, run_records, slash_commands, state
+from .. import agent, config, paths, roles, run_records, slash_commands, state, unattended
 from .. import session as _session
 from .. import task_state as _ts
 from ..agent_result import AgentResult
@@ -348,6 +348,7 @@ class SendControl:
         try:
             agent.agent_loop(self.ui.agent_ui, resume=resume)
         finally:
+            unattended.leave(sess)
             # 只有仍然是当前 worker 才清运行态：用户可能在这条 finally 之前就点了发送、
             # 新 worker 已经起来了，这时把 is_generating 清掉会让两轮的按钮状态打架。
             if sess.worker_token is token:
@@ -440,6 +441,7 @@ class SendControl:
         - finished_sess != active → 后台会话结束，只刷侧栏，不碰前台 UI
         """
         active_sess = _session.get_active()
+        scheduled = self.schedule_finished(finished_sess)
         if token is not None and getattr(finished_sess, "worker_token", None) is not token:
             # **旧 worker 的迟到 finished**。新一轮已经在跑，按钮正处于"停止"状态——
             # 在这里恢复成"可发送"会让用户以为上一条已经处理完了，点下去就是第二个 worker。
@@ -447,7 +449,8 @@ class SendControl:
             self.ui.refresh_sessions()
             return
         self.settle_resume_card(finished_sess)
-        self.ui.notify_finished(finished_sess)
+        if not scheduled:                        # 定时任务自己说过了
+            self.ui.notify_finished(finished_sess)
         if finished_sess is not active_sess:
             # 后台会话完成：只刷侧栏列表（显示新标题/状态），不碰前台 UI。
             # 它的队列条目照常记终态，但不自动推进（第一版只自动派发前台会话）。

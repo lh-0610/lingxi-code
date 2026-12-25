@@ -1,8 +1,11 @@
-"""三个编辑框：钩子、自己的命令、自定义模型。有哪些框、选了这个那个怎么变、填的怎么变成一条。
+"""四个编辑框：钩子、自己的命令、自定义模型、定时任务。有哪些框、选了这个那个怎么变、填的怎么变成一条。
 
 存命令、存钩子的规矩在 slash_commands.save / hooks.save_hook，出错的原因留在框里说。
 """
-from .. import hooks
+import os
+from datetime import datetime
+
+from .. import hooks, models, projects, schedules
 from .. import slash_commands as sc
 from . import form_view as fv
 from .settings_form import PROTOCOLS, build_model
@@ -133,6 +136,60 @@ def command_fields(*, name="", description="", body="", source=sc.SOURCE_MINE, p
         fv.lines("body", "发出去的内容", body, "检查 $ARGUMENTS 这次的改动：……", 190, mono=True),
         _scope("source", "存到", sc.SOURCE_MINE, sc.SOURCE_PROJECT, sc.SOURCE_PROJECT if source == sc.SOURCE_PROJECT and has_project else sc.SOURCE_MINE, has_project),
     ]
+
+
+# ── 定时任务 ──────────────────────────────────────────────
+
+SCHEDULE_HINT = "灵犀开着才跑，收在托盘里也算"
+_ACCESS_NOTES = {
+    schedules.READ: "只看不动：读文件、查 Git 记录、搜网页。记住过的权限也不算",
+    schedules.EDIT: "能改这个项目里的文件，会跑项目的测试来核对；命令只能跑你记住过的。删除、移动、改项目外的一律不行",
+    schedules.RUN: "再加上普通命令。危险命令、Git 提交和推送、发布照样不行",
+}
+_ACCESS_PICKS = [("只读", schedules.READ), ("可以改文件", schedules.EDIT), ("还可以跑命令", schedules.RUN)]
+_REPEATS = [("每天", schedules.DAILY), ("周一到周五（不管节假日）", schedules.WEEKDAYS), ("每周一次", schedules.WEEKLY), ("每月一次", schedules.MONTHLY),
+            ("只一次", schedules.ONCE)]
+_DAY_LABELS = {schedules.MONTHLY: ("每月几号（没有这一天的月份算最后一天）", "1"), schedules.ONCE: ("哪一天", "2026-12-31")}
+
+
+def _day_patch(repeat) -> dict:
+    label, hint = _DAY_LABELS.get(repeat, ("几号 / 哪一天（每月一次、只一次才要填）", ""))
+    return {"label": label, "hint": hint, "off": repeat not in _DAY_LABELS}
+
+
+def schedule_fields(project, editing) -> tuple[list, dict]:
+    t = editing or {"name": "", "prompt": "", "project": project, "access": schedules.READ, "model": "", "late": False,
+                    "when": {"repeat": schedules.DAILY, "at": "09:00"}}
+    when, now = t["when"], datetime.now()
+    places = [(p.get("name") or os.path.basename(p["path"]), p["path"]) for p in projects.list_projects()]
+    if t["project"] and t["project"] not in [path for _name, path in places]:
+        places.append((f"{os.path.basename(t['project'])}（已不在项目列表里）", t["project"]))
+    can = [name for name, kind, _id, _think in models.MODEL_LIST if kind != "claude-code"]          # 它有自己的一套权限，管不住
+    if t["model"] and t["model"] not in can:
+        can.append(t["model"])
+    fields = [
+        fv.text("name", "名字", t["name"], "每周周报"),
+        fv.lines("prompt", "到点做什么（写清楚：那时候没有人能回答它）", t["prompt"], "看这一周的 Git 提交，按模块写一份周报：做了什么、还剩什么。", 120),
+        fv.pick("project", "在哪个项目里", t["project"] or "", [("无项目", ""), *places]),
+        fv.pick("access", "准它做什么", t["access"], _ACCESS_PICKS, note=_ACCESS_NOTES[t["access"]]),
+        fv.pick("repeat", "多久一次", when["repeat"], _REPEATS),
+        fv.pick("weekday", "星期几", str(when.get("weekday", now.weekday())), [(f"星期{w}", str(i)) for i, w in enumerate(schedules.WEEK)],
+                off=when["repeat"] != schedules.WEEKLY),
+        {**fv.text("day", "", str(when.get("day") or when.get("date") or "")), **_day_patch(when["repeat"])},
+        fv.text("at", "几点（24 小时制）", when["at"], "09:00"),
+        fv.pick("late", "到点时没开着", "run" if t["late"] else "ask", [("下次打开时问我", "ask"), ("下次打开时直接补跑一次", "run")]),
+        fv.pick("model", "用哪个模型", t["model"], [("跟着上次用的", ""), *((n, n) for n in can)]),
+    ]
+    swaps = {"access": {a: {"access": {"note": note}} for a, note in _ACCESS_NOTES.items()},
+             "repeat": {r: {"weekday": {"off": r != schedules.WEEKLY}, "day": _day_patch(r)} for _text, r in _REPEATS}}
+    return fields, swaps
+
+
+def save_schedule(values, editing) -> str:
+    v = values
+    when = schedules.make_when(v["repeat"], v["at"], weekday=v["weekday"], day=v["day"])
+    return schedules.put(name=v["name"], prompt=v["prompt"], project=v["project"], access=v["access"], model=v["model"], when=when,
+                         late=v["late"] == "run", editing=editing["id"] if editing else None)
 
 
 # ── 自定义模型 ────────────────────────────────────────────

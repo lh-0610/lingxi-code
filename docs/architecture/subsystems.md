@@ -134,6 +134,17 @@
 - **设置**：高级 →「窗口」三个开关（`desktop_notify_confirm` / `desktop_notify_done` 默认开，`desktop_notify_content` 默认关），热更新
 - Windows 开了「勿扰 / 专注」系统不弹、只进通知中心，这是系统行为
 
+## 定时任务（src/schedules.py + src/unattended.py + src/control/schedule_runs.py，2026-12-26）
+- **三块**：`schedules.py` 存和算时间（`chat_memory/schedules.json`）；`unattended.py` 管没人看着时准做什么；`control/schedule_runs.py` 到点开跑、记结果、错过了问。界面在设置 → 定时（`settings_lists.schedule_rows`、`edit_forms.schedule_fields`）
+- **灵犀开着才跑**（收在托盘里也算），没有系统级的计划任务：界面线程每 20 秒看一眼（`look_at_schedules`，先排好下一次再做事，出了错也不会从此不看）。晚 10 分钟以内照跑，再晚算错过：默认下次打开时问要不要补跑，也可以设成直接补跑一次；错过好几次只算一次
+- **先把下一次写进文件，再开跑**（`due`）：写不进去就这次不跑，不然每看一眼都会再跑一遍。文件读不出来当没有、而且不写回去；认不出来的条目（新版本写的）原样留着
+- **就是一个后台会话**：同一种 `Session`、同一个 `agent_loop`，走 `spawn_worker_thread` → `run_agent`；项目、模型是任务自己定的，首次存盘不跟着界面此刻开着的项目走（`memory._save_session_locked`），也不改「上次用的模型」。一次只跑一个，最多 1 小时、100 轮。跑完起的后台命令一并停掉
+- **没人点就是没同意**：`Session.unattended` 挂着时，`cards.confirm_command` / `confirm_edit` 不弹卡、不推手机，判到要问就拒绝、原因交给模型、记进 `denied`（结果里写「有 N 步没获准，没做」；不给的工具硬要调也算一步）。没信任过的项目钩子不运行，`ask_user` 让它自己选稳妥的并写明
+- **三档权限**：只读（`manual`）/ 可以改文件（`accept_edits`）/ 还可以跑命令（`auto`）。只读档连写文件、跑命令的工具都不给（`Session.allowed_tools`，模型看不到，硬调也拦），「允许并记住」过的也不算。哪一档都不给：浏览器、桌面窗口、派子 Agent、动 Git 的工具；命令里动 Git 的（提交、切分支、推送…）、`gh`、各种 publish 一样拒绝。没有「跳过权限确认」这一档。Claude Code 不能用来跑：它有自己的一套权限，管不住
+- **跑完就是普通会话**（`unattended.leave`，在 `run_agent` 收尾时、发 `finished` 之前）：工具、提示词、权限都恢复，存盘的权限模式一律「手动」——半夜放开的，白天接着聊照样先问
+- **说一声**：在灵犀前面短提示，不在就弹通知（跟「回复完了」的开关）；开了 Telegram 的推完整结果，没跑完的也推
+- 测试 `scripts/test_schedules.py`
+
 ## 斜杠命令（src/slash_commands.py + ui/slash_input.py + web/src/composer/lists.ts，2026-12-02，设计稿「输入框 · 斜杠命令与常用提示」）
 - **触发**：输入框**开头**打 `/` 且光标还在开头那个名字里（`slashPrefix`：名字里没有空白和 /）才弹列表；句子中间的 /、路径不触发。按名字开头匹配，顺序内置 → 本项目 → 我的，最多列 9 条
 - **按键**（在网页里，`lists.ts`）：↑ ↓ 选、Tab 补全名字、Enter 执行、Esc 关。一个都没匹配上时谁都不选，Enter 照原样发出去（不吞字）；最后一行「新建命令…」
@@ -360,6 +371,7 @@ src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪；shel
 | `chat_memory/ui_prefs.json` | UI 偏好（如关闭按钮记住的选择） |
 | `chat_memory/theme_config.json` | 主题选择（light / dark） |
 | `chat_memory/commands/<名字>.md` | 「我的」斜杠命令（所有项目都能用）；`<项目>/.lingxi/commands/<名字>.md` 是本项目的 |
+| `chat_memory/schedules.json` | 定时任务：做什么、多久一次、准做到哪一步、下一次、上次怎么样；坏了的另存成 `.bad` |
 | `chat_memory/skills/<名字>/SKILL.md` | 「我的」操作手册；`<项目>/.lingxi/skills/` 是本项目的 |
 | `chat_memory/hooks.json` | 「我的」钩子（所有项目都生效）；`<项目>/.lingxi/hooks.json` 是本项目的 |
 | `chat_memory/hooks_trust.json` | 信任过的项目钩子：项目根（normcase + realpath）→ 当时 hooks.json 的 sha256 |

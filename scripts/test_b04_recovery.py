@@ -1054,6 +1054,7 @@ def host(monkeypatch, isolated_memory, no_config_issues):
         _resume_cards_by_session = ShellApp._resume_cards_by_session
         _run_agent = ShellApp._run_agent
         _on_finished_sess = ShellApp._on_finished_sess
+        _schedule_finished = ShellApp._schedule_finished
         _on_remote_submit = ShellApp._on_remote_submit
         # B09a 退出屏障：远程注入入口现在走统一启动闸，屏障方法一并借入
         _worker_alive = ShellApp._worker_alive

@@ -1,11 +1,11 @@
-"""设置里的几张列表：记住的权限、自己的命令、钩子、自定义模型。列什么、每行写什么、撤销和开关怎么做。
+"""设置里的几张列表：记住的权限、自己的命令、钩子、自定义模型、定时任务。列什么、每行写什么、撤销和开关怎么做。
 
 撤销、开关、删除当场生效，不等「保存」。含义都在各自的模块里（permission_rules / slash_commands / hooks），这里只是列出来和转一手。
 """
 import os
 import time
 
-from .. import hooks, permission_rules, projects
+from .. import hooks, permission_rules, projects, schedules
 from .. import slash_commands as sc
 from .settings_form import model_name
 
@@ -13,7 +13,9 @@ EMPTY = {"rules": "（还没有记住任何权限——在确认卡上点「允�
          "commands": "（还没有自己的命令——点「新建命令」，或在发过的消息上点「存成命令」）",
          "hooks": "（还没有钩子——点「新建钩子」，或直接写配置文件）",
          "models": "（还没有自定义模型，点下面的按钮添加）",
-         "folders": "（还没有附加目录）"}
+         "folders": "（还没有附加目录）",
+         "schedules": "（还没有定时任务——点「新建定时任务」）"}
+ACCESS_WORDS = {schedules.READ: "只读", schedules.EDIT: "可以改文件", schedules.RUN: "可以改文件、跑命令"}
 NO_PROJECT = "现在没有打开项目"
 REVOKE_TIP = "撤销后立即恢复询问，本次运行中的会话也一样"
 SWITCH_TIP = "开着才会运行"
@@ -120,12 +122,38 @@ def model_parts(cm) -> list:
     return parts + [("", word) for key, word in (("supports_vision", "视觉"), ("supports_thinking", "思考")) if cm.get(key)]
 
 
+# ── 定时任务 ──
+
+def schedule_last(task) -> tuple[str, bool]:
+    """上次怎么样：(文字, 是不是没成)。"""
+    last = task.get("last")
+    if not last:
+        return "没跑过", False
+    said = schedules.SAID.get(last.get("status"), "不知道怎么样")
+    when = str(last.get("at") or "")[5:].replace("T", " ")
+    return " · ".join(p for p in (when, said, last.get("note")) if p), last.get("status") not in (schedules.DONE, schedules.RUNNING)
+
+
+def schedule_rows(row_key) -> list:
+    rows = []
+    for t in schedules.listed():
+        state, bad = schedule_last(t)
+        project = t.get("project")
+        rows.append(_row(row_key(t["id"]), t["name"], " · ".join((schedules.words(t["when"]), os.path.basename(project.rstrip("\\/")) or project if project else "无项目",
+                                                                ACCESS_WORDS[t["access"]])),
+                         [_button("runSchedule", "现在跑一次"), _button("editSchedule", "编辑"), _button("deleteSchedule", "删除")], tip=t["prompt"][:500],
+                         where=f"下次 {t['next'][5:].replace('T', ' ')}" if t["enabled"] and t.get("next") else "", state=state, bad=bad, on=bool(t["enabled"])))
+    return rows
+
+
 def delete_words(name, thing) -> dict:
     """删之前问的那句（参数同 ui/dialogs.confirm_danger）。thing：Command / Hook / 自定义模型那个字典。"""
     if name == "commands":
         return {"title": f"删除 /{thing.name}？", "text": "命令文件会被删掉，不能恢复。", "detail": thing.path}
     if name == "hooks":
         return {"title": f"删除钩子「{thing.label}」？", "text": "会从配置文件里删掉这一项。", "detail": thing.run}
+    if name == "schedules":
+        return {"title": f"删除定时任务「{thing['name']}」？", "text": "以后到点不再跑。以前跑出来的会话都留着。"}
     return {"title": "删除自定义模型？", "text": f"确认删除「{model_name(thing)}」？", "informative": "这一项会从设置移除，保存后模型菜单里也就没有了。"}
 
 
@@ -172,6 +200,8 @@ def view(name, row_key, *, project=None, models=()) -> dict:
             groups.append((title, rows))
     elif name == "folders":
         groups = [("", folder_rows(project, row_key))]
+    elif name == "schedules":
+        groups = [("", schedule_rows(row_key))]
     else:
         groups = [("", [_row(row_key(m), model_name(m[1]), " · ".join(f"{head}: {word}" if head else word for head, word in model_parts(m[1])),
                              [_button("editModel", "编辑"), _button("deleteModel", "删除")]) for m in models])]

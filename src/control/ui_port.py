@@ -184,6 +184,28 @@ class ControlUI(ABC):
     def notify_finished(self, sess):
         """这个会话的一轮跑完了：用户不在灵犀前面就说一声。"""
 
+    # ── 定时任务 ──
+
+    @abstractmethod
+    def notify_schedule(self, sess, ok, text):
+        """一个定时任务跑完了 / 没跑成（sess 是它的会话，没跑起来是 None）：用户在灵犀前面就短提示一下，不在就弹通知。"""
+
+    @abstractmethod
+    def notify_missed(self, names):
+        """有定时任务错过了、现在又不好问：用户不在灵犀前面就弹通知，窗口出来再问。每看一眼都会叫，同一批只弹一次。"""
+
+    @abstractmethod
+    def can_ask(self) -> bool:
+        """现在能不能弹一个不是用户自己点出来的框：窗口露着、没有别的弹窗和等着点的卡。"""
+
+    @abstractmethod
+    def ask_missed(self, rows) -> bool:
+        """这几个错过了，要不要现在补跑。没人答算不要。"""
+
+    @abstractmethod
+    def schedules_changed(self):
+        """定时任务的结果、下一次变了：设置里那一页开着就重列。"""
+
     @abstractmethod
     def sync_mode(self):
         """当前会话的权限模式被改了（批准了方案），底栏的模式按钮跟上。"""

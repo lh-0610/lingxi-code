@@ -2029,12 +2029,17 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
     _allowed = getattr(state, "allowed_tools", None)
     if _allowed and name not in _allowed:
         read_only = bool(getattr(state, "system_prompt_override", None))
-        ui.show_message(f"\n⛔ {'探索子代理' if read_only else '这个子 Agent '}不能调用 {name}{'（只读）' if read_only else ''}\n", "tool_tag")
+        from . import session as _session
+        if alone := _session.current_session().unattended:
+            alone["denied"].append(name)
+        who, why = (("探索子代理", "你是只读的探索子代理，") if read_only else ("定时任务", "定时任务没给这个工具，") if alone
+                    else ("这个子 Agent ", "你的定义里没给这个工具，"))
+        ui.show_message(f"\n⛔ {who}不能调用 {name}{'（只读）' if read_only else ''}\n", "tool_tag")
         state.chat_history.append(ToolMessage(
-            content=f"已拒绝执行 `{name}`：{'你是只读的探索子代理，' if read_only else '你的定义里没给这个工具，'}只能用 {', '.join(sorted(_allowed))}。",
+            content=f"已拒绝执行 `{name}`：{why}只能用 {', '.join(sorted(_allowed))}。",
             tool_call_id=call_id,
         ))
-        logger.info(f"探索子代理拒绝调用 {name}")
+        logger.info(f"{who.strip()}拒绝调用 {name}")
         return
 
     # Plan 模式硬拦截：AI 不听话非要调写工具时，挡住并把拒绝信息回灌给 AI。

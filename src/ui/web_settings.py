@@ -11,7 +11,7 @@ import os
 import threading
 from datetime import date
 
-from .. import __version__, hooks, paths, projects, usage_stats
+from .. import __version__, hooks, paths, projects, schedules, usage_stats
 from .. import slash_commands as sc
 from ..control import edit_forms as ef
 from ..control import form_view as fv
@@ -185,7 +185,41 @@ class SettingsWindow(Form):
     def _do_deleteHook(self, key):
         self._delete("hooks", key, hooks.delete_hook)
 
-    def _do_hookOn(self, key, on=True):
+    def _do_newSchedule(self, _key):
+        self._host.edit_schedule(project=self.sheet.project)
+        self._relist("schedules")
+
+    def _do_editSchedule(self, key):
+        task = schedules.get(self.sheet.thing("schedules", key))
+        if task is not None:
+            self._host.edit_schedule(project=self.sheet.project, editing=task)
+        self._relist("schedules")
+
+    def _do_deleteSchedule(self, key):
+        task = schedules.get(self.sheet.thing("schedules", key))
+        if task is not None and self._sure("schedules", task):
+            try:
+                schedules.drop(task["id"])
+            except (OSError, schedules.Unreadable) as e:
+                dialogs.critical(self._w, "没删掉", str(e))
+        self._relist("schedules")
+
+    def _do_runSchedule(self, key):
+        task_id = self.sheet.thing("schedules", key)
+        if task_id is not None and (said := control_of(self._w).run_schedule_now(task_id)):
+            self._send("popupNote", said, False, True)
+
+    def _switch_schedule(self, task_id, on):
+        try:
+            schedules.switch(task_id, on)
+        except (ValueError, OSError, schedules.Unreadable) as e:
+            dialogs.critical(self._w, "没改成", str(e))
+        self._relist("schedules")
+
+    def _do_rowOn(self, key, on=True):
+        if (task_id := self.sheet.thing("schedules", key)) is not None:
+            self._switch_schedule(task_id, on)
+            return
         hook = self.sheet.thing("hooks", key)
         if hook is None:
             return
@@ -195,8 +229,8 @@ class SettingsWindow(Form):
             dialogs.critical(self._w, "没改成", str(e))
             self._relist("hooks")
 
-    def _do_hookOff(self, key):
-        self._do_hookOn(key, False)
+    def _do_rowOff(self, key):
+        self._do_rowOn(key, False)
 
     def _do_usage(self, key):
         """翻到「用量」、换了一段时间。账本可能有十几兆，第一次放后台线程读。"""
@@ -347,6 +381,25 @@ class WebSettings(Object):
         view = {"title": "编辑钩子" if editing is not None else "新建钩子", "foot": ef.HOOK_HINT, "focus": "run" if editing is not None else "event",
                 "fields": fields, "swaps": swaps}
         return saved[-1] if self._run(Form("form", view, fields=fields, save=lambda v: saved.append(ef.save_hook(v, project, editing)))) else ""
+
+    def edit_schedule(self, *, project=None, editing=None) -> str:
+        """新建 / 编辑定时任务，存好了返回编号，取消返回空串。"""
+        saved = []
+        fields, swaps = ef.schedule_fields(project, editing)
+        view = {"title": "编辑定时任务" if editing is not None else "新建定时任务", "foot": ef.SCHEDULE_HINT, "focus": "prompt" if editing is not None else "name",
+                "fields": fields, "swaps": swaps}
+
+        def save(values):
+            try:
+                saved.append(ef.save_schedule(values, editing))
+            except schedules.Unreadable as e:
+                raise ValueError(str(e)) from e
+        return saved[-1] if self._run(Form("form", view, fields=fields, save=save)) else ""
+
+    def relist(self, name):
+        """别处把列表里的东西改了：设置开着就重列。"""
+        if self.window is not None:
+            self.window._relist(name)
 
     def edit_folders(self, project, name):
         """管理项目的附加目录。"""

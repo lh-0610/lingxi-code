@@ -11,6 +11,7 @@ from .push import PushControl
 from .queue_dispatch import QueueControl
 from .replay import ReplayControl
 from .results import ResultControl
+from .schedule_runs import ScheduleControl
 from .send import SendControl
 from .sessions import SessionControl
 from .sidebar_view import SidebarState
@@ -22,7 +23,7 @@ __all__ = ["ChatControl", "ControlUI"]
 
 
 class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, TaskSwitchControl,
-                  ReplayControl, PushControl, SessionControl, UndoControl):
+                  ReplayControl, PushControl, SessionControl, UndoControl, ScheduleControl):
     """一个窗口一个。各部分按文件分开写，互相用 self.xxx() 调用；状态都在这里初始化。"""
 
     def __init__(self, ui: ControlUI):
@@ -33,4 +34,6 @@ class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, Ta
         self.sidebar = SidebarState()                       # 哪些组收着、露出几条、在搜什么（sidebar_view.py）
         self.last_ws_key = {"code": None, "rag": None}      # 两个工作区各自最近的会话，切回去时先找它（sessions.py）
         self.panels = RightPanels()                         # 右侧两块怎么摆：停靠、浮层、各多宽、放大浏览器（panels.py）
+        self.schedule_queue, self.schedule_run = [], None   # 排着要跑的定时任务（编号）、正在跑的那个（schedule_runs.py）
+        self.schedule_missed, self._asking_missed = [], False       # 错过了还没问的
         self.cards = CardDesk(ui)   # 等用户点的卡：谁能放行、能不能记住、归哪个会话（cards.py）

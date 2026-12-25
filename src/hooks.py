@@ -601,6 +601,9 @@ def _project_allowed(project: str, hooks: list) -> bool:
     if getattr(sess, "is_subagent", False):
         logger.info("子 Agent 遇到没信任过的项目钩子：不运行（信任只能在主会话里确认）")
         return False
+    if getattr(sess, "unattended", None):
+        logger.info("定时任务遇到没信任过的项目钩子：不运行（没有人能确认）")
+        return False
     if getattr(state, "remote_session", False):
         return False                             # 遥控（手机 / 网页）不弹信任卡：那边看不到，也不该替你信任
     ui = getattr(state, "ui_ref", None)

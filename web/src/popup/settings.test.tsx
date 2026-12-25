@@ -109,7 +109,7 @@ describe('设置窗口', () => {
     press(tick);
     press(button('关于'));
     expect(said('settingsDo')).toEqual([
-      { t: 'settingsDo', id: 's', what: 'deleteHook', key: 'r1' }, { t: 'settingsDo', id: 's', what: 'hookOff', key: 'r1' }, { t: 'settingsDo', id: 's', what: 'hookOn', key: 'r1' },
+      { t: 'settingsDo', id: 's', what: 'deleteHook', key: 'r1' }, { t: 'settingsDo', id: 's', what: 'rowOff', key: 'r1' }, { t: 'settingsDo', id: 's', what: 'rowOn', key: 'r1' },
       { t: 'settingsDo', id: 's', what: 'about', key: '' }]);
   });
 

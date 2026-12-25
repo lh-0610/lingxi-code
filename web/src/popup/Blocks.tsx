@@ -13,9 +13,9 @@ const Keys = ({ buttons, act, row = '' }: { buttons: SetButton[]; act: Act; row?
 
 function Row({ r, id, act }: { r: SetRow; id: string; act: Act }) {
   return <div className="srow">
-    {r.on !== null && <input type="checkbox" title="开着才会运行" aria-label={`运行「${r.name}」`} defaultChecked={r.on} onChange={e => {
+    {r.on !== null && <input type="checkbox" title="开着才会跑" aria-label={`运行「${r.name}」`} defaultChecked={r.on} onChange={e => {
       const box = e.currentTarget;
-      if (counts(id)) send({ t: 'settingsDo', id, what: box.checked ? 'hookOn' : 'hookOff', key: r.key });
+      if (counts(id)) send({ t: 'settingsDo', id, what: box.checked ? 'rowOn' : 'rowOff', key: r.key });
       else box.checked = !box.checked;                      // 刚露出来的半秒里不算：别画得像是改了
     }} />}
     {r.badge && <span className="sdim">{r.badge}</span>}

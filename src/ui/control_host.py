@@ -216,6 +216,28 @@ class WindowUI(ControlUI):
         from .desktop_notify import last_reply_text
         self._w._desktop_notify(sess, "done", last_reply_text(sess))
 
+    def notify_schedule(self, sess, ok, text):
+        if self._w._app_in_front():
+            self._w._show_toast(text, 5000)
+        else:
+            self._w._desktop_notify(sess, "schedule" if ok else "schedule_bad", text)
+
+    def notify_missed(self, names):
+        self._w._desktop_notify(None, "schedule_missed", "、".join(names))
+
+    def can_ask(self):
+        w = self._w
+        return w.presence.shown and w.web_popups.desk.top is None and not control_of(w).cards.open
+
+    def ask_missed(self, rows):
+        from . import dialogs
+        # 弹得突然，用户可能正在打字：回车不算补跑（补跑要花钱）
+        return dialogs.question(self._w, "有定时任务错过了", "那时候灵犀没开着，或者电脑睡着了。现在补跑吗？", dialogs.Yes | dialogs.No, dialogs.No,
+                                labels={dialogs.Yes: "现在补跑", dialogs.No: "不用了"}, bullets=rows) == dialogs.Yes
+
+    def schedules_changed(self):
+        self._w.web_popups.settings.relist("schedules")
+
     def sync_mode(self):
         self._w._refresh_mode_btn()
 

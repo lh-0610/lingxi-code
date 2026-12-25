@@ -1,0 +1,280 @@
+"""定时任务：有哪些、下次什么时候跑、错过了没有。只管记和算，真正开跑在 control/schedule_runs.py。
+
+- 存在 chat_memory/schedules.json。灵犀开着（收在托盘里也算）才跑；没开着、电脑睡着时到点的算错过，不悄悄补跑。
+- **读不出来就当没有，而且不写回去**：被占用时写一份空的，会把用户建的全清掉。
+- 时间都是本机的钟点，不带时区：换了时区、调了钟，「每天 9 点」还是看着墙上的钟 9 点。
+"""
+import calendar
+import contextlib
+import json
+import os
+import threading
+import uuid
+from datetime import date, datetime, timedelta
+
+from . import paths
+from .paths import logger
+
+_LOCK = threading.RLock()
+
+DAILY, WEEKDAYS, WEEKLY, MONTHLY, ONCE = REPEATS = ("daily", "weekdays", "weekly", "monthly", "once")
+# 没人看着的时候准它做到哪一步：只读 / 改项目里的文件 / 再加跑命令
+READ, EDIT, RUN = ACCESS = ("read", "edit", "run")
+WEEK = "一二三四五六日"
+GRACE = timedelta(minutes=10)            # 晚这么久以内照跑（上一个还没跑完、机器正忙），再晚算错过
+NAME_MAX, PROMPT_MAX, COUNT_MAX = 40, 20_000, 50
+
+RUNNING, DONE, UNCHECKED, FAILED, STOPPED, MISSED, BROKEN = "running", "done", "unchecked", "failed", "stopped", "missed", "broken"
+SAID = {RUNNING: "正在跑", DONE: "做完了", UNCHECKED: "做完了，改的没核对过", FAILED: "没跑完", STOPPED: "停下了", MISSED: "错过了", BROKEN: "跑到一半灵犀退出了"}
+
+
+class Unreadable(Exception):
+    """文件现在读不出来（被占用、磁盘错）：不能当成一个都没有再写回去。"""
+
+
+# ── 存取 ─────────────────────────────────────────────────
+
+def _valid(t) -> bool:
+    try:
+        return (isinstance(t, dict) and all(isinstance(t.get(k), str) and t[k] for k in ("id", "name", "prompt"))
+                and t.get("access") in ACCESS and next_after(t["when"], datetime.now()) is not False)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _raw() -> list:
+    path = paths.schedules_file()
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return []
+    except ValueError as e:                              # 内容坏了：留个底再从头来，别每次都读不出来
+        logger.warning(f"定时任务文件坏了，另存成 .bad 后重来: {e}")
+        with contextlib.suppress(OSError):
+            os.replace(path, path + ".bad")
+        return []
+    except OSError as e:
+        raise Unreadable(f"定时任务文件现在读不出来：{e}") from e
+    tasks = data.get("tasks") if isinstance(data, dict) else None
+    return tasks if isinstance(tasks, list) else []
+
+
+def _load() -> list:
+    """认得出来的那些。认不出来的（手改坏了、新版本写的）不用，存的时候原样留着。"""
+    return [t for t in _raw() if _valid(t)]
+
+
+def _save(tasks) -> None:
+    """写不进去抛 OSError。"""
+    tasks = [*tasks, *(t for t in _raw() if not _valid(t))]
+    path = paths.schedules_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"tasks": tasks}, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def listed() -> list:
+    """现在有哪些。读不出来是空的（只拿来看）。"""
+    with _LOCK:
+        try:
+            return _load()
+        except Unreadable as e:
+            logger.warning(str(e))
+            return []
+
+
+def get(task_id):
+    return next((t for t in listed() if t["id"] == task_id), None)
+
+
+def update(task_id, **changes) -> bool:
+    """改一条里的几项。已经删了返回 False；写不进去抛 OSError / Unreadable。"""
+    with _LOCK:
+        tasks = _load()
+        for t in tasks:
+            if t["id"] == task_id:
+                t.update(changes)
+                _save(tasks)
+                return True
+        return False
+
+
+def put(*, name, prompt, project, access, model, when, late, editing=None, now=None) -> str:
+    """新建，或者改 editing（编号）那一条。返回编号；填得不对抛 ValueError。"""
+    name, prompt = " ".join(name.split()), prompt.strip()
+    if not name or not prompt:
+        raise ValueError("名字和要做的事都要写")
+    if len(name) > NAME_MAX or len(prompt) > PROMPT_MAX:
+        raise ValueError(f"名字最多 {NAME_MAX} 个字，要做的事最多 {PROMPT_MAX} 个字")
+    if access not in ACCESS:
+        raise ValueError("权限认不出来")
+    if access != READ and not project:
+        raise ValueError("要改文件、跑命令就得选一个项目：没有项目时不知道该在哪个文件夹里动手")
+    now = now or datetime.now()
+    at = next_after(when, now)
+    if at is None:
+        raise ValueError("这个时间已经过了")
+    new = {"name": name, "prompt": prompt, "project": project or None, "access": access, "model": model, "when": when, "late": bool(late),
+           "enabled": True, "next": _stamp(at)}
+    with _LOCK:
+        tasks = _load()
+        old = next((t for t in tasks if t["id"] == editing), None)
+        if old is not None:
+            old.update(new, enabled=old["enabled"] or old["when"] != when)       # 跑过的「只一次」改了时间就是还要跑
+        else:
+            if len(tasks) >= COUNT_MAX:
+                raise ValueError(f"最多 {COUNT_MAX} 个")
+            old = {"id": uuid.uuid4().hex[:12], **new, "last": None}
+            tasks.append(old)
+        _save(tasks)
+        return old["id"]
+
+
+def drop(task_id) -> None:
+    with _LOCK:
+        _save([t for t in _load() if t["id"] != task_id])
+
+
+def switch(task_id, on: bool, now=None) -> None:
+    """开 / 关。重新打开从现在往后算，关着的时候到点的不算错过。「只一次」又过了时间的打不开，抛 ValueError。"""
+    t = get(task_id)
+    if t is None:
+        return
+    at = next_after(t["when"], now or datetime.now())
+    if on and at is None:
+        raise ValueError("它只跑一次，时间已经过了。点「编辑」换个时间。")
+    update(task_id, enabled=bool(on), next=_stamp(at) if at else None)
+
+
+# ── 什么时候 ──────────────────────────────────────────────
+
+def _stamp(at) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M")
+
+
+def _clock(text) -> tuple[int, int]:
+    h, m = text.strip().replace("：", ":").split(":")
+    if not (h.isdecimal() and m.isdecimal() and len(m) == 2 and int(h) < 24 and int(m) < 60):
+        raise ValueError(text)
+    return int(h), int(m)
+
+
+def make_when(repeat, clock, *, weekday=0, day="") -> dict:
+    """填的 → 什么时候。看不懂抛 ValueError，话可以直接给用户看。weekday：0 是周一。day：每月几号，或者只一次的那天。"""
+    try:
+        h, m = _clock(clock)
+    except ValueError:
+        raise ValueError("几点要写成 09:00 这样（24 小时制）") from None
+    when = {"repeat": repeat, "at": f"{h:02}:{m:02}"}
+    if repeat == WEEKLY:
+        when["weekday"] = int(weekday)
+    elif repeat == MONTHLY:
+        text = day.strip().rstrip("号日")
+        if not (text.isdecimal() and 1 <= int(text) <= 31):
+            raise ValueError("每月几号要写 1 到 31 之间的数")
+        when["day"] = int(text)
+    elif repeat == ONCE:
+        try:
+            when["date"] = date(*(int(p) for p in day.strip().replace("/", "-").split("-"))).isoformat()
+        except (ValueError, TypeError):
+            raise ValueError("哪一天要写成 2026-12-31 这样") from None
+    elif repeat not in REPEATS:
+        raise ValueError("多久一次认不出来")
+    return when
+
+
+def _on(when, day) -> bool:
+    repeat = when["repeat"]
+    if repeat == DAILY:
+        return True
+    if repeat == WEEKDAYS:
+        return day.weekday() < 5
+    if repeat == WEEKLY:
+        return day.weekday() == when["weekday"]
+    if repeat == MONTHLY:                                # 没有 31 号的月份算最后一天
+        return day.day == min(when["day"], calendar.monthrange(day.year, day.month)[1])
+    return day.isoformat() == when["date"]
+
+
+def next_after(when, now):
+    """now 之后的下一次；再也没有了是 None。when 不对抛 KeyError / ValueError / TypeError。"""
+    h, m = _clock(when["at"])
+    if when["repeat"] not in REPEATS:
+        raise ValueError(when["repeat"])
+    if when["repeat"] == ONCE:
+        at = datetime.combine(date.fromisoformat(when["date"]), datetime.min.time()).replace(hour=h, minute=m)
+        return at if at > now else None
+    for ahead in range(63):                              # 每月一次的最多隔 31 天，多看一个月总找得到
+        day = (now + timedelta(days=ahead)).date()
+        at = datetime(day.year, day.month, day.day, h, m)
+        if at > now and _on(when, day):
+            return at
+    raise ValueError(f"找不到下一次：{when}")
+
+
+def due(now=None) -> tuple[list, list]:
+    """(现在该跑的, 刚发现错过了的)，并且把它们的下一次往后推。每次看一眼只往后推，所以同一次不会跑两遍。
+
+    写不进去就当什么都没到点：推不动下一次还开跑的话，每看一眼都会再跑一遍。"""
+    now = now or datetime.now()
+    run, missed = [], []
+    with _LOCK:
+        try:
+            tasks = _load()
+        except Unreadable:
+            return [], []
+        changed = False
+        for t in tasks:
+            if not t.get("enabled"):
+                continue
+            coming = next_after(t["when"], now)
+            try:
+                at = datetime.fromisoformat(t["next"])
+            except (KeyError, TypeError, ValueError):    # 文件被手改过：从现在往后算
+                at = coming
+            if at is not None and at > now:
+                if coming is not None and at > coming:   # 钟往回拨过：不然要等到原来那个日子
+                    t["next"], changed = _stamp(coming), True
+                continue
+            changed = True
+            t["next"] = _stamp(coming) if coming else None
+            t["enabled"] = coming is not None
+            if at is None:
+                continue
+            if now - at <= GRACE:
+                run.append(dict(t))
+            else:
+                t["last"] = {"at": _stamp(at), "status": MISSED, "note": "", "session": ""}
+                missed.append(dict(t))
+        if changed:
+            try:
+                _save(tasks)
+            except OSError as e:
+                logger.error(f"定时任务的下一次没能写进文件，这次先不跑: {e}")
+                return [], []
+    return run, missed
+
+
+def after_restart() -> None:
+    """启动时：上次记着「正在跑」的，是跑到一半灵犀没了。"""
+    with _LOCK:
+        try:
+            tasks = _load()
+            left = [t for t in tasks if (t.get("last") or {}).get("status") == RUNNING]
+            for t in left:
+                t["last"]["status"] = BROKEN
+            if left:
+                _save(tasks)
+        except (Unreadable, OSError) as e:
+            logger.warning(f"定时任务上次的结果没改成: {e}")
+
+
+def words(when) -> str:
+    """「每周五 18:00」。"""
+    repeat = when["repeat"]
+    head = {DAILY: "每天", WEEKDAYS: "周一到周五"}.get(repeat) or (
+        f"每周{WEEK[when['weekday']]}" if repeat == WEEKLY else f"每月 {when['day']} 号" if repeat == MONTHLY else when["date"])
+    return f"{head} {when['at']}"

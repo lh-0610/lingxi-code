@@ -38,6 +38,7 @@ from ..ui.quote_input import QuoteInputMixin
 from ..ui.rag_sidebar import RagSidebarMixin
 from ..ui.run_admission import RunAdmissionMixin
 from ..ui.run_results import RunResultMixin
+from ..ui.schedules import SchedulesMixin
 from ..ui.send import SendMixin
 from ..ui.shell_browser import ShellFilePanel
 from ..ui.shell_view import ShellMessageView
@@ -78,7 +79,7 @@ class Words(Box):
 class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRenderMixin, SidebarMixin, HeaderMixin, RagSidebarMixin,
                SendMixin, RunAdmissionMixin, QueueDispatchMixin, RunResultMixin, TimelineMixin, QuoteInputMixin, ConfigWatchMixin,
                WindowThemeMixin, HistoryReplayMixin, EmptyStateMixin, SidePanelsMixin, InputAreaMixin, ImageInputMixin, MentionMixin,
-               ModelMenuMixin, WorkerBridgeMixin, WindowPartsMixin, Box):
+               ModelMenuMixin, WorkerBridgeMixin, SchedulesMixin, WindowPartsMixin, Box):
     """wire：和外壳说话的那一头（shell_main.Wire）。scale：屏幕缩放。"""
 
     def __init__(self, wire, scale=1.0):
@@ -289,7 +290,7 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
 
     def _desktop_notify(self, sess, kind, detail=""):
         said = super()._desktop_notify(sess, kind, detail)
-        if kind != "done":
+        if kind in ("confirm", "ask"):
             self._wire.tell(waiting=True)        # 开着「勿扰」时通知弹不出来：托盘图标上也写着
         return said
 

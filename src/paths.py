@@ -121,6 +121,11 @@ def permission_rules_file():
     return os.path.join(memory_dir(), "permission_rules.json")
 
 
+def schedules_file():
+    """定时任务（schedules.py），增删改在设置 → 定时。"""
+    return os.path.join(memory_dir(), "schedules.json")
+
+
 def roles_dir():
     """角色卡目录。和配置一样是用户自己的东西，跟着数据根走：放在程序目录里的话，装新版会被一起换掉。
 

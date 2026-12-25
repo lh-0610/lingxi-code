@@ -76,6 +76,11 @@ def cleanup_side_effects(sess):
                 pump()
         except Exception as e:
             logger.warning(f"关浏览器失败: {e}")
+    stop_commands(sess)
+
+
+def stop_commands(sess):
+    """停掉这个会话起的后台命令。"""
     try:
         from . import background as _bg
         for snap in _bg.list_snapshots(owner_id=getattr(sess, "background_owner_id", None)):
@@ -136,6 +141,18 @@ _KIND_WHAT = {
 }
 _OP_WHAT = {"edit": "改文件", "copy": "复制文件", "delete": "删除文件", "move": "移动文件",
             "outside": "改项目外的文件"}
+
+
+def what_command(command: str, kind: str = "command") -> str:
+    """命令类的操作说成一句话，拒绝时用。"""
+    return f"执行命令「{_short(command, 80)}」" if kind == "command" else _KIND_WHAT.get(kind, "这个操作")
+
+
+def what_edit(path: str, op: str = "edit") -> str:
+    shown = os.path.basename(path) if path and path != "(patch)" else "（补丁）"
+    return f"{_OP_WHAT.get(op, '改文件')}「{shown}」"
+
+
 TOOL_RESULT_EVENT_CHARS = 4000      # stream-json 里一条工具结果最多带这么多字
 
 
@@ -285,10 +302,7 @@ class CliUI:
         if chk.allowed:
             return True, ""
         target = command + (f"\n（标准输入 {len(stdin)} 字）" if stdin else "")
-        if kind == _pm.KIND_COMMAND:
-            what = f"执行命令「{_short(command, 80)}」"
-        else:
-            what = _KIND_WHAT.get(kind, "这个操作")
+        what = what_command(command, kind)
         detail = ("危险操作" if chk.destructive
                   else f"脚本会改文件：{_short(chk.script_write_reason, 120)}" if chk.script_write else "")
         return self._deny(what, target, _pm.current(sess), detail)
@@ -299,7 +313,5 @@ class CliUI:
         sess = _session.current_session()
         if _pm.check_edit(sess, path, op):
             return True, ""
-        what = _OP_WHAT.get(op, "改文件")
-        shown = os.path.basename(path) if path and path != "(patch)" else "（补丁）"
-        return self._deny(f"{what}「{shown}」", path or "", _pm.current(sess),
+        return self._deny(what_edit(path, op), path or "", _pm.current(sess),
                           "删除、移动和改项目外的文件只有 bypass 模式放行" if op in _pm.ALWAYS_ASK_PATH_OPS else "")

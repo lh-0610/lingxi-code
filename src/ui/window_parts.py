@@ -73,6 +73,7 @@ class WindowPartsMixin:
         self._refresh_session_list()
         self._restore_role_card_ui()
         self._show_empty_state()
+        control_of(self).start_schedules()
         Timer.singleShot(300, self, self._show_current_model_config_warning)
         # 启动后空闲时预热知识库（加载向量库 + 读一次状态，首次约 1.8s）：第一次切到知识库就不卡
         Timer.singleShot(2500, self, self._prewarm_kb_status)

@@ -8,8 +8,10 @@
 from .. import config
 from .. import session as _session
 
-TITLES = {"confirm": "灵犀在等你确认", "ask": "灵犀想问你", "done": "回复完了"}
-GENERIC = {"confirm": "点这里回到灵犀处理", "ask": "点这里回到灵犀选一下", "done": "点这里回到灵犀看看"}
+TITLES = {"confirm": "灵犀在等你确认", "ask": "灵犀想问你", "done": "回复完了", "schedule": "定时任务做完了", "schedule_bad": "定时任务要看一眼",
+          "schedule_missed": "有定时任务错过了"}
+GENERIC = {"confirm": "点这里回到灵犀处理", "ask": "点这里回到灵犀选一下", "done": "点这里回到灵犀看看", "schedule": "点这里看结果",
+           "schedule_bad": "点这里看怎么回事", "schedule_missed": "点这里决定要不要补跑"}
 DETAIL_CHARS = 120
 
 # 第一次点 × 收进托盘时说一次：任务没停、怎么找回窗口、怎么真正退出
@@ -30,14 +32,14 @@ class Notices:
 
     def make(self, sess, kind: str, detail: str, in_front: bool) -> tuple[str, str] | None:
         """该说就返回 (标题, 正文)，不该说返回 None。
-        kind：confirm（命令 / 改文件 / 浏览器等确认卡）/ ask（选择卡）/ done（一轮结束）。"""
-        enabled = config.DESKTOP_NOTIFY_DONE if kind == "done" else config.DESKTOP_NOTIFY_CONFIRM
-        key = (id(sess), kind)
+        kind：confirm（命令 / 改文件 / 浏览器等确认卡）/ ask（选择卡）/ done（一轮结束）/ schedule、schedule_bad、schedule_missed（定时任务，sess 可以是 None）。"""
+        enabled = config.DESKTOP_NOTIFY_CONFIRM if kind in ("confirm", "ask") else config.DESKTOP_NOTIFY_DONE
+        key = (id(sess) if sess is not None else detail, kind)
         if not enabled or in_front or key in self.told:
             return None
         self.told.add(key)
         self.target = sess
-        title = f"{TITLES[kind]} · {one_line(getattr(sess, 'current_session_title', None) or '新对话', 40)}"
+        title = TITLES[kind] if sess is None else f"{TITLES[kind]} · {one_line(getattr(sess, 'current_session_title', None) or '新对话', 40)}"
         return title, one_line(detail) if config.DESKTOP_NOTIFY_CONTENT and str(detail or "").strip() else GENERIC[kind]
 
     def came_back(self):
