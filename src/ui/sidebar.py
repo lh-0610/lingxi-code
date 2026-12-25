@@ -95,11 +95,12 @@ class SidebarMixin:
     # ── 会话重命名 ──
 
     def _session_row_menu(self, session_id, title, generating=False):
-        """会话「⋯」和右键共用的菜单：重命名 / 删除会话。生成中的会话删除置灰——
+        """会话「⋯」和右键共用的菜单：重命名 / 导出 / 删除会话。生成中的会话删除置灰——
         要删先停（和早先「生成中不给 ×」同一条规则）。单独成函数，测试能直接拿到菜单项。"""
         from .context_menus import add_item, make_menu
         menu = make_menu()
         add_item(menu, "重命名", lambda: self._rename_session_dialog(session_id, title), icon="square-pen.svg")
+        add_item(menu, "导出…", lambda: self._export_session_dialog(session_id, title), icon="arrow-down-to-line.svg", tip="存成网页或 Markdown")
         menu.addSeparator()
         add_item(menu, "删除会话", lambda: self._confirm_delete_session(session_id, title), enabled=not generating,
                  icon="trash_lucide.svg", danger=True, tip="正在生成，先停止再删" if generating else "")
@@ -110,6 +111,9 @@ class SidebarMixin:
 
     def _rename_session_dialog(self, session_id, old_title):
         ChatControl.rename_session_dialog(control_of(self), session_id, old_title)
+
+    def _export_session_dialog(self, session_id, title):
+        ChatControl.export_session_dialog(control_of(self), session_id, title)
 
     # ── 跨会话搜索（规则在 src/control/sessions.py）──
 

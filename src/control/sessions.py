@@ -468,6 +468,29 @@ class SessionControl:
             self.ui.toast("会话不存在或已被删除")
         self.ui.refresh_sessions()
 
+    def export_session_dialog(self, session_id, title):
+        """选个地方，把会话存成网页或 Markdown。读写放后台线程：带截图的会话有十几兆。"""
+        from .. import session_export
+        live = _session.get(session_id)
+        if live is not None and not getattr(live, "is_generating", False):
+            agent.save_session(session=live)             # 导出的是存下来的那份，先存一次
+        saved = os.path.join(paths.memory_dir(), f"{session_id}.json")
+        path = self.ui.ask_export_file(session_export.file_name(title))
+        if not path:
+            return
+        if not path.lower().endswith((".html", ".htm", ".md", ".markdown")):
+            path += ".html"
+
+        def work():
+            try:
+                count = session_export.export(saved, path)
+                said = f"已导出 {count} 条到 {os.path.basename(path)}"
+            except Exception as e:
+                logger.warning("导出会话出错", exc_info=True)
+                said = f"没有导出：{e}"
+            self.ui.post("note", said)
+        threading.Thread(target=work, daemon=True, name="session-export").start()
+
     # ══════════════════════════════════════
     # 跨会话搜索
     # ══════════════════════════════════════

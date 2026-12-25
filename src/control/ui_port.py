@@ -18,6 +18,7 @@ EVENTS = {
     "token_usage": "(session_usage, round_usage) → 底栏用量，文字用 usage_text.token_usage_text",
     "sessions_changed": "() → 重新列会话",
     "sessions_found": "(text, results) → ChatControl.on_session_search_done",
+    "note": "(text) → toast(text, 3500)：后台线程干完一件事说一声",
     "plan": "(sess, items) → ChatControl.on_plan_update",
     "run_result": "(sess, run_id, snapshot) → ChatControl.on_run_result",
     "finished": "(sess, token) → ChatControl.on_finished_sess",
@@ -166,6 +167,9 @@ class ControlUI(ABC):
         """清空侧栏搜索框里的字，不触发搜索。"""
 
     @abstractmethod
+    def ask_export_file(self, name):
+        """问导出到哪。返回完整路径；取消是空串。"""
+
     def ask_session_title(self, old):
         """改名的输入框：返回新标题，取消返回 None。"""
 

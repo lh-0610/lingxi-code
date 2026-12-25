@@ -32,6 +32,7 @@ class WindowPartsMixin:
         self.bridge.token_usage.connect(self._update_token_usage)
         self.bridge.sessions_refresh.connect(self._refresh_session_list)
         self.bridge.session_search_done.connect(self._on_session_search_done)
+        self.bridge.note.connect(lambda text: self._show_toast(text, 3500))
         self.bridge.confirm_request.connect(self._on_confirm_request)
         self.bridge.edit_confirm_request.connect(self._on_edit_confirm_request)
         self.bridge.ask_user_request.connect(self._on_ask_user_request)

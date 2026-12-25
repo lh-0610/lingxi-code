@@ -24,6 +24,7 @@ SIGNALS = {
     "token_usage": "token_usage",
     "sessions_changed": "sessions_refresh",
     "sessions_found": "session_search_done",
+    "note": "note",
     "plan": "show_plan",
     "run_result": "run_result",
     "finished": "finished",
@@ -191,6 +192,10 @@ class WindowUI(ControlUI):
 
     def clear_search_box(self):
         self._w._clear_search_box()
+
+    def ask_export_file(self, name):
+        from . import desktop
+        return desktop.FileDialog.getSaveFileName(self._w, "导出会话", f"{name}.html", "网页 (*.html);;Markdown (*.md)")[0]
 
     def ask_session_title(self, old):
         from . import dialogs

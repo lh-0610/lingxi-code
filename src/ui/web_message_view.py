@@ -59,7 +59,7 @@ def _file_icons() -> dict:
     names = ("code_lucide", "file_text_lucide", "sparkles_lucide", "wand-sparkles", "folder_open_lucide", "scan-search",
              "flask-conical", "file-pen", "image_lucide", "folder_lucide", "plus_lucide", "copy_lucide", "trash_lucide",
              "circle-help", "clipboard-list", "anchor", "check", "triangle-alert",
-             "book-open", "book", "square-pen", "search", "chevron-right-sm", "chevron-down-sm", "ellipsis", "settings_lucide",
+             "book-open", "book", "square-pen", "arrow-down-to-line", "search", "chevron-right-sm", "chevron-down-sm", "ellipsis", "settings_lucide",
              "terminal", "panel-left", "undo-2", "lock", "unlock", "user", "moon", "sun", "globe", "panel-right",
              "refresh_cw_lucide", "square-stop", "circle_lucide", "id_card_lucide", "rotate_ccw_lucide",
              "bot", "smartphone", "logs_lucide", "info_lucide", "folder_plus_lucide")
