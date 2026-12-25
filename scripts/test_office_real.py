@@ -923,3 +923,70 @@ def test_queries_agree_with_excel(tmp_path):
         assert "| 日期 | 日期 |" in about and "| 单号 | 文字 |" in about and "| 金额 | 数字 |" in about and "| 折扣 | 数字 |" in about, about
         assert ("1 行是藏起来" in about) is name.endswith(".xlsx") and "公式" not in about, about
     table_query.forget()
+
+
+# ── 用 Excel 存过的表也能改（xlsx_keep）──
+
+def _save_with_excel(tmp_path, name, rows, work, source=None):
+    """让真 Excel 打开、做点什么、存一份。返回存出来的内容。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "数据"
+    for r in rows:
+        ws.append(r)
+    src, out = tmp_path / f"{name}_原.xlsx", tmp_path / f"{name}.xlsx"
+    if source is None:
+        wb.save(src)
+    else:
+        src.write_bytes(source)
+
+    def job(xl):
+        book = sheet_check.open_workbook(xl, str(src))
+        try:
+            work(book, book.get("Worksheets").get("Item", 1))
+            book.call("SaveAs", str(out), 51)
+        finally:
+            book.call("Close", False)
+    office_host.run("Excel", job, 60)
+    return out.read_bytes()
+
+
+MONTHS = [["月", "数量", "金额"], ["1月", 3, 10], ["2月", 5, 7], ["3月", 2, 12]]
+
+
+def test_a_book_saved_by_excel_can_be_changed(tmp_path):
+    """最普通的表。以前一律拒绝。改完真 Excel 还打得开，没说修复过。"""
+    data = _save_with_excel(tmp_path, "普通", MONTHS, lambda book, ws: ws.get("PageSetup").put("Orientation", 2))
+    new, summary = W.edit_xlsx(data, [{"op": "set", "cell": "B2", "value": 30}, {"op": "append_rows", "rows": [["合计", "=SUM(B2:B4)", "=SUM(C2:C4)"]]}])
+    assert any("打印机自己的设置" in line for line in summary)
+    seen = {}
+
+    def look(book, ws):
+        seen.update(b5=ws.get("Range", "B5").get("Value"), way=ws.get("PageSetup").get("Orientation"))
+    _save_with_excel(tmp_path, "再开", [], look, source=new)
+    assert seen == {"b5": 37.0, "way": 2}
+
+
+@pytest.mark.parametrize("name, kind, style, extra", [
+    ("柱形", 51, 201, lambda c: None), ("饼图", 5, 251, lambda c: c.call("SetElement", 201)), ("字大", 4, 227, lambda c: c.get("ChartArea").get("Font").put("Size", 20)),
+    ("没标题", 51, 201, lambda c: (c.put("HasTitle", True), c.put("HasTitle", False)))])
+def test_a_chart_drawn_in_excel_looks_the_same_afterwards(tmp_path, name, kind, style, extra):
+    """导出成图逐点比：以前直角变圆角，整张图的字号也没了。"""
+    from PIL import Image, ImageChops
+
+    def draw(book, ws):
+        chart = ws.get("Shapes").call("AddChart2", style, kind, 200, 20, 420, 260).get("Chart")
+        chart.call("SetSourceData", ws.get("Range", "A1:C4"))
+        extra(chart)
+
+    def picture(at):
+        def job(_book, ws):
+            ws.call("ChartObjects", 1).get("Chart").call("Export", str(at), "PNG")
+        return job
+    data = _save_with_excel(tmp_path, name, MONTHS, draw)
+    new, _ = W.edit_xlsx(data, [{"op": "set", "cell": "A9", "value": "别处改一格"}])
+    for at, source in (("前", data), ("后", new)):
+        _save_with_excel(tmp_path, name + at, [], picture(tmp_path / f"{at}.png"), source=source)
+    a, b = (Image.open(tmp_path / f"{at}.png").convert("RGB") for at in ("前", "后"))
+    assert a.size == b.size and len(a.resize((60, 40)).getcolors(9999)) > 5, "真的画出来了"
+    assert ImageChops.difference(a, b).getbbox() is None

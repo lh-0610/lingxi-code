@@ -22,7 +22,7 @@ import re
 import zipfile
 from html.parser import HTMLParser
 
-from . import sheet_formulas
+from . import sheet_formulas, xlsx_keep
 
 
 class DocError(ValueError):
@@ -400,6 +400,7 @@ def _add_chart(ws, spec, nrows, ncols, index=0):
         chart.title.overlay = False
     if chart.legend is not None:
         chart.legend.overlay = False
+    chart.roundedCorners = False         # 同样是不写就按「是」：四个角变成圆的
     chart.width, chart.height = 16, 8.5
     # 没给位置：放在数据右边，好几个图从上往下排（图高 8.5cm 约占 18 行），不叠在一起
     anchor = str(spec.get("anchor") or f"{get_column_letter(ncols + 2)}{2 + index * 18}")
@@ -442,7 +443,8 @@ def _xlsx_bytes(wb) -> bytes:
     dynamic = _store_formulas(wb)
     buf = io.BytesIO()
     wb.save(buf)
-    return sheet_formulas.mark_dynamic(buf.getvalue(), dynamic) if dynamic else buf.getvalue()
+    out = xlsx_keep.put_charts_back(wb, buf.getvalue())
+    return sheet_formulas.mark_dynamic(out, dynamic) if dynamic else out
 
 
 def _store_formulas(wb) -> dict:
@@ -508,58 +510,7 @@ def build_xlsx(sheets) -> tuple:
     return _xlsx_bytes(wb), summary
 
 
-# ── 修改前的「会不会丢东西」核对 ──
-
-_XLSX_FEATURES = [
-    ("图片", rb"<xdr:pic[ >]"),
-    ("形状 / 文本框", rb"<xdr:sp[ >]"),
-    ("组合图形", rb"<xdr:grpSp[ >]"),
-    ("图表", rb"<c:chart "),
-    ("批注", rb"<comment "),
-    ("数据验证（下拉框等）", rb"<dataValidation "),
-    ("条件格式", rb"<conditionalFormatting"),
-    ("超链接", rb"<hyperlink "),
-    ("表格（套用表格格式）", rb"<tableParts"),
-    ("Excel 2010 以后的扩展格式（迷你图、新式数据条 / 图标集、切片器等）", rb"<ext "),
-    ("迷你图", rb"sparklineGroup"),
-    ("合并单元格", rb"<mergeCell "),
-    ("定义的名称", rb"<definedName "),
-    ("数据透视表", rb"<pivotTableDefinition"),
-    ("窗体控件", rb"<control "),
-]
-_XLSX_PARTS = [
-    ("宏（VBA）", "xl/vbaProject.bin"),
-    ("数据透视表", "xl/pivotTables/"),
-    ("切片器", "xl/slicers/"),
-    ("外部链接", "xl/externalLinks/"),
-    ("ActiveX 控件", "xl/activeX/"),
-    ("窗体控件", "xl/ctrlProps/"),
-    ("自定义 XML", "customXml/"),
-    ("打印设置", "xl/printerSettings/"),
-]
-
-
-def _xlsx_features(data: bytes) -> dict:
-    counts = {}
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        names = z.namelist()
-        for label, prefix in _XLSX_PARTS:
-            n = sum(1 for name in names if name == prefix or name.startswith(prefix))
-            if n:
-                counts[label] = counts.get(label, 0) + n
-        for name in names:
-            if not name.endswith((".xml", ".vml")):
-                continue
-            info = z.getinfo(name)
-            if info.file_size > 64 * 1024 * 1024:
-                continue
-            text = z.read(name)
-            for label, pattern in _XLSX_FEATURES:
-                n = len(re.findall(pattern, text))
-                if n:
-                    counts[label] = counts.get(label, 0) + n
-    return counts
-
+# ── 读进来、存出去（保不住的东西见 xlsx_keep）──
 
 def _load_xlsx(data: bytes, ext: str):
     import openpyxl
@@ -570,6 +521,7 @@ def _load_xlsx(data: bytes, ext: str):
             # rich_text：一格里只有几个字加粗 / 变色的，照原样读写；默认会压成纯文字，局部格式全没了
             wb = openpyxl.load_workbook(io.BytesIO(data), keep_vba=(ext == ".xlsm"), rich_text=True)
             _collapse_spills(wb, sheet_formulas.dynamic_cells(data))
+            xlsx_keep.remember_charts(wb, data)
             return wb
     except Exception as e:
         raise DocError(f"打不开这个 Excel 文件（{type(e).__name__}: {e}）")
@@ -596,9 +548,7 @@ def _collapse_spills(wb, dynamic):
 
 def xlsx_round_trip_losses(data: bytes, ext: str = ".xlsx") -> list:
     """什么都不改、openpyxl 打开再保存一次，会少掉的东西：[(类别, 原来几个, 之后几个)]。"""
-    before = _xlsx_features(data)
-    after = _xlsx_features(_xlsx_bytes(_load_xlsx(data, ext)))
-    return [(label, n, after.get(label, 0)) for label, n in before.items() if after.get(label, 0) < n]
+    return xlsx_keep.losses(data, _xlsx_bytes(_load_xlsx(data, ext)))[0]
 
 
 def _find_sheet(wb, name):
@@ -673,6 +623,8 @@ def _rename_refs(wb, old, new) -> int:
                     link.location = swap(link.location)
         for holder in _formula_holders([c for c in ws._charts], set()):
             holder.f = swap(holder.f)
+        for chart in ws._charts:
+            xlsx_keep.each_ref(chart, lambda f: pattern.sub(lambda _m: ref(new), f))
         for rule in ws.data_validations.dataValidation:
             rule.formula1, rule.formula2 = swap(rule.formula1), swap(rule.formula2)
         for block in ws.conditional_formatting:
@@ -713,7 +665,7 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
     from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
     if not isinstance(changes, list) or not changes:
         raise DocError("changes 要是非空列表，每项一个改动，例：{\"op\": \"set\", \"sheet\": \"数据\", \"cell\": \"B3\", \"value\": 42}")
-    losses = xlsx_round_trip_losses(data, ext)
+    losses, small = xlsx_keep.losses(data, _xlsx_bytes(_load_xlsx(data, ext)))
     if losses:
         lost = "；".join(f"{label}（{n} 个 → {m} 个）" for label, n, m in losses)
         raise XlsxLossError(
@@ -792,7 +744,7 @@ def edit_xlsx(data: bytes, changes, ext: str = ".xlsx") -> tuple:
     if stale:
         summary.append("还有引用指着改名前的表名，没能改到，要在 Excel 里手动改："
                        + "、".join(f"{part}（{n} 处）" for part, n in stale))
-    return out, summary
+    return out, summary + small
 
 
 # ══════════════════════════════════════
