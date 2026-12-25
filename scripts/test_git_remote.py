@@ -490,9 +490,9 @@ class Card:
 
 
 @pytest.mark.parametrize("name, args", [("git_switch", {"branch": "甲", "create": True}), ("git_push", {}), ("create_pr", {"title": "t", "body": "b"})])
-def test_every_one_of_them_asks_first(repo, name, args):
+def test_every_one_of_them_asks_first(repo, name, args, monkeypatch):
     ui = Card(False)
-    state.ui_ref = ui
+    monkeypatch.setattr(state, "ui_ref", ui)
     sess = session.current_session()
     sess.active_run_id = "run-git"
     commit(repo, "b.py")

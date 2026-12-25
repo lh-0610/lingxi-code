@@ -154,9 +154,9 @@ class Card:
         return self.allow, ""
 
 
-def test_it_asks_and_can_be_remembered_per_server(servers, workspace):  # noqa: F811
+def test_it_asks_and_can_be_remembered_per_server(servers, workspace, monkeypatch):  # noqa: F811
     ui = Card(False)
-    state.ui_ref = ui
+    monkeypatch.setattr(state, "ui_ref", ui)
     sess = session.current_session()
     sess.active_run_id = "run-mcp"
     streaming._execute_tool({"name": "read_mcp", "args": {"server": "demo", "uri": "docs://说明"}, "id": "c1"}, ui)
@@ -165,7 +165,6 @@ def test_it_asks_and_can_be_remembered_per_server(servers, workspace):  # noqa: 
     pm.apply(sess, "manual")
     key = pm.check_command(sess, text, kind=kind, tool=tool).remember_key
     assert key == "mcp:read:demo"
-    state.ui_ref = None
 
 
 def test_how_it_is_listed(monkeypatch):
