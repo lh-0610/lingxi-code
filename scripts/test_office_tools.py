@@ -770,3 +770,61 @@ class TestGitDiff:
         _drive("edit_document", {"path": "w.docx", "changes": [{"op": "replace", "find": "第一版", "with": "第二版"}]})
         out, _ = _drive("git_diff", {})
         assert "二进制" not in out and "+# 第二版" in out, out
+
+
+# ── Markdown 外面套着 HTML（2026-12-26，本机模型写的原样）──
+
+WRAPPED = """# <!--封面-->
+<div align="center">
+## 年终总结
+</div>
+<div align="center" style="margin-top: 30px;">
+### 2025 年度
+</div>
+
+---
+
+<!-- 第二页
+备用 -->
+<center>
+## 目标
+</center>
+
+<div>
+- **营收**：8500 万
+- 份额：18.5%
+</div>
+
+```html
+<div>
+# 代码里的 <!-- 不动 -->
+</div>
+```
+"""
+
+
+def test_markdown_wrapped_in_html_is_still_markdown():
+    """以前套住的标题、列表原样露着「## 」印进成品，页标题是空的，还报成功。"""
+    import io
+    from pptx import Presentation
+    from src import doc_writers as W
+    data, said = W.build_pptx(WRAPPED, lambda s: None)
+    pages = [[s.text_frame.text for s in slide.shapes if s.has_text_frame] for slide in Presentation(io.BytesIO(data)).slides]
+    assert pages[0] == ["年终总结", "2025 年度"] and pages[1][0] == "目标" and "营收：8500 万\n份额：18.5%" in pages[1][1]
+    assert "# 代码里的 <!-- 不动 -->" in pages[1][1] and "<div>" in pages[1][1] and "##" not in str(pages) and "没有标题" not in str(said)
+    kinds = [b["type"] for b in W.md_blocks(WRAPPED.split("---")[1])]
+    assert kinds == ["heading", "list", "code"] or kinds[:2] == ["heading", "list"]
+
+
+def test_slides_without_a_title_and_with_notes_are_said():
+    from src import doc_writers as W
+    _data, said = W.build_pptx("# 封面\n\n---\n\n只有一段字\n\n> 1. 目录写在引用里\n", lambda s: None)
+    assert any("第 2 页没有标题" in x for x in said) and any("第 2 页有备注" in x and "看不到" in x for x in said)
+
+
+def test_pdf_keeps_the_wrapping_for_its_style(tmp_path):
+    from src import pdf_web
+    html = pdf_web.build_html(WRAPPED, lambda s: None, "", str(tmp_path), [])
+    assert "<h2>年终总结</h2>" in html and 'align="center"' in html and "<strong>营收</strong>" in html and "<h1></h1>" not in html
+    own = pdf_web.build_html('<div class="card">\n    <p>自己写的 <b>HTML</b></p>\n</div>', lambda s: None, "", str(tmp_path), [])
+    assert "<p>自己写的 <b>HTML</b></p>" in own and "<pre>" not in own, "真的在写 HTML 的不掺和"

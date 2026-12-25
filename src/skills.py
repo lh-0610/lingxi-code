@@ -50,6 +50,11 @@ def _places() -> list:
     return [*out, (mine_dir(), MINE), (os.path.join(paths._resource_dir(), "skills"), BUILTIN)]
 
 
+def same_name(name: str) -> str:
+    """比名字时不看大小写和空格：有的模型会把「做PPT」写成「做 PPT」。"""
+    return re.sub(r"\s+", "", name).casefold()
+
+
 def split_head(text, file="") -> tuple:
     """「--- YAML --- 正文」→ (开头那几项, 正文)；没有开头的是 (None, 原文)。"""
     m = _HEAD.match(text)
@@ -130,8 +135,8 @@ def load_skill(name: str, file: str = "") -> str:
         name: 手册的名字。
         file: 正文里提到的、手册文件夹里的另一个文件（相对路径）；留空是看正文。
     """
-    skills = {s.name.casefold(): s for s in all_skills()}
-    skill = skills.get(name.strip().casefold())
+    skills = {same_name(s.name): s for s in all_skills()}
+    skill = skills.get(same_name(name))
     if skill is None:
         return f"没有叫「{name}」的手册。有：" + "、".join(s.name for s in skills.values())
     if file.strip():

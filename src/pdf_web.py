@@ -119,10 +119,10 @@ def build_html(md: str, resolve_image, css: str, base_dir: str, warnings_out: li
     """单独一行的 --- 分页；本地图片换成 file:// 地址，网络图片不加载（说一句）。"""
     import html as _html
     import markdown
-    from .doc_writers import split_slides
+    from .doc_writers import loosen, split_slides
 
     def to_html(chunk):
-        return markdown.markdown(chunk, extensions=["tables", "fenced_code", "sane_lists", "md_in_html"])
+        return markdown.markdown(loosen(chunk, keep_wraps=True), extensions=["tables", "fenced_code", "sane_lists", "md_in_html"])
 
     body = '\n<div class="page-break"></div>\n'.join(to_html(c) for c in split_slides(md))
 

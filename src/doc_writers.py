@@ -80,9 +80,50 @@ def md_to_html(md: str) -> str:
     return markdown.markdown(md or "", extensions=["tables", "fenced_code", "sane_lists"])
 
 
+_WRAP = re.compile(r"\s*(?:</?(?:div|center|section|article|header|footer|main|span|font)\b[^>]*>\s*)+", re.I)
+_MARKDOWN_LINE = re.compile(r"#{1,6} |[-*+] |\d+[.)] |> ?|\||\*\*")
+
+
+def loosen(md: str, keep_wraps: bool = False) -> str:
+    """模型爱在 Markdown 外面套 <div align="center">、写 <!-- 封面 -->。Markdown 不看 HTML 块里面，套住的标题、列表就原样露着
+    「## 」印进成品（2026-12-26 本机模型做的 PPT 整份这样，还报成功）。去掉套的那几行和注释，里面的照常排；代码块里的不动。
+
+    keep_wraps：PDF 用得上样式，留着套的那层，只标明里面是 Markdown。"""
+    out, fence = [], ""
+    lines = (md or "").replace("\r\n", "\n").split("\n")
+    text = []
+    for line in lines:                                   # 注释可能跨行，先按代码块分开
+        mark = re.match(r"\s*(```+|~~~+)", line)
+        if mark and not fence:
+            fence = mark[1][:3]
+        elif mark and fence and mark[1].startswith(fence):
+            fence = ""
+            text.append((line, True))
+            continue
+        text.append((line, bool(fence)))
+    plain = "\n".join("\0" + str(i) if code else line for i, (line, code) in enumerate(text))
+    plain = re.sub(r"<!--.*?-->", "", plain, flags=re.S)
+    rows = plain.split("\n")
+    for i, line in enumerate(rows):
+        if line.startswith("\0"):
+            out.append(text[int(line[1:])][0])
+        elif re.fullmatch(r"\s*#{1,6}\s*", line):        # 只剩井号的标题
+            out.append("")
+        elif _WRAP.fullmatch(line) and line.strip():
+            if not keep_wraps:
+                out.append("")
+                continue
+            after = next((one for one in rows[i + 1:] if one.strip()), "")
+            opens = re.fullmatch(r"\s*<(div|center|section|article|header|footer|main)\b([^>]*)>\s*", line, re.I)
+            out.append(f'<{opens[1]}{opens[2]} markdown="1">' if opens and "markdown" not in opens[2] and _MARKDOWN_LINE.match(after) else line)
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def _tree(md: str) -> _Node:
     builder = _TreeBuilder()
-    builder.feed(md_to_html(md))
+    builder.feed(md_to_html(loosen(md)))
     builder.close()
     return builder.root
 
@@ -1437,10 +1478,15 @@ def build_pptx(md: str, resolve_image, template: bytes | None = None) -> tuple:
             warnings_out.append(f"模板原来的 {had} 页幻灯片没有带过来，只用了它的母版和版式")
     for i, chunk in enumerate(chunks):
         slide = _pptx_add_slide(prs, chunk, resolve_image, warnings_out, first_slide=(i == 0))
+        if slide.shapes.title is not None and not slide.shapes.title.text.strip() and any(s.has_text_frame and s.text_frame.text.strip() for s in slide.shapes):
+            warnings_out.append(f"第 {i + 1} 页没有标题：每一页开头要有一行「# 标题」")
         if template is not None:                         # 公司版式里常有好几个占位符，没用上的会留下「单击此处添加文本」
             for ph in list(slide.placeholders):
                 if ph.has_text_frame and not ph.text_frame.text.strip():
                     ph.element.getparent().remove(ph.element)
+    noted = [str(n) for n, s in enumerate(prs.slides, 1) if s.has_notes_slide and s.notes_slide.notes_text_frame.text.strip()]
+    if noted:
+        warnings_out.append(f"第 {'、'.join(noted[:20])} 页有备注（> 开头的行放进备注，页面上看不到）")
     buf = io.BytesIO()
     prs.save(buf)
     return buf.getvalue(), [f"共 {len(chunks)} 页"] + warnings_out

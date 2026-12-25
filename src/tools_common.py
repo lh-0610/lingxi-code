@@ -136,7 +136,7 @@ def _resolve_path(path: str) -> str:
     if not path:
         return path
     if os.path.isabs(path):
-        return path
+        return _spaced(path)
     root = _project_cwd()
     full = os.path.normpath(os.path.join(root, path))
     first, _, rest = os.path.normpath(path).partition(os.sep)
@@ -144,7 +144,26 @@ def _resolve_path(path: str) -> str:
         names = {os.path.basename(p.rstrip("\\/")).casefold() for p in (root, _session.current_project() or root)}          # 隔离区的文件夹是另一个名字
         if first.casefold() in names and os.path.lexists(inner := os.path.join(root, rest)):
             return inner
-    return full
+    return _spaced(full)
+
+
+_EDGE = re.compile(r"(?<=[\u3400-\u9fff]) (?=[A-Za-z0-9])|(?<=[A-Za-z0-9]) (?=[\u3400-\u9fff])")
+
+
+def _spaced(full: str) -> str:
+    """有的模型（qwen）写路径时爱在中文和英文之间加个空格：「拼PDF」写成「拼 PDF」。路上哪个文件夹没有、去掉这种空格正好有，就是它。
+    只认文件夹，不认最后那个文件：新建「报告 V2.docx」不能变成盖掉「报告V2.docx」。"""
+    folder, name = os.path.split(full)
+    if not _EDGE.search(folder) or os.path.isdir(folder):
+        return full
+    parts = os.path.normpath(folder).split(os.sep)
+    here = parts[0] + os.sep
+    for part in parts[1:]:
+        there = os.path.join(here, part)
+        if not os.path.isdir(there) and os.path.isdir(closer := os.path.join(here, _EDGE.sub("", part))):
+            there = closer
+        here = there
+    return os.path.join(here, name) if os.path.isdir(here) else full
 
 
 def _path_inside(path: str, root: str) -> bool:

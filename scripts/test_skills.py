@@ -168,3 +168,10 @@ def test_very_long_ones_are_cut(mine):
 def test_how_it_is_listed():
     assert "load_skill" in streaming.PLAN_MODE_READONLY_TOOLS and "load_skill" in streaming.PARALLEL_SAFE_TOOLS and not run_records.needs_record("load_skill") and "load_skill" in tools.TOOL_DISPLAY_NAMES
     assert "周报 / a.md" in str(streaming.describe_tool_call("load_skill", {"name": "周报", "file": "a.md"}))
+
+
+def test_spaces_and_case_do_not_matter_in_names(mine):
+    """真模型把「做PPT」写成「做 PPT」，以前说没有这本，它就自己瞎做了。"""
+    from src import agent_defs
+    assert read("做 PPT").startswith("# 手册：做PPT") and read(" 做ppt ").startswith("# 手册：做PPT") and "没有叫" in read("做P")
+    assert agent_defs.find("审查 代码").name == "审查代码"

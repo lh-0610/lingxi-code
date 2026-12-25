@@ -44,3 +44,23 @@ def test_in_an_isolated_copy_the_project_keeps_its_name(shop, tmp_path, monkeypa
     sess.project = str(shop)
     monkeypatch.setattr(sess, "worktree", str(copy))
     assert os.path.samefile(_resolve_path(f"{shop.name}/src/a.py"), copy / "src" / "a.py")
+
+
+def test_a_space_between_chinese_and_latin(shop, tmp_path):
+    """qwen 把「拼PDF」写成「拼 PDF」：整条路径撞三次墙。"""
+    (shop / "拼PDF" / "2026年").mkdir(parents=True)
+    (shop / "拼PDF" / "2026年" / "a.txt").write_text("1", encoding="utf-8")
+    right = shop / "拼PDF" / "2026年" / "a.txt"
+    for path in ("拼 PDF/2026年/a.txt", "拼 PDF/2026 年/a.txt", str(shop / "拼 PDF" / "2026年" / "a.txt")):
+        assert os.path.samefile(_resolve_path(path), right), path
+    assert _resolve_path("拼 PDF/新的.txt") == str(shop / "拼PDF" / "新的.txt"), "新文件放进那个文件夹"
+
+
+def test_spaces_that_mean_something_stay(shop):
+    same = lambda p, *q: os.path.normcase(_resolve_path(p)) == os.path.normcase(str(shop.joinpath(*q)))       # noqa: E731
+    (shop / "报告V2.docx").write_text("1", encoding="utf-8")
+    assert same("报告 V2.docx", "报告 V2.docx"), "新建的文件不能变成盖掉另一个"
+    (shop / "资料 A").mkdir()
+    (shop / "资料A").mkdir()
+    assert same("资料 A/x.txt", "资料 A", "x.txt"), "真有带空格的就是它"
+    assert same("没有 X/x.txt", "没有 X", "x.txt") and same("my dir/x.txt", "my dir", "x.txt")

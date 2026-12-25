@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from . import paths
 from .paths import logger
-from .skills import ABOUT_CHARS, BUILTIN, MAX_FILE, MINE, PROJECT, split_head
+from .skills import ABOUT_CHARS, BUILTIN, MAX_FILE, MINE, PROJECT, same_name, split_head
 from .slash_commands import NAME_RE
 
 MAX_DEFS, MAX_BODY, CATALOG_CHARS = 40, 20_000, 4000
@@ -114,7 +114,7 @@ def find(name: str) -> AgentDef:
     """没有就抛 ValueError，话能直接回给模型。"""
     defs = all_defs()
     for d in defs:
-        if d.name.casefold() == name.strip().casefold():
+        if same_name(d.name) == same_name(name):
             return d
     raise ValueError(f"没有叫「{name}」的子 Agent。" + ("有：" + "、".join(d.name for d in defs) + "。" if defs else "") + "agent 留空就是普通的子 Agent。")
 
