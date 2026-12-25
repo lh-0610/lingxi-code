@@ -243,7 +243,7 @@ build/, dist/            # PyInstaller 产物（已 .gitignore）
 | MiMo V2.5 Pro / V2.5 / V2 Pro | mimo | mimo-v2.5-pro / 2.5 / 2-pro | 否 |
 | MiMo V2 Omni（多模态） | mimo | mimo-v2-omni | 是 |
 | Claude Code | claude-code | 本地 `claude` CLI | 否 |
-| Qwen3.5 本地 | ollama | qwen3.5:latest | 否 |
+| Qwen3.5 本地 | ollama | qwen3.5:latest | 否（载入多大的上下文看 `ollama_num_ctx`，默认 65536；不说它按 4096 载入，提示会被截掉） |
 | Qwen-Plus / Max / Turbo / Qwen3.5-Plus | cloud | qwen-* | 否 |
 | Claude Sonnet 4 / Haiku 3.5 | anthropic | claude-sonnet-4-20250514 / claude-3-5-haiku-20241022 | 是 |
 | DeepSeek V4 Flash / Pro | deepseek | deepseek-v4-flash / pro | 否 |
