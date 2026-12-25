@@ -25,7 +25,7 @@ class SlashCommandsMixin:
         """列表里选了一项：内置命令直接执行；要参数的自定义命令补成「/名字 」等你接着打；
         其余发出去。没匹配上（None）照原样发。"""
         if isinstance(payload, sc.Command):
-            if payload.source != sc.SOURCE_BUILTIN and sc.ARGS_TOKEN in payload.body:
+            if sc.ARGS_TOKEN in payload.body:
                 self._set_entry_text(f"/{payload.name} ")
                 return
             self._set_entry_text(f"/{payload.name}")

@@ -172,7 +172,7 @@ def test_editing_keeps_or_renames_the_file(dirs):
     sc.save("review", "b", "body2", sc.SOURCE_MINE, project=project, replace=old)
     assert sc.find("review", project).body == "body2"
     sc.save("check", "c", "body3", sc.SOURCE_PROJECT, project=project, replace=sc.find("review", project))
-    assert sc.find("review", project) is None
+    assert sc.find("review", project).body == next(c.body for c in sc.SHIPPED if c.name == "review"), "自己那份改名走了，露出自带的"
     moved = sc.find("check", project)
     assert moved.source == sc.SOURCE_PROJECT and not os.path.exists(old.path)
 
@@ -498,8 +498,8 @@ def test_picking_a_command_without_arguments_sends_it(w):
 
 
 def test_picking_one_that_was_just_deleted_sends_nothing(w):
-    w.entry.setPlainText("/rev")
-    post(w, t="runCommand", name="review")
+    w.entry.setPlainText("/my")
+    post(w, t="runCommand", name="mycmd")
     assert w.sent == [] and "已经不在了" in w.wire.told("toast")[-1]
 
 
@@ -573,3 +573,25 @@ def test_command_dialog_without_project_only_allows_mine(w):
     from src.control.edit_forms import command_fields
     scope = next(f for f in command_fields(source=sc.SOURCE_PROJECT, project=None) if f["key"] == "source")
     assert scope["value"] == sc.SOURCE_MINE and [o["enabled"] for o in scope["options"]] == [True, False]
+
+
+# ── 自带的几段话 ──
+
+def test_shipped_ones_go_to_the_model_and_mine_win(dirs):
+    mine, proj, project = dirs
+    kind, full, label = sc.resolve("/security-review src/登录")
+    assert (kind, label) == ("custom", "/security-review src/登录") and "要看的：src/登录\n" in full and "「查安全」" in full and sc.ARGS_TOKEN not in full
+    assert sc.resolve("/Review")[2] == "/review" and "要看的：\n（上面空着" in sc.resolve("/review")[1]
+    assert [c.name for c in sc.matching("re", project)] == ["review"] and [c.name for c in sc.all_commands(project)][-2:] == ["review", "security-review"]
+    assert sc.validate_name("review") == "", "名字没占着：自己可以存一个"
+    _write(mine, "review.md", "我的审法")
+    assert sc.find("review", project).body == "我的审法" and [c.name for c in sc.all_commands(project)].count("review") == 1
+    assert "/review　派一个" in sc.help_text(project) and "/review（我的）" in sc.help_text(project)
+
+
+def test_shipped_ones_name_agents_that_exist(dirs):
+    import re
+    from src import agent_defs
+    for c in sc.SHIPPED:
+        [name] = set(re.findall(r"agent 写「(.+?)」", c.body))
+        assert agent_defs.find(name).source == agent_defs.BUILTIN

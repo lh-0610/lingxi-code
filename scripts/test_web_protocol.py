@@ -16,6 +16,7 @@ import gen_web_protocol
 import web_build
 from fake_shell import open_window, spin
 from src import session, state
+from src.control.message_text import Quote
 from src.box import Point
 from src.ui import web_protocol
 
@@ -211,7 +212,7 @@ def test_every_composer_op_python_sends_fits_the_protocol(w, monkeypatch, tmp_pa
     path = str(tmp_path / "p.png")
     Image.new("RGB", (8, 8)).save(path)
     c.set_images([(path, "b64"), (str(tmp_path / "没有.png"), "b64")])
-    c.set_quotes(["引用"])
+    c.set_quotes([Quote("引用", "回复")], full=True)
     c.set_send_button("stop", "停止")
     c.set_plus(True, "上传")
     c.set_model("模型", "模型：")

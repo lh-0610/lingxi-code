@@ -1,6 +1,7 @@
 """斜杠命令（设计稿「输入框 · 斜杠命令与常用提示」）：输入框开头打 / 弹列表。
 
 - 内置命令（BUILTINS）在本机执行，不发给模型（界面层 ui/slash_input.py 执行）；
+- 自带的几段话（SHIPPED）和自己的命令一样展开了发出去；自己存了同名的，用自己的；
 - 自己的命令是「一段常发的话」：一个 .md 文件，可选 frontmatter 的 description，正文里的
   $ARGUMENTS 换成命令后面打的字，展开后照普通消息发出去。写法和 Claude Code 的自定义命令一样。
   - 我的：数据目录 chat_memory/commands（所有项目都能用）
@@ -38,6 +39,24 @@ BUILTINS = (
     Command("help", "列出所有命令和它们存在哪", SOURCE_BUILTIN),
 )
 BUILTIN_NAMES = frozenset(c.name for c in BUILTINS)
+
+
+def _review(agent, what, ask) -> str:
+    return f"""{what}
+要看的：$ARGUMENTS
+（上面空着：看还没提交的改动；都提交了就看当前分支比主分支多出来的。）
+
+用 explore 派子 Agent「{agent}」去看（agent 写「{agent}」，thoroughness 用 thorough），问题里写清是哪段改动、这次改动想做什么。改动大又分得开的，按目录或主题同一轮派几个，各看一块。
+
+报告回来后，每一条都自己打开代码核实，站不住的去掉。最后按严重程度告诉我：{ask}。先不要动手改，等我挑。"""
+
+
+SHIPPED = (
+    Command("review", "派一个没参与的子 Agent 审查改动，核实后列出真问题", SOURCE_BUILTIN,
+            _review("审查代码", "审查一段改动，找会真正出错的地方。", "在哪个文件第几行、什么情况下出错、怎么改")),
+    Command("security-review", "派子 Agent 查改动里的安全漏洞", SOURCE_BUILTIN,
+            _review("查安全", "查一段改动里的安全漏洞。", "在哪个文件第几行、外面的人怎么利用、能造成什么、怎么修")),
+)
 
 
 def mine_dir() -> str:
@@ -116,11 +135,13 @@ def custom_commands(project: str | None = None) -> list[Command]:
 
 
 def all_commands(project: str | None = None) -> list[Command]:
-    return list(BUILTINS) + custom_commands(project)
+    custom = custom_commands(project)
+    taken = {c.name.lower() for c in custom}
+    return [*BUILTINS, *custom, *(c for c in SHIPPED if c.name not in taken)]
 
 
 def matching(prefix: str, project: str | None = None) -> list[Command]:
-    """按名字开头匹配（不分大小写），列表顺序：内置、本项目、我的。"""
+    """按名字开头匹配（不分大小写），列表顺序：内置、本项目、我的、自带的几段话。"""
     p = (prefix or "").lower()
     return [c for c in all_commands(project) if c.name.lower().startswith(p)]
 
@@ -148,7 +169,7 @@ def resolve(text: str):
     cmd = find(parts[0])
     if cmd is None:
         return None
-    if cmd.source == SOURCE_BUILTIN:
+    if not cmd.body:                   # 自己的命令内容不能为空，空的就是在本机执行的
         return "builtin", cmd.name, parts[1]
     return "custom", expand(cmd, parts[1]), display_label(cmd.name, parts[1])
 
@@ -220,6 +241,8 @@ def help_text(project: str | None = None) -> str:
     """/help 在消息区列出的那段（纯文字：消息区的说明行不渲染 Markdown）。"""
     lines = ["内置命令（在本机执行，不发给模型）："]
     lines += [f"  /{c.name}　{c.description}" for c in BUILTINS]
+    lines.append("自带的（展开后照普通消息发出去；自己存一个同名的就用自己的）：")
+    lines += [f"  /{c.name}　{c.description}" for c in SHIPPED]
     custom = custom_commands(project)
     where = {SOURCE_PROJECT: "本项目", SOURCE_MINE: "我的"}
     if custom:

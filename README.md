@@ -66,7 +66,7 @@
 - `query_table` 用 SQL 查 Excel / CSV / SQLite 数据库：筛选、汇总、几张表对着查，几十万行也行，不用写脚本；合计行、不是数字的格这些会说清楚怎么算的
 - `read_file` 直接读 Excel / Word / PPT / PDF；Markdown 一步生成 Word、PPT、PDF，也能改已有的 Excel / Word / PPT（保留原来的格式）
 - `fill_template` 照 Word / PPT 模板填内容，Excel 里一行出一份（通知书、合同、工资条）；`write_document` 也能照公司模板的版面写
-- **专门的子 Agent**：一份 `.md` 写清谁、什么时候用、能用哪些工具，派活时点名；自带「审查代码」「查安全」，Claude Code 的 `.claude/agents` 也能用
+- **专门的子 Agent**：一份 `.md` 写清谁、什么时候用、能用哪些工具，派活时点名；自带「审查代码」「查安全」（打 `/review`、`/security-review` 直接叫），Claude Code 的 `.claude/agents` 也能用
 - **操作手册（Skills）**：把一套做法存成 `SKILL.md`，同类任务自动照着做；自带审合同、做表格、做 PPT，Claude Code 的 skill 也能用
 - 改 Word 可以留痕：改动用修订标出来，在 Word 里逐条接受或拒绝；能加批注、回复批注、重做目录（审合同、改稿子）
 - `edit_pdf` 合并、拆分、抽页、旋转 PDF；Word、PPT、Excel、照片可以直接拼进来或转成 PDF

@@ -87,7 +87,8 @@ def _url(key, hint):
 
 def _builtin_commands():
     from .. import slash_commands
-    return "\n".join(f"/{c.name}　{c.description}" for c in slash_commands.BUILTINS) + "\n（在本机执行，不发给模型；只能看，不能改）"
+    return "\n".join(f"/{c.name}　{c.description}" for c in slash_commands.BUILTINS) + "\n（在本机执行，不发给模型；只能看，不能改）\n" + "\n".join(
+        f"/{c.name}　{c.description}" for c in slash_commands.SHIPPED) + "\n（展开成一段话发给模型；想改就自己新建一个同名的）"
 
 
 PAGES = (
