@@ -26,7 +26,7 @@ from .. import pictures
 from ..box import Box, Point
 from ..control import tool_view as _tc
 from ..control.message_text import (
-    QUEUE_HINT, QUEUE_HINT_AFTER_S, notice_tone, split_leading_quotes, split_recovery_text, strip_leading_emoji, waiting_phase,
+    QUEUE_HINT, QUEUE_HINT_AFTER_S, notice_tone, split_quotes, split_recovery_text, strip_leading_emoji, waiting_phase,
 )
 from ..loop import Object, Signal, Timer, on_quit
 from ..paths import logger
@@ -157,7 +157,7 @@ class WebMessageView(Box):
     user_rewind_requested = Signal(int)
     user_fork_requested = Signal(int)
     user_save_command_requested = Signal(int)
-    quote_requested = Signal(str)
+    quote_requested = Signal(str, str)
     toast_requested = Signal(str)
     suggestion_picked = Signal(str)   # 空白页上点了一条建议
     settings_requested = Signal()
@@ -408,14 +408,18 @@ class WebMessageView(Box):
     def append_user_text(self, text):
         self._need_user()
         self._user_text = text or ""
-        quotes, rest = split_leading_quotes(self._user_text)
-        parts, pos = [], 0               # @文件 单独标出来，其余是纯文本
-        rest = rest.strip("\r\n")
-        for m in re.finditer(r"(?<!\S)@[^\s@]+", rest):
-            parts += [[0, rest[pos:m.start()]], [1, m.group(0)]]
+        quotes, rest = split_quotes(self._user_text)
+        self._send("userText", [{"text": q.text, "reply": self._mentions(q.reply)} for q in quotes], self._mentions(rest))
+
+    @staticmethod
+    def _mentions(text) -> list:
+        """@文件 单独标出来，其余是纯文本。"""
+        parts, pos, text = [], 0, text.strip("\r\n")
+        for m in re.finditer(r"(?<!\S)@[^\s@]+", text):
+            parts += [[0, text[pos:m.start()]], [1, m.group(0)]]
             pos = m.end()
-        parts.append([0, rest[pos:]])
-        self._send("userText", quotes, [p for p in parts if p[1]])
+        parts.append([0, text[pos:]])
+        return [p for p in parts if p[1]]
 
     def append_user_command(self, label, full_text):
         self._need_user()
@@ -847,8 +851,8 @@ class WebMessageView(Box):
         clipboard.setText(text)
         self.toast_requested.emit(f"已复制{what}")
 
-    def _got_quote(self, text):
-        self.quote_requested.emit(text)
+    def _got_quote(self, text, reply=""):
+        self.quote_requested.emit(text, reply)
 
     def _got_menu(self, x, y, text="", href="", label="", body=""):
         from . import context_menus as cm

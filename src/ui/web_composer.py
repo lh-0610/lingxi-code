@@ -129,7 +129,7 @@ class WebQueuePanel:
     def _row(r, qp, edit):
         quotes, body = qp.split_text(r["text"], r["images"])
         editing = r["id"] == edit
-        return {"id": r["id"], "quotes": quotes[:1], "quoteCount": len(quotes), "body": body, "tip": r["text"][:2000],
+        return {"id": r["id"], "quotes": [q.text for q in quotes[:1]], "quoteCount": len(quotes), "body": body, "tip": r["text"][:2000],
                 "label": r["label"], "tone": r["tone"].replace("_", "-"), "result": r["result"], "note": r["note"],
                 "buttons": [{"action": a, "text": t, "tip": tip, "primary": p} for a, t, p, tip in r["actions"]],
                 "editing": editing, "text": r["text"] if editing else ""}
@@ -204,10 +204,10 @@ class WebComposer(Object):
         return key, item, {"key": key, "name": os.path.basename(path), "path": path,
                            "src": pictures.url(img, small=True)}
 
-    def set_quotes(self, texts):
+    def set_quotes(self, quotes, full=False):
         old = {text: key for key, text in self._quotes}
-        self._quotes = [(old.get(t) or self._view._next_id("q"), t) for t in texts]
-        self._show("quotes", [{"key": k, "text": t} for k, t in self._quotes])
+        self._quotes = [(old.get(q.text) or self._view._next_id("q"), q.text) for q in quotes]
+        self._show("quotes", [{"key": k, "text": q.text, "reply": q.reply} for (k, _t), q in zip(self._quotes, quotes)], full)
 
     # ── 网页报上来的：输入框 ──
     def _got_typed(self, n, text):

@@ -5,8 +5,8 @@
 import pytest
 
 import live_page
-from live_page import mouse, nap, open_window, press, select_words, spin
-from src.control.message_text import with_quotes
+from live_page import middle, mouse, nap, open_window, press, select_words, spin
+from src.control.message_text import Quote, with_quotes
 
 
 @pytest.fixture(scope="module")
@@ -461,7 +461,7 @@ class TestQuotes:
 
     def test_a_long_quote_is_three_lines_until_it_is_needed(self, mv):
         """命中在三行之后：整段展开给你看。"""
-        mv.append_user_text(with_quotes([self.LONG], "Java 那个要怎么装？"))
+        mv.append_user_text(with_quotes([Quote(self.LONG)], "Java 那个要怎么装？"))
         folded, line = js(mv, "(q => [q.clientHeight, parseFloat(getComputedStyle(q).lineHeight)])(document.querySelector('.quote'))")
         assert 2.5 * line < folded < 3.6 * line
         try:
@@ -470,6 +470,70 @@ class TestQuotes:
             assert js(mv, "document.querySelector('.quote').clientHeight") > folded
         finally:
             mv._host._toggle_search()
+
+    def test_quote_with_a_reply_by_mouse_and_keyboard(self, mv):
+        """选中、直接打字（中文从第一个字母起就在输入法里）、回车；接着引下一段。发出去的话每段后面跟自己的那句。"""
+        w = mv._host
+        w._clear_quotes()
+        start(mv, "问")
+        answer(mv, "要引用的话")
+        first = next(reversed(mv._md))
+        answer(mv, "另一段话")
+        second = next(reversed(mv._md))
+        try:
+            select_words(w, f'[data-id="{first}"] p')
+            spin(lambda: js(mv, "document.activeElement?.closest('#bar') !== null"), 2000, "键盘进小框")
+            assert js(mv, "[...CSS.highlights.get('quoted')].join('')") == "要引用的话", "选中的样子还在"
+            live_page.ime(w, preedit="gai")
+            press(w, "Enter")
+            assert texts(mv, "#bar .btext") == ["要引用的话"], "选字的回车不算"
+            live_page.ime(w, commit="改掉")
+            assert js(mv, "document.querySelector('#bar input').value") == "改掉"
+            press(w, "Enter")
+            spin(lambda: len(w._pending_quotes) == 1, 2000, "引用卡")
+            assert tuple(w._pending_quotes[0]) == ("要引用的话", "改掉")
+            spin(lambda: js(mv, "document.activeElement?.id") == "input", 2000, "键盘还给输入框")
+            select_words(w, f'[data-id="{second}"] p')
+            spin(lambda: texts(mv, "#bar .btext") == ["另一段话"], 2000, "小框")
+            press(w, "Enter")
+            spin(lambda: len(w._pending_quotes) == 2, 2000, "第二张")
+            assert texts(mv, ".qcard") == ["要引用的话附带回复", "另一段话"]
+            live_page.typing(w, "ok")
+            assert w._compose_input() == "> 要引用的话\n\n改掉\n\n---\n\n> 另一段话\n\nok"
+        finally:
+            w._clear_quotes()
+            w.entry.clear()
+
+    def test_escape_closes_the_box_and_nothing_else(self, mv, monkeypatch):
+        """正在跑的时候选了字又按 Esc：只收小框，不停下这一轮。"""
+        w = mv._host
+        stops = []
+        monkeypatch.setattr(type(w), "_on_escape", lambda self: stops.append(1), raising=False)
+        monkeypatch.setattr(mv, "_got_escape", lambda: stops.append(1), raising=False)
+        start(mv, "问")
+        answer(mv, "要引用的话")
+        select_words(w, f'[data-id="{next(reversed(mv._md))}"] p')
+        spin(lambda: texts(mv, "#bar .btext"), 2000, "小框")
+        press(w, "Escape")
+        spin(lambda: texts(mv, "#bar .btext") == [], 2000, "收起")
+        assert js(mv, "document.activeElement?.id") == "input" and stops == []
+
+    def test_the_menu_still_knows_what_was_picked(self, mv):
+        w = mv._host
+        start(mv, "问")
+        answer(mv, "要引用的话")
+        at = f'[data-id="{next(reversed(mv._md))}"] p'
+        select_words(w, at)
+        spin(lambda: texts(mv, "#bar .btext"), 2000, "小框")
+        got = []
+        mv._got_menu, real = (lambda x, y, text="", **k: got.append(text)), mv._got_menu
+        try:
+            x, y = middle(w, at)
+            mouse(w, x, y, button="right")
+            spin(lambda: got, 2000, "右键")
+        finally:
+            mv._got_menu = real
+        assert got == ["要引用的话"]
 
     def test_the_bar_goes_away_on_a_click_escape_or_scrolling(self, mv):
         w = mv._host

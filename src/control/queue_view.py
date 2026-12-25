@@ -2,7 +2,7 @@
 
 from .. import input_queue
 from ..limits import QUEUE_EXCERPT_CHARS
-from .message_text import split_leading_quotes
+from .message_text import split_quotes
 
 _STATE_LABELS = {
     input_queue.QUEUED: "待处理",
@@ -30,9 +30,9 @@ _ACTIONS = {
 
 
 def split_text(text, n_img):
-    """一条排队消息分成（开头的引用, 正文摘录）。都没有时正文写「仅附件」。"""
-    quotes, body = split_leading_quotes(text or "")
-    body = input_queue.excerpt(body, QUEUE_EXCERPT_CHARS)
+    """一条排队消息分成（引用, 正文摘录）；各段自己的回复接在正文前面。都没有时正文写「仅附件」。"""
+    quotes, body = split_quotes(text or "")
+    body = input_queue.excerpt(" · ".join([q.reply for q in quotes if q.reply] + [body] * bool(body)), QUEUE_EXCERPT_CHARS)
     if not quotes and not body:
         body = "（仅附件）"
     if n_img:

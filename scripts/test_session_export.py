@@ -47,6 +47,11 @@ def test_the_page_is_safe_to_open():
     assert "default-src 'none'" in page and "<script" not in live and not re.search(r"<[^>]*\son\w+=", live) and not re.search(r"<[^>]*javascript:", live) and live.count("<img") == 1
 
 
+def test_quotes_look_like_quotes():
+    page = X.to_html("t", "今天", [("me", "> 甲<b>\n\n改成 <i>1</i>\n\n---\n\n> 乙\n\n完", [])])
+    assert '<div class="me"><blockquote>甲&lt;b&gt;</blockquote><div>改成 &lt;i&gt;1&lt;/i&gt;</div><blockquote>乙</blockquote>完</div>' in page
+
+
 @pytest.mark.parametrize("dirty, clean", [
     ("<p onclick=x>a<script>b</script>c</p>", "<p>ac</p>"), ("<a href='file:///C:/x'>f</a>", "f"), ("<p><strong>a</p>b", "<p><strong>a</strong></p>b"), ("</p>a<ul><li>b", "a<ul><li>b</li></ul>"), ("<svg><a href='https://x.com/\"><b'>t</a></svg>", '<a href="https://x.com/&quot;&gt;&lt;b" rel="noopener noreferrer">t</a>'),
     ("&lt;script&gt;", "&lt;script&gt;"), ("a<br>b", "a<br>b"), ("<style>x{}</style>y", "y")])

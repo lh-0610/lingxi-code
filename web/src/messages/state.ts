@@ -1,6 +1,7 @@
 /** 消息区的全部内容，和 Python 发来的每个操作怎么改它。纯函数，不碰 DOM、不读时钟（时间由调用方给）。
 
     展开 / 收起这种只关乎画面的状态不在这里，放在各组件自己身上。 */
+import type { SaidQuote } from '../protocol.gen';
 import type { CardView, HookView, PageOp, StepStatus, ToolInfo, Welcome } from './types';
 
 export interface Tool extends ToolInfo {
@@ -34,7 +35,7 @@ export interface Turn { kind: 'turn'; id: string; model: string; mode: string; l
 export interface Picture { kind: 'image'; id: string; src: string; width: number }
 export interface Card { kind: 'card'; id: string; view: CardView; go: { text: string; enabled: boolean } }
 export interface User {
-  quotes: string[]; parts: [0 | 1, string][];
+  quotes: SaidQuote[]; parts: [0 | 1, string][];
   command: { name: string; args: string; full: string } | null;
   index: number | null;
 }

@@ -164,6 +164,7 @@ def test_the_page_in_settings(ui, cfg, answer, tmp_path, monkeypatch):
     def go(p):
         assert p.view["pages"][p.view["page"]]["title"] == "用量" and {"kind": "usage"} in p.view["pages"][p.view["page"]]["blocks"]
         assert reads == [], "没翻到这一页不去数"
+        post(ui, t="settingsDo", id=p.id, what="usage", key="7")          # 还没数完又换了一段：不读第二遍，出来的是后点的
         for key in ("30", "7"):
             post(ui, t="settingsDo", id=p.id, what="usage", key=key)
             spin(lambda: ui.wire.ops("settingsUsage")[-1:] and ui.wire.ops("settingsUsage")[-1][2]["range"] == key, what="用量")

@@ -22,7 +22,7 @@ type Args<K extends Mine[0]> = Extract<Mine, [op: K, ...unknown[]]> extends [op:
 const store = createStore({
   on: false, placeholder: '',
   config: { css: {}, icons: {}, hint: '', hintAfter: 0, clockAfter: 0 } as Setup,
-  quotes: [] as QuoteItem[], images: [] as Attachment[], queue: null as QueueView | null,
+  quotes: [] as QuoteItem[], full: false, images: [] as Attachment[], queue: null as QueueView | null,
   send: { state: 'disabled' as SendState, tip: '发送' },
   plus: { enabled: true, tip: '' }, model: { text: '', tip: '' }, mode: { text: '', tip: '', warn: false },
 });
@@ -32,7 +32,7 @@ const does: { [K in Mine[0]]: (...args: Args<K>) => void } = {
   draft: (n, text, was) => { if (text) letGo(); editor.setDraft(n, text, was); },
   insert: editor.insert,
   focusInput: () => { letGo(); editor.focus(); },            // 窗口把键盘交给输入框：之后的键是给它的，不是给卡的
-  quotes: quotes => store.set({ quotes }),
+  quotes: (quotes, full) => store.set({ quotes, full }),
   images: images => store.set({ images }),
   sendButton: (state, tip) => store.set({ send: { state, tip } }),
   plusButton: (enabled, tip) => store.set({ plus: { enabled, tip } }),
@@ -45,6 +45,9 @@ const does: { [K in Mine[0]]: (...args: Args<K>) => void } = {
   queue: queue => store.set({ queue }),
   waitCards,
 };
+
+/** 引用卡满了，这一段又不在里面：加不进去。 */
+export const quotesFull = (text: string) => store.get().full && !store.get().quotes.some(q => q.text === text);
 
 export const isMine = (op: Op): op is Mine => op[0] in does;
 /** 图标和消息区同一份（setup 带来的）。 */

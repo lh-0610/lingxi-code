@@ -67,6 +67,7 @@
          background-image: linear-gradient(var(--mv-quote-card-bar), var(--mv-quote-card-bar)); background-size: 3px 100%; background-repeat: no-repeat; }
 .qtext { flex: 1; min-width: 0; font-size: 12px; line-height: 18px; color: var(--mv-quote-card-text); white-space: pre-wrap;
          display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.qcard .qtext { -webkit-line-clamp: 1; } .qreply { flex: none; align-self: center; padding: 0 7px; border-radius: 9px; font-size: 11px; line-height: 18px; color: var(--mv-indigo); background: var(--mv-indigo-soft); }
 .images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .attach { position: relative; display: flex; align-items: center; gap: 6px; padding: 1px 2px 1px 4px; border-radius: 6px; font-size: 12px; line-height: 20px;
           color: var(--mv-text3); background: var(--mv-header-bg); border: 1px solid var(--mv-card-border); }

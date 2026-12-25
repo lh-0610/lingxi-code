@@ -1,5 +1,6 @@
 """消息区里的文字怎么拆、怎么说：去掉表情、提示的轻重、等待和恢复说明、引用、链接的悬停提示。"""
 import re
+from typing import NamedTuple
 
 # 界面不显示 emoji（用户偏好）。✓ ✗ ✕ ☰ 这类单色文字符号不算，照常保留。
 # 后端文字里的状态 emoji（⚠️ ✅ ❌ …）同时也是发给模型的内容，不在源头删，只在显示时去掉。
@@ -65,50 +66,64 @@ def clean_quote(text: str) -> str:
     return (text or "").replace(" ", "\n").replace(" ", "\n").strip()
 
 
+class Quote(NamedTuple):
+    text: str
+    reply: str = ""              # 只针对这一段说的话；没有就是纯引用，和别的引用共用正文
+
+
+_RULE = "---"
+
+
 def with_quotes(quotes, text: str) -> str:
-    """引用 + 正文 → 发给模型的文字（Markdown 引用）。没有引用时原样返回正文。"""
-    blocks = []
-    for q in quotes or ():
+    """引用 + 正文 → 发给模型的文字（Markdown）。没有引用时原样返回正文。
+
+    带回复的在前，每段引用后面跟它自己的那句话；后面隔一条 `---`，再是纯引用和正文。一段带回复的都没有时就是「引用、引用、正文」。"""
+    def marked(q):
         lines = [ln.rstrip() for ln in clean_quote(q).splitlines()]
-        if lines:
-            blocks.append("\n".join(("> " + ln) if ln.strip() else ">" for ln in lines))
-    text = (text or "").strip()
-    if not blocks:
-        return text
-    head = "\n\n".join(blocks)
-    return head + "\n\n" + text if text else head
+        return "\n".join(("> " + ln) if ln.strip() else ">" for ln in lines)
+    quotes = [Quote(marked(q.text), q.reply.strip()) for q in quotes or () if clean_quote(q.text)]
+    said = [part for q in quotes if q.reply for part in (q.text, "\\" + q.reply if q.reply.startswith((">", _RULE)) else q.reply)]      # 「> 5 才对」不是引用
+    rest = [q.text for q in quotes if not q.reply] + ([text.strip()] if (text or "").strip() else [])
+    return "\n\n".join(said + ([_RULE] if said and rest else []) + rest)
 
 
-def split_leading_quotes(text: str):
-    """开头连续的「> 」行拆成引用（空行分段），返回 (引用列表, 剩下的正文)。
+def split_quotes(text: str) -> tuple[list, str]:
+    """把 with_quotes 拼的拆回来：([Quote…], 正文)。开头不是引用的整个是正文。
 
-    只认开头：正文中间的「> 」是用户自己写的 Markdown，照原样留在正文里。"""
-    lines = (text or "").split("\n")
-    quotes, cur, i = [], None, 0
-    while i < len(lines):
-        line = lines[i]
-        if line.startswith(">"):
-            body = line[1:]
-            if body.startswith(" "):
-                body = body[1:]
-            if cur is None:
-                cur = []
-            cur.append(body)
-        elif not line.strip():
-            # 空行：结束当前这段引用；开头的空行、段与段 / 引用与正文之间的空行都跳过
-            if cur is not None:
-                quotes.append(cur)
-                cur = None
-        else:
-            break
-        i += 1
-    if cur is not None:
-        quotes.append(cur)
-    out = ["\n".join(q).strip() for q in quotes]
-    out = [q for q in out if q]
-    if not out:
+    空行分段；一段「> 」后面跟着字，再来一段「> 」，前面那些字就是它的回复。单独一段引用后面的字算正文（以前发的都是这样）。
+    正文里紧跟在别的字后面的「> 」原样留着。"""
+    if not (text or "").lstrip("\n").startswith(">"):
         return [], text or ""
-    return out, "\n".join(lines[i:]).strip()
+    parts, blank, body = [], True, None                      # parts：[是不是引用, 几行字]
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if not line.strip():
+            blank = True
+            if parts and not parts[-1][0]:
+                parts[-1][1].append("")
+            continue
+        quoted = line.startswith(">") and (blank or parts[-1][0])
+        if line.strip() == _RULE and blank and parts and not parts[-1][0]:
+            body = "\n".join(lines[i + 1:])
+            break
+        if not parts or parts[-1][0] != quoted or quoted and blank:
+            parts.append((quoted, []))
+        parts[-1][1].append((line[2:] if line.startswith("> ") else line[1:]) if quoted else line)
+        blank = False
+    quotes = []
+    for quoted, some in parts:
+        said = "\n".join(some).strip()
+        if quoted:
+            quotes.append(Quote(said))
+        else:
+            quotes[-1] = Quote(quotes[-1].text, said[1:] if said.startswith(("\\>", "\\" + _RULE)) else said)
+    if body is not None:
+        more, body = split_quotes(body)
+        quotes += more
+    elif sum(bool(q.reply) for q in quotes) == 1 and quotes[-1].reply:
+        body, quotes[-1] = quotes[-1].reply, Quote(quotes[-1].text)
+    quotes = [q for q in quotes if q.text]
+    return (quotes, (body or "").strip()) if quotes else ([], text)
 
 
 def link_tip(href: str) -> str:

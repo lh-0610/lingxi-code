@@ -138,12 +138,15 @@ def _rebuild(html) -> str:
 
 
 def to_html(title, when, items) -> str:
+    from .control.message_text import split_quotes
     from .ui.web_markdown import to_html as render
     e, out = _html.escape, []
     for kind, *rest in items:
         if kind == "me":
             text, pictures = rest
-            out.append(f'<div class="me">{e(text)}' + "".join(f'<br><img src="{p}" alt="图片">' for p in pictures) + "</div>")
+            quotes, text = split_quotes(text)
+            said = "".join(f"<blockquote>{e(q.text)}</blockquote>" + (f"<div>{e(q.reply)}</div>" if q.reply else "") for q in quotes)
+            out.append(f'<div class="me">{said}{e(text)}' + "".join(f'<br><img src="{p}" alt="图片">' for p in pictures) + "</div>")
         elif kind == "reply":
             who, text = rest
             out.append((f'<div class="who">{e(who)}</div>' if who else "") + _rebuild(render(text, highlight=False)))

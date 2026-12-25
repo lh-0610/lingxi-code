@@ -96,7 +96,7 @@ def test_quote_to_input_box(ui):
     try:
         ui.context_menu_quote("第一行\n\n第二行")
         assert ui.entry.toPlainText() == "看看这个"
-        assert ui._pending_quotes == ["第一行\n\n第二行"]
+        assert [q.text for q in ui._pending_quotes] == ["第一行\n\n第二行"]
         assert ui._compose_input() == "> 第一行\n>\n> 第二行\n\n看看这个"
         assert cm._host() is ui
     finally:

@@ -1,5 +1,5 @@
 /** 一轮对话：用户的一句话，加上这一轮里的回复、图片和结果卡，左边一条线串起来。 */
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { send } from '../shared/bridge';
 import { since, useTicker } from '../shared/clock';
 import { secs } from '../shared/format';
@@ -16,6 +16,8 @@ function Quote({ text }: { text: string }) {
   useDisclosure(ref, () => setOpen(true));
   return <div ref={ref} className={`quote ${open ? 'open' : ''}`} onClick={() => { if (getSelection()?.isCollapsed) setOpen(!open); }}>{text}</div>;
 }
+
+const Said = ({ cls, parts }: { cls: string; parts: User['parts'] }) => <div className={cls}>{parts.map(([at, text], i) => (at ? <b key={i}>{text}</b> : text))}</div>;
 
 function Command({ name, args, full }: NonNullable<User['command']>) {
   const [open, setOpen] = useState(false);
@@ -37,8 +39,8 @@ const UserMessage = memo(function UserMessage({ user: u }: { user: User }) {
       <Node cls="user" dy={19} />
       <div className="bubble f">
         {u.command ? <Command {...u.command} /> : <>
-          {u.quotes.map((q, i) => <Quote key={i} text={q} />)}
-          {(u.parts.length > 0 || !u.quotes.length) && <div className="utext">{u.parts.map(([at, text], i) => (at ? <b key={i}>{text}</b> : text))}</div>}
+          {u.quotes.map((q, i) => <Fragment key={i}><Quote text={q.text} />{q.reply.length > 0 && <Said cls="utext ureply" parts={q.reply} />}</Fragment>)}
+          {(u.parts.length > 0 || !u.quotes.length) && <Said cls="utext" parts={u.parts} />}
         </>}
       </div>
       {u.index !== null && (

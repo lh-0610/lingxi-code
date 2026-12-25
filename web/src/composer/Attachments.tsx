@@ -13,7 +13,8 @@ function Remove({ tip, onClick }: { tip: string; onClick: () => void }) {
 export function Quotes({ items }: { items: QuoteItem[] }) {
   return items.map(q => (
     <div key={q.key} className="qcard">
-      <div className="qtext" title={q.text.slice(0, 2000)}>{q.text}</div>
+      <div className="qtext" title={(q.reply ? `${q.text}\n\n回复：${q.reply}` : q.text).slice(0, 2000)}>{q.text}</div>
+      {q.reply && <span className="qreply">附带回复</span>}
       <Remove tip="去掉这段引用" onClick={() => tell({ t: 'removeQuote', key: q.key })} />
     </div>
   ));

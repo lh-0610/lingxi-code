@@ -1,5 +1,10 @@
 // 由 scripts/gen_web_protocol.py 从 src/ui/web_protocol.py 生成，不要手改
 
+export interface SaidQuote {
+  text: string;
+  reply: [0 | 1, string][];
+}
+
 export interface Setup {
   css: Record<string, string>;
   icons: Record<string, string>;
@@ -457,6 +462,7 @@ export interface Attachment {
 export interface QuoteItem {
   key: string;
   text: string;
+  reply: string;
 }
 
 export interface MenuItem {
@@ -778,7 +784,7 @@ export type PageOp =
   | [op: "selectBody", id: string]
   | [op: "welcome", view: Welcome]
   | [op: "user"]
-  | [op: "userText", quotes: string[], parts: [0 | 1, string][]]
+  | [op: "userText", quotes: SaidQuote[], parts: [0 | 1, string][]]
   | [op: "userCommand", name: string, args: string, full: string]
   | [op: "userActions", index: number]
   | [op: "image", key: string, src: string, width: number]
@@ -861,7 +867,7 @@ export type ComposerOp =
   | [op: "draft", n: number, text: string, was: string]
   | [op: "insert", text: string, block: boolean, atEnd: boolean]
   | [op: "focusInput"]
-  | [op: "quotes", items: QuoteItem[]]
+  | [op: "quotes", items: QuoteItem[], full: boolean]
   | [op: "images", items: Attachment[]]
   | [op: "sendButton", state: "disabled" | "enabled" | "stop" | "queue", tip: string]
   | [op: "plusButton", enabled: boolean, tip: string]
@@ -904,7 +910,7 @@ export type HostEvent =
   | { t: "card"; key: string; action: "diff" | "output" | "continue" | "file"; path?: string }
   | { t: "doc"; key: string; action: "view" | "open" | "reveal" }
   | { t: "copy"; text: string; what?: string }
-  | { t: "quote"; text: string }
+  | { t: "quote"; text: string; reply?: string }
   | { t: "menu"; x: number; y: number; text?: string; href?: string; label?: string; body?: string }
   | { t: "suggest"; index: number }
   | { t: "openSettings" }

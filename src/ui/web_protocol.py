@@ -22,6 +22,12 @@ StepStatus = Literal["pending", "in_progress", "done"]
 TextPart = tuple[Literal[0, 1], str]         # 用户消息的一截：1 = @文件（靛蓝加粗），0 = 普通文字
 
 
+class SaidQuote(TypedDict):
+    """气泡里的一段引用。"""
+    text: str
+    reply: list[TextPart]                    # 只针对这一段说的话
+
+
 class Setup(TypedDict):
     """主题和常量：开页面、切主题时发。"""
     css: dict[str, str]                      # CSS 变量名（不带 --）→ 值
@@ -128,7 +134,7 @@ class PageOps:
     def welcome(view: Welcome): "没有消息时画空白页；clear 或来了消息就没了"
     # 用户消息
     def user(): "新的一轮"
-    def userText(quotes: list[str], parts: list[TextPart]): ...
+    def userText(quotes: list[SaidQuote], parts: list[TextPart]): ...
     def userCommand(name: str, args: str, full: str): ...
     def userActions(index: int): ...
     def image(key: str, src: str, width: int): ...
@@ -176,7 +182,7 @@ class HostEvents:
     def card(key: str, action: Literal["diff", "output", "continue", "file"], path: str = ""): ...
     def doc(key: str, action: Literal["view", "open", "reveal"]): ...
     def copy(text: str, what: str = ""): ...
-    def quote(text: str): ...
+    def quote(text: str, reply: str = ""): "把选中的加成引用；reply：在小框里写的、只针对这一段的话"
     def menu(x: int, y: int, text: str = "", href: str = "", label: str = "", body: str = ""): ...
     def suggest(index: int): "点了空白页的第几条建议"
     def openSettings(): ...
@@ -718,6 +724,7 @@ class Attachment(TypedDict):
 class QuoteItem(TypedDict):
     key: str
     text: str
+    reply: str
 
 
 class MenuItem(TypedDict):
@@ -751,7 +758,7 @@ class QueueButton(TypedDict):
 
 class QueueRow(TypedDict):
     id: str
-    quotes: list[str]                        # 开头的引用（只给第一段）
+    quotes: list[str]                        # 引用（只给第一段）
     quoteCount: int
     body: str
     tip: str
@@ -780,7 +787,7 @@ class ComposerOps:
         网页上比它多打的字留在后面，改完一定回一个 typed。"""
     def insert(text: str, block: bool, atEnd: bool): "插在光标处（可撤销）；block：前面不在行首就先换行"
     def focusInput(): ...
-    def quotes(items: list[QuoteItem]): "引用卡，整份换掉"
+    def quotes(items: list[QuoteItem], full: bool): "引用卡，整份换掉；full：不能再加了"
     def images(items: list[Attachment]): "待发送的图片，整份换掉"
     # 底下一行
     def sendButton(state: SendState, tip: str): ...

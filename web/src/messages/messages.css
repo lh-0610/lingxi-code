@@ -62,6 +62,7 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
          font-size: 13px; white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical;
          -webkit-line-clamp: 3; overflow: hidden; cursor: pointer; }
 .quote.open { -webkit-line-clamp: none; }
+.ureply { margin-bottom: 10px; } .ureply + .utext { padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--mv-quote-bar) 45%, transparent); } .ureply:last-child { margin-bottom: 0; }
 .cmd-full { margin: 6px 0 2px; padding: 8px 10px; border: 1px solid var(--mv-chip-border); border-radius: 8px;
             background: var(--mv-card-bg); font: 12px/1.6 var(--mono); white-space: pre-wrap; }
 .uact, .actions { display: flex; gap: 4px; opacity: 0; transition: opacity .12s; }
@@ -200,9 +201,15 @@ button:focus-visible, .th:focus-visible { outline: 2px solid var(--mv-indigo); o
 .btns { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
 
 /* ── 选中文字的浮条 ── */
-#bar { position: fixed; z-index: 9; display: flex; padding: 3px; border-radius: 9px; background: var(--mv-card-bg);
+#bar { position: fixed; z-index: 9; width: min(360px, calc(100cqw - 8px)); padding: 8px; border-radius: 10px; background: var(--mv-card-bg);
        border: 1px solid var(--mv-chip-border); box-shadow: 0 4px 14px rgb(0 0 0 / .14); user-select: none; }
-#bar button { padding: 3px 10px; border-radius: 6px; font-size: 12px; color: var(--mv-text3); } #bar button:hover { background: var(--mv-indigo-soft); color: var(--mv-indigo); }
+#bar .btext { margin: 0 2px 7px; padding-left: 8px; border-left: 3px solid var(--mv-quote-bar); font-size: 12px; line-height: 18px; white-space: pre-wrap; color: var(--mv-quote-text);
+              display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#bar .brow { display: flex; align-items: center; gap: 2px; }
+#bar input { flex: 1; min-width: 0; height: 30px; margin-right: 4px; padding: 0 9px; border: 1px solid var(--mv-chip-border); border-radius: 7px; outline: 0; font: 13px var(--sans); color: var(--mv-text); background: var(--mv-header-bg); }
+#bar input:focus { border-color: var(--mv-indigo); } #bar input::placeholder { color: var(--mv-muted2); }
+::highlight(quoted) { color: var(--input-sel-text); background: var(--input-sel-bg); }
+#bar button { flex: none; height: 28px; padding: 0 9px; border-radius: 6px; font-size: 12px; color: var(--mv-text3); } #bar button:hover { background: var(--mv-indigo-soft); color: var(--mv-indigo); }
 .ui, .meta, .node, .gh, .th, .think-btn, .sum, .btns, .link { user-select: none; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 

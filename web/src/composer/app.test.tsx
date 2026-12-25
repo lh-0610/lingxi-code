@@ -23,7 +23,7 @@ beforeAll(async () => {
   apply(['composer', '说点什么']);
 });
 let version = 0;
-beforeEach(() => { apply(['draft', ++version, '', $<HTMLTextAreaElement>('#input').value], ['queue', null], ['quotes', []], ['images', []]); told.length = 0; });
+beforeEach(() => { apply(['draft', ++version, '', $<HTMLTextAreaElement>('#input').value], ['queue', null], ['quotes', [], false], ['images', []]); told.length = 0; });
 const type = (text: string, isComposing = false) => fireEvent(Object.assign($<HTMLTextAreaElement>('#input'), { value: text }), new InputEvent('input', { bubbles: true, isComposing }));
 const row = (id: string, over: Partial<QueueRow> = {}): QueueRow => ({
   id, quotes: [], quoteCount: 0, body: id, tip: id, label: '', tone: '', result: '', note: '', editing: false, text: '',
@@ -154,7 +154,7 @@ it('页内编辑：面板重画不冲掉正在改的字；Enter 保存，Esc 取
 
 it('引用、图片名、排队内容都当文字显示', () => {
   const bad = '<img src=x onerror=alert(1)>';
-  apply(['quotes', [{ key: 'q', text: bad }]], ['images', [{ key: 'p', name: bad, path: bad, src: '' }]],
+  apply(['quotes', [{ key: 'q', text: bad, reply: bad }], false], ['images', [{ key: 'p', name: bad, path: bad, src: '' }]],
     ['queue', { paused: false, title: bad, state: bad, done: [], rows: [row('q1', { body: bad, note: bad })] }]);
   expect($('.qtext').textContent).toBe(bad);
   expect(at.querySelectorAll('img, [onerror]')).toHaveLength(0);

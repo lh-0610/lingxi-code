@@ -70,7 +70,7 @@ export function apply(batch: PageOp[]) {
           break;
         }
         default:
-          if (op[0] === 'clear') { forget(); stale(); hideBar(); toEnd(); }
+          if (op[0] === 'clear') { forget(); stale(); hideBar(true); toEnd(); }
           next = { ...next, content: reduce(next.content, op, performance.now()) };
       }
     } catch (e) {
@@ -85,7 +85,7 @@ export function mount(col: HTMLElement) {
   createRoot(col, { onUncaughtError: e => console.error(`画面出错: ${(e as Error)?.stack ?? e}`) }).render(<App />);
   const overlay = (col.closest('#chat') ?? document.body).appendChild(document.createElement('div'));
   createRoot(overlay).render(<><SearchBar /><SelectionBar /><ToBottom /></>);
-  watchScroll(col, hideBar);
+  watchScroll(col, () => hideBar());
 
   addEventListener('click', e => {
     const a = (e.target as Element).closest?.('a[href]');
