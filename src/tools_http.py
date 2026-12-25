@@ -188,11 +188,13 @@ class _Exchange:
         """喊停。**不能从外面 close**：读的那边正拿着锁等下一个字节，close 要等它放锁，等于陪它一起等到超时。
         把套接字断开，它马上读到头，自己收拾。"""
         self.over = True
-        connection = getattr(getattr(self.resp, "raw", None), "_connection", None)
-        try:
-            connection.sock.shutdown(socket.SHUT_RDWR)
-        except (AttributeError, OSError):                # 已经收完放掉了，或者还没连上：等它自己到时间
-            pass
+        raw = getattr(self.resp, "raw", None)
+        # 响应没写长度的（SSE），http.client 早把连接上的 sock 摘掉了，套接字只剩正文的文件对象里还有
+        for find in (lambda: raw._connection.sock, lambda: raw._fp.fp.raw._sock):
+            try:
+                find().shutdown(socket.SHUT_RDWR)
+            except (AttributeError, OSError):            # 已经收完放掉了，或者还没连上：等它自己到时间
+                pass
 
 
 def _proxies(url) -> dict:
