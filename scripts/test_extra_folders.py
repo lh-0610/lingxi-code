@@ -178,7 +178,7 @@ def test_a_link_that_leads_out_is_never_followed(api, bound, workspace, tmp_path
     """用户点了允许也不写：卡上看到的是里面的路径，落下去却在外面。"""
     out = tmp_path / "外面"
     out.mkdir()
-    (out / "old.txt").write_text("原来的")
+    (out / "old.txt").write_text("原来的", encoding="utf-8")
     junction(tmp_path / where / "j", out)
     yes = _CardUI(approve=True)
     said = write(tmp_path / where / "j" / "a.txt", yes)
@@ -188,7 +188,7 @@ def test_a_link_that_leads_out_is_never_followed(api, bound, workspace, tmp_path
                        ("copy_path", {"source": str(out / "old.txt"), "destination": str(tmp_path / where / "j" / "c.txt")}),
                        ("apply_patch", {"patch": f"*** Begin Patch\n*** Add File: {tmp_path / where}\\j\\p.py\n+x\n*** End Patch"})):
         _drive(tool, args, yes)
-    assert os.listdir(out) == ["old.txt"] and (out / "old.txt").read_text() == "原来的"
+    assert os.listdir(out) == ["old.txt"] and (out / "old.txt").read_text(encoding="utf-8") == "原来的"
 
 
 def test_the_write_itself_checks_again(api, bound, workspace, tmp_path):  # noqa: F811

@@ -132,7 +132,7 @@ def test_a_card_already_moved_is_not_overwritten(setup_exe, old_app):
 def test_a_card_that_cannot_be_moved_stops_the_install(setup_exe, old_app):
     app, (exe, data) = old_app("backend/_internal/roles"), setup_exe
     data.parent.mkdir(parents=True)
-    data.write_text("挡路的文件，建不出目录")
+    data.write_text("挡路的文件，建不出目录", encoding="utf-8")
     assert _install(exe, app) != 0
     assert (app / "backend/_internal/roles/小夏.md").read_text(encoding="utf-8") == "我的卡"
 
