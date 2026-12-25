@@ -205,9 +205,15 @@ class ShellBridge(Object):
     _PAGE_HEIGHT_JS = ("Math.max(document.documentElement.scrollHeight,"
                        " document.body ? document.body.scrollHeight : 0)")
 
+    @staticmethod
+    def phone_size(on):
+        return dict(zip(("width", "height"), page.PHONE)) if on else None
+
     def _pack(self, op, args):
         if op == "key":
             return {**args, "key": shell_keys.parse(str(args.get("key") or ""))}
+        if op == "open" and args.get("device"):
+            return {"url": args["url"], "phone": self.phone_size(args["device"] == "phone")}
         if op == "grab_full":
             return {**args, "js": {"unfold": self._UNFOLD_JS, "refold": self._REFOLD_JS, "height": self._PAGE_HEIGHT_JS},
                     "max": {"width": self._FULL_PAGE_MAX_WIDTH_CSS, "height": self._FULL_PAGE_MAX_CSS},

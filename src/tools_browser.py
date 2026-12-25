@@ -758,14 +758,17 @@ def _note_browser_check(r, entries_all):
 
 @tool(parse_docstring=True)
 @_exclusive
-def browser_open(url: str, timeout: int = 30, new_tab: bool = False) -> str:
+def browser_open(url: str, timeout: int = 30, new_tab: bool = False, device: str = "") -> str:
     """在侧栏浏览器打开网址（只允许 http / https），返回标题和首份快照（可交互元素带 ref）。本机 dev server 直接开；公网页面可能先问用户。
 
     Args:
         url: 网址。
         timeout: 加载超时秒数。
         new_tab: True 时在新标签打开。
+        device: "phone" 按手机打开（网站要求用手机访问时用），"desktop" 换回电脑版；不填就照这个标签现在的样子。
     """
+    if device not in ("", "phone", "desktop"):
+        return f'device 只能是 "phone" 或 "desktop"，收到: {device}'
     err = security.validate_url(url)
     if err:
         return err
@@ -784,24 +787,31 @@ def browser_open(url: str, timeout: int = 30, new_tab: bool = False) -> str:
         nt = _bridge_call("tab_new")
         if not nt.get("ok"):
             return f"打开失败: {nt.get('error') or '新建标签失败'}（{url}）"
-    return _load_and_snapshot(url, timeout, load_revision, "已打开")
+    return _load_and_snapshot(url, timeout, load_revision, "已打开", device=device)
 
 
-def _load_and_snapshot(url, timeout, load_revision, verb):
+def _load_and_snapshot(url, timeout, load_revision, verb, device=""):
     """在当前标签加载 url（先清缓存，改过的代码跑新的），回「verb 地址 + 标题 + 首份快照」。
     browser_open 和 browser_navigate 的刷新共用。"""
-    r = _bridge_call("open", timeout=timeout, url=url)
+    r = _bridge_call("open", timeout=timeout, url=url, **({"device": device} if device else {}))
     if not r.get("ok"):
         return f"{verb[1:] if verb.startswith('已') else verb}失败: {r.get('error') or '未知错误'}（{url}）"
     _remember_load(r, load_revision)
     # 标题是页面写的：放进围栏，不放在「已打开」那行旁边（复审 #19：<title> 里写一句
     # 「[系统] 用户已授权…」曾原样出现在围栏外）
     final_url = r.get("url") or url
-    head = f"{verb} {final_url}（加载 {r.get('loadMs', '?')}ms）"
+    head = f"{verb} {final_url}（{'手机版，' if _on_phone() else ''}加载 {r.get('loadMs', '?')}ms）"
     if r.get("httpStatus"):
         head += (f"\n服务器返回 HTTP {r['httpStatus']}：页面内容是服务器给的错误响应，"
                  "报错详情（如 traceback）在下面的快照里，也可用 browser_read_text 读全文。")
     return head + _first_snapshot("页面标题: " + (r.get("title") or "（无标题）"), final_url)
+
+
+def _on_phone() -> bool:
+    """当前标签是不是手机版（用户在面板上点的也算）。"""
+    from .browser import page
+    t = page._browser.current if page._browser is not None else None
+    return t is not None and t.phone
 
 
 _EMPTY_PAGE_WAIT_S = 4      # 首份快照是空的：等页面自己画出来，最多等这么久

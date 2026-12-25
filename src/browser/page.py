@@ -103,6 +103,9 @@ def get_browser():
     return _browser
 
 
+PHONE = 390, 844             # 手机版的一块屏：宽、高（页面像素）
+
+
 def is_browser_open() -> bool:
     return _browser is not None
 

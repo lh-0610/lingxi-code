@@ -103,6 +103,7 @@ class Tab {
       网页实际多宽由后台摆（shell_site.spot）。网站多半是服务器那头就按标识分的，重新加载过才算换过来。 */
   async setPhone(size) {
     this.phone = size;
+    this.browser.suit(this);
     this.web.setUserAgent(size ? PHONE.userAgent : this.browser.session.getUserAgent());         // 跨站子框架接上调试协议之前先看见的是这个
     await Promise.all([this.mimic(), ...[...this.subs].map(session => this.mimic(session).catch(() => {}))]);
     this.browser.changed();
@@ -118,13 +119,19 @@ class Tab {
     await this.finger(on);
   }
 
-  /** 网页以为的屏幕。view：临时把视口拉到这么大（整页截图），不给就是它实际多大。 */
-  async screen(view) {
-    const phone = this.phone && { screenWidth: this.phone.width, screenHeight: this.phone.height };
-    // 拉大过的要先清掉：只说「宽高不管」，它还留着上次拉的那么大（实测）
-    const back = view ? null : this.cdp('Emulation.clearDeviceMetricsOverride');
-    if (view || phone) await this.cdp('Emulation.setDeviceMetricsOverride', { width: 0, height: 0, deviceScaleFactor: 0, mobile: !!phone, ...phone, ...view });
-    await back;
+  /** 网页以为的屏幕。view：临时把视口拉到这么大（整页截图），不给就是它实际多大。手机版的多宽多高要明说：藏着的网页改了大小，内核不会
+      告诉它，一打开还照着原来的宽度排（实测）。 */
+  screen(view) {
+    if (!this.phone && !view) return this.cdp('Emulation.clearDeviceMetricsOverride');
+    const { width, height } = this.view.getBounds(), phone = this.phone && { width, height, screenWidth: this.phone.width, screenHeight: this.phone.height };
+    this.fitted = view ? null : `${width}x${height}`;
+    return this.cdp('Emulation.setDeviceMetricsOverride', { deviceScaleFactor: 0, mobile: !!phone, ...phone, ...view });
+  }
+
+  /** 摆的地方变了：手机版的跟着再说一次多大。正拉大着截图的不动，截完会说。 */
+  refit() {
+    const { width, height } = this.view.getBounds();
+    if (this.phone && this.fitted && this.fitted !== `${width}x${height}`) this.screen().catch(() => {});
   }
 
   /** 用户的鼠标当手指用：按住拖就是滑。 */

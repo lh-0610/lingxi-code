@@ -202,6 +202,17 @@ def test_a_page_is_opened_filled_and_read(run, base):
 
 
 @NEEDS
+def test_a_page_only_for_phones(run, base):
+    """没有面板的地方也能按手机打开：网页一加载就是手机那么宽。"""
+    html = ("<meta name=viewport content='width=device-width,initial-scale=1'><h1 id=h></h1><script>h.textContent = /Android/.test(navigator.userAgent)"
+            " ? '前往测试 ' + innerWidth : '请在手机端访问该链接 ' + innerWidth</script>")
+    url = f"{base}/page?{quote(html)}"
+    run.go([_call("browser_open", url=url), _call("browser_open", url=url, device="phone"), _call("browser_open", url=url, device="desktop")], "--mode", "bypass")
+    assert run.code == 0, run.results
+    assert "请在手机端访问该链接 1280" in run.results[0] and "前往测试 390" in run.results[1] and "请在手机端访问该链接 1280" in run.results[2], run.results
+
+
+@NEEDS
 def test_nothing_starts_when_no_page_is_needed(run):
     run.go([_call("list_directory", path=".")])
     assert run.code == 0 and not run.noted["started"] and run.noted["qt"] == []

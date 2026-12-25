@@ -23,7 +23,6 @@ from .theme import color
 # 各行多高，web/src/panels/site.css 照同样的数摆（test_shell_browser_ui 量着核对）
 BAR, SAYS, SAVED, STATUS, TOOLS_HEAD = 52, 36, 40, 74, 34
 TOOLS_MIN = 140                  # 开发者工具、网页各自最少留这么高
-PHONE = 390, 844                 # 手机版的一块屏：宽、高（页面像素）。面板没这么大就有多大用多大
 _LINGER_MS = 900                 # 两次动作之间的空当不收「操作中」，免得一闪一闪
 _SAYS_MS, _SAVED_MS, _SERVICES_MS = 3000, 8000, 2000
 _SETTLE_S = 0.45                 # 刚露出来的框，答应的那种点击不算（网页自己先挡 0.5 秒）
@@ -212,7 +211,7 @@ class SitePane(Box):
             tools = Rect(left, top + high + TOOLS_HEAD, wide, tall - TOOLS_HEAD) & content
         area = page_at = Rect(left, top, wide, high)
         if self._tab().phone:                    # 手机那么大，摆在中间
-            w, h = min(PHONE[0], wide), min(PHONE[1], high)
+            w, h = min(page.PHONE[0], wide), min(page.PHONE[1], high)       # 面板没这么大就有多大用多大
             page_at = Rect(left + (wide - w) // 2, top + (high - h) // 2, w, h)
             self.frame = {"left": page_at.x() - left, "top": page_at.y() - top, "width": w, "height": h}
         box = page_at & Rect(left, top, wide, high - (STATUS if self._status() else 0)) & content       # 状态卡垫在网页下面那一截：盖住、不重排
@@ -329,7 +328,7 @@ class SitePane(Box):
         if what in ("back", "forward", "reload", "stop"):
             engine.drive(what, self.tab_id)
         elif what == "phone":
-            engine.drive("phone", self.tab_id, size=None if t.phone else {"width": PHONE[0], "height": PHONE[1]})
+            engine.drive("phone", self.tab_id, size=engine.phone_size(not t.phone))
         elif what == "tools":
             self.dock(not self._docked)
         elif what == "popTools":

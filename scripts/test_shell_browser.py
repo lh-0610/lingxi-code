@@ -1317,6 +1317,9 @@ def test_the_phone_version(web, base):
     from urllib.parse import quote
     go(web, f"{Handler.cross_base}/page?{quote(TOUCHY)}")
     assert web.page_js(AS_PHONE) == [390, 390, True, True, True, True], "换了网站（另一个进程）还是手机"
+    for wide in (330, 390):                      # 面板拖窄、拖宽
+        show(web, wide, 600)
+        until(lambda: web.page_js("[innerWidth, innerHeight, screen.width]") == [wide, 600, 390], what="网页跟着面板变")
     phone(web, on=False)
     assert web.page_js(AS_PHONE)[1:] == before[1:] and "Android" not in Handler.agent
 
@@ -1392,3 +1395,31 @@ def test_windows_the_phone_page_opens_are_phones_too(web, base):
     web.engine.new_tab()
     until(lambda: len(page._browser.tabs) == 3, what="自己开的空白标签")
     assert page._browser.current.phone is False, "加号开的还是电脑版"
+
+
+PICKY = ("<meta name=viewport content='width=device-width,initial-scale=1'><h1 id=h></h1><script>const m = /Android/.test(navigator.userAgent);"
+         "h.textContent = m ? '前往测试 ' + [innerWidth, 'ontouchstart' in window] : '请在手机端访问该链接 ' + innerWidth</script>")
+
+
+@real
+@pytest.mark.parametrize("open_", [True, False], ids=["面板开着", "面板没开"])
+def test_the_model_opens_it_as_a_phone(web, base, monkeypatch, open_):
+    """网站只给手机看：灵犀带上 device 重开。网页一加载就是手机那么宽，不等面板重新摆；不填就照标签现在的样子，用户点成手机版的不会换回去。"""
+    from urllib.parse import quote
+    from src import tools_browser as tb
+    monkeypatch.setattr(state, "headless_auto_approve", True)
+    monkeypatch.setattr(tb, "_gate", lambda *_a, **_k: "")
+    url = f"{base}/page?{quote(PICKY)}"
+    said = tb.browser_open.invoke({"url": url})
+    assert "请在手机端访问该链接" in said and "手机版" not in said.splitlines()[0]
+    if open_:
+        show(web, 700, 700)
+    wide = web.page_js("innerWidth")
+    said = tb.browser_open.invoke({"url": url, "device": "phone"})
+    assert "（手机版，" in said.splitlines()[0] and "前往测试 390,true" in said, said
+    assert "（手机版，" in tb.browser_open.invoke({"url": url}) and "（手机版，" in tb.browser_navigate.invoke({"action": "reload"})
+    said = tb.browser_open.invoke({"url": url, "device": "desktop"})
+    assert f"请在手机端访问该链接 {wide}" in said and "手机版" not in said.splitlines()[0], (wide, said)
+    assert "device 只能是" in tb.browser_open.invoke({"url": url, "device": "ipad"}) and page._browser.current.phone is False
+    tb.browser_open.invoke({"url": url, "new_tab": True, "device": "phone"})
+    assert [t.phone for t in page._browser.tabs.values()] == [False, True], "只有新开的那个是"

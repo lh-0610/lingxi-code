@@ -191,9 +191,9 @@ class Browser {
     this.tabs.set(tab.id, tab);
     if (front || this.current === null) this.current = tab.id;
     // 先露着量好大小再藏：一建出来就藏着的，页面以为自己是零乘零
-    const room = this.size ?? SIZE, width = Math.min(room.width, tab.phone?.width ?? Infinity), height = Math.min(room.height, tab.phone?.height ?? Infinity);
+    tab.room = this.size ?? SIZE;
     tab.box.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-    tab.view.setBounds({ x: 0, y: 0, width, height });
+    tab.view.setBounds({ x: 0, y: 0, ...this.sized(tab) });
     this.win.contentView.addChildView(tab.box);
     tab.in = this.win;
     tab.box.setVisible(false);
@@ -297,7 +297,7 @@ class Browser {
     const was = this.tabs.get(this.place?.tab), tab = this.tabs.get(place?.tab), under = !!this.place?.under;
     const had = was && (was !== tab || place.under) && was.focused();
     this.place = tab ? place : null;
-    if (tab) { const [width, height] = place.room ?? place.page.slice(2); this.size = { width, height }; }
+    if (tab) { const [width, height] = place.room ?? place.page.slice(2); tab.room = this.size = { width, height }; }
     if (was && was !== tab) this.lay(was);
     if (tab) this.lay(tab);
     if (had) this.focused?.(was, false);
@@ -324,6 +324,15 @@ class Browser {
     if (this.frozen) setTimeout(() => { if (n === this.stills) { this.frozen = false; this.still('', '', 0); } }, now ? 0 : 200);
   }
 
+  /** 网页该多大：给它留的地方有多大就多大，手机版的不超过一块手机屏。 */
+  sized(tab, { width, height } = tab.room) { return { width: Math.min(width, tab.phone?.width ?? Infinity), height: Math.min(height, tab.phone?.height ?? Infinity) }; }
+
+  /** 换了手机版、换回来：当时就改成那么大，不等后台重新摆——网页一加载就看自己多宽；面板没开着、没有面板（-p）的也没人来摆。 */
+  suit(tab) {
+    tab.view.setBounds({ ...tab.view.getBounds(), ...this.sized(tab) });
+    if (tab.in === this.spare) this.spare.setContentSize(...Object.values(this.sized(tab)));
+  }
+
   /** 把一个网页摆到它这会儿该在的地方。露着的在灵犀的窗口里；没露着、叫醒了干活的挪到屏幕外面的一个小窗口里，做完再挪回来；
       其余的藏着。不挪不行：没有人把它的画面画出来，内核过一两帧就不再给它帧，靠帧来画的网页（动画、画布小游戏）会卡住，
       只是藏着、窗口收在托盘里都这样（实测）。 */
@@ -336,9 +345,10 @@ class Browser {
       tab.in = to;
       tab.drawn = false;                // 换了窗口，要重新画过才收得到点击
     }
-    const rect = ([x, y, width, height]) => ({ x, y, width, height }), { width, height } = spot ? { width: spot.page[2], height: spot.page[3] } : tab.view.getBounds();
+    const rect = ([x, y, width, height]) => ({ x, y, width, height }), { width, height } = this.sized(tab, spot ? { width: spot.page[2], height: spot.page[3] } : tab.view.getBounds());
     if (away) { tab.view.setBounds({ x: 0, y: 0, width, height }); tab.box.setBounds({ x: 0, y: 0, width, height }); this.spare.setContentSize(width, height); }
-    else if (spot) { tab.view.setBounds(rect(spot.page)); tab.box.setBounds(rect(spot.box)); }
+    else if (spot) { tab.view.setBounds({ ...rect(spot.page), width, height }); tab.box.setBounds(rect(spot.box)); }
+    tab.refit();
     tab.box.setVisible(away || open);
     if (tab.tools) {
       if (spot?.tools) tab.tools.setBounds(rect(spot.tools));
@@ -396,8 +406,9 @@ const list = browser => ({ ok: true, tabs: [...browser.tabs.values()].map(t => (
 
 /** 每个动作一个函数，名字和 shell_engine.py 送来的一样；this 是 Browser。 */
 const OPS = {
-  open({ url }, job) {
+  async open({ url, phone }, job) {
     if (!topOk(url)) return { ok: false, error: '只能打开 http / https 的网址' };
+    if (phone !== undefined && !!phone !== !!this.tab.phone) await this.tab.setPhone(phone);         // 没说就照它现在的样子
     this.modelAt = this.tab.activeAt = 0;       // 刚才点的是上一页：新页面一上来就弹的窗口不能算到它头上
     return this.tab.open(url, job);
   },

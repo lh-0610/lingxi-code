@@ -635,7 +635,7 @@ def test_the_dev_tools_share_the_space_under_the_page(browsing):
 
 def test_the_phone_version_sits_in_the_middle(browsing):
     """点了只是跟外壳说，外壳换好报来才摆成手机那么大；周围和截图、柔光、右键菜单跟着那一框走。"""
-    from src.ui.shell_site import PHONE
+    from src.browser.page import PHONE
     w = browsing
     w._set_browser_expanded(True)                                        # 面板够宽
     spin(lambda: spot(w)["box"] == hole(w) and hole(w)[2] > 700, what="放大")
