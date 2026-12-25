@@ -129,12 +129,22 @@ def seen_from(root: str) -> str:
 
 
 def _resolve_path(path: str) -> str:
-    """相对路径按当前项目根解析；绝对路径原样返回。"""
+    """相对路径按当前项目根解析；绝对路径原样返回。
+
+    模型常在前面多写一层项目文件夹自己的名字（项目是 shop，写 shop/src/a.py）：项目里没有叫这个名字的子文件夹、去掉这一层又正好
+    有这个文件的，就是它。不去掉的话每次都要撞几回「文件不存在」（2026-12-26 本机模型六件事里有两件这样）。"""
     if not path:
         return path
     if os.path.isabs(path):
         return path
-    return os.path.normpath(os.path.join(_project_cwd(), path))
+    root = _project_cwd()
+    full = os.path.normpath(os.path.join(root, path))
+    first, _, rest = os.path.normpath(path).partition(os.sep)
+    if rest and not os.path.lexists(os.path.join(root, first)):
+        names = {os.path.basename(p.rstrip("\\/")).casefold() for p in (root, _session.current_project() or root)}          # 隔离区的文件夹是另一个名字
+        if first.casefold() in names and os.path.lexists(inner := os.path.join(root, rest)):
+            return inner
+    return full
 
 
 def _path_inside(path: str, root: str) -> bool:
