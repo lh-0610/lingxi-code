@@ -224,7 +224,7 @@ def git_switch(branch: str, create: bool = False, start: str = "", repo: str = "
 
 def _switch(branch, create, start, repo) -> str:
     cwd, branch, start = _repo(repo), branch.strip(), start.strip()
-    if not branch or branch.startswith("-") or not _git(cwd, "check-ref-format", "--branch", branch):
+    if not branch or not _git(cwd, "check-ref-format", "--branch", branch):
         raise _Refused(f"分支名不对：{branch!r}")
     if start.startswith("-"):
         raise _Refused(f"start 写错了：{start!r}")

@@ -130,6 +130,28 @@ def test_the_card_warns_about_secrets(repo, name, text, words):
     assert f"{name}：" in shown and words in shown and "sk-abc" not in shown, "说在哪个文件，不把密钥抄出来"
 
 
+def test_keys_from_our_own_settings_are_recognised(repo, monkeypatch):
+    """没有特征的密钥，也认得出是设置里填的那个。"""
+    from src import secret_mask
+    commit(repo, "x.txt", "zhipu 1234567890.abcdef\n")
+    assert "密钥" not in card("git_push", {})
+    monkeypatch.setattr(secret_mask, "mask", lambda text: text.replace("1234567890.abcdef", "***"))
+    assert "x.txt：里面像是有密钥" in card("git_push", {})
+
+
+def test_a_remote_that_is_gone_falls_back(repo):
+    git(repo, "config", "remote.pushDefault", "早没了")
+    commit(repo, "b.py")
+    assert "main → origin" in card("git_push", {}) and "已推送 main → origin" in push()
+
+
+def test_a_slow_command_still_gets_its_text(repo):
+    """gh 要好几秒才读完说明：等的时候不能把说明再给一遍，会报错。"""
+    import sys
+    code, out, _err = R._run([sys.executable, "-c", "import sys, time; time.sleep(1.2); sys.stdout.buffer.write(sys.stdin.buffer.read())"], str(repo), 20, "说明\n第二行")
+    assert code == 0 and out.replace("\r", "") == "说明\n第二行"
+
+
 def test_a_secret_taken_out_again_is_still_in_the_history(repo):
     commit(repo, "cfg.py", 'KEY = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"\n')
     commit(repo, "cfg.py", 'KEY = os.environ["KEY"]\n')
