@@ -237,14 +237,20 @@ def _have(book) -> str:
     return text if len(text) < 4000 else text[:4000] + "…"
 
 
-def _about(book) -> list:
-    """用到的那几张表、那几列要说明的。"""
-    used, out = {}, []
+def _used(book) -> list:
+    """用到了哪几张表的哪几列：[(表, {列名})]。"""
+    used = {}
     for name, column in book.read:
         table, _name = book.columns.get(name, (None, ""))
         if table is not None:
             used.setdefault(id(table), (table, set()))[1].add(column)
-    for table, columns in used.values():
+    return list(used.values())
+
+
+def _about(book) -> list:
+    """用到的那几张表、那几列要说明的。"""
+    out = []
+    for table, columns in _used(book):
         out.append(_shape(table))
         out += [f"注意：{text}" for c, text in table.notes if not c or c in columns]
     return out
@@ -401,7 +407,9 @@ def _answer(book, heads, rows, total) -> str:
         lines.append(line)
         shown += 1
     if not rows:
-        lines = ["没有符合的行。"]
+        # 常见的是日期写法对不上（date(…) = '2026-03'）：说清楚存成什么样，不然它换着法子一遍遍试
+        days = [c.name for table, columns in _used(book) for c in table.columns if c.kind == tl.DATE and not c.has_time and c.name in columns]
+        lines = ["没有符合的行。", *(f"「{name}」存的是 2026-03-05 这样的文字；按月写 strftime('%Y-%m', \"{name}\") = '2026-03'" for name in days[:3])]
     count = f"{total} 行以上" if total >= COUNT_MAX else f"{total} 行"
     tail = [f"（共 {count}，只列了前 {shown} 行；要汇总就写进 SQL 里，别拿这几行去推）"] if total > shown else []
     about = _about(book)

@@ -99,3 +99,18 @@ def test_a_real_workbook(workspace):  # noqa: F811
     wb.save(workspace / "表.xlsx")
     assert '"1 月(终稿)"' in ask("表.xlsx") and "| 3.5 |" in ask("表.xlsx", sql='select sum("金额(元)") from "1 月(终稿)"')
     os.remove(workspace / "表.xlsx")               # 没有一直占着文件
+
+
+# ── 真模型用出来的（2026-12-26，本机 qwen3.5）──
+
+def test_how_to_ask_for_a_month_is_said(workspace):  # noqa: F811
+    """模型写了 date("下单时间") = '2026-03'，查出空的；以前只说「按天要写 date(…)」，它换着写法试了六次。"""
+    (workspace / "单.csv").write_text("日子,时刻,数\n2026-03-05,2026-03-05 10:30,1\n2026-04-01,2026-04-01 09:00,2\n", encoding="utf-8")
+    ask = tools.query_table.invoke
+    out = ask({"paths": ["单.csv"], "sql": "SELECT 数 FROM 单 WHERE date(时刻) = '2026-03'"})
+    assert "没有符合的行" in out and "strftime('%Y-%m', \"时刻\") = '2026-03'" in out and "2026-03-05 10:30:00 这样" in out
+    out = ask({"paths": ["单.csv"], "sql": "SELECT 数 FROM 单 WHERE 日子 = '2026-03'"})
+    assert "「日子」存的是" in out and "「时刻」" not in out
+    out = ask({"paths": ["单.csv"], "sql": "SELECT 数 FROM 单 WHERE strftime('%Y-%m', \"时刻\") = '2026-03'"})
+    assert "| 1 |" in out
+    assert "存的是 2026-03-05 这样的文字" not in ask({"paths": ["单.csv"], "sql": "SELECT 数 FROM 单 WHERE 日子 > '2026-01-01'"}), "查得到就不多嘴"

@@ -177,7 +177,8 @@ def _shape_column(table, name, cells, kept):
         # 零点的只写日期：一列里只要有一格带时间就全写上 00:00:00 的话，= '2026-01-31'、<= '2026-01-31'、和别的表按日期连接都对不上
         out = [None if i not in dates else dates[i].isoformat(sep=" ", timespec="seconds") if dates[i].time() != _dt.time(0) else dates[i].date().isoformat() for i in range(len(values))]
         if col.has_time:
-            table.note(f"「{name}」有的带时间：按哪天比、按天分组要写 date(\"{name}\")", name)
+            one = next(d for d in dates.values() if d.time() != _dt.time(0))
+            table.note(f"「{name}」带时间，存的是 {one:%Y-%m-%d %H:%M:%S} 这样：按哪天比、按天分组写 date(\"{name}\") = '{one:%Y-%m-%d}'，按月写 strftime('%Y-%m', \"{name}\") = '{one:%Y-%m}'", name)
         _keep_odd(table, name, "日期", filled, dates, lines, kept, len(values))
         return col, out
 
