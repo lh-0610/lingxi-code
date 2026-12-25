@@ -196,7 +196,7 @@ def engine():
     with _lock:
         if app.engine is None:
             app.engine = shell_engine.ShellBridge(lambda words: app.tell(site=words))
-            page.use_engine(app.engine)
+        page.use_engine(app.engine)          # 每次都登记：登记被放掉过（shell_engine.uninstall）的话，关浏览器会什么也不做
         return app.engine
 
 

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from urllib.parse import quote, unquote
 
 import pytest
@@ -378,3 +379,19 @@ def test_leftovers_of_dead_runs_are_swept(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
     electron_app._sweep()
     assert sorted(os.listdir(tmp_path)) == sorted([f"lingxi_browser_{os.getpid()}_b", "lingxi_browser_x_c", "别人的"])
+
+
+def test_closing_still_works_after_the_registration_was_dropped(monkeypatch):
+    """同一个进程里别的用例收尾时把引擎的登记放掉了，Electron 却还开着接着用：关浏览器得真的说给它听，不能悄悄什么也不做。"""
+    from src.browser import page, shell_engine
+    said = []
+    app = types.SimpleNamespace(engine=None, tell=lambda **words: said.append(words))
+    monkeypatch.setattr(electron_app, "_running", lambda: app)
+    try:
+        first = electron_app.engine()
+        shell_engine.uninstall()
+        assert electron_app.engine() is first
+        page.close_browser()
+        assert said and said[-1]["site"].get("shut") is True
+    finally:
+        shell_engine.uninstall()
