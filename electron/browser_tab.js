@@ -36,7 +36,8 @@ class Tab {
   /** web：网站自己要开的新窗口，内核已经建好的那个；没有就是我们开的空白标签。 */
   constructor(browser, id, { opener = null, web = null } = {}) {
     Object.assign(this, { browser, id, opener });
-    this.view = new WebContentsView({ webPreferences: browser.prefs, ...(web ? { webContents: web } : {}) });
+    // 设置各用一份：交给 Electron 的那份它会偷偷记上这个网页，共用的话之后「新」开的标签拿到的还是它
+    this.view = new WebContentsView({ webPreferences: { ...browser.prefs }, ...(web ? { webContents: web } : {}) });
     this.web = this.view.webContents;
     this.box = new View();                      // 露出来的那块：比网页窄的时候只是裁掉，网页不重排
     this.box.addChildView(this.view);

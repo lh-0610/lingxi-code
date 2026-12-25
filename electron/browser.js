@@ -214,7 +214,7 @@ class Browser {
       return { action: 'deny' };
     }
     return {
-      action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: { webPreferences: this.prefs },
+      action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: { webPreferences: { ...this.prefs } },
       createWindow: ({ webContents }) => this.add({ web: webContents, opener: from.id }, disposition !== 'background-tab').web,
     };
   }

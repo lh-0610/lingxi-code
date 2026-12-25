@@ -282,6 +282,22 @@ def test_new_windows(web, base):
 
 
 @real
+def test_a_blank_tab_after_a_popup_is_its_own_page(web, base):
+    """网页弹过新窗口再点 +：弹出来的那页还在，加号开的是另一个网页；关掉浏览器再开也好使（以前两个标签是同一个网页，之后再也打不开）。"""
+    write(web, base, "<a id=a href='/whoami' target=_blank>新窗口</a>")
+    show(web)
+    web.run("browser.tab.activeAt = Date.now(); return browser.tab.web.executeJavaScript(\"(document.getElementById('a').click(), 1)\", true)")
+    until(lambda: len(page._browser.tabs) == 2 and page._browser.current.url.endswith("/whoami") and not page._browser.current.loading, what="弹出来")
+    web.engine.new_tab()
+    until(lambda: len(page._browser.tabs) == 3, what="加号")
+    time.sleep(0.3)
+    ids, urls = web.run("const all = [...browser.tabs.values()]; return [all.map(t => t.web.id), all.map(t => t.url())]")
+    assert len(set(ids)) == 3 and urls[1].endswith("/whoami") and urls[2] == "about:blank", (ids, urls)
+    web.engine.call("close", timeout=10)
+    go(web, base + "/whoami")
+
+
+@real
 def test_a_new_page_cannot_ride_on_the_last_click(web, base):
     """灵犀（或者用户）刚点过一下，马上打开了别的网页：那一页一上来就弹的窗口不算是点出来的。"""
     write(web, base, "<h1>x</h1>")
