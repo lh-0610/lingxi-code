@@ -74,13 +74,14 @@ def _last_report(child) -> str:
 
 
 @tool(parse_docstring=True)
-def explore(question: str, thoroughness: str = "medium") -> str:
+def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str:
     """派一个只读子代理去弄清代码库里的一个问题（「X 怎么工作」「Y 在哪处理」「改 Z 影响哪些地方」），它在自己的上下文里搜、读，只交回带 `路径:行号` 的报告。
     要读 3 个以上文件才弄得清的问题先派它；几个互不相关的问题同一轮各派一个，会并行跑。它看不到你的对话。
 
     Args:
         question: 要查清的问题：查什么、已经知道什么、拿来干嘛，写完整。
         thoroughness: "quick" 几轮内给出最可能的位置；"medium"（默认）把主要调用链走通；"thorough" 入口、分支、测试都找全（慢）。
+        agent: 让哪个专门的子 Agent 去（系统提示「专门的子 Agent」里的名字）；一般留空。
     """
     from .agent import agent_loop
     from .roles import get_explore_system_prompt
@@ -94,10 +95,21 @@ def explore(question: str, thoroughness: str = "medium") -> str:
     parent = _session.current_session()
     project_root = _project_cwd()
 
+    who, tools, model = None, EXPLORE_TOOL_NAMES, None
+    if agent.strip():
+        from . import agent_defs
+        try:
+            who = agent_defs.find(agent)
+        except ValueError as e:
+            return str(e)
+        tools, model = who.allowed(EXPLORE_TOOL_NAMES), agent_defs.model_index(who)
+        if not tools:
+            return f"「{who.name}」的定义里没有一个只读的工具，不能用 explore 派；要它改文件就用 spawn_agents。"
+
     child = _session.Session()
     child.is_subagent = True
     child.agent_mode = "act"
-    child.current_model_index = parent.current_model_index
+    child.current_model_index = parent.current_model_index if model is None else model
     # 用量并入父运行（账本里单独列 subagent 一行）：子代理花的钱是这次任务的成本，
     # 只记在它自己那个用完就丢的会话上，等于没记。
     child.parent_run_ledger = getattr(parent, "run_ledger", None)
@@ -106,9 +118,9 @@ def explore(question: str, thoroughness: str = "medium") -> str:
     child.project = project_root
     child.worktree = project_root       # 子代理沙箱以它为界：只能读项目里的文件
     child.also_reads = tuple(_session.extra_roots(parent))      # 和附加目录里的
-    child.allowed_tools = set(EXPLORE_TOOL_NAMES)
+    child.allowed_tools = set(tools)
     child.max_rounds = max_rounds
-    child.system_prompt_override = get_explore_system_prompt(project_root, child.also_reads)
+    child.system_prompt_override = get_explore_system_prompt(project_root, child.also_reads) + (who.prompt() if who else "")
     child.chat_history = [
         SystemMessage(content=child.system_prompt_override),
         HumanMessage(content=f"{question}\n\n（彻底程度：{depth}）"),
@@ -163,7 +175,7 @@ def explore(question: str, thoroughness: str = "medium") -> str:
         usage = getattr(child, "session_token_usage", {}) or {}
         logger.info(f"explore（{depth}）：{rounds} 轮，输入 {usage.get('input', 0)} token，"
                     f"{time.monotonic() - started:.0f}s，问题 {question[:60]!r}")
-        return f"{report}\n\n（探索子代理：{depth}，{rounds} 轮）"
+        return f"{report}\n\n（{f'子 Agent「{who.name}」' if who else '探索子代理'}：{depth}，{rounds} 轮）"
     finally:
         if child.key:
             _session.drop(child.key)

@@ -290,6 +290,12 @@ def get_system_prompt(web_search=None):
             base += _skills_text()
         except Exception as _skill_err:
             logger.warning(f"操作手册的清单拼不出来: {_skill_err}")
+        if not getattr(_sess, "is_subagent", False):         # 子 Agent 不能再派子 Agent
+            try:
+                from .agent_defs import catalog_text as _agents_text
+                base += _agents_text()
+            except Exception as _agent_err:
+                logger.warning(f"子 Agent 的清单拼不出来: {_agent_err}")
 
     # 当前激活项目 → 注入项目上下文，让 AI 知道默认工作目录。
     # 注：必须用 isdir 校验（不能只看非空），否则项目目录被删后还会注入失效的上下文，
@@ -359,6 +365,9 @@ def get_system_prompt(web_search=None):
     task_map = getattr(_session.current_session(), "task_map", "")
     if task_map:
         base = base + "\n\n" + task_map
+
+    # 按定义文件派出去的子 Agent：它自己的做法放最后（agent_defs.AgentDef.prompt）
+    base = base + getattr(_session.current_session(), "agent_prompt", "")
 
     # ⚠ 到此为止都是**跨轮稳定**的内容。Plan/Act 提示、任务计划、任务台账已经挪到
     #   get_volatile_context()，由 streaming 追加到发送历史尾部——原因见那个函数的注释。

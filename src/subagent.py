@@ -172,7 +172,7 @@ def _registry(parent_sess) -> dict:
     return reg
 
 
-def _new_child(parent_sess, task: str, index: int, project_root: str, parent_ui) -> _ChildRun:
+def _new_child(parent_sess, task: str, index: int, project_root: str, parent_ui, who=None) -> _ChildRun:
     """建子会话 + 隔离区，登记到父会话的注册表（还没开跑）。"""
     child = _session.Session()
     child.is_subagent = True
@@ -183,6 +183,14 @@ def _new_child(parent_sess, task: str, index: int, project_root: str, parent_ui)
     # 继承思考档位（不是布尔的 开/关）：子代理和父会话保持同一强度
     child.reasoning_effort = parent_sess.reasoning_effort
     child.project = project_root
+    if who is not None:                      # 按定义文件来的（agent_defs.py）：只在原本能用的里面收窄
+        from . import agent_defs
+        from .tools import get_tool_map
+        if (model := agent_defs.model_index(who)) is not None:
+            child.current_model_index = model
+        child.agent_prompt = who.prompt()
+        if who.tools is not None or who.denied:
+            child.allowed_tools = set(who.allowed(get_tool_map()))
     _session.bind_thread(child)
     try:
         system_prompt = get_system_prompt()
@@ -366,7 +374,7 @@ def can_resume(run: _ChildRun) -> bool:
             and bool(run.worktree_path) and os.path.isdir(run.worktree_path or ""))
 
 
-def spawn(tasks: list[str], project_root: str, parent_ui=None, *, wait: bool = True) -> list[dict]:
+def spawn(tasks: list[str], project_root: str, parent_ui=None, *, wait: bool = True, who=None) -> list[dict]:
     """把独立的任务派给并行子 Agent。wait=True 等全部结束并收回（合并）；
     wait=False 派出就返回编号，之后用 status / send / stop 管它们。"""
     tasks = [str(t).strip() for t in (tasks or []) if str(t).strip()]
@@ -399,7 +407,7 @@ def spawn(tasks: list[str], project_root: str, parent_ui=None, *, wait: bool = T
 
     runs = []
     for i, task in enumerate(tasks, 1):
-        run = _new_child(parent_sess, task, i, project_root, parent_ui)
+        run = _new_child(parent_sess, task, i, project_root, parent_ui, who)
         runs.append(run)
         if not run.error:
             _start(run, parent_sess)

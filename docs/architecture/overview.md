@@ -99,6 +99,7 @@ src/                     # 主代码
   xlsx_keep.py           # 改已有 Excel 时 openpyxl 保不住的：图表和扩展区放回去，会丢的先比出来拒绝
   sheet_shift.py / sheet_ops.py   # 插删行列时全工作簿的引用照 Excel 的规矩挪 / edit_excel 的排序、筛选、格式、合并、冻结、加图表
   session_export.py      # 会话导出成网页 / Markdown
+  agent_defs.py          # 子 Agent 的定义文件（.lingxi/agents、.claude/agents、自带 agents/）
   skills.py              # 操作手册（SKILL.md）：清单进系统提示，正文用 load_skill 翻开；自带的在仓库根 skills/
   tools_window.py / win_windows.py   # window_screenshot：看桌面窗口；自己起的程序直接看，别的每次都问
   notebook_run.py        # 从头跑笔记本、输出写回；不需要装 Jupyter

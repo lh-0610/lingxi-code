@@ -50,6 +50,20 @@ def _places() -> list:
     return [*out, (mine_dir(), MINE), (os.path.join(paths._resource_dir(), "skills"), BUILTIN)]
 
 
+def split_head(text, file="") -> tuple:
+    """「--- YAML --- 正文」→ (开头那几项, 正文)；没有开头的是 (None, 原文)。"""
+    m = _HEAD.match(text)
+    if not m:
+        return None, text
+    try:
+        import yaml
+        head = yaml.safe_load(m[1])
+    except Exception as e:                               # 冒号没加引号之类：逐行认，认得出名字和说明就行
+        logger.info(f"{file} 的开头不是标准的 YAML（{type(e).__name__}），按行读")
+        head = {k: v.strip() for k, v in (line.split(":", 1) for line in m[1].splitlines() if ":" in line and not line.startswith((" ", "\t")))}
+    return (head, text[m.end():]) if isinstance(head, dict) else (None, text)
+
+
 def _read(folder, source):
     """一个文件夹 → Skill；不像样的是 None。"""
     file = os.path.join(folder, "SKILL.md")
@@ -60,20 +74,12 @@ def _read(folder, source):
             text = f.read().replace("\r\n", "\n")
     except (OSError, UnicodeDecodeError):
         return None
-    m = _HEAD.match(text)
-    if not m:
-        return None
-    try:
-        import yaml
-        head = yaml.safe_load(m[1])
-    except Exception as e:                               # 冒号没加引号之类：逐行认，认得出这两项就行
-        logger.info(f"手册 {file} 的开头不是标准的 YAML（{type(e).__name__}），按行读")
-        head = dict(line.split(":", 1) for line in m[1].splitlines() if ":" in line and not line.startswith((" ", "\t")))
-    if not isinstance(head, dict):
+    head, body = split_head(text, file)
+    if head is None:
         return None
     name = str(head.get("name") or os.path.basename(folder)).strip()
     about = " ".join(str(head.get("description") or "").split()).strip("'\"")
-    body = text[m.end():].strip("\n")
+    body = body.strip("\n")
     if not NAME_RE.match(name) or not about or not body.strip():
         return None
     return Skill(name, about, source, folder, body)

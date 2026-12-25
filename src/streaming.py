@@ -57,7 +57,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         code_lines = str(args.get("code") or "").strip().splitlines()
         detail = str(args.get("description") or "").strip() or (code_lines[0][:80] if code_lines else "")
     elif name == "explore":
-        detail = f"{str(args.get('question', ''))[:80]}（{args.get('thoroughness', 'medium')}）"
+        who = f"「{args['agent']}」" if args.get("agent") else ""
+        detail = f"{who}{str(args.get('question', ''))[:80]}（{args.get('thoroughness', 'medium')}）"
     elif name == "read_files":
         detail = "、".join(str(p) for p in (args.get("paths") or []))
     elif name == "query_table":
@@ -2009,12 +2010,13 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
         logger.info(f"知识库模式拒绝调用 {name}")
         return
 
-    # 只读探索子代理：只能用分给它的读/搜工具（正常情况下模型只看得到这些，这里是双保险）
+    # 只给了部分工具的子 Agent（只读探索、按定义文件派的）：只能用分给它的（正常情况下模型只看得到这些，这里是双保险）
     _allowed = getattr(state, "allowed_tools", None)
     if _allowed and name not in _allowed:
-        ui.show_message(f"\n⛔ 探索子代理不能调用 {name}（只读）\n", "tool_tag")
+        read_only = bool(getattr(state, "system_prompt_override", None))
+        ui.show_message(f"\n⛔ {'探索子代理' if read_only else '这个子 Agent '}不能调用 {name}{'（只读）' if read_only else ''}\n", "tool_tag")
         state.chat_history.append(ToolMessage(
-            content=f"已拒绝执行 `{name}`：你是只读的探索子代理，只能用 {', '.join(sorted(_allowed))}。",
+            content=f"已拒绝执行 `{name}`：{'你是只读的探索子代理，' if read_only else '你的定义里没给这个工具，'}只能用 {', '.join(sorted(_allowed))}。",
             tool_call_id=call_id,
         ))
         logger.info(f"探索子代理拒绝调用 {name}")

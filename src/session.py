@@ -77,6 +77,8 @@ _SESSION_FIELDS = {
     "allowed_tools": lambda: None,
     "max_rounds": lambda: None,
     "system_prompt_override": lambda: None,
+    # 按定义文件派出去的子 Agent（agent_defs.py）：接在系统提示最后的那一段，每轮重渲染时都要带上
+    "agent_prompt": lambda: "",
     # 这次任务的代码地图（repo_map.build_task_map，每条新消息开跑前重算；运行期，不持久化）
     "task_map": lambda: "",
     # ── B03 运行记录（随会话 JSON 的 progress 持久化）──

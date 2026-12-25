@@ -11,12 +11,13 @@ from . import state
 
 
 @tool(parse_docstring=True)
-def spawn_agents(tasks: list[str], wait: bool = True) -> str:
+def spawn_agents(tasks: list[str], wait: bool = True, agent: str = "") -> str:
     """把几个相互独立、改不同文件的子任务派给并行子 Agent，各自在隔离的 worktree 里改，完成的自动合并回项目。有依赖或会改同一文件的任务别用，按计划顺序做。
 
     Args:
         tasks: 子任务列表，每条写清楚要做什么、改哪些文件、怎么算做完。
         wait: True（默认）等全部跑完再返回汇总；False 派出就返回编号（a1、a2…），你接着做别的，之后用 agent_status 收回结果、message_agent 补充要求、stop_agent 停掉。这一轮结束前要收回。
+        agent: 让哪个专门的子 Agent 去做（系统提示「专门的子 Agent」里的名字），这几个任务都归它；一般留空。
     """
     from . import session as _session
     cur = _session.current_session()
@@ -32,6 +33,17 @@ def spawn_agents(tasks: list[str], wait: bool = True) -> str:
     if not project_root or not os.path.isdir(project_root):
         return "无法确定主项目根目录，不能派生并行子 Agent。"
 
+    who = None
+    if agent.strip():
+        from . import agent_defs
+        from .tools import get_tool_map
+        try:
+            who = agent_defs.find(agent)
+        except ValueError as e:
+            return str(e)
+        if not who.allowed(get_tool_map()):
+            return f"「{who.name}」的定义里写的工具这里一个都没有，派不出去。"
+
     # 先问用户：子 Agent 改文件、跑命令都不再逐条确认，做完改动直接合并回项目。以前派之前
     # 也不问，"手动"模式下模型派个子 Agent 就绕开了全部确认。只有"跳过权限确认"模式放行
     # （判定在 control/cards.py 的 confirm_command，按危险操作对待、不给"记住"）。
@@ -45,6 +57,7 @@ def spawn_agents(tasks: list[str], wait: bool = True) -> str:
         listed = "\n".join(f"{i}. {str(t).strip()}" for i, t in enumerate(tasks, 1) if str(t).strip())
         allowed, feedback = ui.confirm_command(
             f"{SPAWN_AGENTS_PREFIX}（{len([t for t in tasks if str(t).strip()])} 个）：\n{listed}\n\n"
+            + (f"都按子 Agent「{who.name}」（{who.where}）的定义来做。\n" if who else "") +
             "它们会在各自的隔离区里改文件、执行命令，不再逐条问你；做完后改动会自动合并回项目。",
             kind=KIND_SPAWN)
         if not allowed:
@@ -54,7 +67,7 @@ def spawn_agents(tasks: list[str], wait: bool = True) -> str:
             return msg
 
     from . import subagent
-    results = subagent.spawn(tasks, project_root, ui, wait=bool(wait))
+    results = subagent.spawn(tasks, project_root, ui, wait=bool(wait), who=who)
     if not wait:
         lines = ["已在后台派出子 Agent："]
         for r in results:

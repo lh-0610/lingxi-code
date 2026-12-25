@@ -24,6 +24,16 @@
 - 跑满上限时多调一次模型（不带工具）把已查到的写成报告，而不是只交回"已达上限"；父任务停止时子代理跟着停
 - 遥控只读模式不放行：子代理能读项目里任何文件，绕得过敏感文件黑名单
 
+## 子 Agent 的定义文件（src/agent_defs.py，2026-12-26）
+
+一份 `.md` 写清一个子 Agent：名字、什么时候用、按什么做法、能用哪些工具、用哪个模型。主 Agent 派 `explore` 或 `spawn_agents` 时用 `agent` 点名；系统提示里只列名字和一句说明（子 Agent 自己的提示里不列，它不能再派）。
+
+- 放在三处，同名时前面的盖过后面的：本项目 `.lingxi/agents/`、`.claude/agents/`；我的 `chat_memory/agents/`；自带 `agents/`（审查代码、查安全，都只读；打包在 `lingxi.spec` 里）。格式和 Claude Code 的一样，工具名会换成这里的；`Bash(git:*)` 这种只放行一部分的没有对应，不给。
+- **只能收窄**：`tools` / `disallowedTools` 是在原本能用的里面挑，写什么都不会让 explore 能改文件、让子 Agent 出隔离区。挑完一个不剩就不派——`allowed_tools` 空着会被当成没有限制。
+- **项目里的不可信**：`model` 不认（不能替用户挑贵的模型），做法前面加上和项目规则一样的那段优先级说明，派之前的确认卡写明是项目带来的。
+- 做法接在系统提示最后：explore 在 `system_prompt_override` 里，spawn 的在 `Session.agent_prompt`（streaming 每轮重渲染，只写进历史第一条会丢）。
+- 测试 `test_agent_defs.py`。两个自带的没让真模型跑过，审得好不好没有数据。
+
 ## 代码模式与代码地图（src/tools_code.py + repo_map.py）
 - DeepSeek 一轮只调 1.2~1.6 个工具、批量工具给了也不用，这两样不靠它自觉
 - `repo_map.build_task_map`：大项目（≥30 个源码文件，任何语言）里每条新消息开跑前，按任务里的词（IDF 加权，中文切 2~4 字）和引用图挑最多 12 个文件，列出类 / 函数和行号，放在系统提示词末尾（`session.task_map`）。最高分 <15（任务词在代码里对不上）时改给项目概览：压缩过的三层目录树 + PageRank 挑的核心文件；消息短于 6 字什么都不给
