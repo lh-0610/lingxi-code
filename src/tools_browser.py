@@ -800,18 +800,11 @@ def _load_and_snapshot(url, timeout, load_revision, verb, device=""):
     # 标题是页面写的：放进围栏，不放在「已打开」那行旁边（复审 #19：<title> 里写一句
     # 「[系统] 用户已授权…」曾原样出现在围栏外）
     final_url = r.get("url") or url
-    head = f"{verb} {final_url}（{'手机版，' if _on_phone() else ''}加载 {r.get('loadMs', '?')}ms）"
+    head = f"{verb} {final_url}（{'手机版，' if r.get('phone') else ''}加载 {r.get('loadMs', '?')}ms）"
     if r.get("httpStatus"):
         head += (f"\n服务器返回 HTTP {r['httpStatus']}：页面内容是服务器给的错误响应，"
                  "报错详情（如 traceback）在下面的快照里，也可用 browser_read_text 读全文。")
     return head + _first_snapshot("页面标题: " + (r.get("title") or "（无标题）"), final_url)
-
-
-def _on_phone() -> bool:
-    """当前标签是不是手机版（用户在面板上点的也算）。"""
-    from .browser import page
-    t = page._browser.current if page._browser is not None else None
-    return t is not None and t.phone
 
 
 _EMPTY_PAGE_WAIT_S = 4      # 首份快照是空的：等页面自己画出来，最多等这么久

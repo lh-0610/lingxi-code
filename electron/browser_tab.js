@@ -250,7 +250,7 @@ class Tab {
   /** 打开一个网址，等它加载完。改过的代码要跑新的，所以先丢掉留着的旧脚本。 */
   async open(url, job) {
     const t0 = performance.now(), say = (ok, more) => ({
-      ok, loaded: true, url: this.url(), title: this.web.getTitle(), loadMs: Math.round(performance.now() - t0), error: null, nav: this.nav, tab: this.id, ...more,
+      ok, loaded: true, url: this.url(), title: this.web.getTitle(), loadMs: Math.round(performance.now() - t0), error: null, nav: this.nav, tab: this.id, phone: !!this.phone, ...more,
     });
     await this.ready;
     this.opening?.end({ ok: false, error: '被新的导航取代' });
