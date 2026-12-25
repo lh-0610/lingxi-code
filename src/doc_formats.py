@@ -25,7 +25,7 @@ from xml.etree import ElementTree as ET
 
 # 单个 XML 部件解压后最多这么大（字节）。正常文档远小于它；超了多半是压缩炸弹
 MAX_PART_BYTES = 64 * 1024 * 1024
-# Excel 每个工作表最多列这么多行，所有工作表合计最多这么多行（再多交给 pandas / openpyxl 脚本）
+# Excel 每个工作表最多列这么多行，所有工作表合计最多这么多行（再多用 query_table 查）
 MAX_SHEET_ROWS = 5000
 MAX_TOTAL_ROWS = 20000
 # 文件超过这么大用 openpyxl 的只读模式（快、省内存，但拿不到合并单元格，也不再单独读公式）
@@ -280,8 +280,7 @@ def read_xlsx(path: str):
             if more:
                 what = (f"这个工作表还有 {more} 行有内容没列出来" if rows else
                         f"一次最多列 {MAX_TOTAL_ROWS} 行，已被前面的工作表用完：这个工作表的 {more} 行内容一行都没列")
-                lines.append(f"（{what}；完整处理请用 run_code / run_command 写个"
-                             " pandas 或 openpyxl 脚本）")
+                lines.append(f"（{what}；要筛选、汇总用 query_table）")
             lines.append("")
     finally:
         values.close()

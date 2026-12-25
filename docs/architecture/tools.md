@@ -27,6 +27,7 @@
 | `append_file` | 追加（**弹 diff 确认卡**） |
 | `edit_file` | 精确字符串替换（比 write_file 安全省 token；**弹 diff 预览卡** + 路径白名单）；成功后回显改完的那一段（带行号、前后各 2 行，超过 16 行只露头尾）——以前只回"第 N 行附近替换 1 处"，模型常再读一遍确认 |
 | `notebook_edit` | 按单元格改 Jupyter 笔记本（`tools_notebook.py`，对标 Claude Code 的 NotebookEdit）：`mode` = replace（默认）/ insert / delete，`cell` 从 1 数、和 `read_file` 的「### Cell N」一致（insert 时是新格的位置，总数 + 1 = 加在最后），`cell_type` 换类型。以前只能 edit_file 改 JSON 原文，要对齐引号、转义、按行切的 source 数组，极易改坏。**写盘走 write_file 同一条路**：子 Agent 沙箱 → 写前快照 → 确认卡 → `_locked_write`（锁内核对、留撤销记录）→ 作废旧验证结论；确认卡给人看的是单元格文字的 diff（`_render`，同 read_file 的样子），不是 JSON。**尽量保持文件原样**（`_dump`）：缩进按原文件（Jupyter 默认 1 格）、键顺序照读进来的、source 原来是按行切的数组就还切成数组、是字符串就还是字符串、末尾换行照旧。改了代码格的源码就**清掉旧输出和执行序号**（那是旧代码的结果，留着会被当成新代码跑出来的）；换成非代码格去掉输出字段，换成代码格补空的。nbformat 4.5 起（或已有单元格带 id）给新格配不重复的 8 位 id。不是 .ipynb、文件不存在（新建用 write_file）、坏 JSON、越界都不写。Plan 模式拦（不在只读白名单）。测试 `scripts/test_notebook_edit.py`（真实 `_execute_tool` 入口；9 组变异全部被抓住） |
+| `query_table` | 用 SQL 查 Excel / CSV（`tools_table.py`），一次最多 6 个文件，可以对着查；不给 `sql` 就介绍有哪些表和列。只读：不弹卡、Plan 放行、可并行、`run_code` 里能调；拦「读文件」的钩子（`Read`）也管它。见下面「查表」 |
 | `write_excel` / `edit_excel` | 生成 / 修改 Excel（`tools_office.py` + `doc_writers.py`，openpyxl）。生成按 `sheets` 结构：`=` 开头写公式（结果在写盘前算好填进去，见下面「公式结果写进文件」；另外标着 `fullCalcOnLoad`，Excel / WPS 打开时以它重算的为准）、`YYYY-MM-DD` 存成日期、`'` 开头原样存文字；表头（默认开：加粗、冻结首行、筛选）、按内容自动列宽（汉字算两格；公式算完后数字放不下的再加宽，见下面「列宽」）、`formats` 按列数字格式、`merge`、`freeze`、`charts`（柱 / 条 / 折线 / 饼；没给位置时放在数据右边、几个图从上往下排开）。**图表要显式写 `delete=0`（坐标轴）和 `overlay=0`（标题、图例）**：openpyxl 3.1 缺省不写，LibreOffice 照样画，Excel 却不显示坐标轴、把标题和图例压在绘图区上（用 Excel 导出 PDF 实测）。修改：`set`（一格或从某格起写一块）/ `append_rows` / `clear` / `add_sheet` / `delete_sheet` / `rename_sheet`（顺带改公式、定义名称、图表、数据验证、条件格式、文档内超链接、透视表来源里对旧表名的引用，openpyxl 自己不改；存好后再扫一遍成品，还剩的列出来让用户手动改）。**openpyxl 不写公式的结果**，连没碰过的公式格原来存着的也会丢，所以每次修改都要全部重算、重填（同上）；一格里局部加粗 / 变色用 `rich_text=True` 保住。**openpyxl 读不全**：实测打开再保存会丢图片、形状 / 文本框、迷你图（Excel 2010 扩展），所以改之前先做一次不改内容的打开再保存，按类别比对元素个数（图片、形状、图表、批注、数据验证、条件格式、超链接、套用表格、扩展、合并、定义名称、透视表、宏、切片器、外部链接、控件……），少了任何一样就拒绝、列出会丢什么，原文件不动 |
 | `write_document` / `edit_document` | Markdown 生成 Word / PPT / PDF（按扩展名），修改 Word / PPT（`tools_office.py` + `doc_writers.py`）。Markdown 先用 markdown 库转 HTML 再收成块（标题、段落、列表、表格、代码、引用、图片、分页），Word / PPT 从块生成，PDF 用 HTML + CSS 交给浏览器内核排版（`pdf_web.py`）。单独一行的 `---`（前一行是空行；「文字\\n---」是 setext 二级标题，代码块里的不算）在 Word / PDF 里分页、在 PPT 里分页。Word：默认版面改成 A4、四边 2cm、五号（10.5 磅）正文单倍行距、段后 4 磅，一级标题 20 磅；英文数字用 Calibri、中文微软雅黑，并去掉主题字体属性（自带模板是 Letter 纸、左右边距 3.17cm、正文主题字体 Cambria 衬线体、段后 10 磅——实测一份简历内容比原 PDF 少两成却排成 7 页对 4 页，改后 5 页；同一个 rFonts 上主题属性比明确字体优先，所以要删掉）、链接是真超链接、有序列表写明编号（python-docx 的 List Number 会跨列表接着数）、宽图缩到 15.5cm。PPT：16:9——自带模板是 4:3，改页面尺寸后要把母版和各版式的占位符横向拉开，且**四个位置值先读后一起写**（版式里没写位置的占位符，单设 left / width 会新建 top / height 为 0 的位置，PowerPoint 里标题被挤到最上面切掉一半，LibreOffice 看不出来；先拉版式后拉母版，免得继承的值被拉两遍）；有序列表自己写编号并去掉占位符默认的项目符号（不然是「• 1.」）；第一页只有一级标题加一段文字做封面，有表格 / 图片的页用「仅标题」版式自己摆，其余「标题和内容」；`>` 引用块是演讲者备注；版式按名字找、找不到按占位符组成找（自定义模板）。PDF：**浏览器排版**——Markdown（加 `md_in_html`，`<div markdown="1">` 里照样解析）拼成完整 HTML，默认一套文档样式（A4、上下 15mm 左右 17mm、10 磅正文、二级标题带色条下划线、表格细线），可选参数 `css` 接在默认样式后面覆盖；交给不露面的 Electron 页面打印（`electron/print.js`；界面里用外壳那个，`-p` 用 `electron_app.printer`），工具线程分片等（看停止标志，60 秒超时）。**Chromium 打印时认 CSS `@page` 的纸张大小，不认页边距**（实测内容贴纸边），所以 `page_setup` 解析 `@page` 的 size / margin 交给打印参数。页面不跑 JS；拦截器只放行 file: / data:，拦下的网络资源在结果里列出。排不了（没有 Electron、打印失败、超时）就报错说原因，不留半份文件。测试 `test_pdf_web.py`、真打印 `test_shell_print.py`。修改：`replace`（只在同一段落里找，跨 run 替换，换上的字沿用匹配开头那个 run 的格式；多处要 `all`）；Word 另有 `insert_after` / `insert_before` / `delete`（按段落里的原文定位，要唯一）/ `append`；PPT 另有 `add_slide` / `set_slide` / `delete_slide` / `move_slide`。**python-pptx 只在第一次取 `prs.slides` 时给幻灯片部件编号**，新页按「页数 + 1」起名：删过页再加页会和留下的某页重名、保存时互相覆盖（实测），所以每次删 / 挪之后 `_renumber`。PDF 不支持修改。写盘：确认卡上是 `render_text`（read_file 的读法）的新旧对比，`_locked_write(new_bytes=...)` 写字节、留撤销记录；完成前的 `git_diff` 对这几种扩展名也按文字对比（Git 里替换 "Binary files differ"，未跟踪的新文件和非 Git 项目同样处理） |
 | `list_directory` | 列目录 |
@@ -65,6 +66,30 @@
 > **「允许并记住」逐段判**（`permission_modes.command_trust`）：命令链按 cmd 的规矩切段（只认双引号，换行也算分隔），每段的程序都记住过、或只看不改（cd / dir / type / findstr / head…），而且没有往文件里写输出，才不再询问；`if` / `for` / `start` 后面跑的是什么拆不准，不沿用也不给记。记的是第一个还没记住的那段（`cd web && npm test` 记 npm）。危险命令除了正则再按词判一遍（`_destructive_words`）：开关在哪个位置、git 前面带不带 `-C 目录` 都认。
 
 > **命令留下的后台进程**（`start /b …`）占着输出管道时，主进程退出后最多再等 2 秒就返回，结果里提示改用 `background=True`；读线程继续把它的输出读走扔掉，不去关管道（关会卡住，也会让那个进程一打印就出错）。
+
+### 查表（query_table，2026-12-25）
+
+`read_file` 读表一次最多 2 万行，而且整张进上下文；写 pandas 脚本每次要确认。`query_table` 读进内存的 sqlite 里查，只交回结果。10 万行 4 列：CSV 读 2 秒，xlsx 读 6 秒，分组汇总几十毫秒。
+
+**算错比报错糟得多**，两份代码里大半是在防这个。改的时候守住：拿不准就不动它，动了就进 `Table.notes` 说清是哪几行；说明带着它讲的是哪一列，查询只把用到的列的说明带给模型。
+
+- **读表**（`table_load.py`）
+  - 数字：CSV 里什么都是文字，一列非空的都像数字才当数字。0 开头、超过 15 位、列名叫编号 / 电话 / 身份证的留成文字。八成以上像数字、剩几格不是的，那几格当空着，原文另放一列 `列名_原文`
+  - 「—」「无」在数字列、日期列里是没填，在文字列里是正经的值，留着
+  - 日期统一成 `2026-01-05`；`01/02/2026` 分不清日和月的不认，说一声
+  - 合计行不算进来（不然会加两遍），另放在 `表名_合计行`；近一半都写着合计的不动它
+  - 表头自己找：跳过大标题、认两层合并的表头、认年份 / 月份当表头；没有表头就用字母叫，第一行数据不丢
+  - 竖着合并的格：文字填到每一行，数字不填（会重复加）
+  - 公式没存结果的格、藏着的行、错误值、同一页上的第二张表，都说一声
+  - 读之前重新认范围（`reset_dimensions`）：有的程序把范围写成 A1，不重认只读得到一格
+  - 太大就不查（500 万格），不查一部分
+- **查**（`table_query.py`），sqlite 不报错、直接给错数的几处：
+  - 双引号里的列名写错，默认当成一段文字，`SUM` 给 0：关掉（`SQLITE_DBCONFIG_DQS_*`）；单引号写列名的，结果最前面提醒
+  - 整数除整数去掉小数：`/` 一律改写成 `* 1.0 /`（引号、注释里的不动）
+  - 日期条件没写成 `2026-01-05`，按字比会比错：退回去让改
+- **只读**：授权回调只放行查询，加上只收 `SELECT` / `WITH` 开头的；20 秒没完就停，点停止也停；内存上限是整个进程的，sqlite 只许调低，所以定在平时碰不到的 1.5 GB
+- 同一组文件没变（大小、修改时间）就不重读，10 分钟没人用就丢掉
+- 测试：`test_table_load.py`、`test_table_query.py`、`test_tools_table.py`；和真 Excel 算的对一遍在 `test_office_real.py`（xlsx、CSV、制表符文本三种存法）
 
 ### 文档看一眼（read_image 看文档 + 右侧预览，2026-12-17）
 

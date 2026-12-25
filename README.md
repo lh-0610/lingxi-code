@@ -63,6 +63,7 @@
 - 点「删除」「提交订单」这类有后果的操作每次都问；本机 dev server 默认放行，公网网站第一次要你同意
 
 ### 办公文档
+- `query_table` 用 SQL 查 Excel / CSV：筛选、汇总、几张表对着查，几十万行也行，不用写脚本；合计行、不是数字的格这些会说清楚怎么算的
 - `read_file` 直接读 Excel / Word / PPT / PDF；Markdown 一步生成 Word、PPT、PDF，也能改已有的 Excel / Word / PPT（保留原来的格式）
 
 ### 命令行（不开窗口）

@@ -60,6 +60,9 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = f"{str(args.get('question', ''))[:80]}（{args.get('thoroughness', 'medium')}）"
     elif name == "read_files":
         detail = "、".join(str(p) for p in (args.get("paths") or []))
+    elif name == "query_table":
+        files, sql = args.get("paths") or [], " ".join(str(args.get("sql") or "").split())
+        detail = "、".join(str(p) for p in (files if isinstance(files, list) else [files])) + (f" · {sql}" if sql else "")
     elif name in ("read_file", "write_file", "append_file", "edit_file", "delete_path"):
         detail = args.get("path", "")
     elif name == "notebook_edit":
@@ -222,6 +225,7 @@ PLAN_MODE_READONLY_TOOLS = {
     "read_background_output", "list_background_commands",  # 读后台输出也算只读
     "stop_agent",  # 停掉子 Agent 不改项目。agent_status 不在这里：它收回时会把改动合并进项目
     "code_map",  # 代码地图只读扫描
+    "query_table",  # 用 SQL 查 Excel / CSV：读进内存的库里查，只放行 SELECT
     "describe_mcp_tools",  # 只是查 MCP 工具的说明，不调用它们
     "git_diff", "git_log", "git_status",  # 只读 git：只看 diff/log/status，绝不碰 commit/add/push
     # 注意 `check_code` **不在**这份白名单里：配了 config 的 `check_command` 之后它就执行
@@ -1772,6 +1776,7 @@ PARALLEL_SAFE_TOOLS = {
     "git_diff", "git_log", "git_status", "check_code", "read_background_output",
     "list_background_commands", "fetch_url", "web_search",
     "read_image",  # 读图：只读文件 + 视觉识别，无磁盘副作用
+    "query_table",  # 查表：只读；自己有锁，一次查一个
     "get_project_instructions",  # 读取项目规则文件，只读
     "describe_mcp_tools",  # 读已经拉到本地的 MCP 工具说明，不调远程
     # browser_* 一律不并行（连只读的也不）：单页有状态，快照会重置 ref、动作互相踩（§5.3）

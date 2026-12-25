@@ -28,7 +28,7 @@ from langchain_core.tools import tool
 CODE_TOOL_NAMES = (
     "read_file", "read_files", "search_files", "search_in_file", "list_directory",
     "find_definition", "find_references", "code_map", "related_files", "find_tests",
-    "git_diff", "git_log", "git_status", "get_project_instructions",
+    "git_diff", "git_log", "git_status", "get_project_instructions", "query_table",
 )
 
 _TIME_LIMIT_S = 60
@@ -213,7 +213,7 @@ def run_program(code: str, time_limit: float = _TIME_LIMIT_S) -> str:
 @tool(parse_docstring=True)
 def run_code(code: str, description: str = "") -> str:
     """写一小段 Python，一轮里连着调好几次读 / 搜工具，只交回 print 出来的内容——要看好几个文件、搜好几个词、或要在结果里挑东西时用它。
-    用 `tools.工具名(参数)` 调：read_file、read_files、search_files、search_in_file、list_directory、find_definition、find_references、code_map、related_files、find_tests、git_diff、git_log、git_status、get_project_instructions。只读。
+    用 `tools.工具名(参数)` 调：read_file、read_files、search_files、search_in_file、list_directory、find_definition、find_references、code_map、related_files、find_tests、git_diff、git_log、git_status、get_project_instructions、query_table。只读。
     限制：除了 re 不能 import，不能定义 class，不能用下划线开头的名字；最多跑 60 秒、交回 3 万字。要用别的库或写文件，用 run_command(command="python -", stdin=代码)。
 
     Args:

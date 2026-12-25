@@ -91,7 +91,7 @@ CHILD_EVENTS = (SUBAGENT_START, SUBAGENT_STOP, PRE_TOOL_USE, POST_TOOL_USE, PRE_
 TOOL_ALIASES = {
     "bash": ("run_command",), "shell": ("run_command",), "local_shell": ("run_command",),
     "write": ("write_file",), "edit": ("edit_file",), "multiedit": ("edit_file",),
-    "read": ("read_file", "read_files"), "grep": ("search_files", "search_in_file"),
+    "read": ("read_file", "read_files", "query_table"), "grep": ("search_files", "search_in_file"),
     "glob": ("search_files", "list_directory"), "ls": ("list_directory",),
     "webfetch": ("fetch_url",), "websearch": ("web_search",), "task": ("spawn_agents",),
     "notebookedit": ("notebook_edit",),

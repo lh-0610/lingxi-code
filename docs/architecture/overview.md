@@ -93,6 +93,7 @@ src/                     # 主代码
   office_host.py         # 看不见的 Office 实例：一种程序一个线程，空闲 60 秒退；只结束自己启动的进程（进程号 + 创建时间 + 命令行），用户用上了就让给用户，异常退出后下次启动收尾
   doc_sanitize.py        # 打开前：临时副本里指向外面的引用改成指向不存在的地方、取外部内容的域换掉；表格里会联网 / 取外部数据的公式（external_source）认出来就不打开
   sheet_check.py         # 用真 Excel 核对表格：公式结果、出错的格、显示成 #### 的格（另存带格式文本再对回每一格），图表单独导出成图
+  table_load.py / table_query.py   # query_table：把 Excel / CSV 读成能查的表（表头、类型、合计行）/ 内存 sqlite 里只读地查
   sheet_values.py        # 写表格时把公式算好、结果填进文件（写盘前）：Excel 只算不存，没装用 LibreOffice，都没有就说明还没有结果
   sheet_formulas.py      # 公式的平常写法 ↔ Excel 文件里的存法：新函数的前缀、LET / LAMBDA 的变量名、会铺开的公式标成动态数组
   sheet_widths.py        # 写表格时数字放不下（会显示成 ####）的列加宽：按数、数字格式、字体估，改已有表格时只管这次改动造成的

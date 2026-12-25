@@ -870,3 +870,56 @@ def test_leftover_of_a_killed_lingxi_is_ended_next_time(tmp_path):
         child.kill()
         if pid and office_host.process_info(pid):
             office_host.end_process("Excel", pid, office_host.process_info(pid)[0])
+
+
+# ── query_table 和 Excel 自己算的一样 ──
+
+def test_queries_agree_with_excel(tmp_path):
+    """同一份数，Excel 用自己的函数算一遍，query_table 查一遍：存成 xlsx、CSV、制表符文本都要一样。
+    CSV 里全是文字，日期、千分位、百分号都是 Excel 照显示的样子写出去的，最容易认错。"""
+    from src import table_query
+    random.seed(7)
+    areas = ["华东", "华南", "华北"]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "明细"
+    ws.append(["日期", "地区", "单号", "数量", "金额", "折扣", "实收"])
+    n = 400
+    for i in range(2, n + 2):
+        ws.append([datetime.datetime(2026, random.randint(1, 12), random.randint(1, 28)), random.choice(areas), f"{random.randint(0, 99999):05d}",
+                   random.randint(1, 40), round(random.uniform(-500, 20000), 2), random.randint(0, 50) / 100, f"=ROUND(E{i}*(1-F{i}),2)"])
+        ws.cell(i, 1).number_format, ws.cell(i, 5).number_format, ws.cell(i, 6).number_format = "yyyy/m/d", "#,##0.00", "0%"
+    ws.row_dimensions[9].hidden = True
+    last, want = n + 1, wb.create_sheet("算")
+    for at, a in enumerate(areas, 1):
+        want[f"A{at}"], want[f"B{at}"] = a, f"=SUMIFS(明细!E2:E{last},明细!B2:B{last},A{at})"
+        want[f"C{at}"], want[f"D{at}"] = f"=COUNTIFS(明细!B2:B{last},A{at},明细!D2:D{last},\">20\")", f"=AVERAGEIFS(明细!F2:F{last},明细!B2:B{last},A{at})"
+        want[f"E{at}"], want[f"F{at}"] = f"=SUMIFS(明细!G2:G{last},明细!B2:B{last},A{at})", f"=SUMIFS(明细!D2:D{last},明细!B2:B{last},A{at})/COUNTIFS(明细!B2:B{last},A{at})"
+        want[f"G{at}"] = f"=SUMPRODUCT((明细!B2:B{last}=A{at})*(明细!A2:A{last}>=DATE(2026,3,9))*(明细!A2:A{last}<DATE(2026,10,1))*明细!E2:E{last})"
+    wb.save(tmp_path / "原.xlsx")
+    saved = {62: "明细.csv", 42: "明细.txt", 51: "存.xlsx"}
+
+    def work(xl):
+        book = sheet_check.open_workbook(xl, str(tmp_path / "原.xlsx"))
+        try:
+            xl.call("CalculateFull")
+            book.get("Worksheets").get("Item", 1).call("Activate")
+            for kind in (51, 62, 42):
+                book.call("SaveAs", str(tmp_path / saved[kind]), kind)
+        finally:
+            book.call("Close", False)
+    office_host.run("Excel", work, 90)
+    told = [[c.value for c in row] for row in openpyxl.load_workbook(tmp_path / "存.xlsx", data_only=True)["算"].iter_rows(max_col=7)]
+    assert all(isinstance(v, (int, float)) for row in told for v in row[1:]), told
+    sql = """select 地区, sum(金额), count(case when 数量 > 20 then 1 end), avg(折扣), sum(实收), sum(数量) / count(*),
+             sum(case when 日期 >= '2026-03-09' and 日期 < '2026-10-01' then 金额 end) from 明细 group by 1"""
+    for name in saved.values():
+        full = tmp_path / name
+        text = table_query.run([(str(full), "utf-16" if name.endswith(".txt") else "utf-8")], sql)
+        got = {row[0]: row[1:] for row in ([c.strip() for c in ln.strip("| ").split(" | ")] for ln in text.splitlines() if ln.startswith("| 华"))}
+        for row in told:
+            assert [float(v) for v in got[row[0]]] == pytest.approx(row[1:], rel=1e-9, abs=1e-6), (name, row[0])
+        about = table_query.run([(str(full), "utf-16" if name.endswith(".txt") else "utf-8")])
+        assert "| 日期 | 日期 |" in about and "| 单号 | 文字 |" in about and "| 金额 | 数字 |" in about and "| 折扣 | 数字 |" in about, about
+        assert ("1 行是藏起来" in about) is name.endswith(".xlsx") and "公式" not in about, about
+    table_query.forget()

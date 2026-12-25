@@ -171,6 +171,7 @@ def new_id(prefix: str) -> str:
 SIDE_EFFECT_FREE_TOOLS = frozenset({
     "read_file", "read_files", "explore", "run_code", "list_directory", "search_in_file", "search_files",
     "code_map", "find_definition", "find_references", "find_tests", "related_files",
+    "query_table",  # 读进内存的库里查，不碰原文件
     "git_diff", "git_log", "git_status",
     "read_background_output", "list_background_commands",
     "get_project_instructions", "search_knowledge",
