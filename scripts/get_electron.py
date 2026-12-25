@@ -51,6 +51,8 @@ def install(archive, home):
 
 
 def main(argv=None) -> int:
+    for out in (sys.stdout, sys.stderr):         # 英文系统的控制台编不出中文：不改的话下到一半因为打印进度退出
+        out.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--zip", default="")
     a = p.parse_args(argv)

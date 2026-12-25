@@ -40,6 +40,7 @@ def check_web():
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")          # 英文系统的控制台编不出中文
     version = app_version()
     check_web()
     iscc = find_iscc()           # 先找齐工具再开始打包：PyInstaller 一跑好几分钟，最后才发现缺东西白等

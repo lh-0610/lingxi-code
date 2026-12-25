@@ -1,4 +1,5 @@
 """起界面（src/open_shell.py，`python main.py` 走的那条）和下载 Electron（scripts/get_electron.py，这里不联网）。"""
+import functools
 import hashlib
 import json
 import os
@@ -135,3 +136,19 @@ def test_it_does_not_download_twice(monkeypatch, capsys):
     monkeypatch.setattr(get_electron, "usable", lambda: "C:/有了/electron.exe")
     monkeypatch.setattr(get_electron, "fetch", lambda _to: pytest.fail("又去下载了"))
     assert get_electron.main([]) == 0 and "已经有了" in capsys.readouterr().out
+
+
+def test_the_whole_download_on_an_english_system(package, tmp_path):
+    """真的下一遍（本机地址）：控制台编不出中文也不碍事，进度照报，放好了能用。"""
+    import http.server
+    import threading
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path)))
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    code = (f"import sys; sys.path.insert(0, 'scripts'); import get_electron as g; g.URL = 'http://127.0.0.1:{s.server_port}/e.zip'; "
+            f"g.SHA256 = '{hashlib.sha256(package.read_bytes()).hexdigest()}'; sys.exit(g.main([]))")
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0", "USERPROFILE": str(tmp_path / "me"), "LINGXI_ELECTRON": "没有", "NO_PROXY": "127.0.0.1"}
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    s.shutdown()
+    said = r.stdout.decode("utf-8") + r.stderr.decode("utf-8", "replace")
+    assert r.returncode == 0 and "下载" in said and "好了" in said, said
+    assert (tmp_path / "me" / ".lingxi" / "electron" / electron_app.VERSION / "electron.exe").is_file()

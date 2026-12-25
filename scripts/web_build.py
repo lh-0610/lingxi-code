@@ -79,6 +79,8 @@ def build():
 
 
 if __name__ == "__main__":
+    for out in (sys.stdout, sys.stderr):         # 英文系统的控制台编不出中文
+        out.reconfigure(encoding="utf-8", errors="replace")
     if "--check" in sys.argv[1:]:
         wrong = problem()
         if wrong:

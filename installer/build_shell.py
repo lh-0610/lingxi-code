@@ -131,6 +131,7 @@ def assemble(out, electron, backend, version, check):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", default=os.path.join(ROOT, "dist", NAME))
     p.add_argument("--keep-backend", action="store_true")
