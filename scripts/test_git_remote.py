@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -250,6 +251,110 @@ def open_pr(**args):
     return R.create_pr.invoke({"title": "加功能", "body": "说明\n第二行", **args})
 
 
+def test_stopping_ends_the_whole_tree(repo, monkeypatch):
+    """PATH 里的 Git\\cmd\\git.exe 只是个外壳，真干活的是它起的另一个进程：只杀外壳，推送照样推完。"""
+    import re as _re
+    import threading
+    import time
+    pid = []
+
+    def go():
+        inner = "import time; time.sleep(40)"
+        code = f"import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', {inner!r}]); open('pid', 'w').write(str(p.pid)); p.wait()"
+        R._run([sys.executable, "-c", code], str(repo), 3)
+    begin = time.monotonic()
+    with pytest.raises(R._Cut, match="等了 3 秒"):
+        go()
+    assert time.monotonic() - begin < 12, "里面那个拿着管道，也不能一直等"
+    pid = (repo / "pid").read_text()
+    left = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, stdin=subprocess.DEVNULL).stdout
+    assert not _re.search(rb"python", left), "里面那个也没了"
+    assert threading.active_count() < 50
+
+
+@pytest.mark.parametrize("really", [True, False])
+def test_a_push_cut_short_says_what_happened(repo, monkeypatch, really):
+    commit(repo, "b.py")
+    real = R._run
+
+    def run(cmd, *a, **k):
+        if "push" in cmd:
+            if really:
+                real(cmd, *a, **k)
+            raise R._Cut("已停止")
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(R, "_run", run)
+    monkeypatch.setattr(state, "stop_flag", True)
+    out = push()
+    assert ("已经推上去了" in out) is really and ("没推上去" in out) is not really and out.startswith("失败：已停止")
+
+
+def test_a_remote_that_does_not_answer_is_not_guessed(repo, monkeypatch):
+    monkeypatch.setattr(R, "_run", lambda *a, **k: (128, "", "timed out"))
+    assert "不知道推上去没有" in R._landed(str(repo), "origin", "main", "abc")
+
+
+def test_ignored_files_are_not_overwritten(repo):
+    """分支上有 .env、这里手写了一份没进 git 的：以前直接盖掉，切回来就没了，卡上还写着不会丢。"""
+    commit(repo, ".gitignore", ".env\n")
+    git(repo, "switch", "-c", "有配置")
+    commit(repo, ".env", "别人的")
+    git(repo, "switch", "main")
+    (repo / ".env").write_text("我自己写的", encoding="utf-8")
+    out = switch(branch="有配置")
+    assert out.startswith("失败") and ".env" in out and (repo / ".env").read_text(encoding="utf-8") == "我自己写的" and git(repo, "branch", "--show-current") == "main"
+
+
+def test_the_card_lists_every_address_and_nothing_else_goes(repo, tmp_path):
+    git(tmp_path, "init", "--bare", "-b", "main", "另一个.git")
+    other = (tmp_path / "另一个.git").as_posix()
+    git(repo, "remote", "set-url", "--add", "--push", "origin", (tmp_path / "远端.git").as_posix())
+    git(repo, "remote", "set-url", "--add", "--push", "origin", other)
+    git(repo, "config", "push.followTags", "true")
+    commit(repo, "b.py")
+    git(repo, "tag", "-a", "v1", "-m", "没说要推的标签")
+    text = card("git_push", {})
+    assert "远端.git" in text and other in text
+    push()
+    assert git(other, "tag") == "" and far(repo, "tag") == "" and git(other, "rev-parse", "main") == git(repo, "rev-parse", "HEAD") == far(repo, "rev-parse", "main")
+
+
+def test_another_branch_at_the_same_commit_is_not_what_was_agreed(repo):
+    git(repo, "switch", "-c", "one")
+    commit(repo, "b.py")
+    git(repo, "branch", "two")
+    card("git_push", {})
+    git(repo, "switch", "two")
+    assert "和确认卡上写的不一样了" in push() and far(repo, "branch", "--format=%(refname:short)") == "main"
+
+
+def test_secrets_that_are_easy_to_miss(repo):
+    key = "sk-" + "a1B2" * 8
+    (repo / "证书").mkdir()
+    (repo / "证书" / "cert.pfx").write_bytes(bytes(range(256)) * 4)
+    (repo / "设置.txt").write_bytes(f"KEY={key}".encode("utf-16"))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "一起")
+    text = card("git_push", {})
+    assert "证书/cert.pfx：一般不该提交的文件" in text and "设置.txt：里面像是有密钥" in text
+    push()
+    git(repo, "switch", "-c", "x")
+    commit(repo, "a.py", "print(2)\n")
+    git(repo, "switch", "main")
+    commit(repo, "a.py", "print(3)\n")
+    push()
+    subprocess.run(["git", "merge", "x"], cwd=repo, capture_output=True, stdin=subprocess.DEVNULL)
+    (repo / "a.py").write_text(f"KEY = '{key}'\n", encoding="utf-8")
+    git(repo, "commit", "-am", "解决冲突")
+    assert "a.py：里面像是有密钥" in card("git_push", {}), "只在解决冲突时写进去的"
+
+
+def test_too_much_history_says_so(repo, monkeypatch):
+    commit(repo, "大.txt", "x" * 5000)
+    monkeypatch.setattr(R, "HISTORY_BYTES", 1000)
+    assert "没查完里面有没有密钥" in card("git_push", {})
+
+
 def test_opening_a_pull_request(hub):
     repo, calls, answers = hub
     answers["pr create"] = "https://github.com/me/thing/pull/7\n"
@@ -308,10 +413,10 @@ def test_reading_a_pull_request(hub):
     _repo, calls, answers = hub
     answers["pr list"], answers["api graphql"] = '[{"number": 7}]', json.dumps({"data": {"repository": {"pullRequest": PR}}})
     out = R.read_pr.invoke({})
-    assert "#7 加功能（开着）" in out and "有冲突；要求修改" in out and "过了 2 项，没过 1 项：单测（https://ci/1），还在跑 1 项：打包" in out
+    assert "#7（开着）" in out and "标题：加功能" in out.split("<pr-content untrusted>")[1] and "有冲突；要求修改" in out and "过了 2 项，没过 1 项：单测（https://ci/1），还在跑 1 项：打包" in out
     assert "1 条没解决，1 条已解决" in out and "### src/a.py:12（那几行后来改过了）\n张三：这里会空" in out and "me：收到" in out and "已经改好的" not in out
     assert "张三（要求修改）：改两处" in out and "李四" not in out and "已注销的用户：好的" in out and "机器人" not in out
-    assert out.count("</pr-content>") == 1 and out.rstrip().endswith("</pr-content>") and "当资料看" in out, "评论里写结束标记也出不去"
+    assert out.count("</pr-content>") == 1 and "&lt;</pr-content>/pr-content>" not in out and out.rstrip().endswith("</pr-content>") and "当资料看" in out, "评论里写结束标记也出不去"
     assert any("number=7" in a for args, _t in calls for a in args)
 
 

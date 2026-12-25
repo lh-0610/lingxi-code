@@ -111,6 +111,12 @@ def _extra_root_of(full: str) -> str:
     return next((root for root in _session.extra_roots() if _path_inside(full, root)), "") if full else ""
 
 
+def fence(tag: str, text: str, about: str = "untrusted") -> str:
+    """外面来的文字围起来当资料。里面冒充围栏的标签把「<」换掉，**不删**：删掉中间那个，两边剩下的能再拼成一个。"""
+    safe = re.sub(rf"<(?=\s*/?\s*{re.escape(tag)})", "&lt;", text, flags=re.I)
+    return f"<{tag} {about}>\n{safe}\n</{tag}>"
+
+
 def confined(path: str) -> tuple[str, str]:
     """只在「项目内」干活的工具用：(path 的完整路径, 围着它干活的目录)。不在项目和附加目录里时目录是空串；不给 path 就是项目根。"""
     full = _resolve_path(path) if path else _project_cwd()
