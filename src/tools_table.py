@@ -8,7 +8,7 @@ from .paths import logger
 from .tools_common import _resolve_path, _subagent_path_rejection
 
 _ELSEWHERE = {".xlsb": "请用户另存为 .xlsx", ".ods": "请用户另存为 .xlsx", ".et": "这是 WPS 表格，请用户另存为 .xlsx", ".numbers": "请用户导出成 .xlsx 或 .csv",
-              ".json": "用 run_code 或 run_command 处理", ".parquet": "用 run_command 跑脚本处理", ".db": "这是数据库文件，用 run_command 跑脚本查", ".sqlite": "这是数据库文件，用 run_command 跑脚本查"}
+              ".json": "用 run_code 或 run_command 处理", ".parquet": "用 run_command 跑脚本处理"}
 
 
 def table_file(path) -> tuple:
@@ -26,17 +26,17 @@ def table_file(path) -> tuple:
         if encoding is None:
             raise table_load.TableError(f"{path} 不是文本文件")
         return full, encoding
-    if ext not in (*table_load.SPREADSHEETS, ".xls"):
-        raise table_load.TableError(f"查不了 {ext or '没有扩展名的'} 文件，只认 Excel（.xlsx / .xlsm / .xls）和 .csv / .tsv / .txt" + (f"。{_ELSEWHERE[ext]}" if ext in _ELSEWHERE else ""))
+    if ext not in (*table_load.SPREADSHEETS, *table_load.DATABASES, ".xls"):
+        raise table_load.TableError(f"查不了 {ext or '没有扩展名的'} 文件，只认 Excel（.xlsx / .xlsm / .xls）、.csv / .tsv / .txt 和 SQLite 数据库（.db / .sqlite）" + (f"。{_ELSEWHERE[ext]}" if ext in _ELSEWHERE else ""))
     return full, None
 
 
 @tool(parse_docstring=True)
 def query_table(paths: list[str], sql: str = "", header_row: int = 0, max_rows: int = 50) -> str:
-    """用 SQL 查 Excel / CSV：筛选、分组汇总、几张表对着查，几十万行也行，只交回结果。先不给 sql 调一次，看有哪些表、列名和类型，再写查询。结果后面的「注意」是读表时没算进去、换算过的地方（合计行、不是数字的格……），影响结论就告诉用户。
+    """用 SQL 查 Excel / CSV / SQLite 数据库文件：筛选、分组汇总、几张表对着查，几十万行也行，只交回结果。先不给 sql 调一次，看有哪些表、列名和类型，再写查询。结果后面的「注意」是读表时没算进去、换算过的地方（合计行、不是数字的格……），影响结论就告诉用户。
 
     Args:
-        paths: 一个或几个 .xlsx / .xls / .csv 文件。
+        paths: 一个或几个 .xlsx / .xls / .csv / .db / .sqlite 文件。
         sql: 一句 SELECT（SQLite 语法），留空就介绍有哪些表。表名是工作表名，CSV 是文件名；日期是 2026-01-05 这样的文字；除法带小数。
         header_row: 表头在第几行，0 是自动找。
         max_rows: 最多交回几行，上限 200。

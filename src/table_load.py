@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 from .doc_formats import _xlsx_value
 
+DATABASES = (".db", ".sqlite", ".sqlite3", ".db3")
 SPREADSHEETS = (".xlsx", ".xlsm")
 TEXTS = (".csv", ".tsv", ".txt")
 MAX_PART = 600_000_000          # 一个工作表解压以后最多这么大（字节）

@@ -1,0 +1,210 @@
+"""http_request：调接口（任意方法、请求头、请求体），看状态码和响应。
+
+`fetch_url` 只管把公开网页抓下来读，碰不到本机和内网；这个是给开发用的：试自己刚改的接口、调第三方 API。
+
+- **每次都问**（KIND_HTTP），卡上写清楚发到哪、带什么；只有本机地址（localhost / 127.0.0.1 / ::1）能在卡上「记住」，
+  记的是「协议://主机:端口」。发到公网的每次都要看一眼：请求可能花钱、改数据、把东西发出去。
+- **不跟着跳转**：同意的是这个地址，跳到哪由模型看了 Location 再说。
+- 云主机的元数据地址（169.254.x.x 这一段）一律不发：那里能拿到整台机器的凭证。
+"""
+from __future__ import annotations
+
+import ipaddress
+import json as _json
+import re
+import socket
+import time
+from urllib.parse import urlsplit
+
+from langchain_core.tools import tool
+
+from . import state
+from .paths import logger
+from .tools_web import _canonical_url, _decode_body, _not_public, _safe_close
+
+METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+MAX_BYTES = 2 * 1024 * 1024
+MAX_SECONDS = 300
+_HIDE = re.compile(r"authorization|cookie|token|secret|key|password", re.I)
+_SHOW_HEADERS = ("content-type", "content-length", "location", "set-cookie", "www-authenticate", "retry-after", "allow", "etag", "access-control-allow-origin", "x-request-id")
+
+
+class _Bad(Exception):
+    """发不了，说明直接给模型看。"""
+
+
+def _place(host) -> tuple:
+    """这个主机在哪：(local 本机 / inner 内网 / public 公网, 解析到的地址)。"""
+    if host.lower() == "localhost" or host.lower().endswith(".localhost"):
+        return "local", "127.0.0.1"
+    try:
+        found = {ipaddress.ip_address(info[4][0].split("%")[0]) for info in socket.getaddrinfo(host, None)}
+    except (OSError, ValueError, UnicodeError):
+        raise _Bad(f"找不到主机 {host}") from None
+    for ip in found:
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or str(ip) in ("100.100.100.200", "fd00:ec2::254"):
+            raise _Bad(f"{host} 是 {ip}，这种地址（云主机的元数据、组播）不发")
+    shown = "、".join(sorted(map(str, found)))
+    if all(ip.is_loopback for ip in found):
+        # 名字解析到本机的不算「本机地址」：别人的域名也能指过来，不能记住它
+        return ("local" if _is_literal(host) else "inner"), shown
+    return ("inner" if any(_not_public(ip) for ip in found) else "public"), shown
+
+
+def _is_literal(host) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _read(args) -> tuple:
+    """参数 → (方法, 网址, 请求头, 请求体字节或 None, 在哪, 地址)。卡片和真发用同一份解读。"""
+    method = str(args.get("method") or "GET").strip().upper()
+    if method not in METHODS:
+        raise _Bad(f"method 只能是 {'、'.join(METHODS)}")
+    try:
+        url = _canonical_url(str(args.get("url") or "").strip())
+        parts = urlsplit(url)
+        host = parts.hostname
+    except Exception as e:
+        raise _Bad(f"网址不对：{e}") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise _Bad("网址要以 http:// 或 https:// 开头")
+    if parts.username or parts.password:
+        raise _Bad("别把账号密码写在网址里，放到 headers 的 Authorization 里")
+    headers = args.get("headers") or {}
+    if not isinstance(headers, dict) or any(re.search(r"[\r\n]", f"{k}{v}") for k, v in headers.items()):
+        raise _Bad('headers 要写成 {"名字": "值"}，里面不能有换行')
+    headers = {str(k).strip(): str(v).strip() for k, v in headers.items()}
+    body = args.get("body")
+    if body in (None, ""):
+        data = None
+    elif isinstance(body, str):
+        data = body.encode("utf-8")
+    else:
+        data = _json.dumps(body, ensure_ascii=False).encode("utf-8")
+    if data is not None and not any(k.lower() == "content-type" for k in headers):
+        text = data.decode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8" if not isinstance(body, str) or _is_json(text) else "text/plain; charset=utf-8"
+    where, address = _place(host)
+    return method, url, headers, data, where, address
+
+
+def _is_json(text) -> bool:
+    try:
+        return isinstance(_json.loads(text), (dict, list))
+    except ValueError:
+        return False
+
+
+def origin(url) -> str:
+    parts = urlsplit(url)
+    host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else parts.hostname
+    return f"{parts.scheme}://{host}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+
+
+def confirmation(args) -> tuple:
+    """(卡上写的, 能记住的来源；空串 = 不能记住)。"""
+    from .secret_mask import mask
+    try:
+        method, url, headers, data, where, address = _read(args or {})
+    except _Bad as e:
+        return f"将发送 HTTP 请求\n\n发不了：{e}", ""
+    lines = [f"将发送 HTTP 请求\n\n{method} {url}\n"]
+    if where != "local":
+        lines.append(f"发到{'内网' if where == 'inner' else '公网'}（{address}）\n")
+    raw = "\n".join([url, *headers.values(), (data or b"").decode("utf-8", "replace")])
+    if mask(raw) != raw:
+        lines.append("⚠️ 注意：里面带着设置里存的密钥\n")
+    if headers:
+        lines.append("请求头：\n" + "\n".join(f"{k}: {v[:6] + f'…（{len(v)} 字）' if _HIDE.search(k) and len(v) > 8 else v[:200]}" for k, v in headers.items()) + "\n")
+    if data is not None:
+        text = data.decode("utf-8", "replace")
+        lines.append(f"内容（{len(data)} 字节）：\n{text[:3000]}" + ("\n……（没显示完）" if len(text) > 3000 else "") + "\n")
+    lines.append("是否允许？")
+    return "\n".join(lines), origin(url) if where == "local" else ""
+
+
+@tool(parse_docstring=True)
+def http_request(url: str, method: str = "GET", headers: dict | None = None, body: str | dict | list | None = None, timeout: int = 30, max_chars: int = 8000) -> str:
+    """发一个 HTTP 请求，看状态码、响应头和内容：试自己写的接口（本机的服务要先在后台跑起来），或者调第三方 API。只是读网页用 fetch_url。不跟着跳转。
+
+    Args:
+        url: 完整网址，如 http://localhost:8000/api/users?page=1。
+        method: GET / POST / PUT / PATCH / DELETE / HEAD / OPTIONS。
+        headers: 请求头 {"Authorization": "Bearer …"}。
+        body: 请求体。对象或数组按 JSON 发；文字原样发（表单写 "a=1&b=2" 并在 headers 里给 Content-Type）。
+        timeout: 最多等几秒。
+        max_chars: 响应内容最多返回多少字。
+    """
+    try:
+        return _send(*_read({"url": url, "method": method, "headers": headers, "body": body}), max(1, min(int(timeout), MAX_SECONDS)), max(200, min(int(max_chars), 60_000)))
+    except _Bad as e:
+        return f"请求没发出去：{e}"
+    except Exception as e:
+        logger.warning("http_request 出错", exc_info=True)
+        return f"请求失败：{type(e).__name__}: {e}"
+
+
+def _send(method, url, headers, data, where, _address, timeout, max_chars) -> str:
+    import requests
+    session = requests.Session()
+    session.trust_env = where == "public"                # 本机和内网不走系统代理，走了连的是代理那台机器的 localhost
+    if where != "public":
+        session.proxies = {"http": "", "https": ""}
+    begin = time.monotonic()
+    try:
+        resp = session.request(method, url, headers={"User-Agent": "lingxi", **headers}, data=data, timeout=(min(timeout, 15), timeout), allow_redirects=False, stream=True, verify=where != "local")
+    except requests.exceptions.ConnectionError as e:
+        why = "没有程序在这个端口上听" if where == "local" and ("refused" in str(e).lower() or "10061" in str(e)) else "连不上"
+        raise _Bad(f"{why}（{origin(url)}）" + ("。服务要先用 run_command 在后台跑起来" if where == "local" else f"：{str(e)[:300]}")) from None
+    except requests.exceptions.Timeout:
+        raise _Bad(f"等了 {timeout} 秒没有回应") from None
+    except requests.exceptions.RequestException as e:
+        raise _Bad(str(e)[:400]) from None
+    raw, cut = b"", ""
+    try:
+        for chunk in resp.iter_content(65536) if method != "HEAD" else ():
+            raw += chunk
+            if state.stop_flag:
+                cut = "用户停止了，只收了一部分"
+            elif len(raw) > MAX_BYTES:
+                cut = f"内容超过 {MAX_BYTES // 1024 ** 2} MB，只收了前面的"
+            elif time.monotonic() - begin > timeout:         # 一直在推的（SSE）：收到时间到为止
+                cut = f"{timeout} 秒到了还在发，只收了前面的"
+            if cut:
+                break
+    except requests.exceptions.RequestException as e:
+        cut = "没收完就断了" if raw else f"没收到内容（{type(e).__name__}）"
+    finally:
+        _safe_close(resp)
+        session.close()
+    spent = time.monotonic() - begin
+    kept = [f"{k}: {v[:300]}" for k, v in resp.headers.items() if k.lower() in _SHOW_HEADERS]
+    lines = [f"{resp.status_code} {resp.reason or ''}".strip() + f"（{method} {url}，{spent * 1000:.0f} 毫秒，{len(raw)} 字节）", *kept]
+    if 300 <= resp.status_code < 400 and resp.headers.get("location"):
+        lines.append("这是跳转，没有跟过去；要看就再请求 Location 里的地址")
+    if cut:
+        lines.append(f"⚠️ {cut}")
+    return "\n".join(lines) + _body(raw, resp, max_chars)
+
+
+def _body(raw, resp, max_chars) -> str:
+    if not raw:
+        return "\n（没有内容）"
+    kind = resp.headers.get("content-type", "").lower()
+    if re.match(r"(image|audio|video|font)/|application/(pdf|zip|octet-stream|x-|vnd\.)", kind) and "json" not in kind and "xml" not in kind or b"\0" in raw[:4096]:
+        return f"\n（二进制内容 {kind or '类型没写'}，不显示）"
+    text = _decode_body(raw, resp)
+    if "json" in kind or text.lstrip()[:1] in "{[":
+        try:
+            text = _json.dumps(_json.loads(text), ensure_ascii=False, indent=2)
+        except ValueError:
+            if "json" in kind:
+                text = "（说是 JSON，但格式不对）\n" + text
+    if len(text) > max_chars:
+        text = text[:max_chars] + f"\n……（一共 {len(text)} 字，只显示前 {max_chars}）"
+    return "\n\n<http-response untrusted>\n" + re.sub(r"</?http-response[^>]*>", "", text) + "\n</http-response>"

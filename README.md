@@ -40,7 +40,7 @@
 - **并行工具调用**：同一轮里多个只读工具（读文件 / 搜索 / 导航）并行执行，多文件场景明显提速
 - **LSP 代码导航**：`find_definition` 跳转定义、`find_references` 找全部引用，优先用语言服务器（pyright/pylsp，懂作用域/import/继承）→ 自动降级 jedi → 退回正则搜，比纯文本搜索准
 - **自我校验闭环**：`edit_file` / `write_file` 成功后自动跑 ruff（正确性）/ mypy（类型，抓臆造 API/参数错）/ 语法检查，把发现的问题**追加进同一条工具返回**，模型当轮就去修（不用你提醒）；长任务还有**上下文管理**（任务台账 + 按模型预算 + 大工具结果回收，长对话不丢"改过哪些文件/跑过什么测试"）
-- **更多编码工具**：`run_tests`（pytest）/ `check_code`（静态检查）/ `apply_patch`（多文件补丁，写入失败回滚）/ `git_diff`·`git_log`·`git_status`（只读）+ `git_stage`·`git_commit`·`git_push`·`create_pr`（git 写，**执行前强制弹确认卡、不强推**）/ `fetch_url`·`web_search`（联网查资料）
+- **更多编码工具**：`run_tests`（pytest）/ `check_code`（静态检查）/ `apply_patch`（多文件补丁，写入失败回滚）/ `git_diff`·`git_log`·`git_status`（只读）+ `git_stage`·`git_commit`·`git_push`·`create_pr`（git 写，**执行前强制弹确认卡、不强推**）/ `fetch_url`·`web_search`（联网查资料）/ `http_request`（调接口，每次都问）
 - **五种权限模式**（底栏切换，每个会话各自记着）：
 
   | 模式 | 改文件 | 跑命令 |
@@ -63,7 +63,7 @@
 - 点「删除」「提交订单」这类有后果的操作每次都问；本机 dev server 默认放行，公网网站第一次要你同意
 
 ### 办公文档
-- `query_table` 用 SQL 查 Excel / CSV：筛选、汇总、几张表对着查，几十万行也行，不用写脚本；合计行、不是数字的格这些会说清楚怎么算的
+- `query_table` 用 SQL 查 Excel / CSV / SQLite 数据库：筛选、汇总、几张表对着查，几十万行也行，不用写脚本；合计行、不是数字的格这些会说清楚怎么算的
 - `read_file` 直接读 Excel / Word / PPT / PDF；Markdown 一步生成 Word、PPT、PDF，也能改已有的 Excel / Word / PPT（保留原来的格式）
 - `fill_template` 照 Word / PPT 模板填内容，Excel 里一行出一份（通知书、合同、工资条）；`write_document` 也能照公司模板的版面写
 - 改 Word 可以留痕：改动用修订标出来，在 Word 里逐条接受或拒绝；能加批注、回复批注、重做目录（审合同、改稿子）

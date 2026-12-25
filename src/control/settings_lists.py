@@ -27,14 +27,17 @@ def current_project():
 # ── 权限规则 ──
 
 def rule_row(rule) -> dict:
-    """一条规则写什么：badge 命令 / 文件，value，scope 对谁生效，tip 完整的项目路径。"""
+    """一条规则写什么：badge 命令 / 请求 / 文件，value，scope 对谁生效，tip 完整的项目路径。"""
     if rule.get("scope") == permission_rules.SCOPE_PROJECT:
         proj = rule.get("project") or ""
         names = {p["path"]: p.get("name") or os.path.basename(p["path"]) for p in projects.list_projects()}
         scope = names.get(proj) or os.path.basename(proj) or "项目"
     else:
         scope = "全局"
-    return {"badge": "命令" if rule["kind"] == permission_rules.KIND_COMMAND else "文件", "value": rule["value"], "scope": scope,
+    badge, value = "命令" if rule["kind"] == permission_rules.KIND_COMMAND else "文件", rule["value"]
+    if badge == "命令" and value.startswith("http:"):     # 记住的是一个地址，不是命令（permission_modes.remember_key）
+        badge, value = "请求", value[5:]
+    return {"badge": badge, "value": value, "scope": scope,
             "tip": rule.get("project") or "所有项目都生效"}
 
 

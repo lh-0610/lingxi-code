@@ -74,6 +74,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = f"{args.get('path', '')}" + (f" · {n} 处改动" if n else "")
     elif name == "fill_template":
         detail = " → ".join(str(args[k]) for k in ("template", "output") if args.get(k)) + (f" · 数据 {args['data']}" if args.get("data") else "")
+    elif name == "http_request":
+        detail = f"{str(args.get('method') or 'GET').upper()} {args.get('url', '')}"
     elif name == "edit_pdf":
         files = list(dict.fromkeys(os.path.basename(str(p.get("file", ""))) for p in args.get("parts") or [] if isinstance(p, dict)))
         detail = "、".join(files[:4]) + ("…" if len(files) > 4 else "") + f" → {args.get('output', '')}"
@@ -2138,18 +2140,24 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             logger.warning(f"拒绝 MCP 调用 {mcp_name}：{_mcp_refusal[:40]}")
             return
     _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr"}
-    if mcp_name or name in _git_write_tools:
+    _asks_first = _git_write_tools | {"http_request"}
+    if mcp_name or name in _asks_first:
         _ui = ui if hasattr(ui, "confirm_command") else getattr(state, "ui_ref", None)
-        if _ui is None and name in _git_write_tools:
+        if _ui is None and name in _asks_first:
             state.chat_history.append(ToolMessage(
                 content=f"已拒绝执行 `{name}`：当前没有可用的用户确认界面。",
                 tool_call_id=call_id,
             ))
-            logger.warning(f"无确认界面，拒绝 Git 写工具: {name}")
+            logger.warning(f"无确认界面，拒绝要先问的工具: {name}")
             return
         if _ui is not None:
-            from .permission_modes import KIND_GIT_WRITE, KIND_MCP
-            if name in _git_write_tools:
+            from .permission_modes import KIND_GIT_WRITE, KIND_HTTP, KIND_MCP
+            _what = mcp_name or name
+            if name == "http_request":
+                from .tools_http import confirmation as _http_card
+                _msg, _what = _http_card(args)       # _what：能记住的来源，空串 = 不能记住
+                _kind = KIND_HTTP
+            elif name in _git_write_tools:
                 _msg = build_git_write_confirmation(name, args)
                 _kind = KIND_GIT_WRITE
             else:
@@ -2160,7 +2168,7 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
                 )
                 _kind = KIND_MCP
             # 操作类型明说（放行判定按类型，不从文案开头去猜）；MCP 的"记住"只记这一个工具
-            allowed, user_feedback = _ui.confirm_command(_msg, kind=_kind, tool=mcp_name or name)
+            allowed, user_feedback = _ui.confirm_command(_msg, kind=_kind, tool=_what)
             if not allowed:
                 _reject_msg = f"已拒绝：用户不允许执行工具 `{name}`。"
                 if user_feedback:

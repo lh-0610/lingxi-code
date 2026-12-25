@@ -5,6 +5,7 @@
   - 双引号里的列名写错了，它默认当成一段文字：`SUM("金頟")` 给 0，不报错。关掉（DQS），报错时列出有哪些列。
   - 整数除整数会去掉小数：`COUNT(…) / COUNT(*)` 给 0。`/` 一律按带小数的算（`_real_division`），和 Excel 一样。
   - 日期是按字比的：条件里写 '2026-1-5' 会比错。写得不对直接退回去让改。
+- **SQLite 数据库文件**不读进来，只读地挂上去查（`mode=ro`，连接本身就写不了），可以和 Excel / CSV 对着查。查完就松手，不占着文件。
 - 同一个文件没变就不重读（10 万行的 Excel 读一次要好几秒）；放一会儿没人用就丢掉。
 """
 from __future__ import annotations
@@ -39,9 +40,10 @@ TableError = tl.TableError
 class _Book:
     """读好的一组文件，放在一个内存数据库里。"""
 
-    def __init__(self, key, tables, note):
-        self.key, self.tables, self.note = key, tables, note
-        self.db = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
+    def __init__(self, key, tables, note, live=()):
+        """live：[(库名, 路径)]，SQLite 文件不读进来，只读地挂上去查。"""
+        self.key, self.tables, self.note, self.live = key, tables, note, {}
+        self.db = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None, uri=True, timeout=5)
         self.db.setconfig(sqlite3.SQLITE_DBCONFIG_DQS_DML, False)
         self.db.setconfig(sqlite3.SQLITE_DBCONFIG_DQS_DDL, False)
         self.db.execute("PRAGMA temp_store = MEMORY")          # 排序放不下时不往硬盘上写
@@ -56,7 +58,27 @@ class _Book:
             t.rows = t.totals = ()           # 已经在库里了，不留两份
         self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 20_000_000)
         self.read = set()
+        try:
+            for name, path in live:
+                self._attach(name, path)
+        except TableError:
+            self.close()
+            raise
         self.db.set_authorizer(self._only_reading)
+
+    def _attach(self, name, path):
+        """mode=ro：连接本身就写不了，不只靠授权回调。表和列现在就记下来，之后 PRAGMA 也不放行。"""
+        import pathlib
+        file = os.path.basename(path)
+        with open(path, "rb") as f:
+            if f.read(16) != b"SQLite format 3\0":
+                raise TableError(f"{file} 不是 SQLite 数据库（也可能加了密）")
+        try:
+            self.db.execute(f"ATTACH DATABASE ? AS {_quoted(name)}", (pathlib.Path(path).resolve().as_uri() + "?mode=ro",))
+            found = self.db.execute(f"SELECT type, name FROM {_quoted(name)}.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name").fetchall()
+            self.live[name] = file, [(kind, table, [(c[1], c[2]) for c in self.db.execute(f"PRAGMA {_quoted(name)}.table_info({_quoted(table)})")]) for kind, table in found]
+        except sqlite3.Error as e:
+            raise TableError(f"{file} 打不开：{e}") from None
 
     def _put(self, name, table, rows):
         cols = ", ".join(f"{_quoted(c.name)} {'REAL' if c.kind in (tl.NUMBER, tl.BOOL) else 'TEXT'}" for c in table.columns)
@@ -88,7 +110,7 @@ def _open(paths, header_row, should_stop) -> _Book:
     if _kept is not None and _kept.key == key:
         return _kept
     _drop()
-    budget, tables, notes, taken = tl._Budget(should_stop), [], [], set()
+    budget, tables, notes, taken, live = tl._Budget(should_stop), [], [], {"main", "temp"}, []
 
     def named(want, file):
         """表名：工作表名 / 文件名；重了就带上文件名。"""
@@ -106,6 +128,9 @@ def _open(paths, header_row, should_stop) -> _Book:
         if ext in tl.TEXTS:
             tables.append(tl.read_csv(path, encoding, named(tl.base_name(path), file), file, header_row, budget))
             continue
+        if ext in tl.DATABASES:
+            live.append((named(tl.base_name(path), file), path))
+            continue
         if ext == ".xls":
             from . import doc_upgrade
             from .doc_convert import ConvertError
@@ -118,7 +143,7 @@ def _open(paths, header_row, should_stop) -> _Book:
             with open(path, "rb") as f:
                 data = f.read()
         tables += tl.read_workbook(data, lambda title, file=file: (named(title, file), f"{file} · {title}"), header_row, budget)
-    _kept = _Book(key, tables, notes)
+    _kept = _Book(key, tables, notes, live)
     return _kept
 
 
@@ -137,6 +162,9 @@ def forget():
 
 def _keep_a_while():
     global _timer
+    if _kept is not None and _kept.live:                 # 挂着数据库文件的不留：占着它，别的程序删不掉、换不了
+        _drop()
+        return
     if _timer is not None:
         _timer.cancel()
     _timer = threading.Timer(KEEP_S, forget)
@@ -150,8 +178,29 @@ def _shape(table) -> str:
     return f"{table.source}：{table.count} 行 × {len(table.columns)} 列，{table.header}"
 
 
+def _describe_live(book) -> list:
+    """数据库里有哪些表、每列什么类型、多少行。大表数起来慢，一共只数两秒。"""
+    end = time.monotonic() + 2
+    book.db.set_progress_handler(lambda: time.monotonic() > end, 20_000)
+    out = []
+    try:
+        for name, (file, tables) in book.live.items():
+            out.append(f"## 数据库 {file}（{len(tables)} 张表；两个库里表名一样时写成 {_quoted(name)}.表名）")
+            for kind, table, columns in tables:
+                try:
+                    rows = f"{book.db.execute(f'SELECT count(*) FROM {_quoted(name)}.{_quoted(table)}').fetchone()[0]} 行"
+                except sqlite3.Error:
+                    rows = "行数没数完"
+                out.append(f"### {_quoted(table)}（{'视图，' if kind == 'view' else ''}{rows}）\n" + "、".join(f"{c} {t}".strip() for c, t in columns[:150]) + (f"……共 {len(columns)} 列" if len(columns) > 150 else ""))
+                if sum(map(len, out)) > MAX_CHARS:
+                    return [*out, f"（太长了，没列完。表名：{'、'.join(t for _k, t, _c in tables)[:3000]}）"]
+    finally:
+        book.db.set_progress_handler(None, 0)
+    return out
+
+
 def _describe(book) -> str:
-    out, size = [*book.note], 0
+    out, size = [*book.note, *_describe_live(book)], 0
     for i, t in enumerate(book.tables):
         size = sum(map(len, out))
         if size > MAX_CHARS:
@@ -170,16 +219,21 @@ def _describe(book) -> str:
         out.append("\n".join(lines))
         if len(t.columns) > 150:
             out.append("还有这些列：" + "、".join(_quoted(c.name) for c in t.columns[150:])[:3000])
+    if not book.tables:
+        return "\n".join(out)
     out.append(f"每张表还有一列 {tl.ROW}：在原文件里是第几行。列名有空格、括号时用双引号括起来。")
     return "\n".join(out)
 
 
 def _shown(value) -> str:
+    if isinstance(value, bytes):
+        return f"（二进制，{len(value)} 字节）"
     return _cell_text(_xlsx_value(value))
 
 
 def _have(book) -> str:
     text = "\n".join(f"- {_quoted(t.name)}：" + "、".join(_quoted(c.name) for c in t.columns) for t in book.tables if t.columns)
+    text += "".join(f"\n- {_quoted(table)}：" + "、".join(_quoted(c) for c, _t in columns) for _file, tables in book.live.values() for _kind, table, columns in tables)
     return text if len(text) < 4000 else text[:4000] + "…"
 
 
@@ -287,6 +341,8 @@ def pick(paths, sheet, where, header_row, should_stop) -> tuple:
 
     挑行用查表的库，值却从文件里另读一遍：库里的数字列把「面议」这种认不成数的清空了，日期、金额的样子也没了。"""
     path, encoding = paths[0]
+    if os.path.splitext(path)[1].lower() in tl.DATABASES:
+        raise TableError("填模板的数据要是 Excel 或 CSV；数据库里的先用 query_table 查出来，用 write_excel 存成表")
     with _lock:
         try:
             book = _open(paths, header_row, should_stop)

@@ -40,7 +40,7 @@ def test_what_it_says_when_it_cannot(sales, tmp_path):
     (sales / "a.csv").write_bytes(b"\x00\x01\x02" * 100)
     (sales / "a.xlsx").write_bytes(b"nope")
     (sales / "a.xls").write_bytes(b"\xd0\xcf\x11\xe0 nope")
-    for path, why in (("没有.csv", "文件不存在"), ("a.db", "数据库文件"), ("a.docx", "只认 Excel"), ("a.csv", "不是文本文件"), ("a.xlsx", "读 Excel 失败"), (str(sales), "文件不存在")):
+    for path, why in (("没有.csv", "文件不存在"), ("a.db", "不是 SQLite 数据库"), ("a.docx", "只认 Excel"), ("a.csv", "不是文本文件"), ("a.xlsx", "读 Excel 失败"), (str(sales), "文件不存在")):
         assert why in ask(path), path
     assert ask("a.xls").startswith("查询失败")
     assert "没给文件" in ask() and "没给文件" in ask(" ") and "一次最多一起查" in ask(*[f"{i}.csv" for i in range(9)])

@@ -64,6 +64,7 @@ from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_f
 from .tools_rag import search_knowledge
 from .tools_notebook import notebook_edit
 from .tools_office import write_excel, edit_excel, write_document, edit_document
+from .tools_http import http_request
 from .tools_git_remote import git_switch, git_push, create_pr, read_pr
 from .tools_template import fill_template
 from .tools_pdf import edit_pdf
@@ -84,7 +85,7 @@ from .tools_browser import (
 # 导出
 ALL_TOOLS = [
     read_file, read_files, write_file, append_file, edit_file, notebook_edit,
-    query_table, write_excel, edit_excel, write_document, edit_document, fill_template, edit_pdf,
+    query_table, write_excel, edit_excel, write_document, edit_document, fill_template, edit_pdf, http_request,
     delete_path, move_path, copy_path, make_directory,
     list_directory, run_command,
     search_in_file, search_files,
@@ -234,6 +235,7 @@ TOOL_DISPLAY_NAMES = {
     "git_push": "⬆️ 推送",
     "create_pr": "🔀 开 PR",
     "read_pr": "🔀 查看 PR",
+    "http_request": "📡 发送请求",
     "run_tests": "🧪 跑测试",
     "check_code": "🔎 代码检查",
     "apply_patch": "📦 批量补丁",

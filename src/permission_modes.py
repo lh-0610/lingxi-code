@@ -33,6 +33,7 @@ KIND_SPAWN = "spawn_agents"         # 派子 Agent：子 Agent 改文件、跑�
 KIND_BROWSER = "browser"            # 浏览器动作：问不问由 tools_browser 按 security.decide_action
                                     # （模式×动作×来源）先判；判到要问就必弹卡（bypass 除外），
                                     # 不在 auto 模式静默放行。"记住"只进会话来源白名单（第 5 步接）
+KIND_HTTP = "http"                  # http_request：每个请求都问；"记住"只给本机地址，记「协议://主机:端口」
 KIND_HOOK_ASK = "hook_ask"          # 「调用工具前」的钩子说 ask：任何模式都弹卡（连「跳过权限确认」也问）、
                                     # 不给"记住"——钩子要求问，就不能被模式或白名单悄悄放过
 ALWAYS_ASK_KINDS = (KIND_GIT_WRITE, KIND_SPAWN)
@@ -320,6 +321,8 @@ def remember_key(command: str, kind: str, tool: str = "") -> str:
         return base_command(command)
     if kind == KIND_MCP and tool:
         return f"mcp:{tool}"
+    if kind == KIND_HTTP and tool:
+        return f"http:{tool}"
     return ""
 
 
@@ -394,7 +397,7 @@ def check_command(sess, command: str, *, kind: str = KIND_COMMAND, tool: str = "
         key = remember_key(command, kind, tool)
         remembered = trusted(key)
     result = CommandCheck(False, destructive, bool(reason), reason, key)
-    if allows_command(current(sess), risky=risky or kind in (KIND_MCP, KIND_BROWSER)):
+    if allows_command(current(sess), risky=risky or kind in (KIND_MCP, KIND_BROWSER, KIND_HTTP)):
         result.allowed = True
     elif remembered:
         result.allowed = True

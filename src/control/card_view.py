@@ -30,6 +30,7 @@ _COMMANDS = {
     _pm.KIND_MCP: ("确认调用外部工具", "灵犀想调用一个 MCP 外部工具，确认后执行。"),
     _pm.KIND_GIT_WRITE: ("确认 Git 写操作", "灵犀想执行下面的 Git 写操作，确认后执行。"),
     _pm.KIND_SPAWN: ("确认派出并行子 Agent", "子 Agent 改文件、执行命令都不会再逐条问你，做完后改动会合并回项目。"),
+    _pm.KIND_HTTP: ("确认发送请求", "灵犀想发送下面的 HTTP 请求，确认后发送。"),
     _pm.KIND_BROWSER: ("确认浏览器操作", "灵犀想在浏览器里执行下面的操作，确认后执行。"),
     _pm.KIND_HOOK_ASK: ("钩子要求先问你", "你设置的「调用工具前」钩子要求这一步先问你。同意后，这个工具自己的确认照常进行。"),
 }
@@ -74,6 +75,8 @@ def _remember_tip(target) -> str:
     if scope == "edit":
         return "信任对此文件的所有后续修改（设置 → 权限 可撤销）"
     if scope == "command":
+        if value.startswith("http:"):
+            return f"信任发往 {value[5:]} 的所有请求，以后不再询问（设置 → 权限 可撤销）"
         return (f"信任 MCP 工具 `{value[4:]}`，以后不再询问（设置 → 权限 可撤销）" if value.startswith("mcp:")
                 else f"信任所有 `{value}` 类命令，以后不再询问（设置 → 权限 可撤销）")
     if scope == "browser_open":
