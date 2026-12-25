@@ -340,7 +340,7 @@ class TestMenu:
         monkeypatch.setattr(dialogs, "question", lambda *a, **k: dialogs.Yes)
         menu["pick"] = "从列表移除此项目"
         click(ui, ".sgroup .smore")
-        assert menu["items"] == [("从列表移除此项目", True)] and projects.list_projects() == []
+        assert [i for i in menu["items"] if i[0]] == [("附加目录...", True), ("从列表移除此项目", True)] and projects.list_projects() == []
         assert texts(ui, ".sname") == ["没登记", "无项目"] and "一" in titles(ui)
 
 

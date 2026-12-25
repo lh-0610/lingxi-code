@@ -324,8 +324,8 @@ class TestRemovingAProject:
 
     def test_removing_another_one_from_its_title_keeps_this_chat_open(self, two):
         win, a, p, q = two
-        (item,) = win._project_header_menu(q).items
-        assert item.text == "从列表移除此项目" and item.danger
+        folders, _line, item = win._project_header_menu(q).items
+        assert folders.text == "附加目录..." and item.text == "从列表移除此项目" and item.danger and not folders.danger
         item.run()
         assert [x["path"] for x in projects.list_projects()] == [p]
         assert projects.get_current() == p and session.get_active() is a
