@@ -284,6 +284,12 @@ def get_system_prompt(web_search=None):
             base += catalog_text()
         except Exception as _mcp_err:
             logger.warning(f"MCP 服务目录拼不出来: {_mcp_err}")
+        # 操作手册的清单（名字 + 什么时候用），正文等模型翻开才进上下文
+        try:
+            from .skills import catalog_text as _skills_text
+            base += _skills_text()
+        except Exception as _skill_err:
+            logger.warning(f"操作手册的清单拼不出来: {_skill_err}")
 
     # 当前激活项目 → 注入项目上下文，让 AI 知道默认工作目录。
     # 注：必须用 isdir 校验（不能只看非空），否则项目目录被删后还会注入失效的上下文，

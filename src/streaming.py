@@ -76,6 +76,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = " → ".join(str(args[k]) for k in ("template", "output") if args.get(k)) + (f" · 数据 {args['data']}" if args.get("data") else "")
     elif name == "notebook_run":
         detail = str(args.get("path", "")) + (f" · 到第 {args['cell']} 格" if args.get("cell") else "")
+    elif name == "load_skill":
+        detail = str(args.get("name", "")) + (f" / {args['file']}" if args.get("file") else "")
     elif name == "window_screenshot":
         detail = str(args.get("title") or "这个会话起的程序")
     elif name == "send_input":
@@ -242,6 +244,7 @@ PLAN_MODE_READONLY_TOOLS = {
     "code_map",  # 代码地图只读扫描
     "query_table",  # 用 SQL 查 Excel / CSV：读进内存的库里查，只放行 SELECT
     "describe_mcp_tools",  # 只是查 MCP 工具的说明，不调用它们
+    "load_skill",  # 读操作手册
     "read_pr",  # 看 PR 的状态和评论
     "git_diff", "git_log", "git_status",  # 只读 git：只看 diff/log/status，绝不碰 commit/add/push
     # 注意 `check_code` **不在**这份白名单里：配了 config 的 `check_command` 之后它就执行
@@ -1789,7 +1792,7 @@ PARALLEL_SAFE_TOOLS = {
     "read_file", "read_files", "explore", "run_code", "search_in_file", "search_files", "list_directory", "code_map",
     "find_definition", "find_references",  # jedi 代码导航，纯读无副作用
     "find_tests", "related_files",  # 测试发现 / 关联文件，纯读无副作用
-    "git_diff", "git_log", "git_status", "read_pr", "check_code", "read_background_output",
+    "git_diff", "git_log", "git_status", "read_pr", "load_skill", "check_code", "read_background_output",
     "list_background_commands", "fetch_url", "web_search",
     "read_image",  # 读图：只读文件 + 视觉识别，无磁盘副作用
     "query_table",  # 查表：只读；自己有锁，一次查一个

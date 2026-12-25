@@ -133,6 +133,17 @@
 - **新建 / 管理**：三个入口共用一个编辑框（`web_settings.edit_command`，名字 / 说明 / 内容 / 存到我的或本项目；名字重复、不合格的原因留在对话框里，新建不覆盖已有文件，改名会删旧文件）——列表最后一行、设置的「命令」标签（列出自己的命令，编辑 / 删除 / 打开命令文件夹，改动直接写文件、不等「保存」）、用户气泡悬停按钮里的「存成命令」（内容填好这条消息原文，去掉程序追加的提示）
 - 遥控（网页 / 手机 / Telegram）不认斜杠命令：`_on_remote_submit` 直接走 `_do_send`
 
+## 操作手册（Skills，src/skills.py，2026-12-26）
+
+一件事的做法写成一个文件夹（`SKILL.md`，YAML 开头写 `name`、`description`，可以带脚本、模板、参考资料），模型遇到同类任务时自己翻开照着做。
+
+- **平时只占一行**：系统提示里只列名字和「什么时候用」（`catalog_text`，接在 MCP 目录后面；不随轮次变，不断前缀缓存；自带 4 本约 300 token），正文等模型调 `load_skill` 才进上下文，文件夹里别的文件用它的 `file` 参数看。说明去掉换行、收到 300 字：免得一本占半页，或者冒充系统提示里别的小节。网页端不列。
+- **三处**，同名时前面的盖过后面的：本项目 `<项目>/.lingxi/skills/`（也认 `.claude/skills/`，Claude Code 的直接能用）、我的 `chat_memory/skills/`、自带的仓库根 `skills/`（`lingxi.spec` 带进安装包）。每次都重新看文件夹，刚写好的下一轮就有。
+- 项目里的是仓库带来的，和项目规则一样是不可信输入：翻开时说明它不能盖过安全约束和用户的要求；带的脚本要跑，照样走 `run_command` 的确认。
+- 自带的：审合同、做表格、做PPT、写手册（用户说「把这个流程记下来」时照它写新手册）。手册里提到的工具名有测试核对，改了工具名要一起改。
+
+测试 `test_skills.py`。
+
 ## 钩子（src/hooks.py，2026-12-07，设计稿「钩子 · 到了时机自动跑你的脚本」；2026-12-14 对齐 Claude Code / Codex 的事件名）
 - **十四个时机**：九个和 Claude Code / Codex CLI / Qwen Code / Cline 同名（写给它们的脚本稍改就能用），加灵犀原来的五个（行为不变、照旧可用）。配置键名大小写、下划线随意（`pre_tool_use` / `preToolUse` 都认成 `PreToolUse`，`hooks.canonical_event`）
 - **新时机**，接在这几处：
@@ -323,6 +334,7 @@ src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪；shel
 | `chat_memory/ui_prefs.json` | UI 偏好（如关闭按钮记住的选择） |
 | `chat_memory/theme_config.json` | 主题选择（light / dark） |
 | `chat_memory/commands/<名字>.md` | 「我的」斜杠命令（所有项目都能用）；`<项目>/.lingxi/commands/<名字>.md` 是本项目的 |
+| `chat_memory/skills/<名字>/SKILL.md` | 「我的」操作手册；`<项目>/.lingxi/skills/` 是本项目的 |
 | `chat_memory/hooks.json` | 「我的」钩子（所有项目都生效）；`<项目>/.lingxi/hooks.json` 是本项目的 |
 | `chat_memory/hooks_trust.json` | 信任过的项目钩子：项目根（normcase + realpath）→ 当时 hooks.json 的 sha256 |
 | `logs/YYYYMMDD.log` | 按日期分的日志。**没接住的 Python 异常也记在这里**（`crash_log.install_exception_logging`，开崩溃记录后紧接着装）：`sys.excepthook` 接界面线程上排着的活、定时器、`threading.excepthook` 接后台线程（写明线程名），完整堆栈写进日志再交给原来的钩子；Ctrl+C、线程里的 SystemExit 不记。同一处（异常类型 + 出错的文件和行）反复抛的只记前 3 次完整堆栈、之后每 100 次记一行计数。起因：pythonw 启动没有标准错误，`/help` 抛 AttributeError 时界面上只是「按了没反应」、日志一个字没有（2026-12-02）。 |

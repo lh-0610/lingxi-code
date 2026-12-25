@@ -181,6 +181,7 @@ SIDE_EFFECT_FREE_TOOLS = frozenset({
     # 网络只读：GET 语义、不落盘。已知边界见 CLAUDE.md 的 fetch_url DNS 重绑定条目——
     # 重绑定到某个对 GET 有副作用的内网端点时，这里确实不会留记录。
     "fetch_url", "web_search",
+    "load_skill",  # 读手册
     "window_screenshot",  # 拍一张窗口的画面，不动窗口
     "read_image",  # 读图：只读文件 + 视觉模型识别成文本，不落盘（网络外发同 web_search）
 })

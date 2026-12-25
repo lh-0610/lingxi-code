@@ -95,6 +95,7 @@ a = Analysis(
         ('icon.ico', '.'),                  # 应用图标
         ('icons', 'icons'),                 # SVG 按钮图标（走 BASE_DIR/_MEIPASS 读）
         ('roles/example.md', 'roles'),      # 角色卡只带模板：roles/ 里别的是自己的卡，没进仓库，不能跟着包发出去
+        ('skills', 'skills'),               # 自带的操作手册（src/skills.py）
         ('config.example.json', '.'),       # 配置模板，首次启动时复制成 config.json
         # src 下的非 py 资源：代码里按文件路径读，静态分析带不上（漏了 tree.js 安装版的侧栏浏览器起不来）
         ('src/browser/tree.js', 'src/browser'),
