@@ -969,11 +969,12 @@ class TestReviewFixes:
         def _index_boom(*a, **k):
             raise OSError("index locked")
 
-        monkeypatch.setattr(_memory, "_update_index", _index_boom)
-        _toasts(ui).clear()
-        _type(ui, "索引会失败的一条")
-        assert ui._send_message() is None
-        _pump(0.3)
+        with monkeypatch.context() as broken:            # 只撤这一处：整个 undo 会把别的保护也撤掉、留给后面的文件
+            broken.setattr(_memory, "_update_index", _index_boom)
+            _toasts(ui).clear()
+            _type(ui, "索引会失败的一条")
+            assert ui._send_message() is None
+            _pump(0.3)
 
         assert len(sess.input_queue["items"]) == 1, "正文已落盘：内存不回滚"
         assert ui.entry.toPlainText() == "", "提交完成，输入已清"
@@ -982,7 +983,6 @@ class TestReviewFixes:
         assert any("已排队" in t and "索引" in t for t in _toasts(ui))
 
         # 磁盘上确实有这条（读盘核对）
-        monkeypatch.undo()
         disk = session.Session()
         assert _memory.load_session(sid, session=disk)
         assert len(disk.input_queue["items"]) == 1, "磁盘与内存一致"
