@@ -119,7 +119,7 @@ def fence(tag: str, text: str, about: str = "untrusted") -> str:
 
 def confined(path: str) -> tuple[str, str]:
     """只在「项目内」干活的工具用：(path 的完整路径, 围着它干活的目录)。不在项目和附加目录里时目录是空串；不给 path 就是项目根。"""
-    full = _find_path(path) if path else _project_cwd()
+    full = _find_path(path) if path and not _is_project(path) else _project_cwd()
     return full, work_root(full) if not path or root_of(full) else ""
 
 
@@ -152,8 +152,19 @@ def _find_path(path: str) -> str:
     return _resolve_path(path)
 
 
+def _is_project(path: str) -> bool:
+    """写的就是项目文件夹自己的名字，项目里又没有叫这个的。只给看和查的用：删除、移动不能把它当成整个项目。"""
+    if not path or os.path.isabs(path):
+        return False
+    root, name = _project_cwd(), os.path.normpath(path)
+    names = {os.path.basename(p.rstrip("\\/")).casefold() for p in (root, _session.current_project() or root)}
+    return name.casefold() in names and not os.path.lexists(os.path.join(root, name))
+
+
 def _shown_path(path: str) -> str:
     """交给 git 的相对路径：多写了一层项目名的去掉，别的原样。"""
+    if _is_project(path):
+        return "."
     if not path or os.path.isabs(path) or os.path.normcase(found := _find_path(path)) == os.path.normcase(os.path.normpath(os.path.join(_project_cwd(), path))):
         return path
     return os.path.relpath(found, _project_cwd())

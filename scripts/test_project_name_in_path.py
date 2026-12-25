@@ -80,3 +80,16 @@ def test_git_tools_understand_it_too(shop):
     (shop / "src" / "a.py").write_text("x = 2\n", encoding="utf-8")
     assert "+x = 2" in tools.git_diff.invoke({"path": f"{shop.name}/src/a.py"}), "以前有改动也回「工作区干净」"
     assert "first" in tools.git_log.invoke({"path": f"{shop.name}/src/a.py"})
+
+
+def test_the_project_name_alone_is_the_whole_project(shop):
+    """git_diff("shop") 以前回「工作区干净」：没有叫这个的文件夹，自然没有改动。真模型的定时任务里就这么写的。"""
+    import subprocess
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "first"]):
+        subprocess.run(["git", *args], cwd=shop, check=True, capture_output=True, stdin=subprocess.DEVNULL)
+    (shop / "src" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    assert "+x = 2" in tools.git_diff.invoke({"path": shop.name}) and "first" in tools.git_log.invoke({"path": shop.name})
+    from src.tools_common import _find_path, confined
+    assert confined(shop.name)[0] == str(shop) and _find_path(shop.name) != str(shop), "删除、移动用的那个不认：不能删掉整个项目"
+    (shop / shop.name).mkdir()
+    assert confined(shop.name)[0] == str(shop / shop.name), "真有叫这个的子文件夹，就是它"
