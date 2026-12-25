@@ -73,6 +73,12 @@ import src.mcp_client as _mcp_client  # noqa: E402
 _mcp_client.real_init_mcp = _mcp_client.init_mcp
 _mcp_client.init_mcp = lambda: []
 
+# 用户机器上真的编辑器不许被测试找到、打开；要测的用例自己拿 real_find
+import src.external_editor as _external_editor  # noqa: E402
+
+_external_editor.real_find = _external_editor.find
+_external_editor.find = lambda: None
+
 # 5. 测试大多不挂界面（state.ui_ref = None）。正常程序没有界面时一律拒绝改文件 / 跑命令
 #    （fail-closed），测试是明确的无界面环境、自己在临时目录里，显式打开放行。
 #    要测"没界面就拒绝"的用例自己 monkeypatch 回 False。

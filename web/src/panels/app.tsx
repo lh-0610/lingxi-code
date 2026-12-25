@@ -10,6 +10,7 @@ import { Config, Contain } from '../shared/ui';
 import { Background, selectAll } from './Background';
 import { Bodies, open, putTile, type Body } from './Bodies';
 import { Debug } from './Debug';
+import { rowAt } from './diff';
 import { pickedText } from './held';
 import { Edge } from './Edge';
 import { output } from './output';
@@ -93,7 +94,7 @@ export function mount(file: HTMLElement, task: HTMLElement) {
       const pick = (e.target as Element).closest('[data-pick]');
       e.stopPropagation();
       e.preventDefault();
-      if (pick) selectAll.last = pick, send({ t: 'textMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), text: pickedText() });
+      if (pick) selectAll.last = pick, send({ t: 'textMenu', x: Math.round(e.clientX), y: Math.round(e.clientY), text: pickedText(), row: rowAt(pick, e.clientY) });
     });
   }
 }

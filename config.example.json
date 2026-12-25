@@ -43,6 +43,8 @@
   "fetch_url_allow_proxy": false,
   "default_workspace": "",
   "link_open_mode": "system",
+  "external_editor": "",
+  "_external_editor_说明": "右键「在编辑器中打开」用哪个程序，填 .exe 的完整路径；留空 = 自动找（VS Code、Cursor、Windsurf、Zed、PyCharm、IDEA、WebStorm、Sublime Text、Notepad++）。设置 → 高级 → 外部编辑器，立即生效。",
   "agent_cursor": true,
   "_link_open_mode_说明": "点回复里的网页链接怎么打开：system = 系统浏览器（默认，B 站这类 H.264 视频侧栏浏览器播不了），panel = 侧栏浏览器。本机地址（localhost）总在侧栏浏览器打开。设置 → 高级 → 回复里的链接，立即生效。",
   "_default_workspace_说明": "没打开项目（无项目 · 全局工作区）时，AI 读写文件、运行命令所在的文件夹。留空 = 「文档」下的「灵犀工作区」，不存在会自动建。设置 → 高级 → 无项目工作区 里改，重启生效。",

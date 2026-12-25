@@ -102,5 +102,11 @@ export function fill(box: HTMLElement, view: DiffView) {
   box.replaceChildren(all);
 }
 
+/** 鼠标在差异正文的第几行（从 0 数）；box 不是差异正文是 -1。 */
+export function rowAt(box: Element, y: number): number {
+  const rows = box.querySelector(':scope > .drows');
+  return rows ? Math.max(0, Math.floor((y - rows.getBoundingClientRect().top) / LINE)) : -1;
+}
+
 /** 第 row 行摆在正中间；-1：开头。 */
 export const topOf = (row: number, height: number) => (row < 0 ? 0 : Math.max(0, row * LINE - (height - LINE) / 2));

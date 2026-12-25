@@ -89,6 +89,7 @@ EACH = {
     "context_trim_tokens": ("150，000", 150000, ("CONTEXT_TRIM_TOKENS", 150000)),
     "agent_cursor": (False, False, ("AGENT_CURSOR", False)),
     "link_open_mode": ("panel", "panel", ("LINK_OPEN_MODE", "panel")),
+    "external_editor": ("D:/e/Code.exe", "D:/e/Code.exe", ("EXTERNAL_EDITOR", "D:/e/Code.exe")),
     "web_search_provider": ("bocha", "bocha", ("WEB_SEARCH_PROVIDER", "bocha")),
     "web_search_api_key": ("tvly-fake", "tvly-fake", ("WEB_SEARCH_API_KEY", "tvly-fake")),
     "bocha_api_key": ("sk-fake-b", "sk-fake-b", ("BOCHA_API_KEY", "sk-fake-b")),

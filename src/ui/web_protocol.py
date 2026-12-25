@@ -657,7 +657,7 @@ class PanelEvents:
     def dragEdge(panel: PanelName, x: float): ...
     def dropEdge(panel: PanelName): "松手了，或者没法再拖下去（窗口失去焦点）"
     def panelScrolled(name: ScrollName, top: int): ...
-    def textMenu(x: int, y: int, text: str): "在能选的字上点了右键，text 是选中的"
+    def textMenu(x: int, y: int, text: str, row: int = -1): "在能选的字上点了右键，text 是选中的；row：在文件正文里是第几行（从 0 数）"
     # 任务面板
     def taskUndo(key: str): "撤销任务切换"
     def taskStep(key: str): "在对话里找到这一步"

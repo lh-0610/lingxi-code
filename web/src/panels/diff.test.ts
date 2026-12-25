@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import type { DiffRun, DiffView } from '../protocol.gen';
-import { BLOCK, blocks, fill, LINE, topOf, widest } from './diff';
+import { BLOCK, blocks, fill, LINE, rowAt, topOf, widest } from './diff';
 import { pickedText } from './held';
 
 const run = (text: string, over: Partial<DiffRun> = {}): DiffRun => {
@@ -74,4 +74,12 @@ it('选中的字不带行号；别处选的照浏览器的', () => {
   expect(pickedText()).toBe('别处的字');
   getSelection()!.removeAllRanges();
   expect(pickedText()).toBe('');
+});
+
+it('鼠标在第几行：滚过以后也对；不是差异正文是 -1', () => {
+  fill(box, view([run('一\n二\n三\n')]));
+  box.querySelector('.drows')!.getBoundingClientRect = () => ({ top: 100 - LINE * 10 }) as DOMRect;
+  expect([rowAt(box, 100), rowAt(box, 100 + LINE - 1), rowAt(box, 100 + LINE)]).toEqual([10, 10, 11]);
+  expect(rowAt(box, -9999), '不会是负的').toBe(0);
+  expect(rowAt(document.createElement('pre'), 5)).toBe(-1);
 });

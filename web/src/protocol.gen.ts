@@ -897,7 +897,7 @@ export type PanelEvent =
   | { t: "dragEdge"; panel: "file" | "task"; x: number }
   | { t: "dropEdge"; panel: "file" | "task" }
   | { t: "panelScrolled"; name: "task" | "bgList" | "bgOutput" | "dbgList" | "dbgDetail"; top: number }
-  | { t: "textMenu"; x: number; y: number; text: string }
+  | { t: "textMenu"; x: number; y: number; text: string; row?: number }
   | { t: "taskUndo"; key: string }
   | { t: "taskStep"; key: string }
   | { t: "taskFile"; key: string }

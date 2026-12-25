@@ -137,12 +137,13 @@ class WebPanels(PagePart):
     def _got_collapsePanel(self):
         self.files.collapse()
 
-    def _got_textMenu(self, x, y, text):
+    def _got_textMenu(self, x, y, text, row=-1):
         """文件正文、命令输出、路径这些能选的字上点了右键。"""
         from . import context_menus as cm
         menu = cm.make_menu()
         cm.add_item(menu, "复制", lambda: clipboard.setText(text), shortcut="Ctrl+C", enabled=bool(text))
         cm.quote_item(menu, text)
+        cm.editor_item(menu, *self.files.place_at(row))
         menu.addSeparator()
         cm.add_item(menu, "全选", lambda: self._view._send("textSelectAll"), shortcut="Ctrl+A")
         menu.exec(self._view.view.mapToGlobal(Point(x, y)))

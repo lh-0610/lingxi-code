@@ -138,6 +138,22 @@ def test_when_it_dies_everything_it_started_dies(how):
     assert gone(child) and gone(grandchild)
 
 
+def test_what_asked_to_be_on_its_own_stays():
+    """用户点「在编辑器中打开」起来的：灵犀没了它还在，里面可能有没保存的东西。没说要脱离的照样一起没。"""
+    p = run(CHILDREN + """
+    from src import external_editor
+    own = subprocess.Popen(["ping", "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL, creationflags=external_editor._BREAKAWAY)
+    print(own.pid, flush=True)
+    win_job.die(5)""")
+    child, _grandchild = map(int, p.stdout.readline().split())
+    own = int(p.stdout.readline())
+    try:
+        p.wait(10)
+        assert gone(child) and alive(own)
+    finally:
+        subprocess.run(["taskkill", "/PID", str(own), "/F", "/T"], capture_output=True, stdin=subprocess.DEVNULL)
+
+
 def test_letting_go_leaves_them_alone():
     """正常退出、该停的都停了以后：用户让它 start 起来的程序不跟着关。"""
     p = run(CHILDREN + "\n    win_job.let_go()")

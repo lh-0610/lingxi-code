@@ -194,6 +194,8 @@ PAGES = (
         Item("link_open_mode", "pick", "点击回复里的网页链接", options=(("用系统浏览器打开", "system"), ("在侧栏浏览器打开", "panel"))),
         Note("• 本机地址（localhost）总在侧栏浏览器打开，调试自己的页面时模型也看得到\n"
              "• 右键链接两种打开方式都能选；改完立即生效"),
+        Title("外部编辑器"),
+        Item("external_editor", "text", "右键「在编辑器中打开」用哪个程序（.exe 的完整路径）", "留空 = 自动找 VS Code、Cursor、PyCharm、Notepad++ 等"),
         Title("网络搜索"),
         Item("web_search_provider", "pick", "用哪个搜索服务", options=(
             ("自动：中文问题先 DeepSeek，其余先 Tavily；出错就换下一个", "auto"),

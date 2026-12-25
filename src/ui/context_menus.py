@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 import weakref
 
 from .desktop import clipboard
@@ -38,6 +39,16 @@ def quote_item(menu, text: str):
         add_item(menu, "引用到输入框", lambda: host.context_menu_quote(text))
 
 
+def editor_item(menu, path: str, line: int = 0):
+    """「在 VS Code 中打开（第 12 行）」。没找到编辑器、文件不在了就没有这一项。"""
+    from .. import external_editor
+    host = _host()
+    if host is None or not path or not os.path.isfile(path) or (editor := external_editor.find()) is None:
+        return
+    at = f"（第 {line} 行）" if line > 0 and editor.at_line else ""
+    add_item(menu, f"在 {editor.name} 中打开{at}", lambda: host.open_in_editor(path, line))
+
+
 def link_items(menu, href: str, text: str = ""):
     """链接的几项：网页给两种打开方式，左键按设置走、右键都能选；再是复制地址 / 复制链接文字。"""
     host = _host()
@@ -48,6 +59,7 @@ def link_items(menu, href: str, text: str = ""):
             menu.addSeparator()
     elif href and host is not None:
         add_item(menu, "打开", lambda: host.context_menu_open_link(href))
+        editor_item(menu, *host.place_of_link(href))
     add_item(menu, "复制链接地址", lambda: clipboard.setText(href))
     if text:
         add_item(menu, "复制链接文字", lambda: clipboard.setText(text))

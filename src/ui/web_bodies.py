@@ -96,6 +96,15 @@ class WebPane(WebBody):
     kind = "diff"
     goto_line = 0
 
+    def line_at(self, shown) -> int:
+        """页面上的第 shown 行（从 0 数）在文件里是第几行。一行里有换行符的在页面上占几行。"""
+        rows, i = self._rows or [], 0
+        for i, (_no, _kind, text) in enumerate(rows):
+            shown -= _lines(str(text)).count("\n") + 1
+            if shown < 0:
+                break
+        return diff_view.line_near(rows, i)
+
 
 class WebBodies:
     """差异和预览的点击从这里分给那一份（`view.panels.bodies`）。find(编号)：还开着的那一份，关掉的是 None。"""

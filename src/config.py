@@ -94,6 +94,8 @@ DEFAULT_WORKSPACE = str(_config.get("default_workspace", "") or "")
 # 点回复里的网页链接怎么开：system = 系统浏览器（默认），
 # panel = 侧栏浏览器。本机地址（localhost）不看这项，总在侧栏浏览器开。设置 → 高级，立即生效
 LINK_OPEN_MODE = "panel" if _config.get("link_open_mode") == "panel" else "system"
+# 「在编辑器中打开」用哪个程序：.exe 的完整路径，空 = 自动找（external_editor.py）。设置 → 高级，立即生效
+EXTERNAL_EDITOR = str(_config.get("external_editor", "") or "").strip().strip('"')
 # 模型操作侧栏浏览器时，在网页上画「灵犀的鼠标」（指针 + 点击涟漪）。设置 → 高级，立即生效
 AGENT_CURSOR = bool(_config.get("agent_cursor", True))
 # 非 Python 项目可自定义检查命令，用 {file} 占位被检文件；

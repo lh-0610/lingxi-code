@@ -137,15 +137,39 @@ class SidePanelsMixin:
             else:
                 self.open_link_in_system(href)
             return
+        if (target := SidePanelsMixin._linked_file(href)) is None:
+            return
+        self._open_file_in_panel(target[0], line=target[1])
+        self._settle_file_panel()
+
+    @staticmethod
+    def _linked_file(href):
+        """正文里的文件链接 → (路径, 行号)；不是文件链接、不该开的是 None。"""
         from .markdown_render import in_extra_folder, parse_file_link
         target = parse_file_link(href)
+        if target is None or os.path.isabs(target[0]) and not in_extra_folder(target[0]):
+            return None                  # 正文里只有附加目录里的文件才写完整路径；别处的不开
+        return target
+
+    def place_of_link(self, href) -> tuple:
+        """正文里的文件链接 → (完整路径, 行号)，给「在编辑器中打开」；不能开的是 ("", 0)。"""
+        from .. import session as _session
+        from ..tools_common import _path_inside
+        from .markdown_render import in_extra_folder
+        target = self._linked_file(href)
         if target is None:
-            return
-        rel_path, line = target
-        if os.path.isabs(rel_path) and not in_extra_folder(rel_path):
-            return                       # 正文里只有附加目录里的文件才写完整路径；别处的不开
-        self._open_file_in_panel(rel_path, line=line)
-        self._settle_file_panel()
+            return "", 0
+        work = self._undo_workspace_for(_session.get_active())
+        full = os.path.normpath(os.path.join(work or "", target[0]))
+        return (full, target[1]) if os.path.isabs(full) and (_path_inside(full, work or "") or in_extra_folder(full)) else ("", 0)
+
+    def open_in_editor(self, path, line):
+        """右键「在 … 中打开」。"""
+        from .. import external_editor
+        try:
+            external_editor.open_at(path, line)
+        except OSError as e:
+            self._show_toast(f"没打开：{e}")
 
     def _open_browser_in_panel(self, url, sess=None):
         """在浏览器面板打开 url（回复链接 / 后台任务按钮共用）。sess 非空时把来源加进
@@ -185,7 +209,7 @@ class SidePanelsMixin:
             self.file_panel.open_document(rel_path, full, lambda: doc_diff_lines(work, rel_path, sid))
             return
         rows = file_diff_lines(work, rel_path)
-        self.file_panel.open_file(rel_path, rows, line=line)
+        self.file_panel.open_file(rel_path, rows, line=line, full_path=os.path.normpath(os.path.join(work or "", rel_path)))
 
     def _settle_file_panel(self):
         """标签页开完之后结算面板位置：收起挡路的浮层任务面板，按空间决定显示与否。"""

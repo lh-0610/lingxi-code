@@ -80,6 +80,7 @@ class FilePanel(Box):
         self.max_width_fn: Callable[[], int] | None = None
         self._panes: dict = {}   # 归一化路径 → 正文
         self._rows: dict[str, list] = {}        # 归一化路径 → 交进来的逐行差异（切主题要重画）
+        self._full: dict[str, str] = {}         # 归一化路径 → 完整路径，用编辑器打开时要
         self._hints: dict[str, str] = {}        # 归一化路径 → 内容说明（diff / 新文件 / 无差异）
         self._spans: dict[str, dict] = {}       # 归一化路径 → {行下标: 高亮范围}（切主题不用重解析）
         self._docs: dict[str, Box] = {}     # 归一化路径 → 文档预览（WebDoc）
@@ -147,7 +148,7 @@ class FilePanel(Box):
         i = self.tabs.currentIndex()
         return self.tabs.tabData(i) if i >= 0 else ""
 
-    def open_file(self, rel_path: str, rows: list, hint: str = "", line: int = 0):
+    def open_file(self, rel_path: str, rows: list, hint: str = "", line: int = 0, full_path: str = ""):
         """开一个文件标签页；已经开着就切过去，并把内容刷成最新（不重复开）。
 
         line > 0 时滚到那一行（回复正文里带行号的链接），0 表示停在文件开头。
@@ -156,6 +157,7 @@ class FilePanel(Box):
         if not key:
             return
         self._hints[key] = hint or self.DEFAULT_HINT
+        self._full[key] = full_path
         if key in self._panes:
             view = self._panes[key]
             view.goto_line = int(line or 0)
@@ -171,6 +173,12 @@ class FilePanel(Box):
         self._rows[key] = list(rows or [])
         self._fill(view, self._rows[key])
         self._add_file_tab(key, rel_path, view)
+
+    def place_at(self, shown: int) -> tuple:
+        """正看着的文件页面上第 shown 行（从 0 数）：(完整路径, 第几行)。看的不是文件差异是 ("", 0)。"""
+        key = _norm(self.current_path())
+        view = self._panes.get(key)
+        return (self._full.get(key, ""), view.line_at(shown)) if view is not None and shown >= 0 else ("", 0)
 
     def open_document(self, rel_path: str, full_path: str, changes: Callable[[], list]):
         """开一份文档的预览；已经开着就切过去（它自己盯着文件变没变）。changes 给「改动」用，切过去才调。"""
@@ -372,6 +380,7 @@ class FilePanel(Box):
         self._rows.pop(key, None)
         self._spans.pop(key, None)
         self._hints.pop(key, None)
+        self._full.pop(key, None)
         self.tabs.removeTab(index)
         if view is not None:
             self._discard(view)
@@ -412,6 +421,7 @@ class FilePanel(Box):
         for key in list(self._docs):
             self._discard(self._docs.pop(key))
         self._hints.clear()
+        self._full.clear()
         while self.tabs.count():
             self.tabs.removeTab(0)
         for key in list(self._widget_tabs):

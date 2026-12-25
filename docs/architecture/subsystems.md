@@ -227,6 +227,11 @@
 - **入口**：`question / information / warning / critical / success` 返回按下的那个标准按钮，`labels={dialogs.Yes: "删除"}` 改按钮字；`choose` 多出口返回动作 key（Esc / 关闭返回 None）；`get_text` 返回 `(文本, 是否确定)`，`multiline=True` 是多行框（Ctrl+Enter 确定）；`confirm_danger` 返回 bool；`show_text` 只读长文本，带「复制全部」。只能在界面线程调，等的时候界面线程上别的活照常
 - **键盘**：Esc = 取消；Enter = 默认按钮（调用方给了 `default` 按它，回退对话、移除项目默认是「取消」）。**危险的（删除、跳过权限确认）用 `confirm_danger`：默认停在取消、Enter 永远等于取消**，危险按钮只能点或 Tab 过去按空格
 - **菜单**：`context_menus.make_menu` / `add_item`，拿到的是一列普通的数据（`web_popups.WebMenu`）；文字框的右键菜单在 `web_composer`，回复里的链接、「引用到输入框」是 `link_items` / `quote_item`
+- **在外部编辑器里打开到某一行**（`src/external_editor.py`，2026-12-26）：文件面板的差异正文、回复里的文件链接，右键多一项「在 VS Code 中打开（第 12 行）」。模型没有这个工具。用哪个程序看 `external_editor`（设置 → 高级，.exe 的完整路径），空的按顺序找装了的；填错了不悄悄换别的，没找到就没有这一项。
+  - 网页只报点在第几行（`textMenu.row`），文件和行号由 Python 从自己存的那份里查（`FilePanel.place_at`）；点在删掉的行上算它下面最近的一行。链接照样只开项目和附加目录里的。
+  - **直接起 .exe、不经过 `code.cmd`**：批处理会把文件名里的 `&`、`%` 当命令解释。
+  - **脱离「一起结束」的作业**（`win_job` 允许说了要脱离的脱离）：不然灵犀一崩，编辑器里没保存的跟着没了。启动时去掉 `ELECTRON_*` 环境变量，不然 VS Code 会当命令行程序跑。
+  - 测试里 `conftest` 把 `external_editor.find` 换成找不到，不会碰到用户真的编辑器；测试 `test_external_editor.py`。
 - 测试：点了哪个、取消是什么 `test_shell_popups.py`（加一种弹窗要在 `everything` 里补一条，不补会报），文字和默认按钮 `test_themed_dialogs.py`、`test_context_menus.py`
 
 ## 侧栏浏览器：工具和规矩（src/browser/ + tools_browser.py）

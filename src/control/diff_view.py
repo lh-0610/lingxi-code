@@ -30,6 +30,14 @@ def number(no, width) -> str:
     return ((str(no) if isinstance(no, int) else "").rjust(width) + " │ ") if width else ""
 
 
+def line_near(rows, i) -> int:
+    """第 i 行在文件里是第几行。删掉的、段落头没有行号：算它下面最近的一行，下面没有了算上面的；整份都没有是 0。"""
+    for no, _kind, _text in [*rows[max(i, 0):], *reversed(rows[:max(i, 0)])]:
+        if isinstance(no, int):
+            return no
+    return 0
+
+
 def row_of(rows, line) -> int | None:
     """带行号打开：第一个是这一行的（新文件一侧的行号）；没给行号、没有这一行是 None，停在开头。"""
     return next((i for i, (no, _kind, _text) in enumerate(rows) if no == line), None) if line else None

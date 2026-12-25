@@ -12,6 +12,7 @@ import sys
 from ctypes import wintypes
 
 _KILL_ON_CLOSE = 0x2000
+_BREAKAWAY_OK = 0x0800        # 起的时候说了要脱离的才脱离：用户点开的编辑器（external_editor.py）
 _LIMITS = 9                  # JobObjectExtendedLimitInformation
 _job = None
 
@@ -53,7 +54,7 @@ def bind() -> bool:
         return _job is not None
     k = _kernel()
     _job = k.CreateJobObjectW(None, None)        # 默认不能继承：只有这个进程拿着
-    if _job and _limit(k, _KILL_ON_CLOSE) and k.AssignProcessToJobObject(_job, k.GetCurrentProcess()):
+    if _job and _limit(k, _KILL_ON_CLOSE | _BREAKAWAY_OK) and k.AssignProcessToJobObject(_job, k.GetCurrentProcess()):
         return True
     _job = None
     return False
