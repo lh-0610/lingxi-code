@@ -50,11 +50,10 @@ def test_only_good_lines(book, tmp_path):
 
 
 def test_the_day_is_the_local_one(book):
-    late = datetime(2026, 12, 25, 23, 30).astimezone()
-    [r] = book({**line(1, row()), "ended_at": late.astimezone(datetime.now().astimezone().tzinfo).isoformat()})
     from datetime import timezone
-    [z] = book({**line(1, row()), "ended_at": late.astimezone(timezone.utc).isoformat()})
-    assert r.day == z.day == date(2026, 12, 25), "存的是 UTC，算的是本机哪天"
+    for hour in (0, 23):                     # 东边的凌晨、西边的深夜，在 UTC 里是另一天
+        [r] = book({**line(1, row()), "ended_at": datetime(2026, 12, 25, hour, 30).astimezone().astimezone(timezone.utc).isoformat()})
+        assert r.day == date(2026, 12, 25), "存的是 UTC，算的是本机哪天"
 
 
 def test_adding_up_and_what_is_not_known(book):
@@ -67,6 +66,23 @@ def test_adding_up_and_what_is_not_known(book):
     assert (t.cached, t.known) == (600, 4000), "没报缓存的那 500 不进命中率"
     assert (t.unknown, t.unpriced, dict(t.cost)) == (1, 1, {"CNY": .75, "USD": 1.0}), "不同的钱不相加"
     assert [(n, x.runs) for n, x in s.models] == [("M2", 1), ("M1", 2)] and [(k, x.runs) for k, x in s.sessions] == [("s2", 2), ("s1", 1)], "多的在前"
+
+
+def test_half_priced_is_not_priced(book):
+    s = U.summarize(book(line(1, row(cost=("CNY", 1)), row("m2")), line(2, row(cost=("CNY", 2)))), TODAY)
+    assert (s.total.unpriced, dict(s.total.cost)) == (1, {"CNY": 3})
+
+
+def test_a_week_adds_its_days(book):
+    first = TODAY - timedelta(70)
+    monday = first + timedelta(7 - first.weekday())
+    s = U.summarize(book(line(0, row(), day=first), *(line(i, row(cost=("CNY", i)), row(inp=None), day=monday + timedelta(i)) for i in (1, 2))), TODAY)
+    [week] = [x for a, _b, x in s.spans if a == monday]
+    assert (dict(week.cost), week.runs, week.rounds, week.input, week.cached, week.known, week.unknown, week.unpriced) == ({"CNY": 3}, 2, 8, 2000, 1200, 2000, 2, 2)
+
+
+def test_a_model_without_a_name(book):
+    assert U.summarize(book(line(1, {**row(), "model": {"id": "gpt-x", "name": "", "type": "t"}})), TODAY).models[0][0] == "gpt-x"
 
 
 def test_a_renamed_model_is_one_row(book):
