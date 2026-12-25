@@ -7,7 +7,7 @@ import re
 from langchain_core.tools import tool
 
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
-    _project_cwd, _resolve_path, _subagent_path_rejection,
+    _resolve_path, _subagent_path_rejection, work_root,
 )
 
 
@@ -75,8 +75,8 @@ def get_project_instructions(path: str = ".", source: str = "",
         toc: 只取该来源的标题目录（概览里目录被截断时用）。
     """
     from . import roles as _roles
-    root = _project_cwd()
     target = _resolve_path(path or ".")
+    root = work_root(target)
     reject = _subagent_path_rejection(target, "目录")
     if reject:
         return reject

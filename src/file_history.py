@@ -311,6 +311,9 @@ def _valid_record(raw) -> bool:
     # 来源消息 id 是后加的字段：旧记录没有（等于空），有就必须是字符串
     if not isinstance(raw.get("source_message_id", ""), str):
         return False
+    # 同样是后加的：没有就按 workspace 算（那时只有项目自己）
+    if not isinstance(raw.get("root", ""), str) or not isinstance(raw.get("dest_root", ""), str):
+        return False
     if raw.get("phase") not in (PHASE_PREPARED, PHASE_UNDOABLE, PHASE_POST_FAILED,
                                 PHASE_BACKUP_FAILED, PHASE_UNDO_FAILED, PHASE_UNDONE):
         return False
@@ -536,9 +539,10 @@ def prepare_write(tool: str, target: str, *, expected_raw=None,
         resolved = os.path.realpath(target)
     except OSError as error:
         return PrepareResult(None, True, f"未写入：目标路径无法解析（{error}）")
-    outside = False
-    if not _inside(resolved, workspace):
-        if _inside(os.path.normpath(os.path.abspath(target)), workspace):
+    from .tools_common import _spelled_inside, project_roots, root_of
+    outside, root, dest_root = False, root_of(resolved), ""
+    if not root:
+        if _spelled_inside(target, project_roots()):
             return PrepareResult(None, True,
                                  "未写入：目标路径经符号链接/junction 解析后超出当前工作区，拒绝写入")
         # 项目外的新建 / 改写：必须是用户在确认卡上批准过的这个路径（确认卡记、这里取走，一次一用）。
@@ -560,7 +564,8 @@ def prepare_write(tool: str, target: str, *, expected_raw=None,
                 dest_resolved = os.path.realpath(dest)
             except OSError as error:
                 return PrepareResult(None, True, f"未执行：目标路径无法解析（{error}）")
-            if not _inside(dest_resolved, workspace):
+            dest_root = root_of(dest_resolved)
+            if not dest_root:
                 return PrepareResult(None, True,
                                      "未执行：移动的目标路径超出当前工作区，拒绝移动")
             if os.path.lexists(dest_resolved):
@@ -604,6 +609,9 @@ def prepare_write(tool: str, target: str, *, expected_raw=None,
         "workspace": workspace,
         "path": resolved,
         "outside": outside,          # 用户批准过的项目外写入：撤销时不按"在工作区里"核对
+        # 实际落在哪个目录里：workspace 总是项目的根（撤销按它认是不是这个项目的），落在附加目录里时这里是那个附加目录
+        "root": root,
+        "dest_root": dest_root,
         "kind": kind,
         "dest": os.path.realpath(dest) if (kind == KIND_MOVE and dest) else "",
         "pre": {"existed": False, "sha256": "", "size": 0, "blob": "", "read_error": ""},
@@ -964,7 +972,7 @@ def _assess(record, load_error, session_id, workspace) -> dict:
         return _fail(ST_UNSUPPORTED, f"目标路径无法解析（{error}）")
     if os.path.islink(path):
         return _fail(ST_UNSUPPORTED, "目标已变成符号链接，拒绝按旧记录覆盖")
-    if not record.get("outside") and not _inside(path, record.get("workspace") or ""):
+    if not record.get("outside") and not _inside(path, record.get("root") or record.get("workspace") or ""):
         return _fail(ST_UNSUPPORTED, "目标路径已不在记录的工作区内")
 
     current, current_existed, read_error = _read_current(record)
@@ -1046,7 +1054,7 @@ def _assess_path_op(record, base, current_existed) -> dict:
                      "原路径又出现了文件（可能是您或其它程序新建的）；已拒绝覆盖以保留它")
     if is_move:
         dest = record.get("dest") or ""
-        if os.path.islink(dest) or not _inside(dest, record.get("workspace") or ""):
+        if os.path.islink(dest) or not _inside(dest, record.get("dest_root") or record.get("workspace") or ""):
             return _fail(ST_UNSUPPORTED, "新位置已变成符号链接或移出工作区，恢复目标不可靠")
         if not os.path.lexists(dest):
             return _fail(ST_CONFLICT, "新位置的文件已不存在（被外部删除或移动）；已拒绝撤销")

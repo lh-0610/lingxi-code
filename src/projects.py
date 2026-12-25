@@ -7,7 +7,7 @@
   {
     "current": "D:/myproject" | null,    # null = 无项目（全局）
     "projects": [
-      {"path": "D:/myproject", "name": "myproject"},
+      {"path": "D:/myproject", "name": "myproject", "extra": ["D:/myproject-api"]},   # extra 可以没有
       ...
     ]
   }
@@ -16,6 +16,7 @@ import json
 import os
 import threading
 
+from . import paths as _paths
 from .paths import logger, memory_dir, projects_file
 
 # 串行化所有 projects.json 读写。用 RLock：set_current/add_project/remove_project
@@ -157,6 +158,137 @@ def remove_project(path: str) -> bool:
             logger.warning(f"移除项目未能持久化（磁盘/权限问题）: {path}")
             return False
     logger.info(f"移除项目: {path}")
+    return True
+
+
+# ── 附加目录：一个项目除了自己的文件夹，还算「项目内」的几个文件夹 ──
+#
+# 前端、后端分两个文件夹时用。算「项目内」就少问很多次，所以**只有用户能加**（界面、命令行）：
+# 没有工具能改这份名单，也不从项目自带的文件里读——不然打开别人的仓库，它自己就能把免确认的范围扩出去。
+
+EXTRA_MAX = 5
+
+
+def _same(a, b) -> bool:
+    return os.path.normcase(a) == os.path.normcase(b)
+
+
+def _under(path, root) -> bool:
+    """path 就是 root，或者在它里面。都是 realpath。"""
+    p, r = os.path.normcase(path), os.path.normcase(root)
+    return p == r or p.startswith(r.rstrip("\\/") + os.sep)
+
+
+def _off_limits(real: str) -> str:
+    """这个文件夹（realpath）不能当附加目录的原因；可以就返回空串。"""
+    if os.path.dirname(real) == real:
+        return "不能加整个盘，选里面具体的文件夹"
+    env = os.environ
+    home = os.path.realpath(os.path.expanduser("~"))
+    if _under(home, real):
+        return "范围太大：你的用户文件夹整个在里面，选具体的文件夹"
+    for name in ("APPDATA", "LOCALAPPDATA"):
+        if env.get(name) and _under(os.path.realpath(env[name]), real):
+            return "范围太大：所有程序的数据都在里面，选具体的文件夹"
+    for name in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"):
+        at = os.path.realpath(env[name]) if env.get(name) else ""
+        if at and (_under(real, at) or _under(at, real)):
+            return "这是系统或程序的文件夹，不能加"
+    # 灵犀自己的权限规则、钩子、会话、配置：能随便改它们，等于能给自己放行
+    for own in (memory_dir(), _paths.LOG_DIR, _paths.CONFIG_PATH):
+        own = os.path.realpath(own)
+        if _under(real, own) or _under(own, real):
+            return "灵犀自己的设置和会话在里面，不能加"
+    return ""
+
+
+def extra_dirs(project: str | None) -> list[str]:
+    """这个项目存着的附加目录，现在能不能用不管。"""
+    found = next((p for p in list_projects() if p.get("path") == project), None) if project else None
+    extra = (found or {}).get("extra")
+    return [p for p in extra if isinstance(p, str) and p] if isinstance(extra, list) else []
+
+
+def usable_root(path: str) -> str:
+    """存着的这个附加目录现在能用：返回它的 realpath；不能用返回空串。
+
+    存的就是当时的 realpath。现在解析出来不一样，说明它（或上层）被换成了链接，指到了用户没点过头的地方。"""
+    want = os.path.normpath(path)
+    try:
+        real = os.path.realpath(want)
+        ok = os.path.isdir(real) and _same(real, want) and not _off_limits(real)
+    except OSError:
+        return ""
+    return real if ok else ""
+
+
+def extra_roots(project: str | None) -> list[str]:
+    """这个项目现在能用的附加目录（realpath）。没了的、被换掉的不在里面。"""
+    return [real for p in extra_dirs(project) if (real := usable_root(p))][:EXTRA_MAX]
+
+
+def extra_dir_problem(project: str, path: str, others=None) -> str:
+    """path 不能加给 project 的原因；可以就返回空串。others：已经加了的，不给就看存着的。"""
+    try:
+        real = os.path.realpath(path) if path else ""
+        if not real or not os.path.isdir(real):
+            return "这个文件夹不存在"
+        main = os.path.realpath(project)
+    except OSError as e:
+        return f"打不开这个文件夹：{e}"
+    if why := _off_limits(real):
+        return why
+    if _under(real, main):
+        return "它已经在项目里了，不用加"
+    if _under(main, real):
+        return "它把当前项目整个包在里面，直接把它设成项目就行"
+    others = extra_dirs(project) if others is None else others
+    for other in others:
+        at = os.path.normpath(other)
+        if _under(real, at):
+            return "已经加过了" if _same(real, at) else f"它已经在加过的 {other} 里面"
+        if _under(at, real):
+            return f"它把加过的 {other} 包在里面，先移除那个"
+    if len(others) >= EXTRA_MAX:
+        return f"最多加 {EXTRA_MAX} 个"
+    return ""
+
+
+def add_extra_dir(project: str, path: str) -> str:
+    """给项目加一个附加目录。返回没加成的原因，加上了是空串。**只由用户的操作调。**"""
+    with _LOCK:
+        if why := extra_dir_problem(project, path):
+            return why
+        try:
+            data = _load(for_write=True)
+        except OSError:
+            return "项目列表这会儿读不出来，再试一次"
+        entry = next((p for p in data.get("projects", []) if p.get("path") == project), None)
+        if entry is None:
+            return "当前项目不在项目列表里"
+        real = os.path.realpath(path).replace("\\", "/")
+        entry["extra"] = [*extra_dirs(project), real]
+        if not _save(data):
+            return "没存上（磁盘或权限问题）"
+    logger.info(f"加附加目录: {real} → {project}")
+    return ""
+
+
+def remove_extra_dir(project: str, path: str) -> bool:
+    """把附加目录从名单里拿掉，不动磁盘上的东西。返回真的拿掉了而且存上了没有。"""
+    with _LOCK:
+        try:
+            data = _load(for_write=True)
+        except OSError:
+            return False
+        entry = next((p for p in data.get("projects", []) if p.get("path") == project), None)
+        kept = [p for p in extra_dirs(project) if p != path]
+        if entry is None or len(kept) == len(extra_dirs(project)):
+            return False
+        entry["extra"] = kept
+        if not _save(data):
+            return False
+    logger.info(f"移除附加目录: {path} ← {project}")
     return True
 
 

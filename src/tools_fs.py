@@ -21,7 +21,7 @@ from . import file_history as _file_history
 from . import state
 from .tools_common import (
     _resolve_path, _subagent_path_rejection, _mark_current_dirty, _path_inside,
-    _project_cwd, _current_subagent_worktree,
+    _current_subagent_worktree, root_of,
 )
 
 _PREVIEW_MAX_LINES = 200        # 删除/复制确认卡上最多展示这么多行
@@ -259,8 +259,7 @@ def make_directory(path: str) -> str:
         if reject:
             return reject
         # 工作区边界：主 Agent 也只能在项目根内建目录，不能往项目外 / 系统目录乱建。
-        root = _project_cwd()
-        if not root or not _path_inside(full, root):
+        if not root_of(full):
             return f"建目录失败: 超出项目范围，不允许（只能在项目根内建目录）{full}"
         if os.path.isfile(full):
             return f"建目录失败: 同名文件已存在 {full}"

@@ -90,6 +90,24 @@ def _project_cwd() -> str:
     return no_project_dir()
 
 
+def project_roots() -> list[str]:
+    """算「项目内」的目录（realpath）：工具实际干活的根在最前，后面是用户加的附加目录。"""
+    from .file_history import session_workspace
+    main = session_workspace()
+    return [main, *_session.extra_roots()] if main else []
+
+
+def root_of(full: str) -> str:
+    """full（按 realpath）落在哪个「项目内」的目录里；都不在是空串。它们不会互相包含，最多落在一个里。"""
+    return next((root for root in project_roots() if _path_inside(full, root)), "")
+
+
+def work_root(full: str) -> str:
+    """围着 full 干活（看改动、跑测试、读规则）该在哪个目录里：附加目录里的就是那个附加目录，其余都是项目根。"""
+    root = root_of(full) if full else ""
+    return root if root in _session.extra_roots() else _project_cwd()
+
+
 def _resolve_path(path: str) -> str:
     """相对路径按当前项目根解析；绝对路径原样返回。"""
     if not path:
@@ -179,6 +197,9 @@ def _norm_vpath(path: str) -> str:
     if inside:
         rel = os.path.relpath(abs_real, cwd_real)
         return rel.replace("\\", "/")
+    # 附加目录里的用完整路径：两个目录里都有 app.py 时，用相对路径会互相顶掉。和 workspace_changes 记的一样
+    if root_of(abs_real):
+        return abs_real.replace("\\", "/")
     return os.path.normpath(abs_path).replace("\\", "/")
 
 
@@ -259,20 +280,26 @@ def _no_ui_refusal(what: str) -> str:
 
 
 def _outside_project(full: str) -> str:
-    """目标和当前项目（工作区）的关系：'' 在项目里；'outside' 明明白白在项目外；
-    'link' 写的是项目里的路径、经符号链接 / junction 指到了外面（这种一律不写）。"""
-    from .file_history import _inside, session_workspace
-    workspace = session_workspace()
-    if not workspace or not full:
+    """目标和当前项目（工作区，含附加目录）的关系：'' 在里面；'outside' 明明白白在外面；
+    'link' 写的是里面的路径、经符号链接 / junction 指到了外面（这种一律不写）。"""
+    roots = project_roots()
+    if not roots or not full:
         return ""
-    try:
-        if _inside(os.path.realpath(full), workspace):
-            return ""
-        if _inside(os.path.normpath(os.path.abspath(full)), workspace):
-            return "link"
-    except (OSError, ValueError):
+    if root_of(full):
         return ""
-    return "outside"
+    return "link" if _spelled_inside(full, roots) else "outside"
+
+
+def _spelled_inside(full: str, roots) -> bool:
+    """字面上写的是这些目录里的路径（不解析链接）。"""
+    at = os.path.normcase(os.path.normpath(os.path.abspath(full)))
+    for root in roots:
+        try:
+            if os.path.commonpath([at, os.path.normcase(root)]) == os.path.normcase(root):
+                return True
+        except ValueError:           # 不同盘符
+            continue
+    return False
 
 
 def _outside_project_refusal(full: str, action: str = "写入") -> str:
@@ -288,10 +315,11 @@ def _outside_project_refusal(full: str, action: str = "写入") -> str:
     from .file_history import session_workspace
     workspace = session_workspace()
     if where == "link":
-        return f"未{action}：{full} 经符号链接 / junction 指到了当前项目（{workspace}）之外，不能{action}。"
+        return (f"未{action}：{full} 经符号链接 / junction 指到了当前项目（{workspace}）之外的 {os.path.realpath(full)}，不能{action}。"
+                "确实要改那边，请用户把那个文件夹加成项目的附加目录。")
     if action in ("删除", "移动"):
         return (f"未{action}：{full} 不在当前项目（{workspace}）里。删除和移动只限当前项目里的文件；"
-                f"要{action}那里的文件，请用户自己操作，或把项目切换到那个文件夹。不要用 run_command 绕开。")
+                f"要{action}那里的文件，请用户自己操作，或把那个文件夹加成项目的附加目录。不要用 run_command 绕开。")
     return ""
 
 

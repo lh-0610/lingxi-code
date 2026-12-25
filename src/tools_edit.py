@@ -15,7 +15,7 @@ from . import state
 from . import file_history as _file_history
 from .paths import logger
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
-    _project_cwd, _resolve_path, _subagent_path_rejection, _mark_current_dirty, _mark_current_check,
+    _resolve_path, root_of, _subagent_path_rejection, _mark_current_dirty, _mark_current_check,
     _outside_project_refusal, _outside_project, approve_outside_write,
 )
 
@@ -757,7 +757,6 @@ def apply_patch(patch: str) -> str:
         return "Patch 为空（没有文件操作）。"
 
     # ── Phase 2: 校验 + 内存计算（不写盘）──
-    root = _project_cwd()
     resolved_ops: list = []  # (action, path, resolved, old/None, new/None) 异质 tuple,给 list 注解防 mypy 窄推断
     originals = {}
     errors = []
@@ -770,11 +769,7 @@ def apply_patch(patch: str) -> str:
             continue
 
         resolved = _resolve_path(path)
-        try:
-            if os.path.commonpath([os.path.realpath(resolved), os.path.realpath(root)]) != os.path.realpath(root):
-                errors.append(f"路径超出项目范围，不允许: {path}")
-                continue
-        except ValueError:
+        if not root_of(resolved):
             errors.append(f"路径超出项目范围，不允许: {path}")
             continue
 

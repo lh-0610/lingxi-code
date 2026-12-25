@@ -88,9 +88,10 @@ def _snapshot(root, previous=None):
 
 def refresh_workspace_tracking(v):
     """和上次快照比对，变了的文件记成改动；返回这次比出来的文件（绝对路径）。"""
+    from . import session
     from .verification import mark_blind_period, mark_dirty
 
-    changed = []
+    changed, extra = [], session.extra_roots()
     for root, previous in list(v.get("workspace_snapshots", {}).items()):
         try:
             current = _snapshot(root, previous)
@@ -113,23 +114,29 @@ def refresh_workspace_tracking(v):
                 if before is None or after is None or before[1] != after[1] or before[0][-1] != after[0][-1]:
                     # 位置一起记：这个根目录不一定是项目根（恢复时会给别的目录种基线），
                     # 相对路径本身说不出它相对的是谁。
-                    mark_dirty(v, path, abs_path=os.path.join(root, path))
-                    changed.append(os.path.join(root, path))
+                    full = os.path.join(root, path)
+                    # 附加目录里的用完整路径当名字：两边都有 app.py 时，相对路径会互相顶掉、漏掉一个的检查（同 _norm_vpath）
+                    mark_dirty(v, full.replace("\\", "/") if root in extra else path, abs_path=full)
+                    changed.append(full)
         v["workspace_snapshots"][root] = current
     return changed
 
 
 @contextmanager
 def track_workspace_changes(root):
-    """追踪一次工具调用前后的文件变化。yield 一个列表，退出时填上这次调用期间变了的文件
-    （绝对路径）——进来前那次比对查到的是调用之前别人改的，不算这次的。"""
+    """追踪一次工具调用前后的文件变化，root 和会话的附加目录都看。yield 一个列表，退出时填上这次调用期间
+    变了的文件（绝对路径）——进来前那次比对查到的是调用之前别人改的，不算这次的。"""
     from . import session
     from .verification import mark_blind_period
 
     v = session.get_verification()
-    root = os.path.realpath(root)
     snapshots = v.setdefault("workspace_snapshots", {})
-    if snapshots.get(root) is None:
+    roots = [os.path.realpath(root), *session.extra_roots()]
+    if any(snapshots.get(r) is not None for r in roots):
+        refresh_workspace_tracking(v)
+    for root in roots:
+        if snapshots.get(root) is not None:
+            continue
         # `snapshots[root] is None` 有两个来源：上次建基线失败，或恢复未了义务时种下的
         # 空基线。两种都该在这里重试建基线——`root not in snapshots` 判不出后者。
         try:
@@ -140,8 +147,6 @@ def track_workspace_changes(root):
             v.setdefault("tracking_errors", {})[root] = str(error)
             # 建不出基线就等于这次工具调用全程无人看守：记盲区，靠显式验证才能了结。
             mark_blind_period(v, root, str(error))
-    else:
-        refresh_workspace_tracking(v)
     changed = []
     try:
         yield changed

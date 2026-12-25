@@ -346,6 +346,17 @@ def current_project():
     return project_of(current_session())
 
 
+def extra_roots(sess=None) -> list[str]:
+    """这个会话里除了项目，还算「项目内」的目录（realpath）。用户加的，见 projects.extra_dirs。
+
+    隔离模式和子 Agent 没有：隔离区只复制了主项目，附加目录是真的那份，算进来的话「主项目零影响」就是假的。"""
+    sess = sess or current_session()
+    if sess.worktree or getattr(sess, "is_subagent", False):
+        return []
+    from . import projects
+    return projects.extra_roots(project_of(sess))
+
+
 def renders_live(sess, active=None) -> bool:
     """sess 的渲染事件现在直接发给界面：它是前台会话、而且界面不在重画它。
     调用方持有 sess.render_lock（重画结束时也在这把锁里取 log、关 replay_pending）；

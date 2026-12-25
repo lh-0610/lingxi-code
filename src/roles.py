@@ -326,6 +326,7 @@ def get_system_prompt(web_search=None):
                 # 装得下的最常见场景：保持旧的"直接给正文"格式，不平白多一层来源标题
                 rendered = rule_sources[0]["text"].strip()
             base = base + ("\n\n" + title + "\n" + _PROJECT_RULES_PRECEDENCE + rendered)
+        base = base + _extra_folders_text(_session.extra_roots())
     elif getattr(_session.current_session(), "session_kind", "code") == "code":
         # 无项目：告诉模型工具落在哪。不说的话它会自己摸目录、把别处的测试当成"项目原有测试"去跑
         from .tools_common import no_project_dir
@@ -353,6 +354,20 @@ def get_system_prompt(web_search=None):
     #   get_volatile_context()，由 streaming 追加到发送历史尾部——原因见那个函数的注释。
 
     return base
+
+
+def _extra_folders_text(roots) -> str:
+    """用户给项目加的附加目录：有哪些、怎么用、它们自己的规则。没有就是空串。"""
+    if not roots:
+        return ""
+    text = ("\n\n# 附加目录\n用户把这些文件夹也算进了这个项目，里面的文件和项目里的一样读写：\n"
+            + "".join(f"- `{root}`\n" for root in roots)
+            + "相对路径和命令仍从项目根目录算：用它们里面的文件写绝对路径，要在那边跑命令，先单独运行一条 `cd <那个文件夹>`，之后的命令就在那里跑。\n")
+    for root in roots:
+        if sources := read_rule_sources(root):
+            text += (f"\n## `{root}` 自己的规则（只管它里面的文件；和项目规则冲突时以项目规则为准）\n"
+                     + render_rule_sources(sources, _EXTRA_RULES_MAX, path_hint=root))
+    return text
 
 
 def get_volatile_context() -> str:
@@ -488,6 +503,7 @@ _RULE_FILENAMES = ("CLAUDE.md", "AGENTS.md", ".lingxirules")
 _COMBINED_RULES_MAX = 40000
 # 单个来源在一次渲染里最多占的字符——防一个大文件把其它来源挤得连"存在过"都看不出来
 _SINGLE_RULE_MAX = 40000
+_EXTRA_RULES_MAX = 8000             # 每个附加目录的规则最多带这么多，放不下的给出补读办法
 # 向后兼容：旧代码/测试可能引用 _LINGXIRULES_MAX
 _LINGXIRULES_MAX = _SINGLE_RULE_MAX
 
