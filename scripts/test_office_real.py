@@ -1170,3 +1170,90 @@ def test_every_other_change_opens_in_excel(tmp_path):
                     merged=ws.get("Range", "D1").get("MergeCells"), filtered=ws.get("FilterMode"), hidden=ws.get("Range", "A3").get("EntireRow").get("Hidden"), charts=ws.call("ChartObjects").get("Count"))
     _save_with_excel(tmp_path, "再开", [], look, source=new)
     assert seen == {"first": "北京", "text": "9.0件", "fill": 0x00EEFF, "font": "黑体", "width": 24, "merged": True, "filtered": True, "hidden": True, "charts": 1}
+
+
+# ── 数按格式写成字、填好的模板（number_text / doc_template）──
+
+def test_numbers_read_the_way_excel_shows_them(tmp_path):
+    """往 Word 里填的数要和表格里看到的一样。有意不同的两样不比：零写「〇」（Excel 用圆圈），超过 11 位的整数写全（不变成科学计数）。"""
+    import datetime
+
+    from src import number_text
+    numbers = ["General", "0", "0.00", "#,##0", "#,##0.00", "0%", "0.0%", "¥#,##0.00", '"¥"#,##0.00;[Red]\\-"¥"#,##0.00', "[$¥-804]#,##0.00", '0.00"元"', "0.00E+00", "000000", "0,", '#,##0.0,,"M"', "#.##", "0.0#", "0;-0;零",
+               '[>=10000]0.0,"千";0', '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)', "@", "000-0000", "[DBNum2][$-804]General", "+0;-0;0", "共 0 件"]
+    dates = ["yyyy-mm-dd", 'yyyy"年"m"月"d"日"', "m/d/yy", "d-mmm-yy", "mmmm d, yyyy", "yyyy-mm-dd hh:mm", "h:mm AM/PM", "[$-804]aaaa", "aaa", "dddd", "mm:ss", "[DBNum1][$-804]yyyy年m月d日", "上午/下午h时mm分"]
+    cases = [(v, f) for f in numbers for v in (0, 1, -1, 12, 1234, -1234.5, 0.5, 2.675, 1.005, 1234567.891, 100000, 99.995, 0.1 + 0.2, 1e10, 10010, 20300405)]
+    cases += [(v, f) for f in dates for v in (datetime.datetime(2026, 1, 5), datetime.datetime(2026, 12, 26, 15, 7, 9), datetime.datetime(1999, 10, 10, 0, 30))]
+    wb = openpyxl.Workbook()
+    for r, (value, fmt) in enumerate(cases, 1):
+        cell = wb.active.cell(r, 1)
+        cell.value, cell.number_format = value, fmt
+    wb.active.column_dimensions["A"].width = 60
+    src, shown = tmp_path / "a.xlsx", []
+    wb.save(src)
+
+    def job(xl):
+        book = sheet_check.open_workbook(xl, str(src))
+        try:
+            ws = book.get("Worksheets").get("Item", 1)
+            shown.extend(ws.get("Range", f"A{r}").get("Text") for r in range(1, len(cases) + 1))
+        finally:
+            book.call("Close", False)
+    office_host.run("Excel", job, 60)
+    wrong = [(v, f, want, got) for (v, f), want in zip(cases, shown) if (got := number_text.show(v, f)).strip().replace("〇", "○") != want.strip()]
+    assert len(shown) == len(cases) and wrong == []
+
+
+def test_filled_and_company_documents_open_in_office(tmp_path):
+    """重复过的表格行、照模板写的正文、换过母版的 PPT：Word / PowerPoint 打得开，读到的字对。模板带着「节」，页删光后对不上会要修复。"""
+    import docx
+    import pptx
+    from docx.shared import Pt
+
+    from src import doc_template
+    doc = docx.Document()
+    doc.add_paragraph("这是模板里的正文，直接设了字体，写够十五个字。").runs[0].font.size = Pt(14)
+    table = doc.add_table(2, 2, style="Light Grid Accent 1")
+    for r, row in enumerate([["品名", "金额"], ["{{*品名}}", "{{*金额|#,##0.00}}"]]):
+        for c, text in enumerate(row):
+            table.cell(r, c).text = text
+    buf = io.BytesIO()
+    doc.save(buf)
+    filled = doc_template.Template(buf.getvalue(), ".docx").fill({}, [{"品名": "笔\n（红）", "金额": 1234.5}, {"品名": "纸", "金额": 3}])
+    written, _ = W.build_docx("# 标题\n\n正文**重点**。\n\n- 一条\n\n| a | b |\n|---|---|\n| 1 | 2 |", lambda src: None, buf.getvalue())
+    seen = {}
+
+    def words(app):
+        for name, data in (("填", filled), ("写", written)):
+            (tmp_path / f"{name}.docx").write_bytes(data)
+            opened = app.get("Documents").call("Open", str(tmp_path / f"{name}.docx"), False, True)
+            try:
+                seen[name] = opened.get("Content").get("Text")
+            finally:
+                opened.call("Close", 0)
+    office_host.run("Word", words, 60)
+    assert "1,234.50" in seen["填"] and "（红）" in seen["填"] and "{{" not in seen["填"] and "正文重点。" in seen["写"]
+
+    deck, (old, cut) = pptx.Presentation(), (tmp_path / "旧.pptx", tmp_path / "分节.pptx")
+    for _ in range(2):
+        deck.slides.add_slide(deck.slide_layouts[0]).shapes.title.text = "旧的"
+    deck.save(old)
+
+    def sections(app):
+        pres = app.get("Presentations").call("Open", str(old), False, False, False)
+        try:
+            pres.get("SectionProperties").call("AddBeforeSlide", 1, "封面")
+            pres.call("SaveAs", str(cut))
+        finally:
+            pres.call("Close")
+
+    def titles(app):
+        pres = app.get("Presentations").call("Open", str(tmp_path / "新.pptx"), True, False, False)
+        try:
+            seen["页"] = [pres.get("Slides").call("Item", i).get("Shapes").get("Title").get("TextFrame").get("TextRange").get("Text") for i in (1, 2)]
+        finally:
+            pres.call("Close")
+    office_host.run("PowerPoint", sections, 60)
+    (tmp_path / "新.pptx").write_bytes(W.build_pptx("# 甲\n\n副\n\n---\n\n# 乙\n\n- 一条", lambda src: None, cut.read_bytes())[0])
+    office_host.run("PowerPoint", titles, 60)
+    assert seen["页"] == ["甲", "乙"]

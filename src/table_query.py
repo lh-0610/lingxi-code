@@ -26,6 +26,7 @@ QUERY_S = 20                     # 一次查询最多跑多久
 KEEP_S = 600                     # 读好的留多久没人用就丢
 HEAP = 1_500_000_000             # sqlite 最多占多少内存。整个进程共用、只能调低不能调回，所以定一个平时碰不到的
 COUNT_MAX = 1_000_000            # 数一共多少行，数到这里为止
+PICK_MAX = 20_000                # 填模板一次最多拿几行
 
 _ALLOWED = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
 _lock = threading.Lock()         # 一次只查一个：连接、内存上限都是共用的
@@ -241,7 +242,8 @@ def run(paths, sql="", header_row=0, max_rows=DEFAULT_ROWS, should_stop=None) ->
     return text
 
 
-def _select(book, sql, max_rows, should_stop) -> str:
+def _fetch(book, sql, max_rows, should_stop) -> tuple:
+    """跑一句查询。返回 (列名, 前 max_rows 行, 一共几行)。"""
     if not _STARTS.match(sql):
         raise TableError(ONLY)
     db, end, stopped = book.db, time.monotonic() + QUERY_S, []
@@ -266,6 +268,11 @@ def _select(book, sql, max_rows, should_stop) -> str:
         raise TableError(_why(book, e, stopped)) from None
     finally:
         db.set_progress_handler(None, 0)
+    return heads, rows, total
+
+
+def _select(book, sql, max_rows, should_stop) -> str:
+    heads, rows, total = _fetch(book, sql, max_rows, should_stop)
     used = [(book.columns[name][0], column) for name, column in book.read if name in book.columns]
     if any(c.kind == tl.DATE and c.name == column for t, column in used for c in t.columns) and (bad := _bad_date(sql)):
         raise TableError(f"日期要写成 '{bad[1]}'（写的是 '{bad[0]}'）：表里的日期都是这个样子，按字比先后，写法不一样会比错")
@@ -273,6 +280,45 @@ def _select(book, sql, max_rows, should_stop) -> str:
     if wrong := _named_in_single_quotes(sql, [c for t in {id(t): t for t, _c in used}.values() for c in t.columns], {column for _t, column in used}):
         text = "⚠️ " + "、".join(f"'{n}'" for n in wrong) + f" 用的是单引号，是一段文字，不是列，结果不对。列名用双引号：{_quoted(wrong[0])}\n\n" + text
     return text
+
+
+def pick(paths, sheet, where, header_row, should_stop) -> tuple:
+    """填模板用：挑出几行，每格是 (值, 数字格式)，照表格里显示的样子写成字。返回 (列名, [{列名: (值, 格式)}], 说明)。
+
+    挑行用查表的库，值却从文件里另读一遍：库里的数字列把「面议」这种认不成数的清空了，日期、金额的样子也没了。"""
+    path, encoding = paths[0]
+    with _lock:
+        try:
+            book = _open(paths, header_row, should_stop)
+            tables = [t for t in book.tables if t.columns]
+            if not tables:
+                raise TableError(f"{os.path.basename(path)} 是空的")
+            wanted = [t for t in tables if t.source.rpartition(" · ")[2].casefold() == sheet.strip().casefold()] if sheet.strip() else tables
+            if len(wanted) != 1:
+                raise TableError(("没有叫" + f"「{sheet}」的工作表" if sheet.strip() else "有好几个工作表，用 sheet 说是哪一个") + f"。有：{'、'.join(t.source.rpartition(' · ')[2] for t in tables)}")
+            table = wanted[0]
+            sql = f"SELECT {tl.ROW}, * FROM {_quoted(table.name)}" + (f" WHERE {where.strip()}" if where.strip() else "")
+            _heads, rows, total = _fetch(book, sql, PICK_MAX, should_stop)
+        finally:
+            _keep_a_while()
+    if total > len(rows):
+        raise TableError(f"符合条件的有 {total} 行，一次最多 {PICK_MAX} 行")
+    heads = [c.name for c in table.columns[:table.width]]
+    raw = tl.raw_cells(path, encoding, table.source.rpartition(" · ")[2], {row[0] for row in rows}, should_stop)
+    out = []
+    for line, _again, *stored in rows:
+        cells = raw.get(line, [])
+        record = {}
+        for i, name in enumerate(heads):
+            value, fmt = cells[i] if i < len(cells) else (None, "General")
+            if value is None and stored[i] is not None:          # 竖着合并的格：文件里只有第一行有字，库里已经补齐了
+                value = stored[i]
+            if isinstance(value, str) and value.upper() in tl._ERRORS:
+                raise TableError(f"第 {line} 行的「{name}」是错误值 {value}，先把表改好")
+            record[name] = value, fmt
+        out.append(record)
+    notes = [text for _column, text in table.notes if "合计" in text or "没存算好的结果" in text]
+    return heads, out, notes
 
 
 def _why(book, error, stopped) -> str:

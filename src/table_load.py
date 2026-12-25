@@ -63,6 +63,7 @@ class Table:
     notes: list = field(default_factory=list)         # [(列名或空串, 说明)]；空串：整张表的
     header: str = ""                       # 表头在哪（给人看的）
     head_line: int = 0                     # 表头最底下那行是第几行，没有是 0
+    width: int = 0                         # 前这么多列就是文件里的列，后面的是另加的「列名_原文」
     count: int = 0                         # 多少行。rows 放进库里以后就清掉了，留着这个数
 
     def note(self, text, column=""):
@@ -392,7 +393,7 @@ def build(name, source, rows, *, header_row=0, merges=(), hidden=(), no_result=(
         lines = [data[i][0] for i in sorted(totals)]
         table.note(f"{_where(lines)}像是合计，没算进来（不然会重复加）；要看它们查 \"{name}_合计行\"")
 
-    extra, columns = [], []
+    extra, columns, table.width = [], [], len(names)
     for c, column in enumerate(names):
         col, values = _shape_column(table, column, [(line, cells[c]) for line, cells in keep], extra)
         table.columns.append(col)
@@ -487,8 +488,8 @@ class _Budget:
             raise TableError("已停止")
 
 
-def read_csv(path, encoding, name, source, header_row=0, budget=None) -> Table:
-    budget = budget or _Budget()
+def _csv_rows(path, encoding, source, budget) -> tuple:
+    """([(第几条, 各格)], 全文, 用什么隔开的)。"""
     with open(path, encoding=encoding, errors="replace", newline="") as f:
         text = f.read()
     text = text.removeprefix("\ufeff")
@@ -508,6 +509,11 @@ def read_csv(path, encoding, name, source, header_row=0, budget=None) -> Table:
             continue
         budget.take(len(cells), source)
         rows.append((line, cells))
+    return rows, text, mark
+
+
+def read_csv(path, encoding, name, source, header_row=0, budget=None) -> Table:
+    rows, text, mark = _csv_rows(path, encoding, source, budget or _Budget())
     table = build(name, source, rows, header_row=header_row)
     if "\ufffd" in text:
         table.note(f"有 {text.count(chr(0xFFFD))} 个字读不出来（编码不对），显示成 �")
@@ -601,6 +607,33 @@ def read_workbook(data: bytes, namer, header_row=0, budget=None) -> list:
         book.close()
         zf.close()
     return out
+
+
+def raw_cells(path, encoding, title, lines, should_stop=None) -> dict:
+    """{第几行: [(值, 数字格式)]}，文件里原来的样子，没有认过类型。title：工作表名。"""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in TEXTS:
+        rows, _text, _mark = _csv_rows(path, encoding, title, _Budget(should_stop))
+        return {line: [(v.strip() or None, "General") for v in cells] for line, cells in rows if line in lines}
+    import openpyxl
+    if ext == ".xls":
+        from . import doc_upgrade
+        data = doc_upgrade.upgrade(path, should_stop=should_stop)[0]
+    else:
+        with open(path, "rb") as f:
+            data = f.read()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        ws, out, last = book[title], {}, max(lines, default=0)
+        ws.reset_dimensions()
+        for line, cells in enumerate(ws.iter_rows(max_row=last or None), 1):
+            if line in lines:
+                out[line] = [(c.value, getattr(c, "number_format", None) or "General") for c in cells]
+        return out
+    finally:
+        book.close()
 
 
 def base_name(path) -> str:

@@ -902,8 +902,81 @@ def _shade(paragraph, fill="F3F3F3"):
     ppr.append(shd)
 
 
-def _docx_add_blocks(doc, blocks, resolve_image, warnings_out) -> list:
-    """把块加到文档末尾。返回新加的 body 子元素（插入到别处时按序挪过去）。"""
+class _Like:
+    """照着写的样子：模板正文里最常见的那种段落（首行缩进、字体多半是直接设的，不在样式里）、第一个表格。"""
+
+    def __init__(self, doc):
+        from docx.oxml.ns import qn
+        seen = {}
+        for p in doc.element.body.iterchildren(qn("w:p")):
+            text, ppr = re.sub(r"\{\{.*?\}\}", "", "".join(t.text or "" for t in p.iter(qn("w:t")))), p.find(qn("w:pPr"))
+            style = ppr.find(qn("w:pStyle")) if ppr is not None else None
+            name = doc.styles.element.find(f"{qn('w:style')}[@{qn('w:styleId')}='{style.get(qn('w:val'))}']/{qn('w:name')}") if style is not None else None
+            name = (name.get(qn("w:val")) if name is not None else "").lower()
+            if len(text.strip()) < 15 or re.match(r"heading|title|toc|标题|目录|caption|题注|list|header|footer", name) or ppr is not None and ppr.find(qn("w:numPr")) is not None:
+                continue
+            run = next((r for r in p.iter(qn("w:r")) if r.find(qn("w:t")) is not None), None)
+            ppr, rpr = self._copy(ppr, ("w:sectPr", "w:rPr")), self._copy(run.find(qn("w:rPr")) if run is not None else None, ())
+            key = tuple("" if el is None else _xml(el) for el in (ppr, rpr))
+            count, _first = seen.get(key, (0, None))
+            seen[key] = count + len(text), (ppr, rpr)
+        self.para, self.run = max(seen.values(), key=lambda v: v[0])[1] if seen else (None, None)
+        table = doc.element.body.find(qn("w:tbl"))
+        self.table = self._copy(table.find(qn("w:tblPr")), ("w:tblW", "w:tblpPr")) if table is not None else None
+
+    @staticmethod
+    def _copy(el, without):
+        from copy import deepcopy
+
+        from docx.oxml.ns import qn
+        if el is None:
+            return None
+        el = deepcopy(el)
+        for tag in without:
+            for child in el.findall(qn(tag)):
+                el.remove(child)
+        return el
+
+    def dress(self, paragraph) -> None:
+        from copy import deepcopy
+        if self.para is not None:
+            old = paragraph._p.pPr
+            if old is not None:
+                paragraph._p.remove(old)
+            paragraph._p.insert(0, deepcopy(self.para))
+        self.dress_runs(paragraph)
+
+    def dress_runs(self, paragraph) -> None:
+        """字体、字号跟着模板；这几个字自己的粗体、链接颜色留着。"""
+        from copy import deepcopy
+
+        from docx.oxml.ns import qn
+        for r in paragraph._p.iter(qn("w:r")) if self.run is not None else ():
+            mine, new = r.find(qn("w:rPr")), deepcopy(self.run)
+            for child in list(mine) if mine is not None else ():
+                for same in new.findall(child.tag):
+                    new.remove(same)
+            fresh = r.makeelement(qn("w:rPr"), {})
+            order = [qn(f"w:{t}") for t in _RPR_ORDER]
+            for child in sorted([*new, *(mine if mine is not None else ())], key=lambda c: order.index(c.tag) if c.tag in order else len(order)):
+                fresh.append(child)
+            if mine is not None:
+                r.remove(mine)
+            r.insert(0, fresh)
+
+
+# rPr 里各项的先后是规定死的，乱了 Word 会说文件损坏
+_RPR_ORDER = ("rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern",
+              "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath")
+
+
+def _xml(el) -> bytes:
+    from lxml import etree
+    return etree.tostring(el, method="c14n")
+
+
+def _docx_add_blocks(doc, blocks, resolve_image, warnings_out, like=None) -> list:
+    """把块加到文档末尾。返回新加的 body 子元素（插入到别处时按序挪过去）。like：照着写的样子（_Like）。"""
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Pt
     body = doc.element.body
@@ -926,7 +999,10 @@ def _docx_add_blocks(doc, blocks, resolve_image, warnings_out) -> list:
                 continue
             _docx_runs(p, block["runs"])
         elif kind == "para":
-            _docx_runs(doc.add_paragraph(), block["runs"])
+            p = doc.add_paragraph()
+            _docx_runs(p, block["runs"])
+            if like is not None:
+                like.dress(p)
         elif kind == "list":
             for item in block["items"]:
                 level = min(item["level"], 2)
@@ -944,12 +1020,16 @@ def _docx_add_blocks(doc, blocks, resolve_image, warnings_out) -> list:
                         p.paragraph_format.left_indent = Cm(0.75 * (level + 1))
                         p.add_run("• ")
                 _docx_runs(p, item["runs"])
+                if like is not None:
+                    like.dress_runs(p)
         elif kind == "table":
             rows = block["rows"]
             table = doc.add_table(rows=len(rows), cols=len(rows[0]))
             style = _style_or_none(doc, "Table Grid")
             if style is not None:
                 table.style = style
+            if like is not None and like.table is not None:
+                table._tbl.replace(table._tbl.tblPr, like._copy(like.table, ()))
             for r, row in enumerate(rows):
                 for c, runs in enumerate(row):
                     cell_p = table.cell(r, c).paragraphs[0]
@@ -982,7 +1062,8 @@ def _docx_add_blocks(doc, blocks, resolve_image, warnings_out) -> list:
                     pic_p = doc.paragraphs[-1]
                     pic_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     shape = doc.inline_shapes[-1]
-                    max_w = Cm(_PAGE_CM[0] - 2 * _MARGIN_CM)
+                    section = doc.sections[-1]
+                    max_w = section.page_width - section.left_margin - section.right_margin
                     if shape.width > max_w:
                         shape.height = int(shape.height * max_w / shape.width)
                         shape.width = max_w
@@ -998,15 +1079,53 @@ def _docx_add_blocks(doc, blocks, resolve_image, warnings_out) -> list:
     return list(body)[start:end]
 
 
-def build_docx(md: str, resolve_image) -> tuple:
+BODY_MARK = "{{正文}}"
+
+
+def _say_unfilled(data: bytes, ext: str, notes: list) -> None:
+    """模板的页眉、封面里还留着的 {{字段}}。"""
+    from .doc_template import Template
+    if left := list(dict.fromkeys(name for name, _star in Template(data, ext).names())):
+        notes.append(f"还有没填的字段：{'、'.join(left)}（在页眉、封面这些从模板带来的地方），用 edit_document 的 replace 或 fill_template 填上")
+
+
+def build_docx(md: str, resolve_image, template: bytes | None = None) -> tuple:
+    """template：照哪个 Word 的版面写。页眉页脚、纸张、样式都用它的；它有一段 {{正文}} 就写在那里，没有就把原来的正文清掉再写。"""
     import docx
-    doc = docx.Document()
-    _docx_setup(doc)
     warnings_out = []
     blocks = md_blocks(md)
     if not blocks:
         raise DocError("content 是空的")
-    _docx_add_blocks(doc, blocks, resolve_image, warnings_out)
+    if template is None:
+        doc = docx.Document()
+        _docx_setup(doc)
+        _docx_add_blocks(doc, blocks, resolve_image, warnings_out)
+    else:
+        from docx.oxml.ns import qn
+
+        from .doc_template import as_document
+        try:
+            doc = docx.Document(io.BytesIO(as_document(template)))
+        except Exception as e:
+            raise DocError(f"打不开模板（{type(e).__name__}: {e}）")
+        body, like = doc.element.body, _Like(doc)
+        mark = next((p for p in body.iterchildren(qn("w:p")) if "".join(t.text or "" for t in p.iter(qn("w:t"))).strip() == BODY_MARK), None)
+        if mark is None:
+            old = [el for el in body if el.tag != qn("w:sectPr")]
+            had = sum(1 for el in old if "".join(t.text or "" for t in el.iter(qn("w:t"))).strip())
+            for el in old:
+                body.remove(el)
+            if had:
+                warnings_out.append(f"模板原来的正文（{had} 段）没有带过来；要保留封面之类的，在模板里要写正文的地方单独放一段 {BODY_MARK}")
+        added = _docx_add_blocks(doc, blocks, resolve_image, warnings_out, like)
+        if mark is not None:
+            for el in added:
+                mark.addprevious(el)
+            body.remove(mark)
+        buf = io.BytesIO()
+        doc.save(buf)
+        _say_unfilled(buf.getvalue(), ".docx", warnings_out)
+        return buf.getvalue(), warnings_out
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue(), warnings_out
@@ -1096,6 +1215,64 @@ def _docx_anchor(doc, anchor, allow_many=False):
     return hits
 
 
+def _docx_fill_cell(doc, label, text, side, table_no) -> str:
+    """表单里「姓名｜（空）」这样的：找到写着 label 的格子，往它右边（或下面）那格写字。"""
+    from docx.oxml.ns import qn
+
+    def words(tc):
+        return "".join(t.text or "" for p in tc.findall(qn("w:p")) for t in p.iter(qn("w:t")))
+
+    def plain(s):
+        return re.sub(r"[\s:：*＊]", "", s)
+
+    def spans(tr):
+        """[(从第几列起, 格子)]：横着合并的占好几列。"""
+        out, at = [], 0
+        for tc in tr.findall(qn("w:tc")):
+            out.append((at, tc))
+            span = tc.find(f"{qn('w:tcPr')}/{qn('w:gridSpan')}")
+            at += int(span.get(qn("w:val"))) if span is not None else 1
+        return out
+    if not plain(label) or side not in ("right", "below"):
+        raise DocError('fill_cell 要给 label（旁边那格里的字，如 "姓名"）、text，side 是 right（默认，填右边那格）或 below（填下面那格）')
+    tables = list(doc.element.body.iter(qn("w:tbl")))
+    hits = []
+    for n, table in enumerate(tables, 1):
+        rows = table.findall(qn("w:tr"))
+        for r, tr in enumerate(rows):
+            cells = spans(tr)
+            for k, (at, tc) in enumerate(cells):
+                if plain(words(tc)) == plain(label) and table_no in (None, n):
+                    target = (cells[k + 1][1] if k + 1 < len(cells) else None) if side == "right" else next((c for a, c in spans(rows[r + 1]) if a == at), None) if r + 1 < len(rows) else None
+                    hits.append((n, r + 1, target))
+    where = "右边" if side == "right" else "下面"
+    if not hits:
+        raise DocError(f"表格里没有写着「{label}」的格子")
+    if len(hits) > 1:
+        raise DocError(f"写着「{label}」的格子有 {len(hits)} 个（第 {'、'.join(str(n) for n, _r, _t in hits)} 个表格），用 table 说是第几个表格" if len({h[0] for h in hits}) > 1 else f"第 {hits[0][0]} 个表格里写着「{label}」的格子有 {len(hits)} 个，分不清是哪个")
+    n, r, target = hits[0]
+    if target is None:
+        raise DocError(f"「{label}」{where}没有格子了")
+    old = words(target)
+    paragraphs = target.findall(qn("w:p"))
+    p = paragraphs[0]
+    for extra in paragraphs[1:]:
+        target.remove(extra)
+    run = next((x for x in p.iter(qn("w:r"))), None)
+    look = run.find(qn("w:rPr")) if run is not None else p.find(f"{qn('w:pPr')}/{qn('w:rPr')}")
+    for child in [c for c in p if c.tag != qn("w:pPr")]:
+        p.remove(child)
+    from docx.text.paragraph import Paragraph
+    new = Paragraph(p, None).add_run(text)
+    if look is not None:
+        fresh = _Like._copy(look, ("w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange"))
+        fresh.tag = qn("w:rPr")
+        if new._r.rPr is not None:
+            new._r.remove(new._r.rPr)
+        new._r.insert(0, fresh)
+    return f"第 {n} 个表格「{label}」{where}那格填上「{text}」" + (f"（原来是「{old}」）" if old.strip() else "")
+
+
 def edit_docx(data: bytes, changes, resolve_image) -> tuple:
     import docx
     from docx.oxml.ns import qn
@@ -1134,6 +1311,8 @@ def edit_docx(data: bytes, changes, resolve_image) -> tuple:
             for p in hits:
                 p.getparent().remove(p)
             summary.append(f"删除含「{ch['anchor']}」的段落 {len(hits)} 个")
+        elif op == "fill_cell":
+            summary.append(_docx_fill_cell(doc, str(ch.get("label") or ""), str(ch.get("text") or ""), str(ch.get("side") or "right"), ch.get("table")))
         elif op == "append":
             blocks = md_blocks(str(ch.get("content") or ""))
             if not blocks:
@@ -1141,7 +1320,7 @@ def edit_docx(data: bytes, changes, resolve_image) -> tuple:
             _docx_add_blocks(doc, blocks, resolve_image, warnings_out)
             summary.append(f"末尾追加 {len(blocks)} 块内容")
         else:
-            raise DocError(f"Word 不支持的 op：{op}。可以用 replace、insert_after、insert_before、delete、append")
+            raise DocError(f"Word 不支持的 op：{op}。可以用 replace、insert_after、insert_before、delete、append、fill_cell")
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue(), summary + warnings_out
@@ -1355,14 +1534,31 @@ def _new_presentation():
     return prs
 
 
-def build_pptx(md: str, resolve_image) -> tuple:
+def build_pptx(md: str, resolve_image, template: bytes | None = None) -> tuple:
+    """template：用哪个 PPT 的母版和版式。它原来的幻灯片不带过来。"""
     chunks = split_slides(md)
     if not chunks:
         raise DocError("content 是空的")
-    prs = _new_presentation()
     warnings_out = []
+    if template is None:
+        prs = _new_presentation()
+    else:
+        import pptx
+
+        from .doc_template import as_document
+        try:
+            prs = pptx.Presentation(io.BytesIO(as_document(template)))
+        except Exception as e:
+            raise DocError(f"打不开模板（{type(e).__name__}: {e}）")
+        if had := len(prs.slides):
+            _drop_slides(prs)
+            warnings_out.append(f"模板原来的 {had} 页幻灯片没有带过来，只用了它的母版和版式")
     for i, chunk in enumerate(chunks):
-        _pptx_add_slide(prs, chunk, resolve_image, warnings_out, first_slide=(i == 0))
+        slide = _pptx_add_slide(prs, chunk, resolve_image, warnings_out, first_slide=(i == 0))
+        if template is not None:                         # 公司版式里常有好几个占位符，没用上的会留下「单击此处添加文本」
+            for ph in list(slide.placeholders):
+                if ph.has_text_frame and not ph.text_frame.text.strip():
+                    ph.element.getparent().remove(ph.element)
     buf = io.BytesIO()
     prs.save(buf)
     return buf.getvalue(), [f"共 {len(chunks)} 页"] + warnings_out
@@ -1392,6 +1588,14 @@ def _delete_slide(prs, index):
     prs.part.drop_rel(el.rId)
     ids.remove(el)
     _renumber(prs)
+
+
+def _drop_slides(prs) -> None:
+    """只留母版和版式。幻灯片分的节也去掉：节里记着页的编号，页没了会对不上。"""
+    for _ in range(len(prs.slides)):
+        _delete_slide(prs, 0)
+    for ext in [e for e in prs.element.iter() if isinstance(e.tag, str) and e.tag.endswith("}ext") and any(c.tag.endswith("}sectionLst") for c in e)]:
+        ext.getparent().remove(ext)
 
 
 def _slide_no(prs, value, what, allow_end=False):

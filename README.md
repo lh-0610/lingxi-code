@@ -65,6 +65,7 @@
 ### 办公文档
 - `query_table` 用 SQL 查 Excel / CSV：筛选、汇总、几张表对着查，几十万行也行，不用写脚本；合计行、不是数字的格这些会说清楚怎么算的
 - `read_file` 直接读 Excel / Word / PPT / PDF；Markdown 一步生成 Word、PPT、PDF，也能改已有的 Excel / Word / PPT（保留原来的格式）
+- `fill_template` 照 Word / PPT 模板填内容，Excel 里一行出一份（通知书、合同、工资条）；`write_document` 也能照公司模板的版面写
 
 ### 命令行（不开窗口）
 - `python main.py -p "修好失败的测试" --project D:\repo --mode accept_edits --output json`：跑完就退出，退出码说明结果，适合放进脚本
@@ -320,7 +321,7 @@ chat_memory/  logs/   运行时生成：会话、记忆、设置；日志
 | 省上下文 | `explore`（派只读子代理去查一个问题）`run_code`（一轮里连着读、搜，只交回结果） |
 | 改文件 | `edit_file`（分层容错匹配）`apply_patch`（多文件，失败回滚）`write_file` `append_file` `notebook_edit` |
 | 文件操作 | `delete_path` `move_path` `copy_path` `make_directory` |
-| 办公文档 | `write_excel` `edit_excel` `write_document` `edit_document` |
+| 办公文档 | `write_excel` `edit_excel` `write_document` `edit_document` `fill_template` |
 | 命令 | `run_command`（默认 5 分钟超时，`background=True` 转后台）`read_background_output` `list_background_commands` `stop_background_command` |
 | 检查 | `run_tests`（自动认 pytest / npm / Maven / Gradle / go / cargo / dotnet）`check_code` |
 | Git | `git_diff` `git_log` `git_status` `git_stage` `git_unstage` `git_commit`（**没有 push**） |

@@ -64,6 +64,7 @@ from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_f
 from .tools_rag import search_knowledge
 from .tools_notebook import notebook_edit
 from .tools_office import write_excel, edit_excel, write_document, edit_document
+from .tools_template import fill_template
 from .tools_table import query_table
 from .tools_explore import explore
 from .tools_code import run_code
@@ -81,7 +82,7 @@ from .tools_browser import (
 # 导出
 ALL_TOOLS = [
     read_file, read_files, write_file, append_file, edit_file, notebook_edit,
-    query_table, write_excel, edit_excel, write_document, edit_document,
+    query_table, write_excel, edit_excel, write_document, edit_document, fill_template,
     delete_path, move_path, copy_path, make_directory,
     list_directory, run_command,
     search_in_file, search_files,
@@ -198,6 +199,7 @@ TOOL_DISPLAY_NAMES = {
     "edit_excel": "📊 修改表格",
     "write_document": "📄 生成文档",
     "edit_document": "📄 修改文档",
+    "fill_template": "📄 套模板生成",
     "delete_path": "🗑 删除文件",
     "move_path": "📦 移动/重命名",
     "copy_path": "📄 复制文件",

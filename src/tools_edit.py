@@ -9,6 +9,7 @@ import math
 import difflib
 from langchain_core.tools import tool
 
+from .permission_modes import trustable_path
 from .tools_common import _no_ui_refusal
 from . import tools_check as _check   # 检查函数按模块取：测试替换 tools_check 里的就对这里生效
 from . import state
@@ -32,7 +33,7 @@ def _confirm_file_write(full: str, old_content: str, new_content: str,
     返回 (allowed, reject_message)：allowed=True 时 reject_message 为 None；
     allowed=False 时 reject_message 是给 AI 的拒绝文案。
     """
-    if full != "(patch)":
+    if trustable_path(full):                             # "(patch)"、"(12 份 Word)" 这样的占位名，路径由调用的地方逐个核对过
         reject = _subagent_path_rejection(full, "文件")
         if reject:
             return False, reject
@@ -151,6 +152,22 @@ def _write_failure_result(prep, error, expected_bytes, action: str) -> str:
         note = f"（{why}）" if why else ""
         return f"{action}失败: {error}\n⚠️ 写后状态未知，本次改动不可撤销{note}"
     return f"{action}失败: {error}\n⚠️ 本次改动不可撤销（{prep.reason}）"
+
+
+def _confirm_many_writes(paths, preview: str, label: str):
+    """一次写好几个文件（批量生成）：一张卡问一次，每个路径照单个文件的规矩核对。label 是占位名，如 "(12 份 Word)"，不能记住。"""
+    outside = []
+    for full in paths:
+        reject = _subagent_path_rejection(full, "文件") or _outside_project_refusal(full, "写入")
+        if reject:
+            return False, reject
+        if _outside_project(full) == "outside":
+            outside.append(full)
+    allowed, refusal = _confirm_file_write(label, "", preview, "outside" if outside else "edit", preview)
+    if allowed:
+        for full in outside:
+            approve_outside_write(full)
+    return allowed, refusal
 
 
 def _locked_write(tool_name: str, full: str, pre_raw, new_text, action: str,

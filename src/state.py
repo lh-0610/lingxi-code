@@ -133,6 +133,7 @@ _LEDGER_FILE_OPS = {
     "edit_excel": "已修改（表格）",
     "write_document": "已生成（文档）",
     "edit_document": "已修改（文档）",
+    "fill_template": "已生成（套模板）",
     "write_file": "已创建/覆盖",
     "append_file": "已追加",
     "delete_path": "已删除",
@@ -162,13 +163,15 @@ def record_tool_in_ledger(ledger: dict, name: str, args: dict, result) -> None:
         return
     res = str(result)
     if name in _LEDGER_FILE_OPS:
-        if not res.startswith("成功"):       # 只记真改成功的；拒绝/失败/没匹配都不记
+        if not res.startswith(("成功", "已生成", "已修改")):       # 只记真改成功的；拒绝/失败/没匹配都不记。后两种是表格和文档
             return
         a = args or {}
         if name == "move_path":
             targets = [a.get("source"), a.get("destination")]
         elif name == "copy_path":
             targets = [a.get("destination")]
+        elif name == "fill_template":
+            targets = [a.get("output")]
         else:
             targets = [a.get("path")]
         for path in targets:

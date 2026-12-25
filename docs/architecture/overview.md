@@ -98,6 +98,8 @@ src/                     # 主代码
   sheet_formulas.py      # 公式的平常写法 ↔ Excel 文件里的存法：新函数的前缀、LET / LAMBDA 的变量名、会铺开的公式标成动态数组
   xlsx_keep.py           # 改已有 Excel 时 openpyxl 保不住的：图表和扩展区放回去，会丢的先比出来拒绝
   sheet_shift.py / sheet_ops.py   # 插删行列时全工作簿的引用照 Excel 的规矩挪 / edit_excel 的排序、筛选、格式、合并、冻结、加图表
+  number_text.py         # 一格数按它的数字格式显示成什么字（和 Excel 看到的一样）；人民币大写
+  doc_template.py / tools_template.py   # fill_template：往 Word / PPT 模板里填字段、重复明细行 / 从表格一行出一份，一张卡问一次
   sheet_widths.py        # 写表格时数字放不下（会显示成 ####）的列加宽：按数、数字格式、字体估，改已有表格时只管这次改动造成的
   doc_upgrade.py         # 老格式 .doc / .xls / .ppt → 新格式：Office 自带的隔离转换器（不联网、不跑宏）/ 看不见的 PowerPoint / LibreOffice；read_file、read_image、预览共用
   rag/                   # RAG 知识库引擎（详见 subsystems.md「RAG 知识库检索」节）

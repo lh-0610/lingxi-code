@@ -83,7 +83,7 @@ python main.py -p "修好 test_calc.py 里失败的用例" --project D:\some\rep
 # 要开真网页的用例起不露面的 Electron，没装就自动跳过
 python -m pytest scripts -n 8 --dist loadfile --capture=sys
 # 真 Office 用例（起停真的 Word / Excel / PPT，约 1.5 分钟）并行时自动跳过，改了 doc_convert / office_host /
-# doc_sanitize / sheet_check / sheet_values / sheet_formulas / sheet_widths / sheet_shift / sheet_ops / xlsx_keep / doc_upgrade 之后要单独跑；没装 Office 也会跳过
+# doc_sanitize / sheet_check / sheet_values / sheet_formulas / sheet_widths / sheet_shift / sheet_ops / xlsx_keep / number_text / doc_template / doc_upgrade 之后要单独跑；没装 Office 也会跳过
 python -m pytest scripts/test_office_real.py --capture=sys
 
 # 离线回放：改发送流程 / 工具输出 / 回收逻辑后跑一遍，看前缀稳定性和折算成本有没有退化

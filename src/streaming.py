@@ -72,6 +72,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
     elif name in ("edit_excel", "edit_document"):
         n = len(args.get("changes") or []) if isinstance(args.get("changes"), list) else 0
         detail = f"{args.get('path', '')}" + (f" · {n} 处改动" if n else "")
+    elif name == "fill_template":
+        detail = " → ".join(str(args[k]) for k in ("template", "output") if args.get(k)) + (f" · 数据 {args['data']}" if args.get("data") else "")
     elif name == "read_image":
         detail = args.get("path", "")
         if str(args.get("pages") or "").strip():
