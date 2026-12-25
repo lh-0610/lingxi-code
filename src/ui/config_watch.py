@@ -62,6 +62,8 @@ class ConfigWatchMixin:
             return
         if res.models_changed:
             self._refresh_model_btn()
+        if getattr(self, "_empty_state_visible", False):
+            self._show_empty_state()             # 停在「还没有可用模型」那一页：填好密钥就该换成能用的样子
         if any(k.startswith("RAG_") for k in res.changed) and hasattr(self, "_refresh_kb_status"):
             from .. import config
             if config.RAG_KB_DIR and self._has_kb_card():

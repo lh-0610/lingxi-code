@@ -31,7 +31,7 @@ class EmptyStateMixin:
                 "suggestions": self._PROJECT_SUGGESTIONS if project else self._GENERAL_SUGGESTIONS}
 
     _TITLE, _SUBTITLE = "今天想聊点什么？", "灵犀时刻准备为你提供帮助"
-    _SETUP_TITLE, _SETUP_NOTE = "还没有可用模型", "配置一个 API Key 后重启应用即可开始。\n只填你手头有的那一个就够用。"
+    _SETUP_TITLE, _SETUP_NOTE = "还没有可用模型", "在设置里填一个 API Key，保存就能用。\n只填你手头有的那一个就够用。"
 
     # 空状态的建议：(图标, 完整文字, 窄窗口时的短文字)
     _PROJECT_SUGGESTIONS = (
@@ -43,7 +43,7 @@ class EmptyStateMixin:
     _GENERAL_SUGGESTIONS = (
         ("code_lucide.svg", "解释这段代码的逻辑", "解释代码"),
         ("file_text_lucide.svg", "总结一下这篇文档", "总结文档"),
-        ("sparkles_lucide.svg", "帮我生成一张插画", "生成插画"),
+        ("clipboard-list.svg", "把一组数据做成 Excel 表格", "做表格"),
         ("wand-sparkles.svg", "帮我写一个小脚本", "写脚本"),
     )
 

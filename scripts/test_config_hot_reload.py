@@ -230,6 +230,24 @@ def test_applied_changes_reach_the_buttons_and_are_said(ui):
     assert ui.toasts[-1] == "设置已保存，已生效"
 
 
+def test_the_setup_page_gives_way_once_a_key_is_saved(ui, monkeypatch):
+    """第一次用：一个密钥都没填，空白页引导去设置。填好保存，这一页就该换掉，不用重启、不用另开对话。"""
+    from src import agent
+    usable = []
+    monkeypatch.setattr(agent, "has_usable_model", lambda: bool(usable))
+    page = lambda: (ui.chat_area._flush(), ui.wire.ops("welcome")[-1][1])[1]  # noqa: E731
+    ui._show_empty_state()
+    assert page()["setup"] is True and not any("重启" in line for line in page()["lines"])
+    usable.append(1)
+    ui._on_config_applied(config_apply.reload_and_apply({"deepseek_api_key": "sk-new"}), from_settings=True)
+    assert page()["setup"] is False and page()["suggestions"]
+    ui._clear_empty_state()
+    before = len(ui.wire.ops("welcome"))
+    ui._on_config_applied(config_apply.reload_and_apply({"deepseek_api_key": "sk-newer"}), from_settings=True)
+    ui.chat_area._flush()
+    assert len(ui.wire.ops("welcome")) == before, "正在聊着的时候改设置，不能把对话换成空白页"
+
+
 def test_hand_edited_config_file_is_picked_up(ui):
     """手改 config.json：文件监视看到变化，等一会儿重读，改动生效并提示。"""
     import time
