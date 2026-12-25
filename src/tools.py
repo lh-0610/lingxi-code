@@ -64,6 +64,7 @@ from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_f
 from .tools_rag import search_knowledge
 from .tools_notebook import notebook_edit
 from .tools_office import write_excel, edit_excel, write_document, edit_document
+from .notebook_run import notebook_run
 from .tools_rename import rename_symbol
 from .tools_http import http_request
 from .tools_git_remote import git_switch, git_push, create_pr, read_pr
@@ -85,7 +86,7 @@ from .tools_browser import (
 
 # 导出
 ALL_TOOLS = [
-    read_file, read_files, write_file, append_file, edit_file, notebook_edit,
+    read_file, read_files, write_file, append_file, edit_file, notebook_edit, notebook_run,
     query_table, write_excel, edit_excel, write_document, edit_document, fill_template, edit_pdf, http_request,
     delete_path, move_path, copy_path, make_directory,
     list_directory, run_command,
@@ -198,6 +199,7 @@ TOOL_DISPLAY_NAMES = {
     "append_file": "📝 追加文件",
     "edit_file": "🪄 精确编辑",
     "notebook_edit": "📓 编辑笔记本",
+    "notebook_run": "📓 运行笔记本",
     "query_table": "🧮 查询表格",
     "write_excel": "📊 生成表格",
     "edit_excel": "📊 修改表格",

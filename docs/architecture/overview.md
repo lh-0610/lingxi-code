@@ -98,6 +98,7 @@ src/                     # 主代码
   sheet_formulas.py      # 公式的平常写法 ↔ Excel 文件里的存法：新函数的前缀、LET / LAMBDA 的变量名、会铺开的公式标成动态数组
   xlsx_keep.py           # 改已有 Excel 时 openpyxl 保不住的：图表和扩展区放回去，会丢的先比出来拒绝
   sheet_shift.py / sheet_ops.py   # 插删行列时全工作簿的引用照 Excel 的规矩挪 / edit_excel 的排序、筛选、格式、合并、冻结、加图表
+  notebook_run.py        # 从头跑笔记本、输出写回；不需要装 Jupyter
   tools_rename.py        # rename_symbol：按真实绑定改名，一张卡、写不成就还原
   tools_http.py          # http_request：调接口，每个请求都问；本机地址可以记住
   tools_git_remote.py    # 换分支、推送、开 PR、看 PR 评论；每次都问、不强推

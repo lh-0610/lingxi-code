@@ -71,7 +71,9 @@ def test_question_and_answer(ui, workspace):  # noqa: F811
     assert f"send_input('{bg_id}'" in out
     text = until(bg_id, "你叫什么? ")
     assert "可能在等输入（用 send_input 回答）" in text, "提示没有换行，以前读不到"
+    begin = time.monotonic()
     out = say(bg_id, "张三")
+    assert time.monotonic() - begin < 5, "说完了就回来，不用等到时间"
     assert "你好 张三" in out and "开始" not in out and "运行中" in out, "只给新的输出"
     assert "收到 'a b\\n'" in say(bg_id, "a b") and "收到 '\\n'" in say(bg_id)
     out = say(bg_id, "quit")
