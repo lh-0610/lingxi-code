@@ -84,12 +84,10 @@ def _read(args) -> tuple:
         raise _Bad('headers 要写成 {"名字": "值"}，里面不能有换行')
     headers = {str(k).strip(): str(v).strip() for k, v in headers.items()}
     body = args.get("body")
-    if body in (None, ""):
-        data = None
-    elif isinstance(body, str):
-        data = body.encode("utf-8")
-    else:
-        data = _json.dumps(body, ensure_ascii=False).encode("utf-8")
+    try:
+        data = None if body in (None, "") else (body if isinstance(body, str) else _json.dumps(body, ensure_ascii=False)).encode("utf-8")
+    except (UnicodeEncodeError, TypeError, ValueError) as e:            # 半个表情之类写不出来的字
+        raise _Bad(f"body 写不出来：{e}") from None
     if data is not None and not any(k.lower() == "content-type" for k in headers):
         text = data.decode("utf-8")
         headers["Content-Type"] = "application/json; charset=utf-8" if not isinstance(body, str) or _is_json(text) else "text/plain; charset=utf-8"
@@ -186,7 +184,7 @@ class _Exchange:
 
     def stop(self):
         """喊停。**不能从外面 close**：读的那边正拿着锁等下一个字节，close 要等它放锁，等于陪它一起等到超时。
-        把套接字断开，它马上读到头，自己收拾。"""
+        把套接字断开，它读到头自己收拾；Windows 上断开叫不醒正在等的读，那条线程最多赖到超时才散——这边已经回去了，不陪它。"""
         self.over = True
         raw = getattr(self.resp, "raw", None)
         # 响应没写长度的（SSE），http.client 早把连接上的 sock 摘掉了，套接字只剩正文的文件对象里还有
