@@ -76,6 +76,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = " → ".join(str(args[k]) for k in ("template", "output") if args.get(k)) + (f" · 数据 {args['data']}" if args.get("data") else "")
     elif name == "notebook_run":
         detail = str(args.get("path", "")) + (f" · 到第 {args['cell']} 格" if args.get("cell") else "")
+    elif name == "window_screenshot":
+        detail = str(args.get("title") or "这个会话起的程序")
     elif name == "send_input":
         detail = f"{args.get('bg_id', '')} ← {str(args.get('text') or '')[:80]!r}"
     elif name == "rename_symbol":

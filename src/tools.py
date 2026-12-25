@@ -64,6 +64,7 @@ from .tools_codemap import _extract_imports_py, _find_test_files, _module_name_f
 from .tools_rag import search_knowledge
 from .tools_notebook import notebook_edit
 from .tools_office import write_excel, edit_excel, write_document, edit_document
+from .tools_window import window_screenshot
 from .notebook_run import notebook_run
 from .tools_rename import rename_symbol
 from .tools_http import http_request
@@ -94,7 +95,7 @@ ALL_TOOLS = [
     find_definition, find_references, rename_symbol,
     find_tests, related_files,
     explore, run_code,
-    read_image,
+    read_image, window_screenshot,
     remember, forget,
     spawn_agents, agent_status, message_agent, stop_agent,
     update_plan,
@@ -195,6 +196,7 @@ TOOL_DISPLAY_NAMES = {
     "explore": "🔎 探索代码",
     "run_code": "🧩 批量查看（程序）",
     "read_image": "🖼 读取图片",
+    "window_screenshot": "🖥 看窗口",
     "write_file": "✏️ 写入文件",
     "append_file": "📝 追加文件",
     "edit_file": "🪄 精确编辑",

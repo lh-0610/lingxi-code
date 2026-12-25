@@ -332,7 +332,7 @@ def _refresh_locked():
 def _snapshot_locked(task):
     ended = task.ended_at
     return {
-        "bg_id": task.bg_id, "command": task.command,
+        "bg_id": task.bg_id, "command": task.command, "pid": getattr(task.proc, "pid", None),
         "owner_id": task.owner_id, "session_id": task.session_id,
         "session_key": task.session_key, "is_subagent": task.is_subagent,
         "project": task.project, "cwd": task.cwd,

@@ -318,7 +318,7 @@ chat_memory/  logs/   运行时生成：会话、记忆、设置；日志
 
 | 用途 | 工具 |
 |------|------|
-| 读和搜 | `read_file` `read_files` `read_image` `list_directory` `search_in_file` `search_files` |
+| 读和搜 | `read_file` `read_files` `read_image` `window_screenshot` `list_directory` `search_in_file` `search_files` |
 | 代码导航 | `code_map` `find_definition` `find_references` `rename_symbol` `related_files` `find_tests`（语言服务器优先，没有就退 jedi，再退文本搜索） |
 | 省上下文 | `explore`（派只读子代理去查一个问题）`run_code`（一轮里连着读、搜，只交回结果） |
 | 改文件 | `edit_file`（分层容错匹配）`apply_patch`（多文件，失败回滚）`write_file` `append_file` `notebook_edit` `notebook_run` |

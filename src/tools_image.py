@@ -71,29 +71,33 @@ def read_image(path: str, question: str = "", pages: str = "") -> str:
             data = f.read()
         if not data:
             return f"读图失败: 空文件 {full}"
-        b64 = base64.b64encode(data).decode("ascii")
-
-        # 当前模型能看图：原图直接给它（见 tool_images），常见格式、不太大的才直接给
-        from .tool_images import WithImages, model_sees_images
-        mime = _DIRECT_MIME.get(ext)
-        if mime and size <= _DIRECT_MAX_BYTES and model_sees_images():
-            return WithImages(f"[图片 · {os.path.basename(full)} · {size // 1024} KB]\n直接看图", [(mime, b64)])
-
-        from .models import describe_images_with_vision, get_vision_model_index
-        if get_vision_model_index() < 0:
-            return ("读图失败: 没有可用的图片识别模型。请在「设置 → 图片识别模型」里选一个"
-                    "能看图的模型（如 GPT-4o / Claude / Gemini / Qwen-VL），再调 read_image。")
-        try:
-            vision_name, desc = describe_images_with_vision(question, [(full, b64)])
-        except Exception as e:
-            return f"读图失败: 视觉模型识别出错（{e}）"
-        if not desc:
-            return f"读图完成: 视觉模型（{vision_name}）没返回可识别的内容 {full}"
-        # 识别模型看过了，原图不进主模型上下文；挂上只为界面上看得到读的是哪张
-        return WithImages(f"[图片识别结果 · {vision_name} · {os.path.basename(full)}]\n{desc}",
-                          [(_VIEW_MIME.get(ext, "image/png"), b64)], to_model=False)
+        return show_picture(data, ext, os.path.basename(full), question, full=full)
     except Exception as e:
         return f"读图失败: {e}"
+
+
+def show_picture(data: bytes, ext: str, name: str, question: str = "", note: str = "", full: str = ""):
+    """一张图交给模型：主模型能看就直接给，看不了就让识别模型说成文字。note 接在说明后面。"""
+    size, b64 = len(data), base64.b64encode(data).decode("ascii")
+    # 当前模型能看图：原图直接给它（见 tool_images），常见格式、不太大的才直接给
+    from .tool_images import WithImages, model_sees_images
+    mime = _DIRECT_MIME.get(ext)
+    if mime and size <= _DIRECT_MAX_BYTES and model_sees_images():
+        return WithImages(f"[图片 · {name} · {size // 1024} KB]\n直接看图{note}", [(mime, b64)])
+
+    from .models import describe_images_with_vision, get_vision_model_index
+    if get_vision_model_index() < 0:
+        return ("读图失败: 没有可用的图片识别模型。请在「设置 → 图片识别模型」里选一个"
+                "能看图的模型（如 GPT-4o / Claude / Gemini / Qwen-VL），再调 read_image。")
+    try:
+        vision_name, desc = describe_images_with_vision(question, [(full or f"a{ext}", b64)])
+    except Exception as e:
+        return f"读图失败: 视觉模型识别出错（{e}）"
+    if not desc:
+        return f"读图完成: 视觉模型（{vision_name}）没返回可识别的内容 {full or name}"
+    # 识别模型看过了，原图不进主模型上下文；挂上只为界面上看得到读的是哪张
+    return WithImages(f"[图片识别结果 · {vision_name} · {name}]\n{desc}{note}",
+                      [(_VIEW_MIME.get(ext, "image/png"), b64)], to_model=False)
 
 
 def _read_document_pages(full, question, pages):

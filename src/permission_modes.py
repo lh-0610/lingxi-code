@@ -37,7 +37,8 @@ KIND_HTTP = "http"                  # http_request：每个请求都问；"记�
 KIND_HOOK_ASK = "hook_ask"          # 「调用工具前」的钩子说 ask：任何模式都弹卡（连「跳过权限确认」也问）、
                                     # 不给"记住"——钩子要求问，就不能被模式或白名单悄悄放过
 KIND_INPUT = "input"                # 给后台命令打字：对着 REPL 打一行就等于跑一段代码，每次都问、不给"记住"
-ALWAYS_ASK_KINDS = (KIND_GIT_WRITE, KIND_SPAWN, KIND_INPUT)
+KIND_SCREEN = "screen"              # 看别的程序的窗口：聊天、网银都在桌面上，每次都问、不给"记住"
+ALWAYS_ASK_KINDS = (KIND_GIT_WRITE, KIND_SPAWN, KIND_INPUT, KIND_SCREEN)
 
 # 派子 Agent 确认卡上的标题
 SPAWN_AGENTS_PREFIX = "将派出并行子 Agent"
