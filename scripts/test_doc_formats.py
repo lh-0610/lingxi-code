@@ -168,7 +168,8 @@ class TestWord:
         body = ("<w:p><w:r><w:t>保留</w:t></w:r><w:del><w:r><w:delText>删掉的</w:delText></w:r></w:del>"
                 "<w:ins><w:r><w:t>插入的</w:t></w:r></w:ins><w:r><w:drawing/></w:r></w:p>")
         out = _read(_docx(tmp_path / "t.docx", body))
-        assert "保留插入的[图片]" in out and "删掉的" not in out
+        assert "保留插入的[图片]" in out and "删掉的" not in out.split("### 修订")[0]
+        assert "把「删掉的」改成「插入的」" in out, "删了什么列在最后"
 
     def test_without_a_style_sheet_still_reads(self, tmp_path):
         assert "正文" in _read(_docx(tmp_path / "n.docx", _p("正文", "1"), styles=False))

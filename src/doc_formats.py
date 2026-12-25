@@ -9,7 +9,7 @@ read_file 只调 `read_document(path, ext)`：返回 (行列表, 提示)。提�
 - Excel（.xlsx / .xlsm）：openpyxl（可选依赖，没装就明确提示）。每个工作表一张带行号和列字母的表，
   模型能说「B12 那格」；公式格给「计算结果（=公式）」，日期给日期不给序号；合并单元格单独列出。
 - Word（.docx）、PPT（.pptx）：本质是装着 XML 的 zip，用标准库 zipfile + ElementTree 解析，不加依赖。
-  Word 按原文顺序给段落和表格（标题标 #、列表标 -、图片留 [图片]，修订里删掉的字不读）；
+  Word 按原文顺序给段落和表格（标题标 #、列表标 -、图片留 [图片]，修订里删掉的字不算正文），最后列出批注和没处理的修订；
   PPT 按幻灯片顺序，每页标题、文本框、表格、演讲者备注。
 - 老格式（.xls / .doc / .ppt）是另一种二进制格式，不自己解析：先转成新格式（doc_upgrade），再按新格式读。
 - 防护：解压后的单个 XML 超过上限不读（压缩炸弹）；加密 / 损坏的文件给明确错误。
@@ -366,6 +366,93 @@ def _w_block(el, styles, lines) -> None:
                 _w_block(child, styles, lines)
 
 
+_W14, _W15 = "{http://schemas.microsoft.com/office/word/2010/wordml}", "{http://schemas.microsoft.com/office/word/2012/wordml}"
+_MARKS_SHOWN = 200
+
+
+def _clip(text, size=80) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= size else text[:size] + "…"
+
+
+def _w_comments(zf, doc) -> list:
+    """批注：谁、批在哪几个字上、说了什么、有没有回复。编号就是 edit_document 里 reply_to 的那个。"""
+    part = _read_part(zf, "word/comments.xml")
+    comments = part.findall(f"{_W}comment") if part is not None else []
+    if not comments:
+        return []
+    extra = _read_part(zf, "word/commentsExtended.xml")
+    more = {e.get(f"{_W15}paraId"): e for e in extra} if extra is not None else {}
+    quoted, open_ids = {}, set()
+    for el in doc.iter():
+        if el.tag == f"{_W}commentRangeStart":
+            open_ids.add(el.get(f"{_W}id"))
+        elif el.tag == f"{_W}commentRangeEnd":
+            open_ids.discard(el.get(f"{_W}id"))
+        elif el.tag == f"{_W}t":
+            for i in open_ids:
+                quoted[i] = quoted.get(i, "") + (el.text or "")
+
+    def about(comment):
+        ids = [p.get(f"{_W14}paraId") for p in comment.iter(f"{_W}p")]
+        return ids, next((more[i] for i in ids if i in more), None)
+
+    def said(comment):
+        when = (comment.get(f"{_W}date") or "")[:10]
+        return (comment.get(f"{_W}author") or "没写名字") + (f"（{when}）" if when else ""), _clip("\n".join(_w_text(p) for p in comment.iter(f"{_W}p")), 1000)
+    tops, replies = [], {}
+    for c in comments:
+        _ids, entry = about(c)
+        parent = entry.get(f"{_W15}paraIdParent") if entry is not None else None
+        replies.setdefault(parent, []).append(c) if parent else tops.append(c)
+    lines = ["", f"### 批注（{len(tops)} 条）"]
+    for n, c in enumerate(tops, 1):
+        ids, entry = about(c)
+        who, text = said(c)
+        where = quoted.get(c.get(f"{_W}id"), "")
+        lines.append(f"{n}. {who}" + (f"批在「{_clip(where)}」上" if where else "") + f"：{text}" + ("（已解决）" if entry is not None and entry.get(f"{_W15}done") == "1" else ""))
+        lines += [f"   - {who} 回复：{text}" for i in ids for who, text in map(said, replies.get(i, []))]
+    return lines
+
+
+def _w_changes(doc) -> list:
+    """还没接受或拒绝的修订。正文里读到的是接受以后的样子，删掉的字只在这里看得到。"""
+    found, looks = [], 0                                 # [[谁, 哪天, 删了什么, 加了什么, 在哪一段]]
+    for p in doc.iter(f"{_W}p"):
+        looks += sum(1 for _ in p.iter(f"{_W}rPrChange")) + sum(1 for _ in p.iter(f"{_W}pPrChange"))
+        for el in p.iter():
+            if el.tag not in (f"{_W}ins", f"{_W}del", f"{_W}moveFrom", f"{_W}moveTo", f"{_W}r"):
+                continue
+            if el.tag == f"{_W}r":
+                if found and found[-1][4] is p and el not in found[-1][5]:            # 中间隔着没动过的字：不是同一处
+                    found[-1][4] = None
+                continue
+            gone = el.tag in (f"{_W}del", f"{_W}moveFrom")
+            text = "".join(t.text or "" for t in el.iter(f"{_W}delText" if gone else f"{_W}t"))
+            runs = list(el.iter(f"{_W}r"))
+            if not runs:                                 # 标在回车或表格行上的
+                continue
+            who, when = el.get(f"{_W}author") or "没写名字", (el.get(f"{_W}date") or "")[:10]
+            last = found[-1] if found else None
+            if last and last[4] is p and last[0] == who:
+                last[2 if gone else 3] += text
+                last[5] += runs
+            else:
+                found.append([who, when, text if gone else "", "" if gone else text, p, runs])
+    found = [f for f in found if f[2] or f[3]]
+    if not found and not looks:
+        return []
+    lines = ["", f"### 修订（{len(found)} 处，还没接受或拒绝；上面的正文是全部接受以后的样子）"]
+    for who, when, old, new, _p, _runs in found[:_MARKS_SHOWN]:
+        what = f"把「{_clip(old)}」改成「{_clip(new)}」" if old and new else f"删了「{_clip(old)}」" if old else f"加了「{_clip(new)}」"
+        lines.append(f"- {who}{f'（{when}）' if when else ''}{what}")
+    if len(found) > _MARKS_SHOWN:
+        lines.append(f"……一共 {len(found)} 处，只列了前 {_MARKS_SHOWN} 处")
+    if looks:
+        lines.append(f"- 另有 {looks} 处只改了格式")
+    return lines
+
+
 def read_docx(path: str):
     zf, err = _open_zip(path)
     if zf is None:
@@ -386,6 +473,7 @@ def read_docx(path: str):
             lines = []
             for el in (body if body is not None else []):
                 _w_block(el, styles, lines)
+            lines += _w_comments(zf, doc) + _w_changes(doc)
     except (ValueError, ET.ParseError) as e:
         return None, f"读 Word 失败：{e}"
     return lines or ["（文档里没有文字）"], ""

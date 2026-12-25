@@ -20,6 +20,7 @@ import openpyxl
 import pytest
 
 from src import doc_writers as W
+from src import docx_edit
 from src import file_history as fh
 from test_b11a_file_history import (  # noqa: F401  夹具按名字导入才会生效
     _FakeUI, _drive, _memory_write_guard, _no_real_models, bound_session, workspace,
@@ -377,13 +378,13 @@ class TestEditDocx:
         p.add_run("后面")
         buf = io.BytesIO()
         d.save(buf)
-        new, _ = W.edit_docx(buf.getvalue(), [{"op": "replace", "find": "粗的后", "with": "X"}], lambda s: None)
+        new, _ = docx_edit.edit_docx(buf.getvalue(), [{"op": "replace", "find": "粗的后", "with": "X"}], lambda s: None)
         para = docx.Document(io.BytesIO(new)).paragraphs[0]
         assert para.text == "前面加X面"
         assert [(r.text, bool(r.bold)) for r in para.runs] == [("前面", False), ("加X", True), ("面", False)]
 
     def test_insert_delete_append_land_in_place(self, workspace, picture):
-        new, summary = W.edit_docx(self._base(workspace, picture), [
+        new, summary = docx_edit.edit_docx(self._base(workspace, picture), [
             {"op": "insert_after", "anchor": "收入增长", "content": "甲\n\n乙"},
             {"op": "insert_before", "anchor": "结尾", "content": "丙"},
             {"op": "delete", "anchor": "第一段"},
@@ -397,7 +398,7 @@ class TestEditDocx:
 
     def test_replace_in_table_cells(self, workspace, picture):
         import docx
-        new, _ = W.edit_docx(self._base(workspace, picture), [{"op": "replace", "find": "1,200", "with": "1,300"}],
+        new, _ = docx_edit.edit_docx(self._base(workspace, picture), [{"op": "replace", "find": "1,200", "with": "1,300"}],
                              _resolver(workspace))
         assert docx.Document(io.BytesIO(new)).tables[0].cell(1, 1).text == "1,300"
 
@@ -410,10 +411,10 @@ class TestEditDocx:
     ])
     def test_bad_changes(self, workspace, picture, change, words):
         with pytest.raises(W.DocError, match=words):
-            W.edit_docx(self._base(workspace, picture), [change], _resolver(workspace))
+            docx_edit.edit_docx(self._base(workspace, picture), [change], _resolver(workspace))
 
     def test_replace_all(self, workspace, picture):
-        new, summary = W.edit_docx(self._base(workspace, picture),
+        new, summary = docx_edit.edit_docx(self._base(workspace, picture),
                                    [{"op": "replace", "find": "第", "with": "D", "all": True}], _resolver(workspace))
         assert not any("第" in t for t in self._texts(new)) and "处" in summary[0]
 

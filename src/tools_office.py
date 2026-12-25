@@ -10,6 +10,7 @@ from urllib.parse import unquote
 from langchain_core.tools import tool
 
 from . import doc_writers as _w
+from . import state
 from .doc_formats import OLD_FORMATS
 from .paths import logger
 from .tools_common import _mark_current_dirty, _resolve_path, _subagent_path_rejection
@@ -209,12 +210,13 @@ def write_document(path: str, content: str, css: str = "", template: str = "") -
 
 
 @tool(parse_docstring=True)
-def edit_document(path: str, changes: list[dict]) -> str:
+def edit_document(path: str, changes: list[dict], track: bool = False) -> str:
     """修改已有的 Word（.docx）或 PPT（.pptx）：替换文字（保留原格式）、插入或删除段落、加删改挪幻灯片。PDF 里的字改不了，用 write_document 重新生成；合并、拆分、旋转 PDF 用 edit_pdf。改之前先 read_file 看清原文和页码。
 
     Args:
         path: 文件路径（.docx / .pptx）。
-        changes: 按顺序执行的改动，每项一个对象。两种都能用：{"op": "replace", "find": 原文, "with": 新文字}（纯文字，不解析 Markdown；原文出现多处时要加 "all": true 才全换）。Word：{"op": "insert_after" 或 "insert_before", "anchor": 目标段落里的一段原文, "content": Markdown}；{"op": "delete", "anchor": 原文}（删含这段原文的段落，多个时加 "all": true）；{"op": "fill_cell", "label": "姓名", "text": 新文字}（表单里写着「姓名」的格子，填它右边那格；"side": "below" 填下面那格）；{"op": "append", "content": Markdown}。PPT（页码从 1 数，前面的增删会改变后面的页码）：{"op": "add_slide", "after": 页码（0 表示放最前）, "content": 一页的 Markdown}；{"op": "set_slide", "slide": 页码, "content": Markdown}（整页重写）；{"op": "delete_slide", "slide": 页码}；{"op": "move_slide", "slide": 页码, "to": 新页码}。
+        changes: 按顺序执行的改动，每项一个对象。两种都能用：{"op": "replace", "find": 原文, "with": 新文字}（纯文字，不解析 Markdown；原文出现多处时要加 "all": true 才全换）。Word：{"op": "insert_after" 或 "insert_before", "anchor": 目标段落里的一段原文, "content": Markdown}；{"op": "delete", "anchor": 原文}（删含这段原文的段落，多个时加 "all": true）；{"op": "fill_cell", "label": "姓名", "text": 新文字}（表单里写着「姓名」的格子，填它右边那格；"side": "below" 填下面那格）；{"op": "append", "content": Markdown}；{"op": "add_rows", "anchor": 表格某一行里的原文, "rows": [["格", "格"]]}（在那行下面加，样子照那行）；{"op": "delete_row", "anchor": 原文}；{"op": "comment", "anchor": 批在哪几个字上, "text": 批注}；{"op": "comment", "reply_to": 第几条, "text": 回复, "done": true}（回复别人的批注，done 是标成已解决）；{"op": "header" 或 "footer", "text": "第 {page} 页 / 共 {pages} 页", "align": "center"}；{"op": "toc"}（加目录，已经有的按现在的标题重做；可加 "before": 原文、"levels": 3）。PPT（页码从 1 数，前面的增删会改变后面的页码）：{"op": "add_slide", "after": 页码（0 表示放最前）, "content": 一页的 Markdown}；{"op": "set_slide", "slide": 页码, "content": Markdown}（整页重写）；{"op": "delete_slide", "slide": 页码}；{"op": "move_slide", "slide": 页码, "to": 新页码}。
+        track: Word 留痕：改动用修订标出来，用户在 Word 里逐条接受或拒绝。审合同、改别人的稿子时用；文档本身开着修订的，不写也留痕。
     """
     try:
         full, ext, err = _target(path, {".docx", ".pptx", ".pdf"}, "edit_document")
@@ -227,8 +229,13 @@ def edit_document(path: str, changes: list[dict]) -> str:
             return err
         warnings_out = []
         resolve = _image_resolver(warnings_out)
-        edit = _w.edit_docx if ext == ".docx" else _w.edit_pptx
-        new_bytes, summary = edit(pre_raw, changes, resolve)
+        if ext == ".docx":
+            from . import docx_edit
+            new_bytes, summary = docx_edit.edit_docx(pre_raw, changes, resolve, bool(track), lambda: bool(state.stop_flag))
+        elif track:
+            return "没有修改：PPT 没有修订功能，留不了痕。去掉 track 直接改"
+        else:
+            new_bytes, summary = _w.edit_pptx(pre_raw, changes, resolve)
         head = "已修改 Word" if ext == ".docx" else "已修改 PPT"
         return _save("edit_document", full, ext, pre_raw, new_bytes, head, summary + warnings_out)
     except ImportError as e:

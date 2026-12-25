@@ -1286,3 +1286,90 @@ def test_word_excel_and_a_photo_joined_into_one_pdf(tmp_path, monkeypatch):
         for n in (1, 2):
             pair = [pdf.draw(n, 400, 566).convert("RGB") for pdf in (all_pages, word)]
             assert max(ImageStat.Stat(ImageChops.difference(*pair)).mean) < .5
+
+
+# ── 修改 Word：留痕、批注、目录（docx_edit / docx_toc）──
+
+def _in_word(tmp_path, name, data, work):
+    """真 Word 打开（可以改、不存回去），做点什么。"""
+    path = tmp_path / f"{name}.docx"
+    path.write_bytes(data)
+
+    def job(word):
+        doc = word.get("Documents").call("Open", str(path), False, False, False)
+        try:
+            return work(doc)
+        finally:
+            doc.call("Close", 0)
+    return office_host.run("Word", job, 60)
+
+
+def test_word_settles_our_tracked_changes_the_same_way(tmp_path):
+    """全部接受 = 直接改的样子，全部拒绝 = 原来的样子，由 Word 说了算。"""
+    import test_docx_edit as T
+
+    def build(doc):
+        for text in ("甲方应在收到货物后三十日内付款，违约金为 1,200 元。", "第二条 保密", "双方应当保密。"):
+            doc.add_paragraph(text)
+        table = doc.add_table(3, 2)
+        for r, row in enumerate([["品名", "数量"], ["笔", "2"], ["纸", "5"]]):
+            for c, text in enumerate(row):
+                table.cell(r, c).text = text
+        doc.add_paragraph("完")
+    base = T.make(build)
+    cases = [(base, [change]) for change in T.CHANGES]
+    cases += [(base, [{"op": "add_rows", "anchor": "笔", "rows": [["本", "3"]]}, {"op": "delete_row", "anchor": "纸"}]), (base, [{"op": "fill_cell", "label": "笔", "text": "20\n支"}]), (T.others(), [{"op": "replace", "find": "加的", "with": "写的新"}]),
+              (base, T.CHANGES[:-2] + T.CHANGES[-1:])]
+    for i, (data, changes) in enumerate(cases):
+        marked, _ = T.edit(data, *changes, track=True)
+        for how, accept in (("AcceptAllRevisions", True), ("RejectAllRevisions", False)):
+            out = tmp_path / f"{i}{how}.docx"
+
+            def settle(doc, how=how, out=out):
+                assert doc.get("Revisions").get("Count") > 0
+                doc.call(how)
+                doc.call("SaveAs2", str(out), 12)
+            _in_word(tmp_path, f"{i}", marked, settle)
+            word = T.plain(out.read_bytes())
+            while word and not word[-1]:                 # 末尾加的一段拒绝以后剩一个空行：文档最后那个回车没法删
+                word.pop()
+            assert word == T.settle(marked, accept), changes
+
+
+def test_word_understands_our_comments_and_replies(tmp_path):
+    import test_docx_edit as T
+    data, _ = T.edit(T.CONTRACT, {"op": "comment", "anchor": "三十日内", "text": "太长"}, {"op": "comment", "anchor": "双方", "text": "谁"})
+    data, _ = T.edit(data, {"op": "comment", "reply_to": 1, "text": "改了", "done": True}, {"op": "header", "text": "第 {page} 页"})
+
+    def look(doc):
+        comments = doc.get("Comments")
+        one = comments.call("Item", 1)
+        header = doc.get("Sections").call("Item", 1).get("Headers").call("Item", 1).get("Range")
+        return comments.get("Count"), one.get("Scope").get("Text"), one.get("Done"), one.get("Replies").get("Count"), one.get("Replies").call("Item", 1).get("Range").get("Text"), header.get("Text").strip(), header.get("Fields").get("Count")
+    assert _in_word(tmp_path, "批注", data, look) == (3, "三十日内", True, 1, "改了", "第 1 页", 1)
+
+
+def test_table_of_contents_is_what_word_would_make(tmp_path):
+    """目录做好以后让 Word 自己更新一遍，字和页码都不变。"""
+    import test_docx_edit as T
+
+    def build(doc):
+        doc.add_paragraph("封面")
+        for n in range(1, 5):
+            doc.add_page_break()
+            doc.add_heading(f"第{n}章", 1)
+            doc.add_paragraph("内容\n" * (30 * n))
+            doc.add_heading(f"{n}.1 小节", 2)
+    data, said = T.edit(T.make(build), {"op": "toc"})
+    assert "Word 排出来的" in said[0]
+
+    def look(doc):
+        toc = doc.get("TablesOfContents").call("Item", 1)
+        before = toc.get("Range").get("Text")
+        toc.call("Update")
+        return doc.get("TablesOfContents").get("Count"), before.split("\r"), toc.get("Range").get("Text").split("\r")
+    count, before, after = _in_word(tmp_path, "目录", data, look)
+    assert count == 1 and [x for x in before if x.strip()] == [x for x in after if x.strip()] and len([x for x in after if x.strip()]) == 8 and after[0].endswith("\t2")
+    again, _ = T.edit(data, {"op": "insert_before", "anchor": "封面", "content": "# 序\n\n---\n\n新的一页"}, {"op": "toc"})
+    _count, before, after = _in_word(tmp_path, "目录2", again, look)
+    assert [x for x in before if x.strip()] == [x for x in after if x.strip()] and before[0].startswith("序") and any(x.startswith("第1章\t3") for x in after)

@@ -8,6 +8,7 @@ import pytest
 import src.tools as tools
 from src import hooks, run_records, state, streaming, table_query
 from src import doc_writers as W
+from src import docx_edit
 from src.tools_template import fill_template
 from test_tools_fs import _CardUI, _drive, _no_real_models, bound, workspace  # noqa: F401
 
@@ -324,7 +325,7 @@ def cells(data):
 
 def test_filling_the_blank_beside_a_label():
     data = form(["姓 名：", "", "电话", "旧的"], ["品名", "数量", "", ""], ["", "", "", ""])
-    new, said = W.edit_docx(data, [{"op": "fill_cell", "label": "姓名", "text": "张三"}, {"op": "fill_cell", "label": "电话", "text": "123"}, {"op": "fill_cell", "label": "品名", "text": "{{*品名}}", "side": "below"}], None)
+    new, said = docx_edit.edit_docx(data, [{"op": "fill_cell", "label": "姓名", "text": "张三"}, {"op": "fill_cell", "label": "电话", "text": "123"}, {"op": "fill_cell", "label": "品名", "text": "{{*品名}}", "side": "below"}], None)
     assert cells(new) == [["姓 名：", "张三", "电话", "123"], ["品名", "数量", "", ""], ["{{*品名}}", "", "", ""]] and "原来是「旧的」" in said[1] and "原来" not in said[0]
 
 
@@ -333,10 +334,10 @@ def test_below_follows_the_column_when_cells_are_merged():
     doc.tables[0].cell(0, 0).merge(doc.tables[0].cell(0, 1))
     buf = io.BytesIO()
     doc.save(buf)
-    assert cells(W.edit_docx(buf.getvalue(), [{"op": "fill_cell", "label": "乙", "text": "x", "side": "below"}], None)[0])[1] == ["", "", "x"]
+    assert cells(docx_edit.edit_docx(buf.getvalue(), [{"op": "fill_cell", "label": "乙", "text": "x", "side": "below"}], None)[0])[1] == ["", "", "x"]
 
 
 @pytest.mark.parametrize("change, words", [({"label": "无"}, "没有写着"), ({"label": "甲"}, "分不清"), ({"label": "尾"}, "没有格子了"), ({"label": ""}, "label"), ({"label": "尾", "side": "left"}, "side"), ({"label": "尾", "side": "below"}, "没有格子了")])
 def test_when_the_label_does_not_decide(change, words):
     with pytest.raises(W.DocError, match=words):
-        W.edit_docx(form(["甲", "甲"], ["a", "尾"]), [{"op": "fill_cell", "text": "x", **change}], None)
+        docx_edit.edit_docx(form(["甲", "甲"], ["a", "尾"]), [{"op": "fill_cell", "text": "x", **change}], None)
