@@ -710,8 +710,12 @@ def shutdown():
     if _mcp_loop is None or _shutdown_event is None:
         return
 
-    # .set() 是同步方法，用 call_soon_threadsafe 调度到 loop 线程执行
-    _mcp_loop.call_soon_threadsafe(_shutdown_event.set)
+    # .set() 是同步方法，用 call_soon_threadsafe 调度到 loop 线程执行。后台线程可能自己已经退了（出过异常、关过一次），
+    # 循环关着就没什么要通知的；抛出去的话，改了 MCP 设置重连也跟着失败，只能重启程序
+    try:
+        _mcp_loop.call_soon_threadsafe(_shutdown_event.set)
+    except RuntimeError as e:
+        logger.info(f"[MCP] 后台线程早已退出：{e}")
 
     # 等待线程结束（最多 5 秒）
     if _bg_thread and _bg_thread.is_alive():

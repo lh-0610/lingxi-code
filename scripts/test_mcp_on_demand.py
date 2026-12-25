@@ -324,6 +324,18 @@ def test_init_remembers_what_it_is_connecting(monkeypatch):
     assert mcp_client._configured == {"kiwi": {"description": "机票"}}
 
 
+def test_reconnecting_after_the_worker_died_by_itself(monkeypatch):
+    """后台线程出异常自己退了，循环是关着的：改了 MCP 设置要能重连，不能只有重启程序一条路。"""
+    loop = asyncio.new_event_loop()
+    loop.close()
+    began = []
+    monkeypatch.setattr(mcp_client, "_mcp_loop", loop)
+    monkeypatch.setattr(mcp_client, "_shutdown_event", asyncio.Event())
+    monkeypatch.setattr(mcp_client, "_bg_thread", None)
+    monkeypatch.setattr(mcp_client, "init_mcp", lambda: began.append(1) or [])
+    assert mcp_client.restart() == [] and began == [1]
+
+
 def test_fingerprint_and_debug_record_use_the_bound_tools(monkeypatch, isolated_memory):
     """前缀指纹和调试记录要按发出去的工具表算：拿能执行的那份算，按需服务一连上就报一次假的前缀断裂。"""
     from langchain_core.messages import HumanMessage, SystemMessage
