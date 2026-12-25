@@ -335,19 +335,24 @@ def _execute(python, todo, cwd, seconds) -> tuple:
                         why = "用户停止了" if state.stop_flag else f"超过 {seconds} 秒，停下了"
                         _kill_proc_tree(proc)
                         break
-        done = []
-        if os.path.isfile(report):
-            with open(report, encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        done.append(json.loads(line))
-                    except ValueError:
-                        break                            # 正写到一半被停掉的那一行
+        done = _finished(report)
         if not why and (not done or done[-1]["ok"] and len(done) < len(todo)):
             with open(errors, "rb") as f:
                 tail = f.read()[-1500:].decode("utf-8", "replace").strip()
             why = f"Python 自己退出了（退出码 {proc.returncode}）" + (f"：{tail}" if tail else "")
         return done, why
+
+
+def _finished(report) -> list:
+    """执行器写好的结果，一行一格。最后一行可能正写到一半就被停掉了，不要。"""
+    done = []
+    try:
+        with open(report, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                done.append(json.loads(line))
+    except (OSError, ValueError):
+        pass
+    return done
 
 
 def _lines(text):

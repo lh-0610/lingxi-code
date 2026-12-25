@@ -140,6 +140,11 @@ def test_time_limit_and_stop_keep_what_is_done(workspace):  # noqa: F811
     assert "用户停止了" in run(path) and time.monotonic() - begin < 15
 
 
+def test_a_line_cut_in_the_middle_is_dropped(tmp_path):
+    (tmp_path / "r").write_text('{"cell": 1}\n{"cell": 2, "outputs": [{"te', encoding="utf-8")
+    assert N._finished(str(tmp_path / "r")) == [{"cell": 1}] and N._finished(str(tmp_path / "没有")) == []
+
+
 def test_the_card_shows_all_the_code(workspace, ui):  # noqa: F811
     path = book(workspace, "a = 1", ("markdown", "说明"), "open('x.txt', 'w').write('1')")
     ui.allow = False
