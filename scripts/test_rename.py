@@ -235,6 +235,35 @@ def test_a_slow_server_is_not_waited_for(workspace, fake, monkeypatch):  # noqa:
     assert time.monotonic() - begin < 7 and out.startswith("成功")
 
 
+def _listener():
+    """只有收诊断那一半的服务器，不起进程。"""
+    import threading
+    srv = lsp_client._LspServer.__new__(lsp_client._LspServer)
+    srv._diags, srv._news = {}, threading.Condition()
+    return srv
+
+
+def test_news_about_an_older_text_is_ignored():
+    """上一版正文的诊断晚到了：当成这一版的，会把改好的说成还是坏的。"""
+    srv, uri, key = _listener(), "file:///C:/x/a.ts", lsp_client._doc_key("C:/x/a.ts")
+    began = time.monotonic()
+    srv._took({"uri": uri, "version": 1, "diagnostics": [{"message": "旧"}]})
+    assert srv._wait_diags(key, 2, began, time.monotonic() + .3) is None
+    srv._took({"uri": uri, "version": 2, "diagnostics": [{"message": "新"}]})
+    assert srv._wait_diags(key, 2, began, time.monotonic() + 3) == [{"message": "新"}]
+    assert srv._wait_diags(key, 2, time.monotonic(), time.monotonic() + .2) is None, "问之前就有的不算回答"
+    srv._took({"uri": uri, "diagnostics": []})
+    assert srv._wait_diags(key, 3, began, time.monotonic() + 3) == [], "不写版本的服务器也认"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="盘符只有 Windows 有")
+@pytest.mark.parametrize("uri", ["file:///c%3A/x/a%20b.ts", "file:///C:/x/a%20b.ts", "file:///c:/X/A%20b.ts"])
+def test_the_same_file_written_differently(uri):
+    srv = _listener()
+    srv._took({"uri": uri, "version": 1, "diagnostics": [1]})
+    assert srv._diags[lsp_client._doc_key(r"C:\x\a b.ts")][1] == [1]
+
+
 def test_hints_do_not_count_as_a_failed_check(workspace, fake):  # noqa: F811
     from src import verification
     write(workspace, a_dot_ts="let a = 1\n")
