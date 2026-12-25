@@ -499,7 +499,7 @@ class TestQuotes:
             spin(lambda: len(w._pending_quotes) == 2, 2000, "第二张")
             assert texts(mv, ".qcard") == ["要引用的话附带回复", "另一段话"]
             live_page.typing(w, "ok")
-            assert w._compose_input() == "> 要引用的话\n\n改掉\n\n---\n\n> 另一段话\n\nok"
+            assert w._compose_input() == "> 要引用的话\n\n针对这段： 改掉\n\n> 另一段话\n\nok"
         finally:
             w._clear_quotes()
             w.entry.clear()
@@ -517,6 +517,30 @@ class TestQuotes:
         press(w, "Escape")
         spin(lambda: texts(mv, "#bar .btext") == [], 2000, "收起")
         assert js(mv, "document.activeElement?.id") == "input" and stops == []
+
+    def test_the_box_stays_while_the_answer_keeps_coming(self, mv):
+        """停在底部、边输出边选字：程序自己往下滚的不算用户滚。以前小框当场没了，接着打的字哪儿都没有。"""
+        w = mv._host
+        start(mv, "问")
+        for i in range(8):
+            answer(mv, f"第 {i} 段回复。" * 60)
+        answer(mv, "要引用的话")
+        js(mv, "(document.getElementById('scroll').scrollTop = 1e6, 1)")
+        nap(80)
+        select_words(w, f'[data-id="{next(reversed(mv._md))}"] p')
+        spin(lambda: texts(mv, "#bar .btext"), 2000, "小框")
+        before = js(mv, "document.getElementById('scroll').scrollTop")
+        answer(mv, "又来一大段。" * 200)
+        spin(lambda: js(mv, "document.getElementById('scroll').scrollTop") > before, 3000, "跟着往下滚")
+        nap(100)
+        live_page.typing(w, "ab")
+        try:
+            assert js(mv, "document.querySelector('#bar input')?.value") == "ab"
+        finally:
+            press(w, "Escape")
+        live_page.typing(w, "cd")
+        assert w.entry.toPlainText() == "cd", "收起以后键盘回到输入框"
+        w.entry.clear()
 
     def test_the_menu_still_knows_what_was_picked(self, mv):
         w = mv._host

@@ -59,8 +59,8 @@ def mine_dir() -> str:
 
 
 def _places() -> list:
-    from . import state
-    project = getattr(state, "current_project", None)
+    from . import session
+    project = session.current_project()           # 这个会话自己的项目：在后台跑着时前台可能已经切到别的项目了
     out = [(os.path.join(project, *p), PROJECT) for p in ((".lingxi", "agents"), (".claude", "agents"))] if project else []
     return [*out, (mine_dir(), MINE), (os.path.join(paths._resource_dir(), "agents"), BUILTIN)]
 

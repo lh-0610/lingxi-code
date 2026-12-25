@@ -182,11 +182,24 @@ def _offers(hello, what: str) -> bool:
 async def _list_tools(session, hello) -> list:
     """不管说没说有工具都问一遍（有的服务忘了说）。没说有、问了又报错的，就是真没有：只给资源的服务也要连得上。"""
     try:
-        return (await session.list_tools()).tools
+        return await _every_page(session.list_tools, "tools")
     except Exception:
         if _offers(hello, "tools"):
             raise
         return []
+
+
+async def _every_page(ask, snake, camel="") -> list:
+    """清单可能分好几页给，要接着要。封顶 50 页：服务器一直说还有也不能没完。"""
+    from mcp.types import PaginatedRequestParams
+    out, cursor = [], None
+    for _ in range(50):
+        got = await (ask(params=PaginatedRequestParams(cursor=cursor)) if cursor else ask())
+        out += _field(got, snake, camel or snake) or []
+        cursor = _field(got, "next_cursor", "nextCursor")
+        if not cursor:
+            break
+    return out
 
 
 async def _list_rest(name: str, session, hello) -> None:
@@ -196,7 +209,7 @@ async def _list_rest(name: str, session, hello) -> None:
                                              ("prompts", "prompts", "list_prompts", "prompts", "prompts")):
         if _offers(hello, ability):
             try:
-                rest[kind] = list(_field(await getattr(session, ask)(), snake, camel) or [])
+                rest[kind] = await _every_page(getattr(session, ask), snake, camel)
             except Exception as e:
                 logger.info(f"[MCP] {name}: {ask} 没问到（{e}）")
     _server_rest[name] = rest

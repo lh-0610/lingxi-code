@@ -66,6 +66,12 @@ def _picture(part) -> str:
     return ""
 
 
+def _hide(items) -> list:
+    """设置里存的密钥打码。要在排版之前做：转成网页以后 & < 变了样，对不上原文；截短以后只剩半截，也对不上。"""
+    from .secret_mask import mask
+    return [(kind, *(mask(x) if isinstance(x, str) else x for x in rest)) for kind, *rest in items]
+
+
 def _short(text) -> str:
     return text if len(text) <= RESULT_CHARS else text[:RESULT_CHARS] + f"\n……（一共 {len(text)} 字，只导出前 {RESULT_CHARS}）"
 
@@ -166,11 +172,11 @@ def export(saved: str, path: str) -> int:
     from . import memory
     from .secret_mask import mask
     data = memory.read_session_file(saved)
-    items = entries([memory._dict_to_msg(d) for d in data.get("messages") or []])
-    title = str(data.get("title") or "").strip() or "会话"
+    items = _hide(entries([memory._dict_to_msg(d) for d in data.get("messages") or []]))
+    title = mask(str(data.get("title") or "").strip()) or "会话"
     when = str(data.get("updated") or _dt.datetime.now().isoformat())[:16].replace("T", " ")
     make = to_html if path.lower().endswith((".html", ".htm")) else to_markdown
-    text = mask(make(title, when, items))
+    text = make(title, when, items)
     draft = path + ".tmp"
     with open(draft, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)

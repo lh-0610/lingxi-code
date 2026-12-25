@@ -51,41 +51,37 @@ def test_split_only_takes_leading_quotes():
 
 
 def test_each_quote_with_its_own_reply():
-    t = compose([("甲\n\n还是甲", "改成 1"), ("乙", "删掉")], "")
-    assert t == "> 甲\n>\n> 还是甲\n\n改成 1\n\n> 乙\n\n删掉"
-    assert split_leading_quotes(t) == ([("甲\n\n还是甲", "改成 1"), ("乙", "删掉")], "")
-    t = compose([("甲", "改成 1"), ("乙", "删掉")], "改完跑测试\n\n再提交")
-    assert t == "> 甲\n\n改成 1\n\n> 乙\n\n删掉\n\n---\n\n改完跑测试\n\n再提交", "正文不会被当成最后一段的回复"
-    assert split_leading_quotes(t) == ([("甲", "改成 1"), ("乙", "删掉")], "改完跑测试\n\n再提交")
+    t = compose([("甲\n\n还是甲", "改成 1"), "丙", ("乙", "删掉")], "改完跑测试\n\n再提交")
+    assert t == "> 甲\n>\n> 还是甲\n\n针对这段： 改成 1\n\n> 丙\n\n> 乙\n\n针对这段： 删掉\n\n改完跑测试\n\n再提交", "写明是说哪段的，正文不会被当成最后一段的回复"
+    assert split_leading_quotes(t) == ([("甲\n\n还是甲", "改成 1"), "丙", ("乙", "删掉")], "改完跑测试\n\n再提交")
+    assert split_leading_quotes(compose([("甲", "改成 1")], "")) == ([("甲", "改成 1")], "")
 
 
-def test_plain_quotes_stay_with_the_text():
-    """纯引用说的是正文那句话：夹在带回复的中间，模型会当成它们也归那句回复。"""
-    t = compose(["丙", ("甲", "改成 1"), "丁"], "这两个呢？")
-    assert t == "> 甲\n\n改成 1\n\n---\n\n> 丙\n\n> 丁\n\n这两个呢？"
-    assert split_leading_quotes(t) == ([("甲", "改成 1"), "丙", "丁"], "这两个呢？")
-    t = compose([("甲", "改成 1"), "丙"], "")
-    assert split_leading_quotes(t) == ([("甲", "改成 1"), "丙"], "")
-
-
-def test_one_quote_with_a_reply_is_a_quote_with_text():
-    assert compose([("甲", "是什么")], "") == compose(["甲"], "是什么") == "> 甲\n\n是什么"
-    assert split_leading_quotes("> 甲\n\n是什么") == (["甲"], "是什么")
-
-
-@pytest.mark.parametrize("reply", ["> 5 才对", ">=3", "---", "---都删掉", "a > b", "\\ 斜杠"])
-def test_a_reply_that_looks_like_markdown(reply):
+@pytest.mark.parametrize("reply", ["> 5 才对", ">=3", "---", "a > b", "\\ 斜杠", "针对这段：也算", "@src/a.py"])
+def test_a_reply_that_looks_like_something_else(reply):
     t = compose([("甲", reply), ("乙", reply)], "完")
     assert split_leading_quotes(t) == ([("甲", reply), ("乙", reply)], "完")
 
 
-def test_other_text_is_left_alone():
-    assert split_leading_quotes(">\n\n空的引用") == ([], ">\n\n空的引用")
-    assert split_leading_quotes("普通\n\n> 后面才有引用\n\n---\n\n完") == ([], "普通\n\n> 后面才有引用\n\n---\n\n完")
-    assert split_leading_quotes("> q\n\n正文 a\n> 紧跟着的\n还有") == (["q"], "正文 a\n> 紧跟着的\n还有"), "没空行的不是新的一段"
-    assert split_leading_quotes("> q\n> ---\n\n正文\n---\n标题") == (["q\n---"], "正文\n---\n标题")
-    assert split_leading_quotes("> q\n\n---\n\n正文") == (["q"], "---\n\n正文")
-    assert compose(["", ("  ", "没有引用的回复")], "x") == "x"
+@pytest.mark.parametrize("text, quotes, body", [
+    ("> 引用\n\n这里不对\n\n---\n\n先别改代码", ["引用"], "这里不对\n\n---\n\n先别改代码"),
+    ("> 引用\n\n看这句\n\n> 客户原话\n\n怎么回", ["引用"], "看这句\n\n> 客户原话\n\n怎么回"),
+    ("> 引用\n\n>\n\n后面的字", ["引用"], "后面的字"), (">\n\n空的引用", [], ">\n\n空的引用"),
+    ("普通\n\n> 后面才有引用", [], "普通\n\n> 后面才有引用"), ("> q\n正文 a\n> 紧跟着的", ["q"], "正文 a\n> 紧跟着的"),
+    ("针对这段： 没有引用", [], "针对这段： 没有引用"), ("> q\n\n针对这段： 甲\n\n针对这段： 乙", [("q", "甲")], "针对这段： 乙")])
+def test_what_people_wrote_themselves_stays_as_it_is(text, quotes, body):
+    """2026-12-26 审查：正文里有分隔线、另贴一段引用的老消息，被认成「回复」，分隔线和字都会丢。"""
+    assert split_leading_quotes(text) == (quotes, body)
+
+
+def test_no_word_is_ever_lost():
+    import random
+    r = random.Random(7)
+    for _ in range(5000):
+        text = "\n".join(r.choice(["> 引", ">", "", "字", "---", "针对这段： 回", "> ", "  "]) for _ in range(r.randrange(9)))
+        quotes, body = split_quotes(text)
+        words = "".join(q.text + q.reply for q in quotes) + body
+        assert sum(words.count(w) for w in "引字回") == sum(text.count(w) for w in "引字回"), repr(text)
 
 
 # ── 气泡：[引用, 正文里的一段段（1 是 @文件，加粗）] ─────────────
@@ -174,7 +170,7 @@ def test_cards_carry_their_replies(box):
     first = _cards(box)
     assert [(c["text"], c["reply"]) for c in first] == [("甲", "改成 1"), ("乙", "")]
     box.entry.setPlainText("改完跑测试")
-    assert box._compose_input() == "> 甲\n\n改成 1\n\n---\n\n> 乙\n\n改完跑测试"
+    assert box._compose_input() == "> 甲\n\n针对这段： 改成 1\n\n> 乙\n\n改完跑测试"
     post(box, t="quote", text="甲", reply="还是 2 吧")
     post(box, t="quote", text="甲")                            # 又引了一次、没写：不把写过的冲掉
     assert [(c["key"], c["reply"]) for c in _cards(box)] == [(first[0]["key"], "还是 2 吧"), (first[1]["key"], "")]

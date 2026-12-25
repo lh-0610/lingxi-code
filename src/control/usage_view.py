@@ -11,7 +11,7 @@ RANGES = (("7", "近 7 天"), ("30", "近 30 天"), ("0", "全部"))
 DEFAULT = "30"
 TOP = 10
 COUNTED = "只算对话里的运行，包括子 Agent 和压缩上下文；给会话起标题、用看图模型转述图片没有记账，不在里面。"
-NO_PRICE = "没有金额：config.json 的 model_pricing 里没配这些模型的单价。配好以后的运行才有，以前的不补算。"
+NO_PRICE = "没有金额：config.json 的 model_pricing 里没配单价，或者服务商没报缓存命中、算不出来。配好以后的运行才有，以前的不补算。"
 
 
 def index() -> dict:
@@ -63,7 +63,7 @@ def view(runs, today, picked=DEFAULT, sessions=None) -> dict:
     if t.runs and not priced:
         notes.append(NO_PRICE)
     elif t.unpriced:
-        notes.append(f"有 {t.unpriced} 次运行没有单价，费用里没算进去。")
+        notes.append(f"有 {t.unpriced} 次运行算不出金额（没配单价，或者服务商没报缓存命中），费用里没算进去。")
     longest = max((b - a).days for a, b, _x in s.spans)
     wide = "每天" if longest == 0 else "每周" if longest < 7 else "每月"
     return {

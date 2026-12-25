@@ -473,7 +473,11 @@ class SessionControl:
         from .. import session_export
         live = _session.get(session_id)
         if live is not None and not getattr(live, "is_generating", False):
-            agent.save_session(session=live)             # 导出的是存下来的那份，先存一次
+            try:
+                agent.save_session(session=live)             # 导出的是存下来的那份，先存一次
+            except Exception as e:                           # 磁盘满、文件是更新的版本写的：导出已经存着的那份
+                logger.warning("导出前没存成", exc_info=True)
+                self.ui.toast(f"最新的几句没存成，导出的可能不全：{e}", 4000)
         saved = os.path.join(paths.memory_dir(), f"{session_id}.json")
         path = self.ui.ask_export_file(session_export.file_name(title))
         if not path:

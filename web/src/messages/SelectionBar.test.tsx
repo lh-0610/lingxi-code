@@ -81,7 +81,7 @@ it('没写字：点别处、滚动、Esc 都收；Esc 不往外传', () => {
   removeEventListener('keydown', out);
 });
 
-it('写了字：滚动、点别处、又选了别的都还在；Esc 收，换了会话也收', () => {
+it('写了字：滚动、点别处、又选了别的都还在，整个对话重画一遍（换主题）也在；只有 Esc 收', () => {
   pick(0);
   type('写到一半');
   fireEvent.scroll(scroll);
@@ -92,8 +92,43 @@ it('写了字：滚动、点别处、又选了别的都还在；Esc 收，换了
   expect($('#bar')).toBeNull();
   pick(0);
   type('写到一半');
-  apply(['clear']);
+  apply(['clear'], ['user'], ['turn', 'm', '', false], ['final', 'b1', '<p>第一段</p>']);
+  expect(box().value).toBe('写到一半');
+  enter();
+  expect(quoted()).toEqual([{ t: 'quote', text: '第一段', reply: '写到一半' }]);
+});
+
+it('跟着输出自己往下滚的不算用户滚：小框留着；用户滚了才收，键盘还给输入框', () => {
+  pick(0);
+  let height = 900;
+  Object.defineProperty(scroll, 'scrollHeight', { get: () => height, configurable: true });
+  Object.defineProperty(scroll, 'clientHeight', { value: 100, configurable: true });
+  apply(['toEnd']);
+  fireEvent.scroll(scroll);
+  height = 1200;
+  apply(['stream', 'b9', '', '又来一段'], ['toEnd']);
+  fireEvent.scroll(scroll);
+  expect(document.activeElement).toBe(box());
+  scroll.scrollTop = 300;
+  fireEvent.scroll(scroll);
+  expect([$('#bar'), document.activeElement?.id]).toEqual([null, 'input']);
+  delete (scroll as unknown as Record<string, unknown>).scrollHeight;
+  delete (scroll as unknown as Record<string, unknown>).clientHeight;
+});
+
+it('小框里点右键是文字框的菜单；在菜单上松手，小框不会又冒出来', () => {
+  pick(0);
+  fireEvent.mouseDown(box(), { button: 2 });
+  fireEvent.contextMenu(box());
+  expect([told.at(-1)!.t, !!$('#bar')]).toEqual(['inputMenu', true]);
+  fireEvent.keyDown(box(), { key: 'Escape' });
+  getSelection()!.selectAllChildren(document.querySelector('.md p')!);
+  const menu = add('div', 'popups');
+  fireEvent.mouseDown(menu, { button: 0 });
+  fireEvent.mouseUp(menu, { button: 0 });
+  act(() => { vi.advanceTimersByTime(5); });
   expect($('#bar')).toBeNull();
+  menu.remove();
 });
 
 it('满了：写的字留着；已经引过的那段还能补', () => {

@@ -89,6 +89,20 @@ def test_none_at_all_means_no_section(workspace, monkeypatch):  # noqa: F811
 
 # ── 放在哪、谁盖过谁 ──
 
+def test_a_session_uses_the_skills_of_its_own_project(workspace, tmp_path, monkeypatch):  # noqa: F811
+    """会话在后台跑着、前台切到别的项目：以前手册跟着前台换，翻开自己项目的说没有，系统提示也变了。"""
+    from src import agent_defs, state
+    put(workspace / ".lingxi" / "skills", "甲手册")
+    other = tmp_path / "别的项目"
+    put(other / ".lingxi" / "skills", "乙手册")
+    for root, name in ((workspace, "甲助手"), (other, "乙助手")):
+        (root / ".lingxi" / "agents").mkdir()
+        (root / ".lingxi" / "agents" / "a.md").write_text(f"---\nname: {name}\ndescription: 用\n---\nx", encoding="utf-8")
+    session.current_session().project = str(workspace)
+    monkeypatch.setattr(state, "current_project", str(other))
+    assert names(skills.PROJECT) == ["甲手册"] and read("甲手册").startswith("# 手册") and [d.name for d in agent_defs.all_defs() if d.source == skills.PROJECT] == ["甲助手"]
+
+
 def test_project_over_mine_over_the_bundled(mine, workspace):  # noqa: F811
     put(mine, "做表格", "我的做法")
     assert next(s for s in skills.all_skills() if s.name == "做表格").source == skills.MINE

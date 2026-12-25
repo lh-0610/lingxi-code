@@ -48,6 +48,7 @@ from .tools_agents import (  # noqa: F401  转出给外部 / 测试用
     spawn_agents, _format_agent_result, _agent_parent, agent_status, message_agent, stop_agent,
 )
 from .tools_common import (  # noqa: F401  共用底座：外部 / 测试一直按 tools.X 取
+    fence,
     _project_cwd, _resolve_path, _subagent_path_rejection, _subagent_command_rejection,
     _mark_current_dirty, _mark_current_check, _shell_cwd, _parse_cd, _norm_vpath, _no_ui_refusal,
 )
@@ -170,7 +171,6 @@ def read_mcp(server: str, uri: str = "", prompt: str = "", arguments: dict | Non
 def _show_mcp(server, what, got):
     """外面来的内容：文字围起来当资料；图片交给看图的那条路；别的只说是什么、多大。"""
     import base64
-    import re as _re
     if isinstance(got, str):
         return got
     out, picture = [], None
@@ -187,10 +187,10 @@ def _show_mcp(server, what, got):
             picture = raw, ext
         else:
             out.append(f"（{kind or '类型没写'}，{len(raw)} 字节，不显示）")
-    text = _re.sub(r"</?mcp-content[^>]*>", "", "\n".join(out))
+    text = "\n".join(out)
     if len(text) > 40_000:
         text = text[:40_000] + f"\n……（一共 {len(text)} 字，只给了前 40000）"
-    fenced = f"<mcp-content server={server!r} untrusted>\n{text}\n</mcp-content>" if text else ""
+    fenced = fence("mcp-content", text, f"server={server!r} untrusted") if text else ""
     if picture:
         from .tools_image import show_picture
         return show_picture(picture[0], picture[1], f"{server} · {what}", note="\n" + fenced if fenced else "")

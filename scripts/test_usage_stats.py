@@ -134,7 +134,7 @@ def test_the_words_without(book):
     assert [t["name"] for t in v["tiles"]] == ["输入 token", "输出 token", "缓存命中", "运行"] and v["tiles"][2]["text"] == "60%"
     assert v["notes"] == [V.COUNTED, "有 1 次运行没上报全用量，合计里只加了知道的。", V.NO_PRICE]
     half = V.view(book(line(1, row(cost=("CNY", 1))), line(2, row())), TODAY)
-    assert half["chart"].startswith("每天的 token") and half["notes"][-1] == "有 1 次运行没有单价，费用里没算进去。", "只有一半有价的，柱子不画钱"
+    assert half["chart"].startswith("每天的 token") and half["notes"][-1] == "有 1 次运行算不出金额（没配单价，或者服务商没报缓存命中），费用里没算进去。", "只有一半有价的，柱子不画钱"
     two = V.view(book(line(1, row(cost=("CNY", 1))), line(2, row(cost=("USD", 2)))), TODAY)
     assert two["chart"].startswith("每天的 token") and two["tiles"][0]["text"] == "CNY 1.00 + USD 2.00"
 

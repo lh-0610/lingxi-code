@@ -2,7 +2,7 @@
 
     直接打字就写在小框里，回车加成引用卡（不写就是纯引用），可以接着选下一段。键盘一露出来就给它：输入法只在能打字的地方才开，
     等按下第一个键再切过去，中文的第一个字母会直接成了英文（见 panels/held.ts）。键盘走了浏览器的选中就没了，选中的样子自己画（CSS 高亮）。
-    滚动、点别处、按 Esc 就收；已经写了字的只有 Esc 能收，不会白写。 */
+    用户自己滚动、点别处、按 Esc 就收；已经写了字的只有 Esc 能收，不会白写（换主题会把整个对话重画一遍，也不算）。 */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { quotesFull } from '../composer/app';
 import * as editor from '../composer/editor';
@@ -15,8 +15,8 @@ export function picked() {
   return s && document.getElementById('col')?.contains(s.anchorNode) ? s.toString().trim() : '';
 }
 let hide = (_sure?: boolean) => {};
-/** sure：写了字也收（换了会话，那段话已经不在了）。 */
-export const hideBar = (sure = false) => hide(sure);
+/** 没写字才收。 */
+export const hideBar = () => hide();
 
 interface Picked { x: number; y: number; text: string; range: Range }
 const mark = (range: Range | null) => {
@@ -29,17 +29,28 @@ export function SelectionBar() {
   const ref = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), now = useRef(at);
   now.current = at;
   useEffect(() => {
-    hide = sure => { if (now.current && (sure || !input.current?.value.trim())) { mark(null); setAt(null); } };
+    /** sure：写了字也收。 */
+    hide = sure => {
+      if (!now.current || !sure && input.current?.value.trim()) return;
+      const typing = document.activeElement === input.current;
+      now.current = null;
+      mark(null);
+      setAt(null);
+      if (typing) editor.focus();                              // 键盘还给输入框：接着打的字不能哪儿都没有
+    };
+    let pressed = false;                                       // 这一下是在消息里按下的
     const outside = (e: Event) => !ref.current?.contains(e.target as globalThis.Node);
     const down = (e: MouseEvent) => {
+      pressed = e.button === 0 && !!(e.target as Element).closest?.('#scroll');
       if (!outside(e)) return;
       const was = now.current;
-      if (was && e.button === 2 && !input.current?.value.trim()) getSelection()?.setBaseAndExtent(was.range.startContainer, was.range.startOffset, was.range.endContainer, was.range.endOffset);      // 右键菜单认浏览器自己的选中
       hide();
+      // 右键菜单认浏览器自己的选中：收好了再放回去，键盘一挪它又没了
+      if (was && !now.current && e.button === 2) getSelection()?.setBaseAndExtent(was.range.startContainer, was.range.startOffset, was.range.endContainer, was.range.endOffset);
     };
     // 等浏览器自己处理完这次松开（选区定下来）再看
     const up = (e: MouseEvent) => {
-      if (e.button === 0 && outside(e)) setTimeout(() => {
+      if (e.button === 0 && pressed && outside(e)) setTimeout(() => {        // 在右键菜单上松手的不算：那段还选着，会又冒出来
         if (input.current?.value.trim()) return;               // 上一段的回复还没加进去
         const text = picked();
         setAt(text ? { x: e.clientX, y: e.clientY, text, range: getSelection()!.getRangeAt(0).cloneRange() } : null);
@@ -51,7 +62,6 @@ export function SelectionBar() {
       e.preventDefault();
       e.stopPropagation();
       hide(true);
-      editor.focus();
     };
     addEventListener('mousedown', down);
     addEventListener('mouseup', up);
@@ -84,7 +94,7 @@ export function SelectionBar() {
     <div id="bar" key={`${at.x},${at.y},${at.text}`} ref={ref} role="group" aria-label="引用选中的文字" onMouseDown={e => { if (e.target !== input.current) e.preventDefault(); }}>
       <div className="btext">{at.text}</div>
       <div className="brow">
-        <input ref={input} placeholder="针对这一段写点什么，回车加入" aria-label="针对这一段的回复" spellCheck={false} onKeyDown={keys}
+        <input ref={input} placeholder="针对这一段写点什么，回车加入" aria-label="针对这一段的回复" spellCheck={false} onKeyDown={keys} onContextMenu={editor.rightClick}
           onCopy={e => { if (e.currentTarget.selectionStart === e.currentTarget.selectionEnd) { e.preventDefault(); e.clipboardData.setData('text/plain', at.text); } }} />
         <Button cls="" onClick={add}>加入</Button>
         <Button cls="" onClick={() => { send({ t: 'copy', text: at.text }); hide(true); }}>复制</Button>

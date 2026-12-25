@@ -48,7 +48,7 @@ def test_the_page_is_safe_to_open():
 
 
 def test_quotes_look_like_quotes():
-    page = X.to_html("t", "今天", [("me", "> 甲<b>\n\n改成 <i>1</i>\n\n---\n\n> 乙\n\n完", [])])
+    page = X.to_html("t", "今天", [("me", "> 甲<b>\n\n针对这段： 改成 <i>1</i>\n\n> 乙\n\n完", [])])
     assert '<div class="me"><blockquote>甲&lt;b&gt;</blockquote><div>改成 &lt;i&gt;1&lt;/i&gt;</div><blockquote>乙</blockquote>完</div>' in page
 
 
@@ -87,9 +87,37 @@ def test_file_names():
     assert X.file_name('a/b:c*?"<>|\n d.') == "a b c d" and X.file_name("") == "会话" and len(X.file_name("长" * 200)) == 60
 
 
+def test_keys_are_hidden_before_anything_else_changes_them(isolated_memory, tmp_path, monkeypatch):
+    """先转成网页再打码，含 & < 的对不上原文；先截短再打码，跨在截断处的只剩半截，也对不上。"""
+    from src import secret_mask
+    key, plain = "horse&battery<staple>\"x'", "abcdefghijklmnopqrstuvwx"
+    monkeypatch.setattr(secret_mask, "mask", lambda text: text.replace(key, "[打码]").replace(plain, "[打码]"))
+    s = session.Session()
+    s.chat_history = [SystemMessage(content="x"), HumanMessage(content=f"{key} 开头"), AIMessage(content=f"用的是 {key}", tool_calls=[{"name": "run_command", "args": {"command": f"echo {key}"}, "id": "t"}]),
+                      ToolMessage(content="长" * (X.RESULT_CHARS - 10) + plain, tool_call_id="t")]
+    memory.save_session(session=s)
+    file = os.path.join(memory.memory_dir(), f"{s.current_session_id}.json")
+    for name in ("a.html", "a.md"):
+        X.export(file, str(tmp_path / name))
+        text = html.unescape((tmp_path / name).read_text(encoding="utf-8"))
+        assert "horse" not in text and "battery" not in text and "staple" not in text and "abcdefgh" not in text and text.count("[打码]") >= 3, name
+
+
+def test_when_the_last_words_cannot_be_saved(saved, tmp_path, monkeypatch):
+    """磁盘满、会话文件是更新的版本写的：以前直接抛出来，点了没反应。"""
+    from src import agent, session as sess
+    monkeypatch.setattr(sess, "get", lambda sid: saved)
+    monkeypatch.setattr(agent, "save_session", lambda session=None: (_ for _ in ()).throw(OSError("磁盘满了")))
+    ui = go(str(tmp_path / "a.md"), saved.current_session_id)
+    assert ui.toasts and "磁盘满了" in ui.toasts[0] and ui.said == [("note", "已导出 5 条到 a.md")]
+
+
 class Ports:
     def __init__(self, path):
-        self.path, self.said, self.asked = path, [], []
+        self.path, self.said, self.asked, self.toasts = path, [], [], []
+
+    def toast(self, text, ms=1500):
+        self.toasts.append(text)
 
     def ask_export_file(self, name):
         self.asked.append(name)

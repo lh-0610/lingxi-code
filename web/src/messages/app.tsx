@@ -70,7 +70,7 @@ export function apply(batch: PageOp[]) {
           break;
         }
         default:
-          if (op[0] === 'clear') { forget(); stale(); hideBar(true); toEnd(); }
+          if (op[0] === 'clear') { forget(); stale(); hideBar(); toEnd(); }
           next = { ...next, content: reduce(next.content, op, performance.now()) };
       }
     } catch (e) {

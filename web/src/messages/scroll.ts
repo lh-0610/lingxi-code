@@ -5,13 +5,14 @@ export let box: HTMLElement;
 let follow = true;
 let lastTop = 0;
 let away = false;                       // 离底部有一段了：露出「回到底部」
+let ours = NaN;                          // 程序自己刚滚到的地方：贴底跟着内容走，不是用户在滚
 let gliding = false;                    // 正滑去某处：路上在底部不算用户回到了底部
 const awayWatchers = new Set<() => void>();
 export const awayFromEnd = () => away;
 export const watchAway = (f: () => void) => { awayWatchers.add(f); return () => { awayWatchers.delete(f); }; };
 
 const maxTop = () => Math.max(0, box.scrollHeight - box.clientHeight);
-export function toEnd() { follow = true; gliding = false; box.scrollTop = maxTop(); lastTop = box.scrollTop; }
+export function toEnd() { follow = true; gliding = false; const was = box.scrollTop; box.scrollTop = maxTop(); lastTop = box.scrollTop; if (lastTop !== was) ours = lastTop; }
 /** 用户点了展开 / 收起，或者要定位到某处：停在原处，别被拽到底部。 */
 export function hold() { follow = false; }
 /** 滑到某处。停在底部时上面刚展开一截，浏览器会先把位置挪到新的底部：那一下当成「回到底部」的话，马上又被拽回去，等于没跳。 */
@@ -21,6 +22,7 @@ export function settle() {
   if (away !== box.scrollTop < maxTop() - 30) { away = !away; awayWatchers.forEach(f => f()); }
 }
 
+/** onScroll：用户自己滚了。 */
 export function watchScroll(content: HTMLElement, onScroll: () => void) {
   box = content.parentElement!;
   box.addEventListener('scroll', () => {
@@ -28,7 +30,8 @@ export function watchScroll(content: HTMLElement, onScroll: () => void) {
     else if (box.scrollTop >= maxTop() - 40) follow = true;
     else if (box.scrollTop < lastTop - 1) follow = false;
     lastTop = box.scrollTop;
-    onScroll();
+    if (!(Math.abs(box.scrollTop - ours) <= 1)) onScroll();
+    ours = NaN;
     settleReport();
   }, { passive: true });
   box.addEventListener('scrollend', () => { if (gliding) { gliding = false; follow = box.scrollTop >= maxTop() - 40; } });
