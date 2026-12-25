@@ -56,7 +56,7 @@ def foreign():
     started = []
 
     def start(title, *more):
-        proc = subprocess.Popen([sys.executable, HELPER, title, *more], stdout=subprocess.PIPE, text=True)
+        proc = subprocess.Popen([sys.executable, HELPER, title, *more], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
         started.append(proc)
         assert proc.stdout.readline().strip() == "ready"
         return proc
