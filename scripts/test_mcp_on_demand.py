@@ -71,11 +71,11 @@ def _names(tool_list):
 
 # ── 工具表 / 能执行的工具 ──
 
-def test_only_always_loaded_tools_and_the_two_proxies_are_bound(servers):
+def test_only_always_loaded_tools_and_the_proxies_are_bound(servers):
     bound = _names(tools.build_all_tools())
     assert "mcp_docs_get" in bound
     assert not [n for n in bound if n.startswith("mcp_kiwi")]
-    assert bound[-2:] == ["describe_mcp_tools", "call_mcp_tool"]
+    assert bound[-3:] == ["describe_mcp_tools", "call_mcp_tool", "read_mcp"]
     assert bound[:len(tools.ALL_TOOLS)] == _names(tools.ALL_TOOLS)
 
 

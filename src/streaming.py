@@ -121,6 +121,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         # 显示成被转发的那个工具，和直接调 MCP 工具时一样（mcp_client 的显示名也是这个格式）
         display_name = f"🔌 {args.get('tool', '')}（{args.get('server', '')}）"
         detail = _pretty_args(args.get("arguments") or {})
+    elif name == "read_mcp":
+        detail = f"{args.get('server', '')} · {args.get('uri') or args.get('prompt') or ''}"
     elif name == "describe_mcp_tools":
         detail = str(args.get("server") or "")
     elif name == "propose_plan":
@@ -2151,7 +2153,7 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             logger.warning(f"拒绝 MCP 调用 {mcp_name}：{_mcp_refusal[:40]}")
             return
     _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr"}
-    _asks_first = _git_write_tools | {"http_request"}
+    _asks_first = _git_write_tools | {"http_request", "read_mcp"}
     if mcp_name or name in _asks_first:
         _ui = ui if hasattr(ui, "confirm_command") else getattr(state, "ui_ref", None)
         if _ui is None and name in _asks_first:
@@ -2168,6 +2170,9 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
                 from .tools_http import confirmation as _http_card
                 _msg, _what = _http_card(args)       # _what：能记住的来源，空串 = 不能记住
                 _kind = KIND_HTTP
+            elif name == "read_mcp":
+                _msg = f"将从 MCP 服务 {args.get('server', '')} 读取:\n" + _pretty_args({k: v for k, v in args.items() if k != "server" and v})
+                _kind, _what = KIND_MCP, f"read:{args.get('server', '')}"            # 「记住」只记读这一个服务
             elif name in _git_write_tools:
                 _msg = build_git_write_confirmation(name, args)
                 _kind = KIND_GIT_WRITE

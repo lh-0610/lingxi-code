@@ -182,6 +182,7 @@
 - 启动时 `agent.py` 后台线程调 `init_mcp()`，工具就绪后清 `_BOUND_LLM_CACHE` 让下次 stream 重新 `bind_tools`；关窗 `main.py` 调 `shutdown()`；`mcp_servers` / `mcp_enabled` 改了由设置热更新在后台 `restart()` 重连（见 core.md「设置热更新」）
 - **晚连上的服务**：启动时最多等 15 秒就建工具表，之后才连上的（npx 第一次要下载包）由 `_add_late_tools` 把工具补进 `MCP_TOOLS`；只有 `"load": "always"` 的才重新绑定模型（`_rebind_models`），按需加载的不动工具表、缓存不断。工具表建好之前问说明答「还没连上」，不说「没有提供工具」
 - 打包：`lingxi.spec` 用 `collect_submodules('mcp')` + `collect_data_files('jsonschema_specifications')`（懒导入 + 数据文件，静态分析抓不到）
+- **资源和提示词**（`read_mcp`，2026-12-26）：连上以后顺带问一遍它有哪些（`_list_rest`，问不到不影响用工具），`describe_mcp_tools` 列在工具后面；读资源给 `uri`，取提示词给 `prompt`。和调 MCP 工具一样先问，「记住」只记「读这一个服务」（`mcp:read:服务名`）。内容围在 `<mcp-content untrusted>` 里，图片走 `show_picture` 交给看图的那条路，别的二进制只说类型和大小。只给资源、没有工具的服务也连得上：以前连上就问有哪些工具，它答不上来就当成没连上。只有按需加载的服务用得到（常驻的不绑这几个转发工具）。没做：需要登录的远程服务（OAuth）。测试 `test_mcp_resources.py` 起真的 MCP 服务（`fake_mcp.py`）走真协议
 
 ## RAG 知识库检索（src/rag/ + tools_rag.py）
 - 对一个本地资料目录（`config.json` 的 `rag.kb_dir`）做语义检索，`search_knowledge` 工具返回带 `[n]` 编号和出处的片段，模型据实回答并标来源。`kb_dir` 为空 = 未启用

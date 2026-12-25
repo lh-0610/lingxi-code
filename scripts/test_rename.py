@@ -308,6 +308,19 @@ def test_callers_of_callers(chain):
     assert "b.py:6" in two and "b.py:13" not in two
 
 
+def test_the_line_decides_which_one(workspace):  # noqa: F811
+    """文件里有两个同名的：说了第几行就查那一个。"""
+    write(workspace, a_dot_py="class A:\n    def go(self):\n        return 1\n\n\nclass B:\n    def go(self):\n        return 2\n\n\nB().go()\n")
+    assert "a.py:11" in refs("go", "a.py", line=7) and "a.py:11" not in refs("go", "a.py", line=2)
+
+
+def test_use_in_a_class_body_stops_there(workspace):  # noqa: F811
+    """写在类里、方法外的：不把「谁用了这个类」当成谁调用了它。"""
+    write(workspace, a_dot_py="def low():\n    return 1\n\n\nclass K:\n    x = low()\n\n\ndef far():\n    return K()\n")
+    out = refs("low", "a.py", depth=3)
+    assert "a.py:6（在 K 里）" in out and "a.py:10" not in out
+
+
 def test_it_is_known_as_a_writing_tool():
     assert "rename_symbol" in hooks.EDIT_TOOLS and "rename_symbol" in run_records._FILE_ONLY_TOOLS and "rename_symbol" not in streaming.PLAN_MODE_READONLY_TOOLS and "rename_symbol" in tools.TOOL_DISPLAY_NAMES
     ledger = {}

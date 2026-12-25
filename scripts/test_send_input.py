@@ -80,6 +80,16 @@ def test_question_and_answer(ui, workspace):  # noqa: F811
     assert "再见" in out and "已经退出了" in say(bg_id, "x")
 
 
+def test_a_last_line_without_a_break_is_shown_once(ui, workspace):  # noqa: F811
+    bg_id, _out = start(workspace, "print('最后一句', end='', flush=True)\n")
+    owner = session.current_session().background_owner_id
+    end = time.monotonic() + 15
+    while not background.get_snapshot(bg_id, owner_id=owner)["output_complete"]:
+        assert time.monotonic() < end
+        time.sleep(.05)
+    assert read_background_output.invoke({"bg_id": bg_id}).count("最后一句") == 1
+
+
 def test_the_card_shows_the_command_the_question_and_the_answer(ui, workspace):  # noqa: F811
     bg_id, _out = start(workspace)
     until(bg_id, "你叫什么? ")

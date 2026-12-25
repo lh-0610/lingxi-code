@@ -42,6 +42,9 @@ _sessions: dict[str, Any] = {}     # name → ClientSession
 # 每个 server 的 tools 列表（由 _server_loop 在 loop 线程写入，_build_mcp_tools 同步读取）
 _server_tools: dict[str, list] = {}  # name → [mcp.ToolInfo, ...]
 
+# 工具以外的：资源（能读的资料）和提示词。{server: {"resources": [...], "templates": [...], "prompts": [...]}}
+_server_rest: dict[str, dict] = {}
+
 # 每个 server 的就绪信号（_server_loop 写入后 set）
 _server_ready_events: dict[str, asyncio.Event] = {}
 
@@ -171,6 +174,34 @@ async def _connect_http(stack, url, transport):
 # 单个 Server 生命周期（在守护线程 asyncio loop 内运行）
 # ═══════════════════════════════════════════════════════
 
+def _offers(hello, what: str) -> bool:
+    """连上时它说自己有没有这一类。"""
+    return getattr(getattr(hello, "capabilities", None), what, None) is not None
+
+
+async def _list_tools(session, hello) -> list:
+    """不管说没说有工具都问一遍（有的服务忘了说）。没说有、问了又报错的，就是真没有：只给资源的服务也要连得上。"""
+    try:
+        return (await session.list_tools()).tools
+    except Exception:
+        if _offers(hello, "tools"):
+            raise
+        return []
+
+
+async def _list_rest(name: str, session, hello) -> None:
+    """资源和提示词的清单。问不到不影响用它的工具。"""
+    rest = {"resources": [], "templates": [], "prompts": []}
+    for kind, ability, ask, snake, camel in (("resources", "resources", "list_resources", "resources", "resources"), ("templates", "resources", "list_resource_templates", "resource_templates", "resourceTemplates"),
+                                             ("prompts", "prompts", "list_prompts", "prompts", "prompts")):
+        if _offers(hello, ability):
+            try:
+                rest[kind] = list(_field(await getattr(session, ask)(), snake, camel) or [])
+            except Exception as e:
+                logger.info(f"[MCP] {name}: {ask} 没问到（{e}）")
+    _server_rest[name] = rest
+
+
 async def _server_loop(name: str, cfg: dict):
     """启动并维持一个 MCP Server 连接，直到 _shutdown_event 被 set。
 
@@ -206,19 +237,19 @@ async def _server_loop(name: str, cfg: dict):
             session = await stack.enter_async_context(
                 ClientSession(read_stream, write_stream)
             )
-            await session.initialize()
+            hello = await session.initialize()
             _sessions[name] = session
 
             # 拉取 Tool 列表并存到模块级 _server_tools（给 _build_mcp_tools 同步读取）
-            tools_resp = await session.list_tools()
-            _server_tools[name] = tools_resp.tools
-            tool_names = [t.name for t in tools_resp.tools]
+            _server_tools[name] = await _list_tools(session, hello)
+            tool_names = [t.name for t in _server_tools[name]]
             logger.info(f"[MCP] ✅ {name}: 已连接（{actual_transport}），{len(tool_names)} 个工具: {tool_names}")
 
             # 通知就绪
             if name in _server_ready_events:
                 _server_ready_events[name].set()
             _add_late_tools(name)
+            await _list_rest(name, session, hello)
 
             await _shutdown_event.wait()
 
@@ -236,6 +267,7 @@ async def _server_loop(name: str, cfg: dict):
             _exit_stacks.pop(name, None)
             _sessions.pop(name, None)
             _server_tools.pop(name, None)
+            _server_rest.pop(name, None)
             logger.info(f"[MCP] {name}: 已断开")
         return
 
@@ -281,19 +313,19 @@ async def _server_loop(name: str, cfg: dict):
         session = await stack.enter_async_context(
             ClientSession(read_stream, write_stream)
         )
-        await session.initialize()
+        hello = await session.initialize()
         _sessions[name] = session
 
         # 拉取 Tool 列表并存到模块级 _server_tools
-        tools_resp = await session.list_tools()
-        _server_tools[name] = tools_resp.tools
-        tool_names = [t.name for t in tools_resp.tools]
+        _server_tools[name] = await _list_tools(session, hello)
+        tool_names = [t.name for t in _server_tools[name]]
         logger.info(f"[MCP] ✅ {name}: 已连接，{len(tool_names)} 个工具: {tool_names}")
 
         # 通知就绪
         if name in _server_ready_events:
             _server_ready_events[name].set()
         _add_late_tools(name)
+        await _list_rest(name, session, hello)
 
         # 持续运行，直到应用退出
         await _shutdown_event.wait()
@@ -313,6 +345,7 @@ async def _server_loop(name: str, cfg: dict):
         _exit_stacks.pop(name, None)
         _sessions.pop(name, None)
         _server_tools.pop(name, None)
+        _server_rest.pop(name, None)
         logger.info(f"[MCP] {name}: 已断开")
 
 
@@ -762,10 +795,68 @@ def describe(server: str) -> str:
         return problem
     blocks = [f"## {_meta(t)['mcp_tool']}\n{str(_meta(t).get('mcp_description') or '').strip()}\n"
               f"参数：{_schema_text(t)}" for t in _server_tool_list(server)]
+    rest = _rest_text(server)
     if not blocks:
-        return f"MCP 服务 {server} 没有提供工具。"
+        return f"MCP 服务 {server} 没有提供工具。" + rest
     return (f"{server} 的工具（用 call_mcp_tool 调用，arguments 按「参数」填）：\n\n"
-            + "\n\n".join(blocks))
+            + "\n\n".join(blocks)) + rest
+
+
+def _line(text, size=200) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= size else text[:size] + "…"
+
+
+def _rest_text(server: str) -> str:
+    """资源和提示词，接在工具后面。"""
+    rest, out = _server_rest.get(server) or {}, []
+    readable = [f"- {r.uri}" + (f"：{_line(getattr(r, 'description', '') or getattr(r, 'name', ''))}" if getattr(r, "description", "") or getattr(r, "name", "") else "") for r in rest.get("resources", [])[:100]]
+    readable += [f"- {_field(t, 'uri_template', 'uriTemplate')}（{{}} 里换成要查的）" + (f"：{_line(t.description)}" if getattr(t, "description", "") else "") for t in rest.get("templates", [])[:50]]
+    if readable:
+        more = len(rest["resources"]) - 100
+        out.append("资源（用 read_mcp 的 uri 读）：\n" + "\n".join(readable) + (f"\n……还有 {more} 个没列" if more > 0 else ""))
+    if rest.get("prompts"):
+        out.append("提示词（用 read_mcp 的 prompt 取）：\n" + "\n".join(
+            f"- {p.name}" + (f"（{'、'.join(a.name + ('' if a.required else '，可不填') for a in p.arguments)}）" if getattr(p, "arguments", None) else "") + (f"：{_line(p.description)}" if getattr(p, "description", "") else "") for p in rest["prompts"][:50]))
+    return "".join("\n\n" + x for x in out)
+
+
+def _wait(coro, seconds: int = 60):
+    """在连接那个线程上跑，这边分片等：点了停止马上放手。"""
+    import concurrent.futures as cf
+    future, end = asyncio.run_coroutine_threadsafe(coro, _mcp_loop), time.time() + seconds
+    while True:
+        try:
+            return future.result(timeout=0.3)
+        except cf.TimeoutError:
+            if state.stop_flag or time.time() > end:
+                future.cancel()
+                raise RuntimeError("用户停止了" if state.stop_flag else f"{seconds} 秒没有回应") from None
+
+
+def read(server: str, uri: str = "", prompt: str = "", arguments: dict | None = None):
+    """读一个资源，或者取一段提示词。返回 [(文字 或 None, 图片 / 文件的内容 或 None, 类型)]；读不了是一句说明。"""
+    if problem := _server_problem(server):
+        return problem
+    if bool(uri) == bool(prompt):
+        return "uri 和 prompt 给一个：读资源给 uri，取提示词给 prompt"
+    session = _sessions[server]
+    try:
+        if uri:
+            got = _wait(_read_uri(session, uri))
+            return [(getattr(c, "text", None), getattr(c, "blob", None), str(_field(c, "mime_type", "mimeType") or "")) for c in got.contents]
+        got = _wait(session.get_prompt(prompt, arguments={k: str(v) for k, v in (arguments or {}).items()}))
+        return [(f"[{m.role}] " + str(getattr(m.content, "text", None) or f"（{getattr(m.content, 'type', '别的内容')}）"), None, "text/plain") for m in got.messages]
+    except Exception as e:
+        return f"MCP 服务 {server} 没给：{e}"
+
+
+async def _read_uri(session, uri: str):
+    try:
+        return await session.read_resource(uri)
+    except (AttributeError, TypeError):                  # mcp 1.x 要网址对象
+        from pydantic import AnyUrl
+        return await session.read_resource(AnyUrl(uri))
 
 
 def find_tool(server, tool):

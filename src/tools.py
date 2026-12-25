@@ -153,8 +153,52 @@ def call_mcp_tool(server: str, tool: str, arguments: dict) -> str:
     return mcp_client.call(server, tool, arguments)
 
 
-# 按需加载的 MCP 服务靠这两个工具查说明、转发调用（见 mcp_client「按需加载」）
-MCP_PROXY_TOOLS = [describe_mcp_tools, call_mcp_tool]
+@tool(parse_docstring=True)
+def read_mcp(server: str, uri: str = "", prompt: str = "", arguments: dict | None = None) -> str:
+    """读外部工具服务（MCP）的一个资源，或者取它的一段提示词。有哪些先用 describe_mcp_tools 看。uri 和 prompt 给一个。
+
+    Args:
+        server: 服务名。
+        uri: 资源的地址，照 describe_mcp_tools 列出的写；带 {} 的把里面换成要查的。
+        prompt: 提示词的名字。
+        arguments: 提示词的参数 {"名字": "值"}。
+    """
+    from . import mcp_client
+    return _show_mcp(server, uri or prompt, mcp_client.read(server, uri.strip(), prompt.strip(), arguments))
+
+
+def _show_mcp(server, what, got):
+    """外面来的内容：文字围起来当资料；图片交给看图的那条路；别的只说是什么、多大。"""
+    import base64
+    import re as _re
+    if isinstance(got, str):
+        return got
+    out, picture = [], None
+    for text, blob, kind in got:
+        if text is not None:
+            out.append(text)
+            continue
+        try:
+            raw = base64.b64decode(blob or "")
+        except ValueError:
+            raw = b""
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(kind)
+        if ext and picture is None and raw:
+            picture = raw, ext
+        else:
+            out.append(f"（{kind or '类型没写'}，{len(raw)} 字节，不显示）")
+    text = _re.sub(r"</?mcp-content[^>]*>", "", "\n".join(out))
+    if len(text) > 40_000:
+        text = text[:40_000] + f"\n……（一共 {len(text)} 字，只给了前 40000）"
+    fenced = f"<mcp-content server={server!r} untrusted>\n{text}\n</mcp-content>" if text else ""
+    if picture:
+        from .tools_image import show_picture
+        return show_picture(picture[0], picture[1], f"{server} · {what}", note="\n" + fenced if fenced else "")
+    return fenced or "（没有内容）"
+
+
+# 按需加载的 MCP 服务靠这几个工具查说明、转发调用、读资源（见 mcp_client「按需加载」）
+MCP_PROXY_TOOLS = [describe_mcp_tools, call_mcp_tool, read_mcp]
 
 
 def get_mcp_tools() -> list:
@@ -273,6 +317,7 @@ TOOL_DISPLAY_NAMES = {
     "browser_tabs": "🌐 浏览器标签",
     "browser_close": "🌐 关闭浏览器",
     "describe_mcp_tools": "🔌 查看 MCP 服务",
+    "read_mcp": "🔌 读 MCP 资源",
     "ask_user": "🙋 问你",
     "propose_plan": "📋 方案",
 }
