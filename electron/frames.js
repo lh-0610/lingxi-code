@@ -42,6 +42,7 @@ async function draw({ src, from, to, count, wide }) {
     if (start >= end) return { error: `这段视频一共 ${all.toFixed(1)} 秒，没有要看的那一段` };
     const n = Math.max(1, Math.min(count, Math.ceil((end - start) * 10)));
     const across = Math.min(n, n <= 4 ? 2 : v.videoWidth >= v.videoHeight ? 3 : 4), w = Math.min(v.videoWidth, Math.floor(wide / across)), h = Math.round(w * v.videoHeight / v.videoWidth);
+    if (w < 8 || h < 8) return { error: `画面是 ${v.videoWidth}×${v.videoHeight}，太小或者太扁，拼不成图` };
     const sheet = document.createElement('canvas');
     sheet.width = across * w;
     sheet.height = Math.ceil(n / across) * h;
@@ -50,8 +51,12 @@ async function draw({ src, from, to, count, wide }) {
     pen.fillRect(0, 0, sheet.width, sheet.height);
     for (let i = 0; i < n; i++) {
       const t = Math.min(start + (end - start) * (n === 1 ? 0.5 : i / (n - 1)), Math.max(all - 0.05, 0));
-      if (Math.abs(v.currentTime - t) > 0.001) { const there = heard('seeked', 20000); v.currentTime = t; await there; }
-      const x = (i % across) * w, y = Math.floor(i / across) * h, said = `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+      // 第一格也跳一下；「跳到了」不等于「画出来了」：再等画面真换上，不然偶尔（约 1%）画的是空的或者上一格的
+      const there = heard('seeked', 20000), shown = new Promise(ok => { v.requestVideoFrameCallback(ok); setTimeout(ok, 300); });
+      v.currentTime = Math.abs(v.currentTime - t) > 0.0004 ? t : t + 0.0005;
+      await there;
+      await shown;
+      const x = (i % across) * w, y = Math.floor(i / across) * h, tenth = Math.round(t * 10) / 10, said = `${Math.floor(tenth / 60)}:${(tenth % 60).toFixed(1).padStart(4, '0')}`;
       pen.drawImage(v, x, y, w, h);
       pen.font = `bold ${Math.max(12, Math.round(w / 24))}px sans-serif`;
       const box = pen.measureText(said).width + 12, tall = Math.max(18, Math.round(w / 17));

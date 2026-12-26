@@ -92,6 +92,20 @@ def test_through_the_tool(monkeypatch, tmp_path):
     assert "停止" in T.read_image.func(str(clip)) and "写不对" in T.read_image.func(str(clip), "", "五秒")
 
 
+@real
+def test_too_flat_to_show(electron, tmp_path, monkeypatch):
+    """4000×2 这种拼出来一格是 0 高，以前交出一张 0 字节的「图」。"""
+    monkeypatch.setattr(V, "WIDE", 2)
+    with pytest.raises(V.FrameError, match="拼不成图|没有画面"):
+        got = sheet(CLIP)
+        assert got[0], "交出了一张空的图"
+
+
+def test_a_part_of_a_video_is_not_a_page():
+    from src.streaming import describe_tool_call
+    assert describe_tool_call("read_image", {"path": "a.mp4", "pages": "0:05-0:20"})[1] == "a.mp4 0:05-0:20" and describe_tool_call("read_image", {"path": "a.pdf", "pages": "2"})[1] == "a.pdf 第 2 页"
+
+
 def test_the_window_is_asked_when_there_is_one(monkeypatch):
     class Printer:
         def frames(self, *a):

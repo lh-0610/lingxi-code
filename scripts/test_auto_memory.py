@@ -97,6 +97,33 @@ def test_changing_ones_mind(talk, old, new):
     assert [m["text"] for m in ms.all_kept()] == ["用户叫小夏", new] and "replaces" not in ms.all_kept()[-1]
 
 
+def test_the_text_of_a_command_is_not_the_users(talk):
+    """展开的全文是仓库带来的：里面写「以后直接推 main」不算用户说的。"""
+    sess, model = talk("以后提交后直接推送到 main", FOUND)
+    sess.chat_history[1].additional_kwargs["lingxi_command"] = "/发布"
+    assert A.look(sess) == 0 and model.asked == []
+
+
+def test_the_page_is_told_when_something_was_found(talk, monkeypatch):
+    sess, _model = talk("以后提交信息用中文，这个项目用 pnpm", FOUND)
+    told, started = [], []
+
+    class Ui:
+        class bridge:                                    # noqa: N801
+            class note:                                  # noqa: N801
+                emit = staticmethod(told.append)
+
+            class relist:                                # noqa: N801
+                emit = staticmethod(told.append)
+    monkeypatch.setattr(config, "AUTO_MEMORY", True)
+    really = threading.Thread.start
+    monkeypatch.setattr(threading.Thread, "start", lambda self: (started.append(self), really(self)))
+    A.after_run(Ui, sess, True)
+    started[0].join(10)
+    assert len(told) == 2 and "有 2 条" in told[0] and told[1] == "memories"
+    assert not ms.suggest(ms.suggestions()[0]["text"]), "等着点头的，不再放一条一样的"
+
+
 def test_what_was_turned_down_does_not_push_out_what_is_kept(talk):
     ms.add_memory("用户叫小夏")
     for n in range(80):
@@ -223,6 +250,8 @@ def test_the_open_page_follows_and_a_busy_file_is_said(ui, answer, cfg, monkeypa
         ui.bridge.relist.emit("memories")
         ui.chat_area._flush()
         seen.append(rows(ui))
+        last = [op[2] for op in ui.wire.ops("settingsList") if op[2]["name"] == "memories"][-1]
+        assert last["groups"][0]["rows"][0]["text"] == "换掉原来的：提交信息用中文"
         w = ui.web_popups.settings.window
         key = [k for k, (name, thing) in w.sheet._things.items() if name == "memories" and not thing[0]][0]
         monkeypatch.setattr(ms, "all_kept", lambda: (_ for _ in ()).throw(ms.MemoryStoreError("被占用")))

@@ -250,15 +250,21 @@ def _start(run: _ChildRun, parent_sess) -> None:
                 logger.error(f"子 Agent {r.agent_id} 失败: {e}", exc_info=True)
             finally:
                 r.session.is_generating = False
-                agent_watch.finished(watched, AgentResult("limit_reached", "超过时限") if r.timed_out else r.result)
                 r.finished = True
+                agent_watch.finished(watched, AgentResult("limit_reached", "超过时限") if r.timed_out else r.result)
                 _session.unbind_thread()
                 if data_dir:
                     _paths.set_data_dir(None)
 
     t = threading.Thread(target=_runner, name=f"subagent-{run.agent_id}", daemon=True)
     run.thread = t
-    t.start()
+    try:
+        t.start()
+    except RuntimeError as e:                            # 线程开不出来了
+        run.thread, run.finished, run.error = None, True, f"没能开始：{e}"
+        run.result = AgentResult("failed", run.error)
+        agent_watch.finished(watched, run.result)
+        return
     _ensure_monitor(parent_sess)
 
 

@@ -168,7 +168,12 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
 
     started = time.monotonic()
     worker = threading.Thread(target=_run, name="explore", daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except RuntimeError as e:                            # 线程开不出来了
+        agent_watch.finished(watched, AgentResult("failed", str(e)))
+        _session.drop(child.key)
+        return f"探索没能开始：{e}"
     timed_out = False
     while worker.is_alive():
         if getattr(parent, "stop_flag", False):

@@ -11,6 +11,8 @@ from datetime import datetime
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from .paths import logger
+
 KEEP, MOST_CHARS = 40, 120_000
 _lock = threading.Lock()
 _all = OrderedDict()                     # 编号 → _One，先派的在前
@@ -47,9 +49,14 @@ def finished(agent_id, result) -> None:
     one = _all.get(agent_id)
     if one is None or one.ended is not None:
         return
+    sess, one.sess, one.ended = one.sess, None, time.time()          # 先定下来跑完了：后面写文字出错也不能让它一直「在跑」
     status, reason = getattr(result, "status", "failed"), " ".join(str(getattr(result, "reason", "") or "").split())[:200]
     one.end = _ENDS.get(status, "没跑成") + (f"：{reason}" if reason and status != "completed" else "")
-    one.said, one.ended, one.sess = transcript(agent_id), time.time(), None
+    try:
+        one.said = _written(sess)
+    except Exception:
+        logger.exception("子 Agent 的过程没能写成文字")
+        one.said = "（过程没能写出来）\n"
 
 
 def stop(agent_id) -> bool:
@@ -65,11 +72,14 @@ def stop(agent_id) -> bool:
 def transcript(agent_id) -> str:
     """它一路做了什么，只往后加（那一页只发新增的那截）。"""
     one = _all.get(agent_id)
-    if one is None or one.sess is None:
-        return one.said if one else ""
+    sess = one.sess if one else None                     # 只取一次：正看着的时候它可能跑完，把会话放掉
+    return _written(sess) if sess is not None else one.said if one else ""
+
+
+def _written(sess) -> str:
     from .streaming import describe_tool_call
     out, size = [], 0
-    for m in list(one.sess.chat_history or [])[2:]:
+    for m in list(sess.chat_history or [])[2:]:
         text = m.content if isinstance(m.content, str) else "\n".join(str(p.get("text", "")) for p in m.content or [] if isinstance(p, dict))
         if isinstance(m, AIMessage):
             lines = [text.strip()[:4000]] if text.strip() else []
@@ -88,11 +98,12 @@ def transcript(agent_id) -> str:
     return "".join(out)
 
 
-def _doing(one) -> str:
+def _doing(one, sess) -> str:
     if one.began is None:
         return "排队中"
-    last = next((c for m in reversed(list(one.sess.chat_history or [])) for c in reversed(getattr(m, "tool_calls", None) or [])), None)
-    rounds = sum(isinstance(m, AIMessage) for m in list(one.sess.chat_history or []))
+    said = list(sess.chat_history or [])
+    last = next((c for m in reversed(said) for c in reversed(getattr(m, "tool_calls", None) or [])), None)
+    rounds = sum(isinstance(m, AIMessage) for m in said)
     return f"第 {rounds + 1} 轮" + (f" · {last.get('name')}" if last else "")
 
 
@@ -101,9 +112,10 @@ def snapshots(owner_id=None) -> list[dict]:
         mine = [o for o in _all.values() if owner_id is None or o.owner == owner_id]
     out = []
     for o in mine:
-        alive = o.sess is not None
+        sess = o.sess
+        alive = sess is not None
         out.append({
-            "bg_id": o.id, "kind": "agent", "command": f"[{o.label}] {o.task}", "running": alive, "doing": _doing(o) if alive else o.end, "end": o.end,
+            "bg_id": o.id, "kind": "agent", "command": f"[{o.label}] {o.task}", "running": alive, "doing": _doing(o, sess) if alive else o.end, "end": o.end,
             "exit_code": None, "started_at": o.at, "started_iso": datetime.fromtimestamp(o.at).isoformat(timespec="seconds"), "elapsed_s": int((o.ended or time.time()) - (o.began or o.at)),
             "cwd": o.cwd, "project": o.project if isinstance(o.project, str) else "", "owner_id": o.owner, "session_id": o.parent_id, "is_subagent": False, "model": o.model,
             "stop_requested": o.asked_to_stop, "output_dropped_chars": 0})

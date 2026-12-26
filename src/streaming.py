@@ -52,6 +52,13 @@ SCRIPT_MARK = "\n\u2063"
 
 def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
     """工具调用在界面上的（显示名, 参数摘要）。实时执行和重绘历史共用，两边画出来一致。"""
+    try:
+        return _describe_tool_call(name, args if isinstance(args, dict) else {})
+    except (TypeError, ValueError, AttributeError, KeyError, IndexError):          # 模型把参数的类型写错了（paths=5）：参数对不对由工具自己说，不能在这里断掉整轮
+        return TOOL_DISPLAY_NAMES.get(name, f"🔧 {name}"), " ".join(str(args).split())[:200]
+
+
+def _describe_tool_call(name: str, args: dict) -> tuple[str, str]:
     display_name = TOOL_DISPLAY_NAMES.get(name, f"🔧 {name}")
     if name == "run_code":
         code_lines = str(args.get("code") or "").strip().splitlines()
@@ -95,7 +102,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
     elif name == "read_image":
         detail = args.get("path", "")
         if str(args.get("pages") or "").strip():
-            detail += f" 第 {str(args['pages']).strip()[:20]} 页"
+            part = str(args["pages"]).strip()[:20]
+            detail += f" {part}" if ":" in part or "：" in part else f" 第 {part} 页"          # 视频写的是时间段
         if str(args.get("question") or "").strip():
             detail += f"（{str(args['question']).strip()[:60]}）"
     elif name in ("move_path", "copy_path"):

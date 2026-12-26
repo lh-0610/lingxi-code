@@ -320,12 +320,12 @@ def git_switch(branch: str, create: bool = False, start: str = "", repo: str = "
 
 
 def _switch(branch, create, start, repo) -> str:
-    _agreed("git_switch", repo)
     cwd, branch, start = _repo(repo), branch.strip(), start.strip()
     if not branch or not _git(cwd, "check-ref-format", "--branch", branch):
         raise _Refused(f"分支名不对：{branch!r}")
     if start.startswith("-"):
         raise _Refused(f"start 写错了：{start!r}")
+    _agreed("git_switch", repo)
     # 点了停止也让它做完：切到一半停掉，文件一半新一半旧，还留下一把锁，之后什么 git 命令都跑不了
     code, out, err = _finish_switch(cwd, [*_GIT, "switch", "--no-overwrite-ignore", *(["-c", branch, *([start] if start else [])] if create else [branch])], cwd, SWITCH_S, stops=False)
     if code:
@@ -366,8 +366,9 @@ def git_push(repo: str = "") -> str:
 
 
 def _push(repo) -> str:
-    seen, cwd = _agreed("git_push", repo), _repo(repo)
+    cwd = _repo(repo)
     branch, remote, *urls, head = going = _going(cwd)
+    seen = _agreed("git_push", repo)
     if seen is not None and seen != going:
         raise _Refused("确认的时候又有了新的提交，或者换了分支、远端，和确认卡上写的不一样了，没有推。再调一次")
     commits = _outgoing(cwd, _base(cwd, remote, branch))
@@ -432,7 +433,6 @@ def _slug(cwd, remote) -> tuple:
 
 
 def _create_pr(title, body, base, draft, repo) -> str:
-    _agreed("create_pr", repo)
     cwd = _repo(repo)
     branch = _branch(cwd)
     if not title.strip():
@@ -452,6 +452,7 @@ def _create_pr(title, body, base, draft, repo) -> str:
     page = f"https://{host}/{slug}/compare/{quote(main, safe='')}...{quote(branch, safe='')}?expand=1"
     if host != "github.com" and "github" not in host:
         raise _Refused(f"{host} 不是 GitHub，开不了。请用户在网页上建")
+    _agreed("create_pr", repo)
     try:
         out = _gh(cwd, "pr", "create", "--repo", f"{host}/{slug}", "--head", branch, *(["--base", main] if main else []), "--title", title.strip(), "--body-file", "-", *(["--draft"] if draft else []), text=body or "")
     except _Refused as e:
@@ -594,8 +595,8 @@ def _make_review(cwd, args) -> tuple:
 
 
 def _review_pr(args) -> str:
-    shown, cwd = _agreed("review_pr", args["repo"]), _repo(args["repo"])
-    now = _make_review(cwd, args)
+    cwd = _repo(args["repo"])
+    now, shown = _make_review(cwd, args), _agreed("review_pr", args["repo"])
     if shown is not None and now[3] != shown[3]:             # 发出去的就是卡上那份
         raise _Refused("确认的时候这个 PR 又有新提交了，行号可能对不上。重新看一遍改动再写")
     number, _head, pr, payload, astray = now

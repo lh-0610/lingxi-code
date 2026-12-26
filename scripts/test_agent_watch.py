@@ -137,3 +137,58 @@ def test_a_real_one_shows_up_while_it_works(runtime, monkeypatch):  # noqa: F811
     gate.set()
     t.join(15)
     assert "报告" in out[0] and W.snapshots()[0]["end"] == "跑完了" and "app.py:1 报告" in W.transcript(snap["bg_id"])
+
+
+def test_a_wrong_kind_of_argument_does_not_leave_it_running(runtime, monkeypatch):  # noqa: F811
+    """模型把 paths 写成 5：以前画工具那一行就抛，过程也写不出来，那一页一直是「在跑」。"""
+    from src.tools_explore import explore
+    agent, parent, _project = runtime
+    fake_model(monkeypatch, agent, [[AIMessageChunk(content="", tool_call_chunks=[{"name": "read_files", "args": '{"paths": 5}', "id": "1", "index": 0}])], [AIMessageChunk(content="app.py:1 报告")]])
+    assert "报告" in explore.invoke({"question": "看看", "thoroughness": "quick"})
+    (snap,) = W.snapshots()
+    assert not snap["running"] and snap["end"] == "跑完了" and "app.py:1 报告" in W.transcript(snap["bg_id"])
+
+
+def test_any_arguments_can_be_described():
+    from src import streaming, tools
+    for name in tools.get_tool_map():
+        for args in ({}, None, [], dict.fromkeys(("path", "paths", "pages", "changes", "parts", "agent", "steps", "cell", "text", "sql", "files", "refs", "tasks", "items", "command", "stdin"), 5)):
+            shown, detail = streaming.describe_tool_call(name, args)
+            assert isinstance(shown, str) and isinstance(detail, str | int), (name, args)
+
+
+def test_done_is_done_even_when_it_cannot_be_written_down(monkeypatch):
+    one = W.started(child(AIMessage(content="x")), "甲", "乙", session.Session())
+    W.running(one)
+    monkeypatch.setattr(W, "_written", lambda sess: 1 / 0)
+    W.finished(one, AgentResult("completed", ""))
+    assert not W.snapshots()[0]["running"] and W._all[one].sess is None and "没能写出来" in W.transcript(one)
+
+
+def test_finishing_while_it_is_being_looked_at():
+    class Sess:
+        worktree, current_model_index, stop_flag = "", 0, False
+
+        @property
+        def chat_history(self):
+            W._all[one].sess = None                      # 正看着，那边跑完放掉了
+            return [SystemMessage(content="s"), HumanMessage(content="x"), AIMessage(content="一句")]
+    one = W.started(Sess(), "甲", "乙", session.Session())
+    W.running(one)
+    held = W._all[one].sess
+    assert W.snapshots()[0]["doing"] == "第 2 轮"
+    W._all[one].sess = held
+    assert W.transcript(one) == "一句\n"
+
+
+def test_no_thread_to_run_on(runtime, monkeypatch):  # noqa: F811
+    from src import subagent
+    from src.tools_explore import explore
+    agent, parent, project = runtime
+    fake_model(monkeypatch, agent, [[AIMessageChunk(content="x")]])
+    monkeypatch.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("can't start new thread")))
+    assert "没能开始" in explore.invoke({"question": "看看"})
+    run = subagent._ChildRun(task="改", index=1, session=child(), child_id="c", ui=None, agent_id="a1")
+    subagent._start(run, parent)
+    assert run.finished and run.thread is None and "没能开始" in run.error
+    assert [s["running"] for s in W.snapshots()] == [False, False] and all("没跑成" in s["end"] for s in W.snapshots())
