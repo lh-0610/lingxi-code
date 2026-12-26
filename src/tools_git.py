@@ -198,40 +198,74 @@ def _review_without_git(path: str, max_chars: int, reason: str) -> str:
     **全部改动文件都完整展示了才记为已审阅**。原来这里只回一句"不是 git 仓库"、从不记审阅，
     于是非 Git 项目里改完代码这一轮永远收不了 completed，完成闸门还会把模型打回去白跑几轮。
     看不全的照旧不放行，并点名去哪儿单独看。"""
-    from . import file_history as _fh
-    from . import session as _session
-
-    v = _session.get_verification()
-    located = dict(v.get("dirty_abs") or {})
-    targets = [(rel, located.get(rel) or _resolve_path(rel)) for rel in v.get("dirty_files") or []]
-    if path:
-        want = os.path.realpath(_resolve_path(path))
-        targets = [(rel, p) for rel, p in targets
-                   if os.path.realpath(p) == want
-                   or os.path.realpath(p).startswith(want.rstrip(os.sep) + os.sep)]
+    targets = _changed_this_turn(_resolve_path(path) if path else "")
     if not targets:
         where = f"{path} 在本轮" if path else "本轮"
         return f"{reason}{where}也没有记录到文件改动。"
+    text, missing = _compare_with_backups(targets, max_chars, f"{reason}下面逐个列出本轮改过的文件：有改前版本的给出对比，没有的给出完整的当前内容。")
+    if not missing:
+        for _rel, abs_path in targets:
+            _mark_reviewed(abs_path)
+    return text
 
+
+def _changed_this_turn(within: str) -> list:
+    """本轮改过的文件 [(名字, 完整路径)]，只要 within（文件或文件夹，空串不限）里的。"""
+    from . import session as _session
+    v = _session.get_verification()
+    located = dict(v.get("dirty_abs") or {})
+    targets = [(rel, located.get(rel) or _resolve_path(rel)) for rel in v.get("dirty_files") or []]
+    if not within:
+        return targets
+    want = os.path.realpath(within)
+    return [(rel, p) for rel, p in targets if os.path.realpath(p) == want or os.path.realpath(p).startswith(want.rstrip(os.sep) + os.sep)]
+
+
+def _ignored(cwd: str, full_paths) -> set:
+    """这些文件里被 .gitignore 忽略的（跟踪着的不算）。git 说不清的当没有。"""
+    names = {}
+    for full in full_paths:
+        try:
+            names[os.path.relpath(os.path.realpath(full), os.path.realpath(cwd)).replace(os.sep, "/")] = full
+        except ValueError:                               # 不在同一个盘
+            continue
+    names = {n: f for n, f in names.items() if n != ".." and not n.startswith("../")}
+    if not names:
+        return set()
+    try:
+        done = win_rights.git([*_GIT, "check-ignore", "-z", "--stdin"], cwd=cwd, input="\0".join(names).encode("utf-8"), capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {names[n] for n in done.stdout.decode("utf-8", "replace").split("\0") if n in names} if done.returncode == 0 else set()
+
+
+def _ignored_changes(cwd: str, within: str) -> list:
+    """本轮改过、又被 .gitignore 忽略的：git 的 diff 里永远没有它们。"""
+    targets = _changed_this_turn(within or cwd)
+    hidden = _ignored(cwd, [p for _rel, p in targets]) if targets else set()
+    return [(rel, p) for rel, p in targets if p in hidden]
+
+
+def _compare_with_backups(targets, max_chars: int, head: str) -> tuple:
+    """git 管不到的改动，拿写之前的备份逐个对比。返回 (给模型看的话, 没展示全的 [(名字, 完整路径)])。"""
+    from . import file_history as _fh
+    from . import session as _session
     sid = getattr(_session.current_session(), "current_session_id", "") or ""
     workspace = _fh.session_workspace()
     try:
         budget = max(1000, min(int(max_chars), 60000))
     except (TypeError, ValueError):
         budget = 8000
-    parts = [f"{reason}下面逐个列出本轮改过的文件：有改前版本的给出对比，没有的给出完整的当前内容。"]
-    shown, missing = [], []
+    parts, missing = [head], []
     for rel, abs_path in targets:
         room = budget - sum(len(p) + 2 for p in parts)
         section, complete = _render_change(rel, abs_path, _fh.session_baseline(sid, workspace, abs_path), room)
         parts.append(section)
-        (shown if complete else missing).append((rel, abs_path))
+        if not complete:
+            missing.append((rel, abs_path))
     if missing:
         parts.append("以下文件这次没展示全，这一项先不算看过：" + "、".join(rel for rel, _ in missing))
-    else:
-        for _rel, abs_path in shown:
-            _mark_reviewed(abs_path)
-    return "\n\n".join(parts)
+    return "\n\n".join(parts), missing
 
 
 def _uncovered_changes(cwd):
@@ -492,7 +526,7 @@ def _mark_range_if_fully_reviewed(cwd: str, path: str) -> None:
             files = _changed_in_dir(cwd, scope)
             if files is None:
                 continue
-            targets = [os.path.join(cwd, rel) for rel in files]
+            targets = [os.path.join(cwd, rel) for rel in files] + [p for _rel, p in _ignored_changes(cwd, directory)]
             if not all(any(_v_covers(r, t, cache=cache) for r in roots) for t in targets):
                 continue
             # 目录本身也得和这些文件在同一个工作区里，否则"覆盖"是假的
@@ -594,8 +628,18 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
         #   - 范围没看全，但范围里的改动已经被逐个看全了 → 也按范围记（盲区目录义务靠它了结，
         #     见 _mark_range_if_fully_reviewed）。
         # 执行失败（git 缺失 / 非仓库 / 非零退出 / 超时 / 异常）一律走不到这里，不放行。
+        #   - 本轮改过、又被 .gitignore 忽略的：git 一个字都不会给，按写之前的备份对比，附在后面；
+        #     没展示全的、看暂存区时（那里不可能有它们），整个范围都不算看过。
         uncovered_note = ""
         covered = _resolve_path(path) if path else cwd
+        hidden, hidden_text = _ignored_changes(cwd, covered), ""
+        unseen = list(hidden)
+        if hidden and not staged:
+            room = max_chars - min(len(output), max_chars)
+            hidden_text, unseen = _compare_with_backups(hidden, room, "下面这些被 .gitignore 忽略，git 看不到它们的改动，拿写之前的备份对比：")
+            for rel, abs_path in hidden:
+                if (rel, abs_path) not in unseen:
+                    _mark_reviewed(abs_path) if path and not output.strip() else _record_diff_files(cwd, [os.path.relpath(abs_path, cwd)])
         new_left_out = [f for f in new_all if f not in new_shown]
         clipped, shown_rel = _clip_diff(output, max_chars, single)
         # 新文件那几段可能只是"读取失败 / 太长没展示"的占位说明，段在输出里不等于内容看全了
@@ -647,7 +691,7 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
         # 会认为改动全覆盖了，把没露过面的那一半连同整个项目根一起放行。所以先按"文件 + 侧"
         # 记，两侧齐了才算这个文件看完（只有一侧有改动的照旧看一次就算数）。
         half_shown = _record_diff_sides(cwd, shown_rel, staged, other)
-        if half_shown:
+        if half_shown or unseen:
             all_shown = False
         if all_shown:
             _mark_reviewed(covered)
@@ -660,8 +704,8 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
         if empty:
             if staged:
                 return "暂存区没有改动。"
-            if uncovered_note:
-                return uncovered_note
+            if uncovered_note or hidden_text:
+                return "\n\n".join(t for t in (uncovered_note, hidden_text) if t)
             return "工作区干净，没有未提交改动。"
         # 先截 diff 再附"还有没覆盖到的改动"：这句是完成闸门要模型看到的，不能被截掉
         output = clipped
@@ -670,7 +714,7 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
         if half_shown and (path or staged):
             # 默认全局视图的 uncovered_note 已经点名了这些文件、也说了去哪儿看，不再重复一遍
             output = output.rstrip("\n") + "\n\n" + _describe_half_shown(half_shown, staged, path)
-        return output
+        return output.rstrip("\n") + "\n\n" + hidden_text if hidden_text else output
 
     except FileNotFoundError:
         return "git 未安装或不在 PATH 中，无法查看 diff。"
@@ -845,6 +889,7 @@ _NEW_FILE_NOTE = "新文件（git 还没跟踪），没有旧版本可对比。�
 # 和上次提交没有差异：说明一行，后面照样给出当前内容（点回复里的文件多半是这种情况，
 # 只写一句"没有差异"等于什么都没看到）
 _NO_DIFF_NOTE = "这个文件和上次提交相比没有差异（可能改了又改回去，或改动已经提交）。当前内容："
+_IGNORED_NOTE = "这个文件被 .gitignore 忽略，git 不记它的改动，没有旧版本可对比。当前内容："
 _NO_DIFF_PLAIN = "这个文件和上次提交相比没有差异（可能改了又改回去，或改动已经提交）。"
 _EMPTY_FILE_NOTE = _NO_DIFF_PLAIN + "文件是空的。"
 _BINARY_FILE_NOTE = _NO_DIFF_PLAIN + "这是二进制文件，不显示内容。"
@@ -901,7 +946,7 @@ def _file_diff_raw(cwd: str, rel_path: str, max_chars: int = 20000) -> str:
             return _BINARY_FILE_NOTE
         if not content.strip():
             return _EMPTY_FILE_NOTE
-        return _NO_DIFF_NOTE + "\n\n" + content
+        return (_IGNORED_NOTE if _ignored(cwd, [os.path.join(cwd, rel_path)]) else _NO_DIFF_NOTE) + "\n\n" + content
     if len(text) > max_chars:
         text = text[:max_chars] + f"\n... [差异太长，只显示前 {max_chars} 字符]"
     return text
@@ -963,9 +1008,9 @@ def file_diff_lines(cwd: str, rel_path: str, max_chars: int = 20000) -> list[tup
         for no, line in enumerate(body, 1):
             rows.append((None, "note", line) if line.startswith(_TRUNCATED_PREFIX) else (no, "add", line))
         return rows
-    if text.startswith(_NO_DIFF_NOTE):
-        rows = [(None, "note", _NO_DIFF_NOTE)]
-        body = text[len(_NO_DIFF_NOTE) + 2:].splitlines()
+    if note := next((n for n in (_NO_DIFF_NOTE, _IGNORED_NOTE) if text.startswith(n)), ""):
+        rows = [(None, "note", note)]
+        body = text[len(note) + 2:].splitlines()
         for no, line in enumerate(body, 1):
             rows.append((None, "note", line) if line.startswith(_TRUNCATED_PREFIX) else (no, "ctx", line))
         return rows

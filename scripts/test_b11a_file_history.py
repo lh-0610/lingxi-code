@@ -1362,3 +1362,71 @@ class TestSessionBaseline:
         with open(fh._blob_path(first["checkpoint_id"]), "wb") as stream:
             stream.write(b"tampered")
         assert fh.session_baseline(sid, ws, target) == (None, False), "材料对不上指纹就不当基线"
+
+
+# ── 被 .gitignore 忽略的文件：git 看不到它们的改动，灵犀自己改过的不能说成「干净」──
+
+class TestIgnoredFiles:
+    """2026-12-26 从用户的日志里看到：项目在一个被忽略的文件夹里，模型改完调了 git_diff，得到「工作区干净」，完成前的检查又说它没看过，
+    白跑几轮，最后给用户一句「验证仍未完整完成」。"""
+
+    @pytest.fixture
+    def ignored(self, workspace):
+        run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=workspace, check=True, capture_output=True, stdin=subprocess.DEVNULL)  # noqa: E731
+        run("init", "-q")
+        (workspace / ".gitignore").write_text("docs/*\n", encoding="utf-8")
+        (workspace / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (workspace / "docs").mkdir()
+        (workspace / "docs" / "price.py").write_text("def pay(n):\n    return n * 0.1\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-qm", "x")
+        self.sess = _make_saved_session(workspace)
+        run_records.begin_run(self.sess)
+        _drive("edit_file", {"path": "docs/price.py", "old_string": "n * 0.1", "new_string": "n * 0.9"})
+        return workspace
+
+    @staticmethod
+    def look(**how):
+        from src import tools_git
+        return tools_git.git_diff.func(**how)
+
+    def unseen(self):
+        from src import verification
+        return [g for g in verification.gaps_from_state(self.sess.verification) if "看过" in g or "git_diff" in g]
+
+    @pytest.mark.parametrize("path", ["docs/price.py", "docs", ""])
+    def test_its_change_is_shown_and_counts_as_seen(self, ignored, path):
+        assert self.unseen()
+        out = self.look(path=path)
+        assert "干净" not in out and ".gitignore" in out and "-    return n * 0.1" in out and "+    return n * 0.9" in out
+        assert self.unseen() == []
+
+    def test_with_an_ordinary_change_next_to_it(self, ignored):
+        _drive("edit_file", {"path": "app.py", "old_string": "x = 1", "new_string": "x = 2"})
+        out = self.look()
+        assert "+x = 2" in out and "+    return n * 0.9" in out and self.unseen() == []
+
+    def test_looking_elsewhere_does_not_count(self, ignored):
+        assert "干净" in self.look(path="app.py") and self.unseen()
+        _drive("edit_file", {"path": "app.py", "old_string": "x = 1", "new_string": "x = 2"})
+        for how in ({"path": "app.py"}, {"staged": True}):
+            assert "price" not in self.look(**how)
+        assert "price.py" in "".join(self.unseen())
+
+    def test_too_long_to_show_is_not_seen(self, ignored):
+        _drive("write_file", {"path": "docs/长.py", "content": "y = 1\n" * 5000})
+        out = self.look()
+        assert "长.py" in out and "没展示" in out and "+    return n * 0.9" in out and self.unseen(), "看全的那个不能替没看全的作数"
+        self.look(path="docs/长.py", max_chars=60000)
+        self.look(path="docs/price.py")
+        assert self.unseen() == []
+
+    def test_ignored_files_it_did_not_touch_stay_out(self, ignored):
+        (ignored / "docs" / "别人的.txt").write_text("和这次无关", encoding="utf-8")
+        assert "别人的" not in self.look() and "别人的" not in self.look(path="docs")
+
+    def test_the_panel_says_why_there_is_nothing_to_compare(self, ignored):
+        from src.tools_git import file_diff_text
+        said = file_diff_text(str(ignored), "docs/price.py")
+        assert "忽略" in said and "没有差异" not in said and "return n * 0.9" in said
+        assert "没有差异" in file_diff_text(str(ignored), "app.py")
