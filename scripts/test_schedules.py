@@ -264,7 +264,7 @@ def repo(at):
 
 def commit(at, *words):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x", *words], cwd=at, check=True, stdin=subprocess.DEVNULL)
-    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=at, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=at, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
 
 
 def test_reading_where_a_branch_is(tmp_path):
@@ -274,13 +274,13 @@ def test_reading_where_a_branch_is(tmp_path):
     first = commit(at)
     (at / "sub").mkdir()
     assert look(at) == ["refs/heads/main", first] == look(at / "sub")
-    subprocess.run(["git", "pack-refs", "--all"], cwd=at, check=True)
+    subprocess.run(["git", "pack-refs", "--all"], cwd=at, check=True, stdin=subprocess.DEVNULL)
     assert not (at / ".git/refs/heads/main").exists() and look(at) == ["refs/heads/main", first]
-    subprocess.run(["git", "worktree", "add", "-q", "-b", "feat/甲", str(tmp_path / "b")], cwd=at, check=True, capture_output=True)
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "feat/甲", str(tmp_path / "b")], cwd=at, check=True, capture_output=True, stdin=subprocess.DEVNULL)
     assert look(tmp_path / "b") == ["refs/heads/feat/甲", first]
     second = commit(tmp_path / "b")
     assert look(tmp_path / "b")[1] == second and look(at)[1] == first
-    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=at, check=True)
+    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=at, check=True, stdin=subprocess.DEVNULL)
     assert look(at) == ["", first]
 
 
@@ -300,7 +300,7 @@ def test_new_commits(tmp_path):
     later = t0 + timedelta(minutes=6)
     schedules.noticed(now=later)
     assert schedules.noticed(now=later)[0] == [task]
-    subprocess.run(["git", "switch", "-q", "-c", "别的"], cwd=at, check=True)
+    subprocess.run(["git", "switch", "-q", "-c", "别的"], cwd=at, check=True, stdin=subprocess.DEVNULL)
     commit(at)
     later += timedelta(minutes=6)
     schedules.noticed(now=later)
