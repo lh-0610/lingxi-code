@@ -275,79 +275,95 @@ class SettingsWindow(Form):
         if task_id is not None and (said := control_of(self._w).run_schedule_now(task_id)):
             self._send("popupNote", said, False, True)
 
-    # ── 插件：抄文件、等它的服务放手可能要好一会儿，都在后台线程里做 ──
+    # ── 插件：看文件夹、抄文件、等它的服务放手都可能要好一会儿，在后台线程里做，一次一件 ──
 
     def _do_installPlugin(self, _key):
+        if not self._plugin_free():
+            return
         if path := QFileDialog.getExistingDirectory(self._w, "选插件的文件夹", self._picked.get("plugin", "")):
             self._picked["plugin"] = os.path.dirname(path)
             self._install_plugin(path)
 
     def _do_updatePlugin(self, key):
         p = plugins.find(self.sheet.thing("plugins", key))
-        if p is not None and p.source:
+        if p is not None and p.source and self._plugin_free():
             self._install_plugin(p.source, p.name)
 
     def _install_plugin(self, folder, name=""):
         """看一遍里面有什么，点了才装。name：更新的是哪个，那边改了名就不是它了。"""
-        try:
+        def look():
             new = plugins.read(folder)
             if name and new.name.casefold() != name.casefold():
-                raise ValueError(f"那里现在是另一个插件「{lists.plain(new.name)}」，要装它就从文件夹安装")
-        except (OSError, ValueError) as e:
-            dialogs.warning(self._w, "没装上", lists.plain(e), detail=folder, detail_label="选择的文件夹")
-            return
-        old = plugins.find(new.name)
-        if dialogs.confirm_danger(self._w, **lists.install_words(new, old)):
-            self._plugin_work("正在装…", "没装上", lambda: plugins.install(folder, new, config_apply.restart_mcp), new.servers or old and old.servers)
+                raise ValueError(f"那里现在是另一个插件「{new.name}」，要装它就从文件夹安装")
+            return new
+
+        def ask(new, error):
+            if self.popup.done:                          # 等的时候把设置关了：不装了
+                return
+            if error is not None:
+                dialogs.warning(self._w, "没装上", lists.plain(error), detail=folder, detail_label="选择的文件夹")
+                return
+            old = plugins.find(new.name)
+            if dialogs.confirm_danger(self._w, **lists.install_words(new, old)):
+                self._in_back("正在装…", lambda: plugins.install(folder, new, config_apply.restart_mcp), self._plugin_done("没装上"), new.servers or old and old.servers)
+        self._in_back("正在看里面有什么…", look, ask)
 
     def _do_deletePlugin(self, key):
         p = plugins.find(self.sheet.thing("plugins", key))
-        if p is not None and self._sure("plugins", p):
-            self._plugin_work("正在删…", "没删掉", lambda: plugins.remove(p.name, config_apply.restart_mcp), p.servers)
+        if p is not None and self._plugin_free() and self._sure("plugins", p):
+            self._in_back("正在删…", lambda: plugins.remove(p.name, config_apply.restart_mcp), self._plugin_done("没删掉"))
         else:
             self._relist("plugins")
 
     def _do_showPlugin(self, key):
         if (p := plugins.find(self.sheet.thing("plugins", key))) is not None:
-            dialogs.information(self._w, f"插件「{lists.plain(p.title or p.name)}」", lists.plain(p.about) or "（它没写自己是做什么的）", detail=lists.plugin_detail(p), detail_label="里面有什么",
-                                informative=f"从 {p.source} 装的" if p.source else "")
+            dialogs.information(self._w, f"插件「{lists.label(p.title) or p.name}」", lists.label(p.about) or "（它没写自己是做什么的）", detail=lists.plugin_detail(p),
+                                detail_label="里面有什么", informative=f"从 {p.source} 装的" if p.source else "")
 
     def _switch_plugin(self, name, on):
         p = plugins.find(name)
-        if p is not None:
-            self._plugin_work("", "没改成", lambda: plugins.switch(name, on), p.servers)
+        if p is not None and self._plugin_free():
+            self._in_back("", lambda: plugins.switch(name, on), self._plugin_done("没改成"), p.servers)
+        else:
+            self._relist("plugins")
 
-    def _plugin_work(self, doing, failed, work, servers):
-        """在后台做一件插件的事，做完重列；带 MCP 服务的跟着重连。一次只做一件。"""
+    def _plugin_free(self) -> bool:
         if self._host.plugin_busy:
             self._send("popupNote", "上一件还没做完，稍等一下", False, True)
+        return not self._host.plugin_busy
+
+    def _plugin_done(self, failed):
+        def done(_got, error):
             self._relist("plugins")
-            return
+            if error is not None:
+                busy = isinstance(error, OSError)
+                dialogs.critical(self._w, failed, "有文件正被别的程序占着，或者没有权限。过一会儿再试。" if busy else lists.plain(error), detail=str(error) if busy else "")
+        return done
+
+    def _in_back(self, doing, work, then, servers=None):
+        """后台做 work，回界面线程叫 then(结果, 错误)。servers：做完 MCP 要重连。"""
         self._host.plugin_busy = True
         if doing:
             self._send("popupNote", doing, False, True)
         root = paths.get_data_dir()
 
-        def done(error):
+        def back(got, error):
             self._host.plugin_busy = False
             self._send("popupNote", self._host.waiting, False, True)
-            self._relist("plugins")
-            if error:
-                dialogs.critical(self._w, failed, "有文件正被别的程序占着，或者没有权限。过一会儿再试。" if isinstance(error, OSError) else lists.plain(error),
-                                 detail=str(error) if isinstance(error, OSError) else "")
+            then(got, error)
 
         def run():
             paths.set_data_dir(root)
-            error = None
+            got = error = None
             try:
-                work()
+                got = work()
             except (OSError, ValueError) as e:
                 error = e
             except Exception as e:                       # 不能让「正在装…」一直挂着
                 paths.logger.exception("插件")
                 error = ValueError(f"{type(e).__name__}：{e}")
-            loop.post(lambda: done(error))
-            if servers:
+            loop.post(lambda: back(got, error))
+            if servers and error is None:
                 config_apply.restart_mcp()
             paths.set_data_dir(None)
         threading.Thread(target=run, daemon=True, name="plugins").start()

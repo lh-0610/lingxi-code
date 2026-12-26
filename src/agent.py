@@ -217,6 +217,8 @@ _activate_llm()
 # 1.5 MCP 守护线程（后台启动，不影响 UI 等待）
 def _init_mcp_bg():
     try:
+        from . import plugins
+        plugins.tidy()                   # 上次装、删插件做到一半的，先收拾好再连它们的服务
         from .mcp_client import init_mcp
         mcp_tools = init_mcp()
         # 清掉旧的（启动时绑的、不含 MCP 的）bound 缓存，并**立即重新绑定**当前模型。

@@ -68,7 +68,7 @@ def test_install_look_switch_and_delete(ui, opened, kit, again):  # noqa: F811
     opened(do(ui, "installPlugin"), then(lambda p: seen.append(p.view), click(ui, "安装"), back(ui, settled(ui, 0, lambda: again))))
     assert seen[0]["title"] == "安装插件「kit」（1.0）？" and "跑测试" in seen[0]["detail"] and "node s.js" in seen[0]["detail"] and "直接运行" in seen[0]["info"]
     [row] = rows(ui)
-    assert (row["name"], row["where"], row["on"]) == ("kit", "1.0", True) and row["text"] == "1 条命令、1 个钩子、1 个 MCP 服务 · 团队的一套" and again == [["kit-db"]]
+    assert (row["name"], row["where"], row["on"]) == ("kit", "1.0", True) and row["text"] == "1 条命令、1 个钩子、1 个 MCP 服务 · 团队的一套" and again == [["kit:db"]]
 
     opened(then(do(ui, "rowOff", "plugins"), settled(ui, 0, lambda: len(again) == 2)))
     assert plugins.active() == [] and again[-1] == [] and rows(ui)[0]["on"] is False
@@ -118,7 +118,7 @@ def test_words_from_the_plugin_are_only_words(ui, opened, kit, again):  # noqa: 
     manifest(kit, name="kit", displayName="甲\u202e乙", description="第一行\n第二行 <b>粗</b>")
     seen = []
     opened(do(ui, "installPlugin"), then(lambda p: seen.append(p.view), close(ui), back(ui, close(ui))))
-    assert "甲⟨U+202E⟩乙" in seen[0]["title"] and seen[0]["text"] == "第一行 第二行 <b>粗</b>"
+    assert "甲乙" in seen[0]["title"] and seen[0]["text"] == "第一行 第二行 <b>粗</b>"
 
 
 def test_the_composer_lists_them(ui, kit):  # noqa: F811

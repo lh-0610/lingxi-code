@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 
 from . import paths
 from .paths import logger
-from .skills import ABOUT_CHARS, BUILTIN, MAX_FILE, MINE, PLUGIN, PROJECT, pick, split_head
+from .skills import ABOUT_CHARS, BUILTIN, MAX_FILE, MINE, PLUGIN, PROJECT, pick, split_head, words
 from .slash_commands import NAME_RE
 
 MAX_DEFS, MAX_BODY, CATALOG_CHARS = 40, 20_000, 4000
@@ -74,8 +74,7 @@ def _places() -> list:
 def _tools(value) -> frozenset | None:
     if value is None or value == "*":
         return None
-    names = value if isinstance(value, list) else str(value).split(",")
-    names = [str(n).strip() for n in names if str(n).strip()]
+    names = [w for n in (value if isinstance(value, list) else words(value).split(",")) if (w := words(n))]
     return frozenset(t for n in names for t in _CLAUDE.get(n.lower(), (n,)))
 
 
@@ -89,12 +88,12 @@ def _read(file, source) -> AgentDef | None:
         return None
     if head is None:
         return None
-    name = str(head.get("name") or os.path.splitext(os.path.basename(file))[0]).strip()
-    about = " ".join(str(head.get("description") or "").split()).strip("'\"")
+    name = words(head.get("name")) or os.path.splitext(os.path.basename(file))[0]
+    about = words(head.get("description")).strip("'\"")
     if not NAME_RE.match(name) or not about or not body.strip():
         return None
     return AgentDef(name, about, source, body.strip()[:MAX_BODY], _tools(head.get("tools")), _tools(head.get("disallowedTools")) or frozenset(),
-                    "" if source in (PROJECT, PLUGIN) else str(head.get("model") or "").strip())
+                    "" if source in (PROJECT, PLUGIN) else words(head.get("model")))
 
 
 def all_defs() -> list:

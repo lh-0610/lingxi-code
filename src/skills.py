@@ -80,13 +80,18 @@ def split_head(text, file="") -> tuple:
     return (head, text[m.end():]) if isinstance(head, dict) else (None, text)
 
 
+def words(value) -> str:
+    """开头里的一项 → 一行字。列表、字典不算（几百字节的 YAML 能展开成几个 G）；半个表情换掉，不然每条消息都发不出去。"""
+    return "" if value is None or isinstance(value, (list, dict, set, tuple)) else " ".join(str(value).split()).encode("utf-8", "replace").decode()
+
+
 def _read(folder, source):
     """一个文件夹 → Skill；不像样的是 None。"""
     try:
         st = os.stat(os.path.join(folder, "SKILL.md"))
-    except OSError:
+        return _read_file(folder, source, st.st_mtime_ns, st.st_size)
+    except OSError:                                      # 正被别的程序占着也走这里：不记住，下次再读
         return None
-    return _read_file(folder, source, st.st_mtime_ns, st.st_size)
 
 
 @lru_cache(maxsize=1000)
@@ -98,13 +103,13 @@ def _read_file(folder, source, _changed, size):
             return None
         with open(file, encoding="utf-8-sig") as f:
             text = f.read().replace("\r\n", "\n")
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return None
     head, body = split_head(text, file)
     if head is None:
         return None
-    name = str(head.get("name") or os.path.basename(folder)).strip()
-    about = " ".join(str(head.get("description") or "").split()).strip("'\"")
+    name = words(head.get("name")) or os.path.basename(folder)
+    about = words(head.get("description")).strip("'\"")
     body = body.strip("\n")
     if not NAME_RE.match(name) or not about or not body.strip():
         return None

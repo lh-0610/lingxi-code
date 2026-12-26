@@ -56,6 +56,7 @@ _configured: dict[str, dict] = {}
 
 # 第一批工具表建好了没有。没在启动时是 True（没有要等的）
 _tools_built = True
+READY_S = 15                             # 建工具表之前最多等各个服务多久
 
 # 连不上的 server → 原因（查说明 / 转发调用时回给模型，不然它只知道"没有"）
 _server_errors: dict[str, str] = {}
@@ -103,14 +104,22 @@ def _command_exists(command: str, env: dict) -> bool:
 # 配置读取
 # ═══════════════════════════════════════════════════════
 
+def _from_plugins() -> dict:
+    try:
+        from . import plugins
+        return plugins.servers()
+    except Exception as e:                               # 插件那边出什么错，config.json 里的都照连
+        logger.warning(f"[MCP] 插件带的服务这次不连：{e}", exc_info=True)
+        return {}
+
+
 def _load_mcp_config() -> dict:
     """从 config.json 读取 mcp_servers 字典，配置缺失时返回空字典。
 
     同时兼容 ``mcp_servers`` 和 ``mcp`` 两种 key 名称（优先前者）。开着的插件带的也在里面（plugins.py）。
     """
-    from . import plugins
     if not os.path.isfile(CONFIG_PATH):
-        return plugins.servers()
+        return _from_plugins()
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             cfg = json.load(f)
@@ -124,7 +133,7 @@ def _load_mcp_config() -> dict:
                if isinstance(s, dict) and (s.get("enabled") is False or s.get("disabled") is True)]
         if off:
             logger.info(f"[MCP] 已在配置里关掉，不启动: {off}")
-        return {**plugins.servers(), **{n: s for n, s in servers.items() if n not in off}}
+        return {n: s for n, s in {**_from_plugins(), **servers}.items() if n not in off}
     except Exception as e:
         logger.error(f"[MCP] 读取配置失败: {e}")
         return {}
@@ -224,8 +233,8 @@ async def _list_rest(name: str, session, hello) -> None:
     _server_rest[name] = rest
 
 
-async def _server_loop(name: str, cfg: dict):
-    """启动并维持一个 MCP Server 连接，直到 _shutdown_event 被 set。
+async def _server_loop(name: str, cfg: dict, stop=None):
+    """启动并维持一个 MCP Server 连接，直到 stop（没给就是 _shutdown_event）被 set。
 
     支持三种传输方式：
     - stdio（默认）：需要 ``command`` 和 ``args``
@@ -233,6 +242,7 @@ async def _server_loop(name: str, cfg: dict):
     - streamable_http：需要 ``url``（显式指定 Streamable HTTP 协议）
     - auto：需要 ``url``（自动尝试 streamable HTTP → 回退 SSE）
     """
+    stop = stop or _shutdown_event       # 记着自己这一轮的：重连以后全局那个就是下一轮的了
     transport = cfg.get("transport", "stdio")
 
     # ── SSE / Streamable HTTP / Auto ─────────────────────
@@ -273,7 +283,7 @@ async def _server_loop(name: str, cfg: dict):
             _add_late_tools(name)
             await _list_rest(name, session, hello)
 
-            await _shutdown_event.wait()
+            await stop.wait()
 
         except asyncio.CancelledError:
             logger.info(f"[MCP] {name}: 任务被取消")
@@ -350,7 +360,7 @@ async def _server_loop(name: str, cfg: dict):
         await _list_rest(name, session, hello)
 
         # 持续运行，直到应用退出
-        await _shutdown_event.wait()
+        await stop.wait()
 
     except asyncio.CancelledError:
         logger.info(f"[MCP] {name}: 任务被取消")
@@ -592,11 +602,10 @@ def _background_thread(servers: dict):
     global _mcp_loop, _shutdown_event, _tools_built
 
     _fix_windows_asyncio()
-    _tools_built = False
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
+    stop = _shutdown_event = asyncio.Event()
     _mcp_loop = loop
-    _shutdown_event = asyncio.Event()
 
     async def _main():
         global MCP_TOOLS, _tools_built
@@ -611,17 +620,18 @@ def _background_thread(servers: dict):
             task = asyncio.create_task(_server_loop(
                 name=name,
                 cfg=cfg,
+                stop=stop,
             ))
             tasks.append(task)
 
-        # 等待所有 server 就绪（完成连接或超时），最多 15 秒
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*(_server_ready_events[n].wait() for n in servers)),
-                timeout=15,
-            )
+        # 等待所有 server 就绪（完成连接或超时）；中间叫关就不等了
+        ready, closing = asyncio.gather(*(_server_ready_events[n].wait() for n in servers)), asyncio.ensure_future(stop.wait())
+        await asyncio.wait({ready, closing}, timeout=READY_S, return_when=asyncio.FIRST_COMPLETED)
+        in_time = ready.done()
+        ready.cancel(), closing.cancel()
+        if in_time:
             logger.info("[MCP] 所有 Server 就绪信号已收到")
-        except asyncio.TimeoutError:
+        elif not stop.is_set():
             ready = [n for n, ev in _server_ready_events.items() if ev.is_set()]
             not_ready = [n for n, ev in _server_ready_events.items() if not ev.is_set()]
             logger.warning(f"[MCP] 等待超时：已就绪 {ready}，未就绪 {not_ready}")
@@ -636,7 +646,7 @@ def _background_thread(servers: dict):
             logger.info("[MCP] 未注册任何远程工具（所有 Server 可能启动失败）")
 
         # 保持运行直到 shutdown
-        await _shutdown_event.wait()
+        await stop.wait()
 
         # shutdown 后取消所有 server task
         for t in tasks:
@@ -657,6 +667,7 @@ def _background_thread(servers: dict):
 # ═══════════════════════════════════════════════════════
 
 _bg_thread: Optional[threading.Thread] = None
+_starting = threading.RLock()            # 起和关一个一个来：启动那次还没连完就改设置、停用插件，两条线程会各连各的，旧的那批没人关
 
 
 def init_mcp() -> list:
@@ -665,22 +676,36 @@ def init_mcp() -> list:
     此函数**同步阻塞**（最多约 15 秒，等待 server 启动），应在 UI Worker 线程中调用。
     若 mcp 未安装，静默返回空列表。
     """
-    global _bg_thread
+    with _starting:
+        mine = _start()
+    # 等待守护线程完成工具注册（最多 20 秒）。在锁外面等：这时候叫重连，不用等这批连完
+    for _ in range(200):
+        if mine is None or not mine.is_alive() or _tools_built:
+            break
+        time.sleep(0.1)
+    return list(MCP_TOOLS)
 
+
+def _start():
+    """起守护线程，等它能听见「该关了」就回来。返回那条线程；没有要连的是 None。"""
+    global _bg_thread, _tools_built
+    if _bg_thread and _bg_thread.is_alive():
+        _stop()
     servers = _load_mcp_config()
     if not servers:
         logger.info("[MCP] 未配置任何 mcp_server，跳过 MCP 初始化")
-        return []
+        return None
 
     # 检测 mcp 包是否可用
     try:
         import mcp  # noqa: F401
     except ImportError:
         logger.warning("[MCP] 未安装 mcp 包（pip install mcp），MCP 功能不可用")
-        return []
+        return None
 
     logger.info(f"[MCP] 发现 {len(servers)} 个 Server 配置: {list(servers.keys())}")
     _configured.update(servers)
+    _tools_built = False
 
     _bg_thread = threading.Thread(
         target=_background_thread,
@@ -689,17 +714,11 @@ def init_mcp() -> list:
         name="mcp-daemon",
     )
     _bg_thread.start()
-
-    # 等待守护线程完成工具注册（最多 20 秒）
-    for _ in range(200):
-        if not _bg_thread.is_alive():
+    for _ in range(500):
+        if _mcp_loop is not None or not _bg_thread.is_alive():
             break
-        if MCP_TOOLS or (_mcp_loop and not _mcp_loop.is_running()):
-            break
-        import time
-        time.sleep(0.1)
-
-    return list(MCP_TOOLS)
+        time.sleep(0.01)
+    return _bg_thread
 
 
 def get_mcp_display_names() -> dict[str, str]:
@@ -726,9 +745,9 @@ def shutdown():
     except RuntimeError as e:
         logger.info(f"[MCP] 后台线程早已退出：{e}")
 
-    # 等待线程结束（最多 5 秒）
+    # 等待线程结束。每个服务自己有两三秒体面退出的时间，不退的会被结束
     if _bg_thread and _bg_thread.is_alive():
-        _bg_thread.join(timeout=5)
+        _bg_thread.join(timeout=10)
 
     MCP_TOOLS = []
     logger.info("[MCP] 已关闭所有 MCP 连接")
@@ -737,6 +756,12 @@ def shutdown():
 def restart() -> list:
     """按 config.json 里现在的 mcp_servers 重连（设置热更新用）：关掉旧的全部连接，清空上一轮
     留下的工具表 / 就绪信号 / 显示名，再走一遍 init_mcp。同步阻塞（最多约 20 秒），在后台线程调。"""
+    with _starting:
+        _stop()
+    return init_mcp()
+
+
+def _stop() -> None:
     global _mcp_loop, _shutdown_event
     shutdown()
     _server_tools.clear()
@@ -748,7 +773,6 @@ def restart() -> list:
     _server_errors.clear()
     _mcp_loop = None
     _shutdown_event = None
-    return init_mcp()
 
 
 # ═══════════════════════════════════════════════════════

@@ -54,6 +54,7 @@ def servers(monkeypatch, loop):
     monkeypatch.setattr(mcp_client, "MCP_DISPLAY_NAMES", {})
     monkeypatch.setattr(mcp_client, "_sessions", sessions)
     monkeypatch.setattr(mcp_client, "_mcp_loop", loop)
+    monkeypatch.setattr(mcp_client, "_tools_built", True)
     monkeypatch.setattr(mcp_client, "_configured", {
         "kiwi": {"transport": "streamable_http", "description": "机票搜索"},
         "docs": {"command": "x", "load": "always"},

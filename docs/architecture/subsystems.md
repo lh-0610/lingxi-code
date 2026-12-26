@@ -32,7 +32,7 @@
 - **只能收窄**：`tools` / `disallowedTools` 是在原本能用的里面挑，写什么都不会让 explore 能改文件、让子 Agent 出隔离区。挑完一个不剩就不派——`allowed_tools` 空着会被当成没有限制。
 - **项目里的不可信**：`model` 不认（不能替用户挑贵的模型），做法前面加上和项目规则一样的那段优先级说明，派之前的确认卡写明是项目带来的。
 - 做法接在系统提示最后：explore 在 `system_prompt_override` 里，spawn 的在 `Session.agent_prompt`（streaming 每轮重渲染，只写进历史第一条会丢）。
-- 测试 `test_agent_defs.py`。两个自带的没让真模型跑过，审得好不好没有数据。
+- 测试 `test_agent_defs.py`。两个自带的用本机 qwen3.5 各跑过一次（2026-12-26）：故意去掉的金额检查、拼出来的 SQL、没限住的文件路径都找到了；只有这两次，说明不了审得多好。
 
 **换个模型干活**（设置 → 模型 → 分工，2026-12-26）：`explore_model_id` 是派 `explore` 时默认用的模型（空 = 和主 Agent 一样；它只读代码写报告，用便宜的快模型省钱），定义文件里点了名的还是用点名的。`second_model_id` 给自带的「第二意见」用：定义里写 `model: second`，没选、选的那个改了名或删了就**直接说**，不能悄悄换成主 Agent 自己来——那就不是第二意见了；选的正好就是主 Agent 在用的那个，照跑，报告后面写明是同一个。项目带来的定义写 `second` 不认。`/second-opinion` 把问题、限制、结论写全派过去，分歧的地方主 Agent 自己打开代码核实。没做按难度自动选模型：选错一次的代价（做坏了重来）比省下的多，也没有数据说得准
 
@@ -233,14 +233,17 @@
 
 一个文件夹打包命令、操作手册、子 Agent、钩子、MCP 服务，设置 → 插件 里一次装好、一起开关、一起删。格式是 Claude Code 的（`.claude-plugin/plugin.json`，也认 `.lingxi-plugin/`、优先；没有清单但有那些文件夹的，名字取文件夹名）。只从本机文件夹装，没有在线市场、自动更新；模型自己不能装。
 
-- **装 = 抄一份**到 `chat_memory/plugins/<名字>/`，里面的 `.installed.json`（从哪来、什么时候、开没开）是装过的凭据：没有它的文件夹不加载，来源文件夹里自带的不算数。原文件夹以后怎么变都不影响，「更新」是照记着的来源重看一遍、再点头、再抄。抄到 `.new-*` 再改名换上，旧的挪到 `.old-*` 再删：中途失败旧的还在。链接不跟、`.git` 不抄，最多 2 万个文件 / 300 MB。它自己存的东西在 `plugins/.data/<名字>/`，更新不丢，删插件时一起删。
-- **会自己跑的先给人看全**（`settings_lists.plugin_detail`）：每个钩子的命令、每个 MCP 服务的命令 / 参数 / 环境变量 / 工作目录，换行和看不见的字画出来；多到、长到看不过来的不装。抄完再读一遍和看过的比（`Plugin.what`），不一样就不装。装好以后和「我的」钩子一样不再问——和项目里的不同：那是 clone 下来就带着的，插件是用户自己选的。脚本内容没有检查，框上写明。
+- **装 = 抄一份**到 `chat_memory/plugins/<名字>/`，里面的 `.installed.json`（从哪来、什么时候、开没开）是装过的凭据：没有它的文件夹不加载，来源文件夹里自带的不算数。原文件夹以后怎么变都不影响，「更新」是照记着的来源重看一遍、再点头、再抄。抄到 `.new-*` 再改名换上，旧的先挪到 `.old-*`；中途失败放回去，连程序都没了的，下次启动（或再装、删时）由 `tidy` 放回去——别的灵犀刚造的（10 分钟内）不碰。改名失败会等一等再试：自己在读里面的文件也算占着。链接和 junction 不跟（`os.walk` 会进 junction，要自己挡）、`.git` 不抄，最多 2 万个文件 / 300 MB。它自己存的东西在 `plugins/.data/<名字>/`，更新不丢，删插件时一起删。
+- **会自己跑的先给人看全**（`settings_lists.plugin_detail`）：每个钩子的命令、每个 MCP 服务的命令 / 参数 / 环境变量 / 工作目录，换行、看不见的字、一长串空格都画出来，PowerShell 和在后台跑的注明；多到、长到看不过来的不装。显示的必须就是真跑的：MCP 服务 `command` 和 `url` 两样都写的不收。抄完再读一遍和看过的比（`Plugin.what`），不一样就不装；装好以后抄进来的那份里要自己跑的东西又变了（对不上 `.installed.json` 里的 `runs`），先停着、在插件页说。装好以后和「我的」钩子一样不再问——和项目里的不同：那是 clone 下来就带着的，插件是用户自己选的。脚本内容没有检查，框上写明。
 - **名字都是「插件:名字」**：盖不掉自己的、自带的，两个插件撞不上；子文件夹再加一段（`commands/db/migrate.md` → `/插件:db:migrate`）。只写后半截、又只有一个插件对得上时也认。名额不够时插件的排最后。插件的手册在 `/` 列表里也有一条（发出去是让模型翻开它）。
-- **各处怎么接的**：`skills.from_plugins`、`agent_defs.from_plugins`、`slash_commands.plugin_commands`、`hooks.all_hooks`（设置里的「钩子」页只列 `own_hooks`）、`mcp_client._load_mcp_config`（服务名 `插件-服务`，config.json 里同名的在前；一律按需加载，插件写 `load: always` 不认；matcher 里的名字是 `mcp__plugin_插件_服务__工具`）。手册和子 Agent 的正文前注明是插件带来的、盖不过安全约束；子 Agent 的 `model` 不认。
+- **各处怎么接的**：`skills.from_plugins`、`agent_defs.from_plugins`、`slash_commands.plugin_commands`、`hooks.all_hooks`（设置里的「钩子」页只列 `own_hooks`）、`mcp_client._load_mcp_config`（服务名 `插件:服务`，config.json 里同名的在前，写 `enabled: false` 能单独关掉它；一律按需加载，插件写 `load: always` 不认；matcher 里的名字是 `mcp__plugin_插件_服务__工具`）。手册和子 Agent 的正文前注明是插件带来的、盖不过安全约束；子 Agent 的 `model` 不认。
 - **`${CLAUDE_PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_DATA}`**：正文里换成路径；钩子、MCP 服务里换掉，也放进环境变量。MCP 配置里还认 `${环境变量}`、`${变量:-默认}`。
-- **钩子怎么起**（`hook_call`）：它们是照 bash 写的，Windows 上用 Git 自带的 bash（`System32\bash.exe` 是 WSL，不能用）；没装 Git 退到 cmd，路径自己换好、带空格的加引号。写了 `args` 的不过 shell；`shell: powershell` 的用 PowerShell；`async: true` 的不等它。
+- **钩子怎么起**（`hook_call`）：它们是照 bash 写的，Windows 上用 Git 自带的 bash（`System32\bash.exe` 是 WSL，不能用），命令放在环境变量里 `eval`——写在命令行上的话引号和反斜杠会被拆两遍，拆坏的退出码正好是 2，等于每次调工具都拦下；没装 Git 退到 cmd，路径自己换好、带空格的加引号。写了 `args` 的不过 shell；`shell: powershell` 的用 PowerShell；`async: true` 的不等它。
 - **用不上的说出来**（`unused`，装之前就列）：语言服务器、主题、输出样式、工作流、`bin/`、要先填设置的（`${user_config.…}`）、带请求头或要登录的远程服务、不是 command 的钩子、灵犀没有的时机、带 `if` 条件的钩子（不会判断条件，照跑就比作者说的多跑，所以不跑）。
-- **正在跑的服务占着文件夹**（Windows 上改不了名）：先停用、`config_apply.restart_mcp` 重连放开，再挪；还不行就原样留着、说一声。装、删在后台线程做，一次一件。
+- **正在跑的服务占着文件夹**（Windows 上改不了名）：`_let_go` 不带它重连一遍 MCP（「正在放手」只记在内存里，半路退出不会从此关了），再挪；还不行就原样留着、带上它再连一遍、说一声。看文件夹、装、删都在后台线程做，一次一件。
+- **坏的一个不连累别的**：这几处发消息、调工具都要走，`installed()` 接住一切、把坏的标上 `problem`；读一下没读成（文件正被占着）不算坏，接着用上次读到的、也不记住；半个表情换掉（它进了系统提示，整条请求都发不出去）；YAML 里不是一个词的说明不要（别名能展开成几个 G）。
+- 刚启动、服务还没连上就停用：`mcp_client` 每一轮连接认自己的「该关了」，重连不等上一轮连完，那个进程两三秒内结束。
+- matcher 写成正则、整个名字对的（`^(Edit|Write)$`）也拿 Claude Code 的工具名去比，自己的钩子同样受益。
 - `installed()` 按几个清单文件的时间和大小记着：每次调工具都要问有没有钩子（5 个大插件：不记 61 毫秒，记了 0.4 毫秒）。
 
 拿官方市场的 58 个真插件过了一遍（只装不跑）：44 个有灵犀用得上的东西，数出来的手册、命令、子 Agent 都真能加载；其余只有语言服务器、主题，或者要登录。真跑过的钩子只有一个（explanatory-output-style）。测试 `test_plugins.py`、`test_plugins_mcp.py`（真起一个服务）、`test_shell_plugins.py`。

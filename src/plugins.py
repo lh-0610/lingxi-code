@@ -9,10 +9,15 @@
   不再问。读一个文件夹（`read`）不运行里面的任何东西。
 - **名字都带插件名**（`插件:名字`）：盖不掉自己的和自带的，两个插件也撞不上。
 - 里面的话是别人写的：手册、子 Agent 用的时候注明盖不过安全约束和用户的要求；子 Agent 的 model 不认；MCP 一律按需加载。
+- 装好以后，抄进来的那份里要自己跑的东西被改过（插件自己的脚本也改得到），就先停着，等用户重新看一遍。
 - 用不上的记在 `unused` 里说出来，不装作装了。只放行一部分才对的（带条件的钩子、要先填设置的服务）宁可不要。
+- **这里抛一个异常，发消息、调工具就全坏了**：`installed` 接住一切，坏的那个标上 `problem`，别的照用。读一下没读成（文件正被占着）不算坏，
+  接着用上次读到的，也不记住。
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -34,7 +39,7 @@ MAX_JSON, MAX_FILES, MAX_BYTES = 256 * 1024, 20_000, 300 * 1024 * 1024
 MAX_EACH, MAX_HOOKS, MAX_RUN = 100, 60, 4000            # 一样最多几个；钩子最多几个、一条命令多长：再多用户看不过来
 ROOT, DATA, PROJECT = "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR"
 _VAR = re.compile(r"\$\{([A-Za-z_][\w.]*)(?::-([^}]*))?\}")
-_SETTING = "${user_config."
+_SETTING, _NUL = "${user_config.", "\\u0000"
 # 看见就说一声用不上的：(plugin.json 里的键, 文件或文件夹, 叫什么)
 _UNUSED = (("lspServers", ".lsp.json", "语言服务器"), ("outputStyles", "output-styles", "输出样式"), ("workflows", "workflows", "工作流"), ("channels", "", "消息通道"),
            ("", "bin", "bin 里的程序不会加进 PATH"), ("", "settings.json", "自带的设置"), ("", "themes", "主题"), ("", "monitors", "监视器"))
@@ -68,6 +73,10 @@ class Plugin:
         return (self.name, sorted(c[0] for c in self.commands), sorted(a[0] for a in self.agents), sorted(os.path.relpath(s, self.folder) for s in self.skills),
                 [(h.event, h.match, h.run, h.raw) for h in self.hooks], self.servers)
 
+    def digest(self) -> str:
+        """会自己跑的那些的指纹。"""
+        return hashlib.sha256(json.dumps([[(h.event, h.match, h.raw) for h in self.hooks], self.servers], sort_keys=True).encode()).hexdigest()
+
 
 def home() -> str:
     """调用时取，跟着数据根走。"""
@@ -77,18 +86,19 @@ def home() -> str:
 # ── 看一个文件夹里有什么 ──
 
 def _json(path) -> dict:
-    """不在是空的；读不了、不是对象抛 ValueError。"""
+    """不在是空的。读不了（正被别的程序占着）抛 OSError，写得不对抛 ValueError。"""
+    name = os.path.basename(path)
     if not os.path.isfile(path):
         return {}
+    if os.path.getsize(path) > MAX_JSON:
+        raise ValueError(f"{name} 太大了")
     try:
-        if os.path.getsize(path) > MAX_JSON:
-            raise ValueError("太大了")
-        with open(path, encoding="utf-8-sig") as f:
-            data = json.load(f)
-    except (OSError, ValueError, RecursionError) as e:
-        raise ValueError(f"{os.path.basename(path)} 读不了：{e}") from e
+        with open(path, encoding="utf-8-sig") as f:      # 转一圈是换掉半个表情（单独一个 \ud83d）：它进了系统提示，每条消息都发不出去
+            data = json.loads(json.dumps(json.load(f), ensure_ascii=False).encode("utf-8", "replace"))
+    except (ValueError, RecursionError) as e:
+        raise ValueError(f"{name} 写得不对：{e}") from e
     if not isinstance(data, dict):
-        raise ValueError(f"{os.path.basename(path)} 的最外层要是一个对象")
+        raise ValueError(f"{name} 的最外层要是一个对象")
     return data
 
 
@@ -109,25 +119,25 @@ def _paths(value) -> list:
     return [v for v in (value if isinstance(value, list) else [value]) if v is not None]
 
 
-def _md_files(root, rel, unused) -> list:
-    """rel 是一个 .md，或者一个文件夹（子文件夹里的名字用冒号接）→ [(名字, 文件)]。"""
-    at = _at(root, rel)
-    if not at:
-        return []
-    if os.path.isfile(at):
-        found = [(os.path.splitext(os.path.basename(at))[0], at)] if at.lower().endswith(".md") else []
-    else:
-        found = []
+def _md_files(root, given, unused) -> list:
+    """given：写的几处，每处是一个 .md，或者一个文件夹（子文件夹里的名字用冒号接）→ [(名字, 文件)]。够多了就不再找。"""
+    found = {}
+    for at in dict.fromkeys(filter(None, (_at(root, rel) for rel in given[:MAX_EACH]))):
+        if os.path.isfile(at):
+            if at.lower().endswith(".md"):
+                found.setdefault(at, os.path.splitext(os.path.basename(at))[0])
+            continue
         for base, dirs, files in os.walk(at):
-            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and _at(root, os.path.relpath(os.path.join(base, d), root)))
-            for f in sorted(files):
-                full = os.path.join(base, f)
-                if f.lower().endswith(".md") and _at(root, os.path.relpath(full, root)):
-                    found.append((os.path.splitext(os.path.relpath(full, at))[0].replace(os.sep, ":"), full))
-    good = [(n, f) for n, f in found if all(NAME_RE.match(part) for part in n.split(":"))]
-    if len(good) < len(found):
-        unused.append("名字里有空格或符号的：" + "、".join(os.path.basename(f) for n, f in found if (n, f) not in good))
-    return good
+            if len(found) > MAX_EACH:
+                break
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "node_modules" and not _is_link(os.path.join(base, d)))
+            for full in (os.path.join(base, f) for f in sorted(files) if f.lower().endswith(".md")):
+                if not _is_link(full):
+                    found.setdefault(full, os.path.splitext(os.path.relpath(full, at))[0].replace(os.sep, ":"))
+    odd = [os.path.basename(f) for f, n in found.items() if not all(NAME_RE.match(part) for part in n.split(":"))]
+    if odd:
+        unused.append("名字里有空格或符号的：" + "、".join(odd[:10]) + ("……" if len(odd) > 10 else ""))
+    return [(n, f) for f, n in found.items() if all(NAME_RE.match(part) for part in n.split(":"))]
 
 
 def _commands(root, manifest, unused) -> list:
@@ -135,7 +145,7 @@ def _commands(root, manifest, unused) -> list:
     given = manifest.get("commands")
     if isinstance(given, dict):
         out = []
-        for name, one in given.items():
+        for name, one in list(given.items())[:MAX_EACH + 1]:
             text = one.get("content") if isinstance(one, dict) else None
             file = "" if isinstance(text, str) else _at(root, one.get("source") if isinstance(one, dict) else one)
             if NAME_RE.match(str(name)) and (file or isinstance(text, str)):
@@ -143,18 +153,18 @@ def _commands(root, manifest, unused) -> list:
             else:
                 unused.append(f"命令 {name}")
         return out
-    return [(n, f, "") for rel in (_paths(given) if given is not None else ["commands"]) for n, f in _md_files(root, rel, unused)]
+    return [(n, f, "") for n, f in _md_files(root, _paths(given) if given is not None else ["commands"], unused)]
 
 
 def _skills(root, manifest) -> list:
     """skills/ 里的，加上 plugin.json 里点名的；都没有时，根上的 SKILL.md 算一本。"""
     given, out = _paths(manifest.get("skills")), []
-    for rel in ["skills", *given]:
-        if not (at := _at(root, rel)):
+    for at in dict.fromkeys(filter(None, (_at(root, rel) for rel in ["skills", *given[:MAX_EACH]]))):
+        if not os.path.isdir(at):
             continue
-        here = [at] if _at(root, os.path.join(os.path.relpath(at, root), "SKILL.md")) else [
-            os.path.join(at, d) for d in sorted(os.listdir(at)) if _at(root, os.path.relpath(os.path.join(at, d, "SKILL.md"), root))] if os.path.isdir(at) else []
-        out += [f for f in here if f not in out]
+        for folder in [at] if os.path.isfile(os.path.join(at, "SKILL.md")) else (os.path.join(at, d) for d in sorted(os.listdir(at))):
+            if len(out) <= MAX_EACH and folder not in out and os.path.isfile(file := os.path.join(folder, "SKILL.md")) and _at(root, os.path.relpath(file, root)):
+                out.append(folder)
     if not out and not given and not os.path.isdir(os.path.join(root, "skills")) and _at(root, "SKILL.md"):
         out = [root]
     return out
@@ -182,7 +192,7 @@ def _read_hooks(root, name, manifest, unused) -> list:
         unused += [e.partition("（只有")[0] for e in errors]
         for h in found:
             args = h.raw.get("args")
-            why = "旧时机" if h.event in _hooks.LEGACY_EVENTS else "带 if 条件，灵犀不会判断" if h.raw.get("if") else "要先填设置" if _SETTING in json.dumps(h.raw) else \
+            why = "旧时机" if h.event in _hooks.LEGACY_EVENTS else "里面有不能用的字符" if _NUL in json.dumps(h.raw) else "带 if 条件，灵犀不会判断" if h.raw.get("if") else "要先填设置" if _SETTING in json.dumps(h.raw) else \
                 "args 不对" if args is not None and not (isinstance(args, list) and all(isinstance(a, str) for a in args)) else ""
             if why:
                 unused.append(f"钩子「{_hooks.EVENT_LABELS[h.event]}」{h.run[:60]}（{why}）")
@@ -191,17 +201,30 @@ def _read_hooks(root, name, manifest, unused) -> list:
     return out
 
 
+def _server_problem(name, cfg) -> str:
+    """这个 MCP 服务用不了的原因；能用是空串。放过去的，显示的和真起的就是同一样东西。"""
+    plain = lambda values: all(isinstance(v, (str, int, float)) for v in values)                                         # noqa: E731
+    if not re.fullmatch(r"[\w.-]{1,60}", name):
+        return "名字里有空格或符号"
+    if not isinstance(cfg, dict) or ("command" in cfg) == ("url" in cfg):
+        return "command 和 url 要写一个，也只能写一个"
+    if not all(isinstance(cfg.get(k, "x"), str) and cfg.get(k, "x").strip() for k in ("command", "url", "cwd")) or not isinstance(cfg.get("args", []), list) \
+            or not isinstance(cfg.get("env", {}), dict) or not plain(cfg.get("args", [])) or not plain(cfg.get("env", {}).values()):
+        return "写得不对"
+    if cfg.get("type", "") not in (("", "stdio") if "command" in cfg else ("", "http", "streamable_http", "sse")):
+        return f"不支持 type={cfg['type']}"
+    words = json.dumps(cfg)
+    return "里面有不能用的字符" if _NUL in words else "要先填设置" if _SETTING in words else "要带请求头或登录" if any(cfg.get(k) for k in ("headers", "headersHelper", "oauth")) else \
+        "要知道是哪个项目，灵犀的服务是所有项目共用的" if "${" + PROJECT in words else ""
+
+
 def _read_servers(root, manifest, unused) -> dict:
     out = {}
     for data in _parts(root, manifest, "mcpServers", ".mcp.json", "mcpServers", unused):
         for name, cfg in data.items():
             if name.startswith("$"):
                 continue
-            text = json.dumps(cfg, ensure_ascii=False)
-            why = "名字里有空格或符号" if not re.fullmatch(r"[\w.-]{1,60}", name) else "写得不对" if not isinstance(cfg, dict) or not (isinstance(cfg.get("command"), str) or isinstance(cfg.get("url"), str)) or not isinstance(cfg.get("args", []), list) \
-                or not isinstance(cfg.get("env") or {}, dict) else "要先填设置" if _SETTING in text else "要带请求头或登录" if any(cfg.get(k) for k in ("headers", "headersHelper", "oauth")) else \
-                "要知道是哪个项目，灵犀的服务是所有项目共用的" if "${" + PROJECT in text else "不支持 " + str(cfg["type"]) if cfg.get("type", "stdio") not in ("stdio", "http", "streamable_http", "sse") else ""
-            if why:
+            if why := _server_problem(name, cfg):
                 unused.append(f"MCP 服务 {name[:60]}（{why}）")
                 out.pop(name, None)                      # 后面的盖过前面的，盖它的用不了，也不能退回去用前面那个
             else:
@@ -210,7 +233,14 @@ def _read_servers(root, manifest, unused) -> dict:
 
 
 def read(folder, name="") -> Plugin:
-    """一个文件夹里有哪些东西。name：没写名字时叫什么（默认是文件夹名）。不像插件的抛 ValueError，话能直接给用户看。"""
+    """一个文件夹里有哪些东西。name：没写名字时叫什么（默认是文件夹名）。不像插件的抛 ValueError，话能直接给用户看；读不了抛 OSError。"""
+    try:
+        return _look(folder, name)
+    except RecursionError as e:
+        raise ValueError("里面的配置套得太深了") from e
+
+
+def _look(folder, name) -> Plugin:
     root = os.path.realpath(folder)
     if not os.path.isdir(root):
         raise ValueError("这个文件夹不在了")
@@ -220,7 +250,7 @@ def read(folder, name="") -> Plugin:
         raise ValueError(f"插件的名字「{name[:60]}」不能用：只能有字母、数字、汉字、- 和 _，不超过 40 个字")
     unused = [f"{word}" for key, file, word in _UNUSED if key and manifest.get(key) or file and os.path.exists(os.path.join(root, file))]
     commands, servers = _commands(root, manifest, unused), _read_servers(root, manifest, unused)
-    agents = [a for rel in (_paths(manifest["agents"]) if manifest.get("agents") is not None else ["agents"]) for a in _md_files(root, rel, unused)]
+    agents = _md_files(root, _paths(manifest["agents"]) if manifest.get("agents") is not None else ["agents"], unused)
     skills, found = _skills(root, manifest), _read_hooks(root, name, manifest, unused)
     if wants := manifest.get("dependencies"):
         unused.append("它还要别的插件，要用得自己装：" + "、".join(str(d.get("name", d) if isinstance(d, dict) else d)[:60] for d in (wants if isinstance(wants, (list, dict)) else [wants])))
@@ -230,7 +260,7 @@ def read(folder, name="") -> Plugin:
         raise ValueError(f"钩子或 MCP 服务太多、太长，没法让你看清楚它要运行什么，不装（钩子最多 {MAX_HOOKS} 个，一条命令最多 {MAX_RUN} 字）")
     for word, had in (("命令", commands), ("手册", skills), ("子 Agent", agents)):
         if len(had) > MAX_EACH:
-            unused.append(f"{word}只用前 {MAX_EACH} 个，一共 {len(had)} 个")
+            unused.append(f"{word}太多了，只用前 {MAX_EACH} 个")
     line = lambda key, size: " ".join(str(manifest.get(key) or "").split())[:size]                                       # noqa: E731
     return Plugin(name, root, line("displayName", 60), line("version", 30), line("description", 300), tuple(commands[:MAX_EACH]), tuple(agents[:MAX_EACH]),
                   tuple(skills[:MAX_EACH]), tuple(found), servers, tuple(dict.fromkeys(unused)), manifest.get("defaultEnabled") is not False)
@@ -268,18 +298,26 @@ def _stamp(folder) -> tuple:
     return tuple(out)
 
 
-def _one(name, folder) -> Plugin | None:
+def _one(name, folder) -> tuple:
+    """→ (装着的这个；没装过是 None, 能不能记住)。"""
+    old = _seen.get(folder, (None, None))[1]
+    on, source = None, ""
     try:
         mark = _json(os.path.join(folder, MARK))
+        if not mark:
+            return None, True
+        on, source = mark.get("enabled") is True, str(mark.get("from") or "")
+        p = replace(read(folder, name), name=name, enabled=on, source=source)
+        if mark.get("runs") != p.digest():
+            raise ValueError("装好以后，里面要自己运行的东西被改过，先停着。点「更新」重新看一遍，或者删掉")
+        return p, True
+    except OSError as e:                                 # 正被别的程序占着：接着用上次读到的（开关照现在的），下回再读
+        return (replace(old, enabled=old.enabled if on is None else on) if old and not old.problem else Plugin(name, folder, enabled=bool(on), source=source, problem=f"现在读不了：{e}")), False
     except ValueError as e:
-        return Plugin(name, folder, enabled=False, problem=str(e))
-    if not mark:
-        return None
-    on, source = mark.get("enabled") is True, str(mark.get("from") or "")
-    try:
-        return replace(read(folder, name), name=name, enabled=on, source=source)
-    except (OSError, ValueError) as e:
-        return Plugin(name, folder, enabled=on, source=source, problem=str(e))
+        return Plugin(name, folder, enabled=bool(on), source=source, problem=str(e)), True
+    except Exception as e:
+        logger.exception(f"插件「{name}」读不了")
+        return Plugin(name, folder, enabled=bool(on), source=source, problem=f"读不了：{type(e).__name__} {e}"), True
 
 
 def installed() -> list:
@@ -292,19 +330,26 @@ def installed() -> list:
     for name in names:
         folder = os.path.join(home(), name)
         stamp = _stamp(folder)
-        if _seen.get(folder, (None,))[0] != stamp:
-            _seen[folder] = stamp, _one(name, folder)
-        out.append(_seen[folder][1])
+        kept = _seen.get(folder)
+        if kept is None or kept[0] != stamp:
+            got, sure = _one(name, folder)
+            kept = stamp, got
+            if sure:
+                _seen[folder] = kept
+        out.append(kept[1])
     return [p for p in out if p is not None]
+
+
+_going: set = set()                      # 正在叫它的服务放手的：这一会儿当它关着（只记在内存里，半路退出也不会从此关了）
 
 
 def active() -> list:
     """开着的、读得了的。"""
-    return [p for p in installed() if p.enabled and not p.problem]
+    return [p for p in installed() if p.enabled and not p.problem and p.name not in _going]
 
 
 def find(name) -> Plugin | None:
-    return next((p for p in installed() if p.name.casefold() == str(name).casefold()), None)
+    return next((p for p in installed() if name and p.name.casefold() == name.casefold()), None)
 
 
 # ── 交给别处用的：变量换好 ──
@@ -326,22 +371,27 @@ def fill(p: Plugin, words: str) -> str:
 
 
 def servers() -> dict:
-    """开着的插件带的 MCP 服务：{插件名-服务名: 和 config.json 里一样的配置}。"""
+    """开着的插件带的 MCP 服务：{插件名:服务名: 和 config.json 里一样的配置}。"""
     out = {}
     for p in active():
         for name, cfg in p.servers.items():
-            made = {"description": f"插件「{p.title or p.name}」带的" + (f"：{p.about}" if p.about else ""), "plugin": (p.name, name)}
-            if isinstance(cfg.get("command"), str):
-                command = fill(p, cfg["command"])
-                if not os.path.isabs(command) and (command.startswith(".") or "/" in command or "\\" in command):
-                    command = os.path.join(p.folder, command)            # 相对路径从插件里算
-                made |= {"command": command, "args": [fill(p, str(a)) for a in cfg.get("args") or []], "cwd": fill(p, str(cfg.get("cwd") or "")) or None,
-                         "env": {ROOT: p.folder, DATA: data_dir(p.name), **{str(k): fill(p, str(v)) for k, v in (cfg.get("env") or {}).items()}}}
-                os.makedirs(data_dir(p.name), exist_ok=True)
-            else:
-                made |= {"url": fill(p, cfg["url"]), "transport": {"http": "streamable_http"}.get(cfg.get("type"), cfg.get("type") or "auto")}
-            out[f"{p.name}-{name}"] = made
+            try:
+                out[f"{p.name}:{name}"] = _server(p, name, cfg)
+            except OSError as e:                         # 建不了它存东西的文件夹：只少这一个，别的服务照起
+                logger.warning(f"插件「{p.name}」的 MCP 服务 {name} 起不了：{e}")
     return out
+
+
+def _server(p, name, cfg) -> dict:
+    made = {"description": f"插件「{p.title or p.name}」带的" + (f"：{p.about}" if p.about else ""), "plugin": (p.name, name)}
+    if "url" in cfg:
+        return made | {"url": fill(p, cfg["url"]), "transport": {"http": "streamable_http"}.get(cfg.get("type"), cfg.get("type") or "auto")}
+    os.makedirs(data_dir(p.name), exist_ok=True)
+    command, here = fill(p, cfg["command"]), fill(p, cfg.get("cwd", ""))
+    if not os.path.isabs(command) and (command.startswith(".") or "/" in command or "\\" in command):
+        command = os.path.normpath(os.path.join(p.folder, command))                 # 相对路径从插件里算
+    return made | {"command": command, "args": [fill(p, str(a)) for a in cfg.get("args", [])], "cwd": os.path.normpath(os.path.join(p.folder, here)) if here else None,
+                   "env": {ROOT: p.folder, DATA: data_dir(p.name), **{k: fill(p, str(v)) for k, v in cfg.get("env", {}).items()}}}
 
 
 def hooks() -> list:
@@ -364,11 +414,16 @@ def bash() -> str:
 
 
 def _for_cmd(p, words) -> str:
-    """没有 bash，交给 cmd：它不认 ${…}。带空格的路径加引号，斜杠换成反的（cmd 把 / 当开关）。"""
+    """没有 bash，交给 cmd：它不认 ${…} 和单引号。带空格的路径加引号，斜杠换成反的（cmd 把 / 当开关）。"""
+    at = r"\$\{" + ROOT + r"\}"
+    words = re.sub(rf"\$({ROOT}|{DATA})\b", r"${\1}", words)
+    words = re.sub(rf"'([^'\"]*{at}[^'\"]*)'", r'"\1"', words)
+    words = re.sub(rf'"({at})"([^\s"\'|&;<>]*)', r'"\1\2"', words)
+
     def path(m):
         full = p.folder + m[2].replace("/", "\\")
         return m[1] + full if m[1] or " " not in full else f'"{full}"'
-    return fill(p, re.sub(r"([\"']?)\$\{" + ROOT + r"\}([^\s\"'|&;<>]*)", path, words))
+    return fill(p, re.sub(rf"([\"']?){at}([^\s\"'|&;<>]*)", path, words))
 
 
 def hook_call(hook, cwd) -> tuple[object, bool, dict]:
@@ -376,22 +431,23 @@ def hook_call(hook, cwd) -> tuple[object, bool, dict]:
     p = Plugin(hook.plugin, hook.path)
     env = {ROOT: p.folder, DATA: data_dir(p.name)}
     os.makedirs(data_dir(p.name), exist_ok=True)
-    fill_all = lambda s: fill(p, s.replace("${" + PROJECT + "}", cwd or ""))                                              # noqa: E731
+    own = lambda s: text(p, s).replace("${" + PROJECT + "}", cwd or "")                                                   # noqa: E731
     if hook.raw.get("args") is not None:                 # 写明了参数的：不过 shell
-        program = fill_all(_hooks._cmd_of(hook.raw))
-        return [shutil.which(program) or program, *(fill_all(a) for a in hook.raw["args"])], False, env
+        program = own(_hooks._cmd_of(hook.raw))
+        return [shutil.which(program) or program, *(own(a) for a in hook.raw["args"])], False, env
     if hook.raw.get("shell") == "powershell":
-        return [shutil.which("pwsh") or shutil.which("powershell") or "powershell", "-NoProfile", "-NonInteractive", "-Command", fill_all(hook.run)], False, env
+        return [shutil.which("pwsh") or shutil.which("powershell") or "powershell", "-NoProfile", "-NonInteractive", "-Command", own(hook.run)], False, env
     if os.name != "nt":
         return hook.run, True, env
     if at := bash():
-        return [at, "-c", hook.run], False, {k: v.replace("\\", "/") for k, v in env.items()} | {PROJECT: (cwd or "").replace("\\", "/")}
+        # 命令放在环境变量里交过去：写在命令行上的话，引号和反斜杠会被 Windows 和 bash 各拆一遍，拆坏了退出码正好是 2，等于拦下
+        return [at, "-c", 'eval "$LINGXI_HOOK_RUN"'], False, {k: v.replace("\\", "/") for k, v in env.items()} | {PROJECT: (cwd or "").replace("\\", "/"), "LINGXI_HOOK_RUN": hook.run}
     return _for_cmd(p, hook.run.replace("${" + PROJECT + "}", cwd or "")), True, env
 
 
 # ── 装、开关、删 ──
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 def _under(path, folder) -> bool:
@@ -404,7 +460,7 @@ def _copy(src, dst) -> None:
     files = size = 0
     for base, dirs, names in os.walk(src):
         rel = os.path.relpath(base, src)
-        dirs[:] = [d for d in dirs if d != ".git" and not _is_link(os.path.join(base, d))]
+        dirs[:] = [d for d in dirs if d != ".git" and not _is_link(os.path.join(base, d))]      # junction 要自己挡：os.walk 照样进去
         os.makedirs(os.path.join(dst, rel), exist_ok=True)
         for n in names:
             full = os.path.join(base, n)
@@ -431,18 +487,46 @@ def _wipe(folder) -> None:
     shutil.rmtree(folder, onexc=again)
 
 
-def _sweep() -> None:
-    """上次没删干净的、装到一半的。"""
-    try:
-        left = [n for n in os.listdir(home()) if n.startswith((".old-", ".new-"))]
-    except OSError:
-        return
-    for n in left:
-        _wipe(os.path.join(home(), n))
+_ours: set = set()                       # 这次启动里自己造的中转文件夹
 
 
-def _spare(kind) -> str:
-    return os.path.join(home(), f".{kind}-{uuid.uuid4().hex[:8]}")
+def _spare(kind, name) -> str:
+    """中转的文件夹：new 抄到一半的，old 换下来的，gone 要删的。"""
+    path = os.path.join(home(), f".{kind}-{int(time.time())}-{uuid.uuid4().hex[:6]}-{name}")
+    _ours.add(path)
+    return path
+
+
+def tidy() -> None:
+    """上次没做完的收拾好：换到一半的放回去，别的删掉。别人（另一个灵犀）刚造的可能正用着，过一阵再说。"""
+    with _lock:
+        try:
+            left = [(n, m) for n in os.listdir(home()) if (m := re.fullmatch(r"\.(old|new|gone)-(\d+)-[0-9a-f]{6}-(.+)", n))]
+        except OSError:
+            return
+        for n, m in left:
+            path, back = os.path.join(home(), n), os.path.join(home(), m[3])
+            if path not in _ours and time.time() - int(m[2]) < 600:
+                continue
+            if m[1] == "old" and os.path.isfile(os.path.join(path, MARK)) and not os.path.exists(back):
+                try:
+                    _shift(path, back, 3)
+                except OSError as e:
+                    logger.warning(f"插件「{m[3]}」没放回去：{e}")
+            else:
+                _wipe(path)
+
+
+def _shift(src, dst, tries=20) -> None:
+    """改名。有人正开着里面的文件（灵犀自己在读也算）就改不了，等一等再试。"""
+    for left in range(tries, 0, -1):
+        try:
+            os.replace(src, dst) if os.path.isfile(src) else os.rename(src, dst)
+            return
+        except OSError:
+            if left == 1 or not os.path.exists(src):
+                raise
+            time.sleep(0.1)
 
 
 def _mark(folder, **values) -> None:
@@ -450,29 +534,25 @@ def _mark(folder, **values) -> None:
     data = {**_json(path), **values}
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(path + ".tmp", path)
+    _shift(path + ".tmp", path)
 
 
-def _move_out(p, release) -> str:
-    """把装着的那份挪开，返回挪到哪了。被它自己的 MCP 服务占着：先停用、叫 release 放开，再试几次。还不行抛 OSError，那时它还在原处、开关照旧。"""
-    away = _spare("old")
+@contextlib.contextmanager
+def _let_go(p, release):
+    """它开着的 MCP 服务占着它的文件夹：叫 release 不带它重连一遍，里面的事做完再说。没做成就再连一遍，带上它。"""
+    if release is None or not (p.enabled and p.servers):
+        yield
+        return
+    _going.add(p.name)
     try:
-        os.rename(p.folder, away)
-        return away
-    except OSError:
-        if release is None or not p.servers:
-            raise
-    _mark(p.folder, enabled=False)
-    release()
-    for _ in range(20):
-        try:
-            os.rename(p.folder, away)
-            return away
-        except OSError as e:
-            error = e
-            time.sleep(0.25)
-    _mark(p.folder, enabled=p.enabled)
-    raise error
+        release()
+        yield
+    except BaseException:
+        _going.discard(p.name)
+        release()
+        raise
+    finally:
+        _going.discard(p.name)
 
 
 def install(folder, seen: Plugin, release=None) -> Plugin:
@@ -481,24 +561,30 @@ def install(folder, seen: Plugin, release=None) -> Plugin:
     if _under(folder, home()) or _under(home(), folder):
         raise ValueError("这个文件夹在灵犀自己的数据里，选插件原来的那个文件夹")
     with _lock:
-        _sweep()
-        old, fresh = find(seen.name), _spare("new")
+        tidy()
+        old, fresh, away = find(seen.name), _spare("new", seen.name), ""
         dest = old.folder if old else os.path.join(home(), seen.name)
         try:
             os.makedirs(fresh)
             _copy(os.path.realpath(folder), fresh)
-            if read(fresh, seen.name).what() != seen.what():
+            made = read(fresh, seen.name)
+            if made.what() != seen.what():
                 raise ValueError("装的时候里面的东西变了，和你刚才看的不一样，没有装。再选一次，重新看看。")
-            _mark(fresh, **{"from": os.path.realpath(folder), "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "enabled": old.enabled if old else seen.start_on})
+            _mark(fresh, **{"from": os.path.realpath(folder), "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "enabled": old.enabled if old else seen.start_on, "runs": made.digest()})
             if not old and os.path.exists(dest):
                 raise ValueError(f"{dest} 已经在了，可它不是装上去的，灵犀不动它。先把它挪走。")
-            away = _move_out(old, release) if old else ""
+            if old:
+                away = _spare("old", old.name)
+                try:
+                    _shift(dest, away, 5)
+                except OSError:
+                    with _let_go(old, release):
+                        _shift(dest, away)
             try:
-                os.rename(fresh, dest)
+                _shift(fresh, dest)
             except OSError:
                 if away:
-                    os.rename(away, dest)
-                    _mark(dest, enabled=old.enabled)
+                    _shift(away, dest)
                 raise
             if away:
                 _wipe(away)
@@ -518,12 +604,22 @@ def switch(name, on: bool) -> None:
 
 
 def remove(name, release=None) -> None:
-    """删掉，它自己存的东西也删。"""
+    """删掉，它自己存的东西也删。哪一样挪不开就都不动，抛 OSError。"""
     with _lock:
-        _sweep()
+        tidy()
         p = find(name)
         if p is None:
             return
-        _wipe(_move_out(p, release))
-        _wipe(data_dir(p.name))
+        gone, data, kept = _spare("gone", p.name), _spare("gone", p.name), data_dir(p.name)
+        with _let_go(p, release):
+            if os.path.isdir(kept):
+                _shift(kept, data)
+            try:
+                _shift(p.folder, gone)
+            except OSError:
+                if os.path.isdir(data):
+                    _shift(data, kept)
+                raise
+        _wipe(gone)
+        _wipe(data)
     logger.info(f"插件「{name}」删掉了")

@@ -97,6 +97,10 @@ TOOL_ALIASES = {
     "notebookedit": ("notebook_edit",),
 }
 
+# 反过来：灵犀的工具在那边叫什么（matcher 写成正则、整个名字对的时候用）
+_CLAUDE_NAMES = dict(bash="Bash", write="Write", edit="Edit", multiedit="MultiEdit", read="Read", grep="Grep", glob="Glob", ls="LS", webfetch="WebFetch", websearch="WebSearch",
+                     task="Task", notebookedit="NotebookEdit")
+
 # 决定（PreToolUse）
 ALLOW, DENY, ASK = "allow", "deny", "ask"
 _RANK = {"": 0, ALLOW: 1, ASK: 2, DENY: 3}
@@ -698,7 +702,7 @@ def match_tool(patterns: tuple, names) -> bool:
         rx = re.compile("|".join(patterns))
     except re.error:
         return False
-    return any(rx.fullmatch(n) for n in names)
+    return any(rx.fullmatch(n) for n in [*names, *(_CLAUDE_NAMES[a] for a, ours in TOOL_ALIASES.items() if a in _CLAUDE_NAMES and any(n in ours for n in names))])
 
 
 def tool_names(name: str, args) -> tuple:
@@ -907,7 +911,7 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
             call, shell=shell, cwd=cwd or None, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except OSError as e:
+    except (OSError, ValueError) as e:                   # ValueError：命令里有空字符这类交不出去的
         run.outcome, run.reason = ERROR, f"起不来：{e}"
         run.duration = time.monotonic() - t0
         return _remember(hook, run)

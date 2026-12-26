@@ -118,13 +118,19 @@ def make_hooks_file(scope, project) -> str:
 
 # ── 插件 ──
 
-# 换行、看不见的、会把字倒过来排的：命令里夹着这些，用户看到的就不是要运行的
-_HIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]|[\U000e0000-\U000e0fff]")
+# 画出来是空白、可 str.isprintable 说看得见的：韩文填充符、盲文空格、变体选择符……
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 
 
 def plain(words) -> str:
-    """别人写的字，画在一行里：换行画成 ⏎，看不见的画成编号。"""
-    return _HIDDEN.sub(lambda m: " ⏎ " if m[0] == "\n" else " " if m[0] in "\t\r" else f"⟨U+{ord(m[0]):04X}⟩", str(words))
+    """要给用户看清楚的命令、名字，画在一行里：换行画成 ⏎，看不见的画成编号，一长串空格写成几个。夹着这些，看到的就不是要运行的。"""
+    out = "".join(c if c.isprintable() and not _BLANK.match(c) else " ⏎ " if c == "\n" else " " if c in "\t\r" else f"⟨U+{ord(c):04X}⟩" for c in str(words))
+    return re.sub(" {4,}", lambda m: f" ␣×{len(m[0])} ", out)
+
+
+def label(words) -> str:
+    """插件的名字、介绍：看不见的、会把字倒过来排的去掉就行。"""
+    return "".join(c for c in " ".join(str(words).split()) if c.isprintable() or c == "\u200d").strip()
 
 
 def plugin_count(p) -> str:
@@ -134,7 +140,7 @@ def plugin_count(p) -> str:
 
 def server_call(cfg) -> str:
     """一个 MCP 服务要起什么、连哪里，写全：参数、环境变量、在哪个文件夹里跑。"""
-    call = cfg.get("url") or hooks.shown_call(cfg["command"], [str(a) for a in cfg.get("args") or []])
+    call = cfg["url"] if "url" in cfg else hooks.shown_call(cfg["command"], [str(a) for a in cfg.get("args") or []])
     env = " ".join(f"{k}={v}" for k, v in (cfg.get("env") or {}).items())
     return call + (f"　环境变量 {env}" if env else "") + (f"　在 {cfg['cwd']} 里" if cfg.get("cwd") else "")
 
@@ -143,9 +149,10 @@ def plugin_detail(p) -> str:
     """装之前、点「看看」时列的：会自己跑的在最前面，一条不落。"""
     out = []
     if p.hooks:
-        out += ["会自己运行的钩子：", *(f"  {hooks.EVENT_LABELS[h.event]}{f'（{plain(chr(124).join(h.match))}）' if h.match else ''}　{plain(h.run)}" for h in p.hooks), ""]
+        how = lambda h: "（PowerShell）" * (h.raw.get("shell") == "powershell") + "（在后台）" * (h.raw.get("async") is True)       # noqa: E731
+        out += ["会自己运行的钩子：", *(f"  {hooks.EVENT_LABELS[h.event]}{f'（{plain(chr(124).join(h.match))}）' if h.match else ''}{how(h)}　{plain(h.run)}" for h in p.hooks), ""]
     if p.servers:
-        out += ["会启动的 MCP 服务：", *(f"  {name}　{plain(server_call(cfg))}" for name, cfg in p.servers.items()), ""]
+        out += ["会启动的 MCP 服务：", *(f"  {plain(name)}　{plain(server_call(cfg))}" for name, cfg in p.servers.items()), ""]
     if p.commands:
         out += ["命令：" + "、".join(f"/{p.name}:{name}" for name, *_ in p.commands), ""]
     if p.skills:
@@ -159,10 +166,10 @@ def plugin_detail(p) -> str:
 
 def install_words(p, old) -> dict:
     """装之前问的那句（参数同 ui/dialogs.confirm_danger）。old：装着的那份。"""
-    name = plain(p.title or p.name)
-    version = f"（{plain(old.version) or '没写版本'} → {plain(p.version) or '没写版本'}）" if old else f"（{plain(p.version)}）" if p.version else ""
+    name = label(p.title) or p.name
+    version = f"（{label(old.version) or '没写版本'} → {label(p.version) or '没写版本'}）" if old else f"（{label(p.version)}）" if label(p.version) else ""
     runs = "它的钩子和 MCP 服务会在你的电脑上直接运行，装好以后不再问你。灵犀没有检查过它的脚本，只装信得过的。" if p.runs else "它不会自己运行什么，只是一些写给模型看的话。"
-    return {"title": f"{'更新' if old else '安装'}插件「{name}」{version}？", "text": plain(p.about) or "（它没写自己是做什么的）", "informative": f"里面有 {plugin_count(p)}。{runs}",
+    return {"title": f"{'更新' if old else '安装'}插件「{name}」{version}？", "text": label(p.about) or "（它没写自己是做什么的）", "informative": f"里面有 {plugin_count(p)}。{runs}",
             "detail": plugin_detail(p), "detail_label": "里面有什么", "confirm_text": "更新" if old else "安装", "tone": "warning"}
 
 
@@ -170,8 +177,8 @@ def plugin_rows(row_key) -> list:
     rows = []
     for p in plugins.installed():
         buttons = [_button("showPlugin", "看看"), *([_button("updatePlugin", "更新", f"从 {p.source} 再抄一份，装之前先给你看")] if p.source else []), _button("deletePlugin", "删除")]
-        rows.append(_row(row_key(p.name), plain(p.title or p.name), " · ".join(t for t in (plugin_count(p), plain(p.about)) if t), buttons if not p.problem else buttons[1:],
-                         tip=plain(p.about), where=plain(p.version), state=p.problem, bad=bool(p.problem), on=p.enabled))
+        rows.append(_row(row_key(p.name), label(p.title) or p.name, " · ".join(t for t in (plugin_count(p), label(p.about)) if t), buttons if not p.problem else buttons[1:],
+                         tip=label(p.about), where=label(p.version), state=p.problem, bad=bool(p.problem), on=p.enabled))
     return rows
 
 
@@ -234,7 +241,7 @@ def delete_words(name, thing) -> dict:
     if name == "hooks":
         return {"title": f"删除钩子「{thing.label}」？", "text": "会从配置文件里删掉这一项。", "detail": thing.run}
     if name == "plugins":
-        return {"title": f"删除插件「{plain(thing.title or thing.name)}」？", "text": "它带的命令、手册、钩子、MCP 服务都没有了，它自己存的东西也一起删，不能恢复。", "informative": "原来的文件夹不动。"}
+        return {"title": f"删除插件「{label(thing.title) or thing.name}」？", "text": "它带的命令、手册、钩子、MCP 服务都没有了，它自己存的东西也一起删，不能恢复。", "informative": "原来的文件夹不动。"}
     if name == "memories":
         return {"title": "删掉这一条？", "text": thing, "informative": "以后的对话里灵犀就看不到它了。"}
     if name == "schedules":

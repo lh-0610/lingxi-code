@@ -173,17 +173,16 @@ def test_late_always_loaded_server_rebinds_the_models(mcp_state, monkeypatch):
 def test_background_thread_registers_a_server_that_connects_after_the_wait(mcp_state, monkeypatch):
     """走真的守护线程：就绪等待超时之后才连上的 server，工具也进表。"""
     mcp = mcp_state
-    real_wait_for = asyncio.wait_for
-    monkeypatch.setattr(mcp.asyncio, "wait_for", lambda aw, timeout: real_wait_for(aw, 0.2))
+    monkeypatch.setattr(mcp, "READY_S", 0.2)
 
-    async def server(name, cfg):
+    async def server(name, cfg, stop):
         await asyncio.sleep(0 if name == "fast" else 0.6)
         mcp._server_tools[name] = [_remote_tool("t")]
         mcp._sessions[name] = object()
         mcp._server_ready_events[name].set()
         mcp._add_late_tools(name)
         if name == "slow":
-            mcp._shutdown_event.set()
+            stop.set()
 
     monkeypatch.setattr(mcp, "_server_loop", server)
     monkeypatch.setattr(mcp, "_server_ready_events", {})
