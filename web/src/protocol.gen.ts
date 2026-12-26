@@ -16,7 +16,7 @@ export interface Setup {
 export interface ToolInfo {
   name: string;
   verb: string;
-  kind: "edit" | "read" | "list" | "search" | "cmd" | "web" | "browser" | "other";
+  kind: "edit" | "ask" | "read" | "list" | "search" | "cmd" | "web" | "browser" | "other";
   icon: string;
   live: boolean;
   alone: boolean;

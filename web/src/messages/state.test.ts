@@ -56,6 +56,20 @@ describe('收起过程', () => {
     expect(kinds(stopped)).not.toContain('sum');
     expect(kinds(run([['user']], stopped))).toEqual(['body', 'sum', 'group（收）']);
   });
+  const ask = tool('q', { name: '问你', verb: '问你', kind: 'ask', alone: true });
+  it('问过用户的：问的那一行和前面那段话留着，别的照收，次数只算收起来的', () => {
+    const s = run([['user'], ['turn', 'm', '', true], ['final', 'b1', '先看看'], tool('t'), ['think'], ['thinkEnd'], ['final', 'b2', '一长段清单'], ask,
+      ['toolSet', 'q', { line: '做哪块 → 先不做' }], ['think'], ['thinkEnd'], ['final', 'b3', '好，那先不动'], ['actions', 'a', true], ['endRun']]);
+    expect(kinds(s)).toEqual(['sum', 'body（收）', 'group（收）', 'think（收）', 'body', 'tool', 'think（收）', 'body', 'actions']);
+    expect(find(s, 'body').filter(b => !b.folded).map(b => b.id)).toEqual(['b2', 'b3']);
+    expect(find(s, 'sum')[0]!.text).toBe('调用了 1 次工具，思考 2 次');
+  });
+  it('说完又动了别的才问：前面那段话照样留着；问了几次，每次前面的都留', () => {
+    const s = run([['user'], ['turn', 'm', '', true], ['final', 'b1', '方案一'], tool('t'), ask, ['final', 'b2', '方案二'], tool('q2', { kind: 'ask', alone: true }), tool('u'), ['final', 'b3', '好了'], ['endRun']]);
+    expect(kinds(s)).toEqual(['body', 'sum', 'group（收）', 'tool', 'body', 'tool', 'group（收）', 'body']);
+  });
+  it('只问了一句、没有别的过程：没什么可收', () =>
+    expect(kinds(run([['user'], ['turn', 'm', '', true], ask, ['final', 'b', '好'], ['endRun']]))).toEqual(['tool', 'body']));
   it('只收一次', () => expect(find(run([...answered, ['endRun'], ['collapse'], ['user']]), 'sum')).toHaveLength(1));
 });
 

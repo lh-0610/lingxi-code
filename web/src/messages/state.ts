@@ -130,7 +130,11 @@ function add(s: State, block: NewBlock, now: number): State {
   };
 }
 
+/** 停下来问用户的那一行（选项、交方案）。 */
+const asks = (b: Block) => b.kind === 'tool' && b.tool.kind === 'ask';
+
 /** 收起过程：思考、工具、步骤和中间的过渡回复收成一行，只露最后一段回答。
+    问过用户的，问的那一行和它前面最近的一段话也露着：用户是看着那段话选的，往往正文就在那里，收掉就只剩一句「好，那就这样」。
     needAnswer：最后一块是回答才收（运行结束时用）；停在工具上、报了错的那轮要看得到停在哪。 */
 function collapse(r: Round, needAnswer: boolean): Round {
   return mapTurns(r, t => {
@@ -140,11 +144,12 @@ function collapse(r: Round, needAnswer: boolean): Round {
     const end = at < 0 ? -1 : all[at + 1]?.kind === 'actions' ? at + 1 : at;
     const answers = (i: number) => at >= 0 && i >= at && i <= end;
     if (needAnswer && (!all.length || !answers(all.length - 1))) return t;
-    const process = (b: Block) => ['think', 'group', 'tool', 'hook', 'step'].includes(b.kind);
-    const tools = all.reduce((n, b) => n + (b.kind === 'group' ? b.rows.length : b.kind === 'tool' ? 1 : 0), 0);
+    const told = new Set(all.flatMap((b, i) => (asks(b) ? [all.findLastIndex((x, j) => j < i && x.kind === 'body')] : [])));
+    const process = (b: Block) => !asks(b) && ['think', 'group', 'tool', 'hook', 'step'].includes(b.kind);
+    const tools = all.reduce((n, b) => n + (b.kind === 'group' ? b.rows.length : b.kind === 'tool' && !asks(b) ? 1 : 0), 0);
     const thinks = all.filter(b => b.kind === 'think').length;
     if (!tools && !thinks) return t;
-    const hide = (b: Block, i: number) => process(b) || (!answers(i) && (b.kind === 'body' || b.kind === 'actions'));
+    const hide = (b: Block, i: number) => process(b) || (!answers(i) && !told.has(i) && (b.kind === 'body' || b.kind === 'actions'));
     const text = [tools && `调用了 ${tools} 次工具`, thinks && `思考 ${thinks} 次`].filter(Boolean).join('，');
     const blocks = all.map((b, i) => (hide(b, i) ? { ...b, folded: true } : b));
     blocks.splice(all.findIndex(hide), 0, { id: `${t.id}-sum`, kind: 'sum', text });

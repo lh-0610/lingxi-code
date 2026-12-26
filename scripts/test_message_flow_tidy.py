@@ -6,7 +6,9 @@ import pytest
 
 import live_page
 from live_page import middle, mouse, nap, open_window, press, select_words, spin
+from src import state, streaming
 from src.control.message_text import Quote, with_quotes
+from src.tools_ask import normalize, result_text
 
 
 @pytest.fixture(scope="module")
@@ -316,6 +318,46 @@ class TestRecoveryNote:
             "lingxi_internal": True, "lingxi_kind": RESUME_KIND,
             "lingxi_recovery": {"note": "🔄 继续任务\n现场变化：1 个文件已删除"}})])
         assert texts(mv, ".rec-head") == ["继续任务详情"] and texts(mv, ".bubble") == []
+
+
+ASKED = {"questions": [{"question": "先做哪一块？", "header": "做哪块", "options": [{"label": "沙箱"}, {"label": "暂时不动手"}]}]}
+
+
+def _what_shows(mv):
+    return texts(mv, ".turn > .blk:not([data-kind=actions])")
+
+
+def test_what_the_user_was_asked_about_stays_after_the_run(mv):
+    """先写一长段、再弹选项：选完以后那一长段和选了什么都还在，不能跟着过程收掉（2026-12-26 用户实测：整份清单不见了，只剩一句「好」）。"""
+    start(mv)
+    mv.handle("我先看看。", "ai_msg")
+    tool(mv, "📖 读取文件", "a.py", "x")
+    mv.handle("缺这几样：沙箱、远程。", "ai_msg")
+    name, detail = streaming.describe_tool_call("ask_user", ASKED)
+    tool(mv, name, detail, "用户的回答：\n- 先做哪一块？ → 暂时不动手\n")
+    mv.handle("好，那先不动。", "ai_msg")
+    answer(mv, "好，那先不动。")
+    fold, told, row, end = _what_shows(mv)
+    assert (fold, told, end) == ("调用了 1 次工具", "缺这几样：沙箱、远程。", "好，那先不动。") and "问你" in row and "做哪块" in row
+    tap(mv, ".sum")
+    assert "我先看看。" in _what_shows(mv), "点开还是全都看得到"
+
+
+def test_reopening_shows_what_was_asked_and_chosen(window, mv, monkeypatch):
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+    qs, _ = normalize(ASKED["questions"])
+    said = result_text(qs, [{"picked": ["暂时不动手"], "other": ""}])
+    plan = {"title": "加沙箱", "plan": "第一步"}
+    monkeypatch.setattr(state, "chat_history", [
+        SystemMessage(content="t"), HumanMessage(content="还缺什么"),
+        AIMessage(content="我先看看。", tool_calls=[{"name": "read_file", "args": {"path": "a.py"}, "id": "c1"}]), ToolMessage(content="x", tool_call_id="c1"),
+        AIMessage(content="缺这几样：沙箱、远程。", tool_calls=[{"name": "ask_user", "args": ASKED, "id": "c2"}]), ToolMessage(content=said, tool_call_id="c2"),
+        AIMessage(content="那就先出个方案。", tool_calls=[{"name": "propose_plan", "args": plan, "id": "c3"}]), ToolMessage(content="好", tool_call_id="c3"),
+        AIMessage(content="好，那先不动。")])
+    window._redraw_chat()
+    fold, told, row, more, second, end = _what_shows(mv)
+    assert (fold, told, more, end) == ("调用了 1 次工具", "缺这几样：沙箱、远程。", "那就先出个方案。", "好，那先不动。")
+    assert "做哪块 → 暂时不动手" in row and "方案" in second
 
 
 def test_jumping_to_a_step_opens_its_round_and_marks_it(mv):

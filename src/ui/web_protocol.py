@@ -40,7 +40,7 @@ class Setup(TypedDict):
 class ToolInfo(TypedDict):
     name: str
     verb: str
-    kind: Literal["edit", "read", "list", "search", "cmd", "web", "browser", "other"]
+    kind: Literal["edit", "ask", "read", "list", "search", "cmd", "web", "browser", "other"]
     icon: str
     live: bool
     alone: bool                              # 单独一行，不进分组

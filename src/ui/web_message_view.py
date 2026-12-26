@@ -533,7 +533,7 @@ class WebMessageView(Box):
         kind = _tc.kind_of(name)
         self._send("tool", t.id, {
             "name": name, "verb": _tc.verb_of(name), "kind": kind, "icon": icon, "live": self._turn_live,
-            "alone": kind == "edit" or name in _tc.DOC_TOOLS, "multi": name == "读取多个文件"})
+            "alone": kind in ("edit", "ask") or name in _tc.DOC_TOOLS, "multi": name == "读取多个文件"})
         if detail:
             self._tool_detail(detail)
 

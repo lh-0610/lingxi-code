@@ -9,6 +9,8 @@ CLOCK_AFTER_S = 2        # 跑了这么久还没结束才出「运行中 N 秒�
 # 改文件的工具单独一行、不进组：改了什么要一眼看得到
 EDIT_TOOLS = ("写入文件", "追加文件", "精确编辑", "批量补丁", "删除文件", "移动/重命名",
                "复制文件", "新建目录")
+# 停下来问用户的：单独一行。问了什么、用户选了什么，收起过程以后也要看得到（web/src/messages/state.ts 的 collapse）
+ASK_TOOLS = ("问你", "方案")
 COMMAND_TOOLS = ("执行命令",)      # 输出逐行推来、最后一行是退出码的
 # 生成 / 修改办公文档：做成了行尾给「打开」「在文件夹中显示」。也单独一行，收进折叠的组里就看不到了
 DOC_TOOLS = ("生成表格", "修改表格", "生成文档", "修改文档")
@@ -35,6 +37,8 @@ _KIND_OF = (
 def kind_of(name: str) -> str:
     if name in EDIT_TOOLS:
         return "edit"
+    if name in ASK_TOOLS:
+        return "ask"
     if "浏览器" in name:
         return "browser"
     for kind, names in _KIND_OF:
