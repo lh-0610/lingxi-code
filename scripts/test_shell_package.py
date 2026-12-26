@@ -130,7 +130,7 @@ class Packed(Shell):
 
     def __init__(self, data):
         self.work = os.path.join(data, "work")
-        given = run_shell.prepare(data)
+        self.given = given = run_shell.prepare(data)
         keep = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC",
                                                                       "PROGRAMDATA", "USERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PATHEXT")}
         windows = keep.get("SYSTEMROOT") or keep.get("SystemRoot") or r"C:\Windows"
@@ -170,6 +170,17 @@ def test_the_package_works_without_python(packed):
     s.until("!document.querySelector('#send').classList.contains('stop')", 20)
     import pypdf
     assert "中文正文" in pypdf.PdfReader(os.path.join(s.work, "out.pdf")).pages[0].extract_text()
+    # 命令不带管理员权限（测试自己带着时才看得出来）
+    s.say("跑命令 whoami /groups> level.txt")
+    time.sleep(0.7)
+    s.click("允许")
+    end, level = time.monotonic() + 20, os.path.join(s.work, "level.txt")
+    while not (os.path.exists(level) and os.path.getsize(level)):
+        assert time.monotonic() < end, "命令没跑"
+        time.sleep(0.1)
+    s.until("!document.querySelector('#send').classList.contains('stop')", 20)
+    with open(level, "rb") as f:
+        assert b"S-1-16-8192" in f.read()
     pids = s.leave_a_question()
     assert family(pids[0])
     s.ask("close")
@@ -213,6 +224,17 @@ def test_a_site_and_the_settings_in_the_package(packed):
         assert "正文在这里" in tell("读网页")
         tell("点 确定")
         assert s.ask("site", code="return site.tab.web.getTitle()") == "点到了"
+        # 装着的插件：打 / 列得出来
+        from src import plugins
+        kit = os.path.join(s.given["LINGXI_DATA_DIR"], "chat_memory", "plugins", "kit")
+        os.makedirs(os.path.join(kit, "commands"))
+        with open(os.path.join(kit, "commands", "hi.md"), "w", encoding="utf-8") as f:
+            f.write("你好")
+        made = plugins.read(kit)
+        plugins._mark(kit, enabled=True, runs=made.digest(), written=made.written)
+        s.js("(i => { i.focus(); document.execCommand('insertText', false, '/kit'); return 1; })(document.querySelector('#input'))")
+        s.until("document.body.innerText.includes('/kit:hi')")
+        s.js("(document.execCommand('selectAll'), document.execCommand('delete'), 1)")
         s.js("(document.querySelector('#side [title*=\"设置\"], #side [aria-label*=\"设置\"]').click(), 1)")
         s.until("document.querySelectorAll('#popups nav button').length >= 7")
     finally:
