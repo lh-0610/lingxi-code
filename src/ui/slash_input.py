@@ -79,15 +79,18 @@ class SlashCommandsMixin:
         from .. import paths as _paths
         from .. import session as _session
         from ..loop import loop
-        if getattr(self, "_doctoring", False):
+        import time
+        if time.monotonic() - getattr(self, "_doctoring", -1e9) < 60:      # 上一次还没回来。过了一分钟还没回来的不再等它，重新查
             self._show_toast("正在检查，稍等一下", 2000)
             return True
-        self._doctoring = True
+        mine = self._doctoring = time.monotonic()
         self._show_toast("正在检查环境…", 2000)
         root, project = _paths.get_data_dir(), _session.current_project() or None
 
         def say(text):
-            self._doctoring = False
+            if getattr(self, "_doctoring", None) != mine:                  # 等太久、已经重新查过了：这一份不要了
+                return
+            self._doctoring = -1e9
             self._clear_empty_state()
             self.chat_area.notice(text)
             self._scroll_to_bottom()

@@ -104,6 +104,14 @@ def _command_exists(command: str, env: dict) -> bool:
 # 配置读取
 # ═══════════════════════════════════════════════════════
 
+_URL = re.compile(r"(https?://)(?:[^\s/@'\"]+@)?([^\s?#'\"]+)(\?[^\s'\"#]*)?", re.I)
+
+
+def no_url_secrets(text) -> str:
+    """报错里的网址去掉「?」后面的参数和「用户:密码@」：密钥常写在那里（…/sse?api_key=…），而这句话会进日志、回给模型、显示在 /doctor 里。"""
+    return _URL.sub(lambda m: m[1] + m[2] + ("?…" if m[3] else ""), str(text))
+
+
 def _from_plugins() -> dict:
     try:
         from . import plugins
@@ -288,8 +296,8 @@ async def _server_loop(name: str, cfg: dict, stop=None):
         except asyncio.CancelledError:
             logger.info(f"[MCP] {name}: 任务被取消")
         except Exception as e:
-            logger.error(f"[MCP] ❌ {name}: 连接失败 - {e}")
-            _server_errors[name] = f"连接失败：{e}"
+            logger.error(f"[MCP] ❌ {name}: 连接失败 - {no_url_secrets(e)}")
+            _server_errors[name] = f"连接失败：{no_url_secrets(e)}"
         finally:
             # 无论成功失败，都标记就绪（避免 _main 永远等不到）
             if name in _server_ready_events and not _server_ready_events[name].is_set():
@@ -365,8 +373,8 @@ async def _server_loop(name: str, cfg: dict, stop=None):
     except asyncio.CancelledError:
         logger.info(f"[MCP] {name}: 任务被取消")
     except Exception as e:
-        logger.error(f"[MCP] ❌ {name}: 启动失败 - {e}")
-        _server_errors[name] = f"启动失败：{e}"
+        logger.error(f"[MCP] ❌ {name}: 启动失败 - {no_url_secrets(e)}")
+        _server_errors[name] = f"启动失败：{no_url_secrets(e)}"
     finally:
         # 无论成功失败，都标记就绪
         if name in _server_ready_events and not _server_ready_events[name].is_set():

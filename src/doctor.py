@@ -45,17 +45,35 @@ _LSP_HINT = {"python": "pip install python-lsp-server（或 pyright）", "typesc
 _LSP_NAME = {"python": "Python", "typescript": "TypeScript / JavaScript", "go": "Go", "rust": "Rust", "cpp": "C / C++", "java": "Java"}
 
 
-def _version(program, *args) -> str:
-    """问一个程序的版本号（第一行）；没装、问不出来是空串。"""
+VERSION_TIMEOUT_S = 10
+
+
+def _version(program, *args) -> tuple:
+    """问一个程序的版本号：(在哪；没装是空串, 版本那一行；没答上来是空串)。
+
+    不用 subprocess.run 的 timeout：到时间它只结束自己起的那个，再等输出管道关上——程序是个 .cmd 外壳、里面那层卡着时，
+    管道一直开着，说好的 10 秒就成了一直等。这里到时间把整棵进程树结束掉，结束不掉也不等了。"""
+    from .background import _kill_proc_tree
     path = shutil.which(program)
     if not path:
-        return ""
+        return "", ""
     try:
-        done = subprocess.run([path, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    lines = (done.stdout or done.stderr or "").strip().splitlines()
-    return lines[0].strip()[:80] if done.returncode == 0 and lines else ""
+        proc = subprocess.Popen([path, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    except OSError:
+        return path, ""
+    try:
+        out, _ = proc.communicate(timeout=VERSION_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        _kill_proc_tree(proc)
+        try:
+            proc.communicate(timeout=2)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        return path, ""
+    except OSError:
+        return path, ""
+    lines = (out or b"").decode("utf-8", "replace").strip().splitlines()
+    return path, (lines[0].strip()[:80] if proc.returncode == 0 and lines else "")
 
 
 def _basics() -> list:
@@ -88,22 +106,34 @@ def _config() -> list:
     return [Check(OK, "配置文件", paths.CONFIG_PATH)]
 
 
+_LOCAL_PROGRAMS = {"claude-code": ("claude", "本机的 Claude Code 命令行"), "ollama": ("ollama", "本机的 Ollama")}      # 这两类不要密钥，要本机装了程序
+
+
 def _models() -> list:
     from . import models, state
     ready, rest = models.partition_models()
-    name = models.MODEL_LIST[state.current_model_index][0] if 0 <= state.current_model_index < len(models.MODEL_LIST) else "（没有）"
+    here = shutil.which
+    # 「没有配置问题」对 Claude Code / Ollama 永远成立（它们不要密钥）：程序都没装的不能算能用
+    ready = [i for i in ready if models.MODEL_LIST[i][1] not in _LOCAL_PROGRAMS or here(_LOCAL_PROGRAMS[models.MODEL_LIST[i][1]][0])]
+    known = 0 <= state.current_model_index < len(models.MODEL_LIST)
+    name, mtype = (models.MODEL_LIST[state.current_model_index][0], models.MODEL_LIST[state.current_model_index][1]) if known else ("（没有）", "")
     issues = models.get_model_config_issues(state.current_model_index)
+    if not issues and mtype in _LOCAL_PROGRAMS and not here(_LOCAL_PROGRAMS[mtype][0]):
+        issues = [f"它要用{_LOCAL_PROGRAMS[mtype][1]}，这台电脑上没找到 {_LOCAL_PROGRAMS[mtype][0]}。在模型菜单里换一个，或者装上它"]
     out = [Check(BAD, f"现在选的模型「{name}」还用不了", "；".join(issues))] if issues else [Check(OK, f"现在选的模型「{name}」", "")]
-    out.append(Check(OK if ready else BAD, f"{len(ready)} 个模型能直接用" if ready else "没有一个模型能直接用", f"另有 {len(rest)} 个还缺密钥或配置" if rest else ""))
+    out.append(Check(OK if ready else BAD, f"{len(ready)} 个模型能直接用" if ready else "没有一个模型能直接用", f"另有 {len(models.MODEL_LIST) - len(ready)} 个还缺密钥、配置或本机的程序" if len(models.MODEL_LIST) > len(ready) else ""))
     return out
 
 
 def _programs() -> list:
     out = []
-    git = _version("git", "--version")
-    out.append(Check(OK, git, "") if git else Check(BAD, "没找到 git", "看改动、提交、撤销之外的对比、并行子 Agent 的隔离都靠它。装 Git for Windows：https://git-scm.com/download/win"))
-    gh = _version("gh", "--version")
-    out.append(Check(OK, gh, "") if gh else Check(MISSING, "没找到 gh（GitHub 命令行）", "开 PR、看 PR 和 issue、写评审意见用它。装：winget install GitHub.cli，装完 gh auth login"))
+    silent = lambda name, at: f"{at} 在，可问它版本号 {VERSION_TIMEOUT_S} 秒没答上来（或者报了错）。在终端里跑一下 {name} --version 看看"       # noqa: E731
+    at, git = _version("git", "--version")
+    out.append(Check(OK, git, "") if git else Check(BAD, "git 没答上来", silent("git", at)) if at else
+               Check(BAD, "没找到 git", "看改动、提交、撤销之外的对比、并行子 Agent 的隔离都靠它。装 Git for Windows：https://git-scm.com/download/win"))
+    at, gh = _version("gh", "--version")
+    out.append(Check(OK, gh, "") if gh else Check(BAD, "gh 没答上来", silent("gh", at)) if at else
+               Check(MISSING, "没找到 gh（GitHub 命令行）", "开 PR、看 PR 和 issue、写评审意见用它。装：winget install GitHub.cli，装完 gh auth login"))
     return out
 
 
@@ -153,7 +183,7 @@ def _mcp() -> list:
         if name in mcp_client._sessions:
             out.append(Check(OK, f"MCP 服务 {name}", "连着"))
         else:
-            out.append(Check(BAD, f"MCP 服务 {name} 没连上", (mcp_client._server_errors.get(name) or "还在连，或者没起来")[:300]))
+            out.append(Check(BAD, f"MCP 服务 {name} 没连上", mcp_client.no_url_secrets(mcp_client._server_errors.get(name) or "还在连，或者没起来")[:300]))
     return out
 
 

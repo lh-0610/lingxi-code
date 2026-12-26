@@ -100,3 +100,69 @@ def test_it_changes_nothing(workspace, monkeypatch):  # noqa: F811
     before = listing()
     doctor.report(None)
     assert listing() == before
+
+
+# ── 独立评审（2026-12-27）真跑出来的几条 ──
+
+def test_a_program_that_never_answers_does_not_hold_the_check(workspace, monkeypatch, tmp_path):  # noqa: F811
+    """git 是个 .cmd 外壳、里面那层卡住：以前 10 秒的时限守不住（实测等了 45 秒），还报成「没找到 git」。"""
+    import sys
+    import time
+
+    from src.win_job import alive
+    note = tmp_path / "pid.txt"
+    inner = tmp_path / "inner.py"
+    inner.write_text(f"import os, time\nopen({str(note)!r}, 'w').write(str(os.getpid()))\ntime.sleep(120)\n", encoding="utf-8")
+    shell = tmp_path / "git.cmd"
+    shell.write_text(f'@"{sys.executable}" "{inner}" %*\r\n', encoding="gbk")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: str(shell) if name == "git" else None)
+    monkeypatch.setattr(doctor, "VERSION_TIMEOUT_S", 2)
+    start = time.monotonic()
+    found = {c.what: c for c in doctor._programs()}
+    assert time.monotonic() - start < 15
+    assert "git 没答上来" in found and str(shell) in found["git 没答上来"].note and "没找到 git" not in found and found["git 没答上来"].level == doctor.BAD
+    time.sleep(0.5)
+    assert not alive(int(note.read_text())), "里面那层也结束了"
+
+
+def test_a_program_that_answers_with_an_error_is_not_called_missing(workspace, monkeypatch, tmp_path):  # noqa: F811
+    shell = tmp_path / "gh.cmd"
+    shell.write_text("@echo broken install& exit /b 3\r\n", encoding="gbk")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: str(shell) if name == "gh" else None)
+    found = {c.what: c for c in doctor._programs()}
+    assert "gh 没答上来" in found and "没找到 gh（GitHub 命令行）" not in found
+
+
+def test_a_key_in_a_server_address_is_not_shown(workspace, monkeypatch):  # noqa: F811
+    """MCP 服务的网址里常带着密钥（…/sse?api_key=…），连不上时报错原文里就有它。"""
+    said = "连接失败：Client error '401 Unauthorized' for url 'http://alice:pw-SECRET@127.0.0.1:51811/sse?api_key=sk-THIS-MUST-NOT-APPEAR-1234567890&x=1'"
+    assert mcp_client.no_url_secrets(said) == "连接失败：Client error '401 Unauthorized' for url 'http://127.0.0.1:51811/sse?…'"
+    assert mcp_client.no_url_secrets("https://a.example/mcp 连不上") == "https://a.example/mcp 连不上" and mcp_client.no_url_secrets(ValueError("没有网址")) == "没有网址"
+    monkeypatch.setattr(mcp_client, "_configured", {"账本": {}})
+    monkeypatch.setattr(mcp_client, "_sessions", {})
+    monkeypatch.setattr(mcp_client, "_server_errors", {"账本": said})
+    text = doctor.report(None)
+    assert "MCP 服务 账本 没连上" in text and "sk-THIS-MUST-NOT-APPEAR" not in text and "pw-SECRET" not in text and "127.0.0.1:51811/sse?…" in text
+
+
+def test_the_address_cleaner_is_quick_on_long_input(workspace):  # noqa: F811
+    import time
+    start = time.monotonic()
+    for text in ("http://" + "a" * 60_000, "http://" * 20_000, "http://a/" + "?" * 60_000, "x" * 60_000 + "http://a@b@c@" * 5000):
+        mcp_client.no_url_secrets(text)
+    assert time.monotonic() - start < 3
+
+
+def test_a_model_that_needs_a_local_program_is_not_ready_without_it(workspace, monkeypatch):  # noqa: F811
+    """Claude Code、Ollama 不要密钥，「没有配置问题」对它们永远成立：程序都没装的不能算能用。"""
+    names = [("Claude Code", "claude-code", "x", None), ("本地", "ollama", "q", None), ("云", "deepseek", "d", None)]
+    monkeypatch.setattr(models, "MODEL_LIST", names)
+    monkeypatch.setattr(models, "get_model_config_issues", lambda index=None: [])
+    monkeypatch.setattr(state, "current_model_index", 0)
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    part = doctor._models()
+    assert part[0].level == doctor.BAD and "没找到 claude" in part[0].note and part[1].what == "1 个模型能直接用" and "另有 2 个" in part[1].note
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "C:/x/" + name)
+    part = doctor._models()
+    assert part[0].level == doctor.OK and part[1].what == "3 个模型能直接用" and part[1].note == ""
+

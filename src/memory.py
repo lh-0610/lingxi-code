@@ -309,7 +309,8 @@ def _append_quarantine(existing_entries, progress, reason):
 def read_session_file(path):
     """读一个会话文件。按字节读、一次转成文字：带截图的有十几兆，按文本模式读光换行转换就慢三倍，而打开一次要读两遍。"""
     with open(path, "rb") as f:
-        return json.loads(f.read().decode("utf-8"))
+        raw = f.read()
+    return json.loads(raw.decode("utf-8"))          # 关了再解析：解析要好一会儿，占着文件的话那个会话自己保存就会失败
 
 
 def _read_existing_session(path, session_id=""):

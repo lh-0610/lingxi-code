@@ -1094,11 +1094,12 @@ class TestGitShow:
         assert "只给了前 1500 字" in out and "big.txt" in out and len(out) < 1800
         assert "只给了前 60000 字" not in git_show.func("HEAD", max_chars=10**9)[:100] and len(git_show.func("HEAD", max_chars=10**9)) <= 60200
 
-    @pytest.mark.parametrize("rev", ["", "   ", "--output=evil.txt", "-p", "HEAD --output=evil.txt", "HEAD\n--output=evil.txt", "a" * 300])
+    @pytest.mark.parametrize("rev", ["", "   ", "--output=evil.txt", "-p", "HEAD --output=evil.txt", "HEAD\n--output=evil.txt", "a" * 300, "..", ".", "...", "--output=evil.txt:a.py"])
     def test_what_is_not_a_revision_never_reaches_git(self, history, rev, monkeypatch):
         """以 - 开头的会被 git 当成选项（--output 能写文件）：到不了 git，项目里也不会多出文件。"""
         from src import tools_git
-        monkeypatch.setattr(tools_git.win_rights, "git", lambda *a, **k: pytest.fail("不该起 git"))
+        for start in ("git", "popen", "run"):                # 哪条起法都不行：换过一次起法，原来只拦一条的就空了
+            monkeypatch.setattr(tools_git.win_rights, start, lambda *a, **k: pytest.fail("不该起 git"))
         before = sorted(os.listdir(history))
         assert git_show.func(rev).startswith("失败：")
         assert sorted(os.listdir(history)) == before
@@ -1121,4 +1122,101 @@ class TestGitShow:
         (history / ".gitattributes").write_text("*.py diff=x\n", encoding="utf-8")
         assert "+y = 3" in git_show.func("main..HEAD") and "+y = 3" in git_show.func("HEAD")
         assert not mark.exists()
+
+
+# ── git_show：独立评审（2026-12-27）真跑出来的几条 ──
+
+@pytest.fixture
+def nested(tmp_path, monkeypatch):
+    """项目是仓库里的一个子目录；仓库根下有同名文件，项目外还有一个不该读到的。"""
+    from src import session as _session, state
+    repo, proj = tmp_path / "repo", tmp_path / "repo" / "proj"
+    (proj / "src").mkdir(parents=True)
+    (repo / "src").mkdir()
+    (repo / "secret").mkdir()
+    (proj / "src" / "a.py").write_text("inside = 1\n", encoding="utf-8")
+    (proj / "带 空格.md").write_text("有空格的也看得了\n", encoding="utf-8")
+    (proj / "老文件.txt").write_bytes("中文老文件\r\n".encode("gbk"))
+    (proj / "pic.bin").write_bytes(b"\x89PNG\x00\x01\x02" * 50)
+    (repo / "src" / "a.py").write_text("REPO_ROOT_FILE = 1\n", encoding="utf-8")
+    (repo / "secret" / "outside.txt").write_text("TOP-SECRET\n", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "测试")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "c1")
+    (repo / "secret" / "outside.txt").write_text("TOP-SECRET-2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "只动了项目外面")
+    monkeypatch.setattr(state, "current_project", str(proj))
+    _session.get_active().project = str(proj)
+    return proj
+
+
+class TestGitShowAfterReview:
+    def test_a_file_in_a_version_is_looked_up_from_the_project_not_the_repository(self, nested):
+        assert git_show.func("HEAD:src/a.py").strip() == "inside = 1", "不是仓库根下那个同名文件"
+        assert git_show.func("HEAD~1:带 空格.md").strip() == "有空格的也看得了"
+        assert "中文老文件" in git_show.func("HEAD:老文件.txt") and git_show.func("HEAD:pic.bin") == "「HEAD:pic.bin」是二进制文件，不显示内容。"
+        for rev in ("HEAD:../secret/outside.txt", "HEAD:../src/a.py", "HEAD:..", f"HEAD:{nested.parent / 'secret' / 'outside.txt'}"):
+            out = git_show.func(rev)
+            assert "TOP-SECRET" not in out and "REPO_ROOT_FILE" not in out and ("不允许" in out or "找不到" in out), rev
+        assert "TOP-SECRET" not in git_show.func("HEAD:secret/outside.txt") and "src/" in git_show.func("HEAD:") and "secret" not in git_show.func("HEAD:")
+
+    def test_changes_outside_the_project_are_not_called_no_difference(self, nested):
+        assert git_show.func("HEAD~1..HEAD") == "这两个版本之间没有差别（只看这个项目目录里的，仓库别处的改动不算）。"
+        assert "TOP-SECRET" not in git_show.func("HEAD") and "只动了项目外面" in git_show.func("HEAD")
+        assert git_show.func("HEAD", path="src/a.py") == "这个提交没有动「src/a.py」（只看这个项目目录里的，仓库别处的改动不算）。"
+
+    def test_a_path_is_never_taken_for_a_revision(self, history):
+        """rev 写成文件名：以前被当成「HEAD + 这个路径」，看到的是工作区里没提交的改动。"""
+        (history / "a.py").write_text("x = 999  # 还没提交\n", encoding="utf-8")
+        for rev in ("a.py", "./a.py", "sub/../a.py"):
+            out = git_show.func(rev)
+            assert "999" not in out and "找不到" in out, rev
+        assert git_show.func("HEAD", path="a.py") == "这个提交没有动「a.py」。" and "+x = 2" in git_show.func("main", path="a.py")
+
+    def test_what_git_is_told(self, history, monkeypatch):
+        """不验签名、不跑外部 diff 和 textconv、子模块只给一行、不为缺的对象去连远端；rev 前面隔着 --end-of-options，后面总跟一个 --。"""
+        from src import tools_git
+        seen, real = [], tools_git.win_rights.popen
+        monkeypatch.setattr(tools_git.win_rights, "popen", lambda cmd, **k: seen.append((list(cmd), dict(k.get("env") or {}))) or real(cmd, **k))
+        for rev, path in (("HEAD", ""), ("main..HEAD", ""), ("HEAD:a.py", ""), ("HEAD", "a.py")):
+            git_show.func(rev, path=path)
+        assert len(seen) == 4
+        for (cmd, env), (rev, path) in zip(seen, (("HEAD", ""), ("main..HEAD", ""), ("HEAD:./a.py", ""), ("HEAD", "a.py"))):
+            at = cmd.index("--end-of-options")
+            assert cmd[at + 1] == rev and cmd[at + 2] == "--" and cmd[at + 3:] == ([path] if path else []), cmd
+            assert cmd[cmd.index("log.showSignature=false") - 1] == "-c" and {"--no-ext-diff", "--no-textconv", "--submodule=short"} <= set(cmd[:at])
+            assert env.get("GIT_NO_LAZY_FETCH") == "1" and env.get("GIT_TERMINAL_PROMPT") == "0"
+
+    def test_output_is_read_only_as_far_as_needed_and_the_program_is_ended(self, tmp_path):
+        """提交里有个几百兆的文本文件时不能全读进内存再截：读够了就把那棵进程树结束掉。"""
+        import sys
+        import time
+
+        from src import tools_git
+        from src.win_job import alive
+        note = tmp_path / "pid.txt"
+        code = f"import os, sys; open({str(note)!r}, 'w').write(str(os.getpid()))\nwhile True: sys.stdout.write('x' * 65536)"
+        start = time.monotonic()
+        raw, whole, exit_code, _err, late = tools_git._git_capture([sys.executable, "-c", code], str(tmp_path), 100_000, 30)
+        assert len(raw) == 100_000 and not whole and exit_code is None and not late and time.monotonic() - start < 15
+        assert not alive(int(note.read_text()))
+
+    def test_the_time_limit_holds_even_when_something_else_keeps_the_pipe(self, tmp_path):
+        """git 起的别的程序占着输出管道时，以前要等它自己退（实测 40 秒），说好的是 15 秒。"""
+        import sys
+        import time
+
+        from src import tools_git
+        from src.win_job import alive
+        note = tmp_path / "pids.txt"
+        child = "import time; time.sleep(120)"
+        code = (f"import os, subprocess, sys, time\np = subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+                f"open({str(note)!r}, 'w').write(f'{{os.getpid()}} {{p.pid}}')\ntime.sleep(120)")
+        start = time.monotonic()
+        raw, whole, exit_code, _err, late = tools_git._git_capture([sys.executable, "-c", code], str(tmp_path), 1000, 2.0)
+        assert late and exit_code is None and time.monotonic() - start < 12
+        time.sleep(0.5)
+        assert not any(alive(int(pid)) for pid in note.read_text().split()), "那一棵都结束了"
 

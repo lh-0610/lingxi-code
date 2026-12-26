@@ -97,6 +97,7 @@ _INIT = """给这个项目写一份项目说明（已经有就更新它）。以
 特别要写进去的：$ARGUMENTS
 （上面空着：照下面的来。）
 
+0. 没有打开项目就先告诉我、问我是哪个文件夹，不要往别处写：写在项目外面的说明，以后的对话带不上。
 1. 先用 get_project_instructions 看有没有现成的（项目根的 AGENTS.md、CLAUDE.md、.lingxirules）。有就在那一份上改，不另起一份；都没有就新建 AGENTS.md（Codex、Claude Code 这些别的工具也认这个名字）。
 2. 把项目弄清楚，要读的多就派 explore：README、构建和依赖文件（package.json、pyproject.toml、Makefile、CI 配置……）、目录结构（code_map）。项目里有别的工具的规则（.cursorrules、.cursor/rules、.github/copilot-instructions.md），有用的并进来。
 3. 只写**不看这份就会做错、又没法从代码里一眼看出来**的：

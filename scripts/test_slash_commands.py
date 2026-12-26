@@ -643,5 +643,6 @@ def test_init_writes_the_project_guide(dirs):
     assert (kind, label) == ("custom", "/init 重点写怎么跑测试") and "特别要写进去的：重点写怎么跑测试\n" in full and sc.ARGS_TOKEN not in full
     assert "AGENTS.md" in full and "CLAUDE.md" in full and ".lingxirules" in full and "不另起一份" in full
     assert "特别要写进去的：\n（上面空着" in sc.resolve("/init")[1]
+    assert "没有打开项目就先告诉我" in full, "写在项目外面的说明，以后的对话带不上"
     assert "/init　读一遍这个项目" in sc.help_text(project)
 

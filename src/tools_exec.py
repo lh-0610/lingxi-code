@@ -426,6 +426,7 @@ run_command.description += (
 
 
 BG_WAIT_DEFAULT_S, BG_WAIT_MAX_S, _BG_WAIT_POLL_S = 30, 600, 0.2
+_BG_WAIT_DRAIN_S = 1.5           # 命令结束以后，再等这么久让剩下的输出读进来
 
 
 def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
@@ -435,7 +436,8 @@ def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
         limit = max(1, min(int(seconds), BG_WAIT_MAX_S))
     except (TypeError, ValueError):
         limit = BG_WAIT_DEFAULT_S
-    needle, shown, seen, start = want.casefold(), want[:80], None, time.monotonic()
+    flat = lambda s: s.replace("\r\n", "\n").casefold()                                                                # noqa: E731
+    needle, shown, seen, start, ended = flat(want), want[:80], None, time.monotonic(), None
     while True:
         snap = _bg.get_snapshot(bg_id, owner_id=owner_id)
         if snap is None:
@@ -444,14 +446,19 @@ def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
         mark = (snap["output_total_chars"], len(partial))
         if mark != seen:                                 # 有新输出才重新找：缓冲可能有几十万字
             seen = mark
-            if needle in ("".join(snap["output_tail"]) + partial).casefold():
+            if needle in flat("".join(snap["output_tail"]) + partial):
                 return snap, f"（等到了「{shown}」，等了 {int(time.monotonic() - start)} 秒）"
-        if snap["running"] is False and snap["output_complete"]:
-            return snap, f"（命令已经结束，输出里没有「{shown}」）"
+        # 输出太多、前面的被挤出缓冲了：要找的字可能出过又被挤掉，别劝模型接着等
+        lost = "前面的输出已经被挤出缓冲，它可能出过又被挤掉了，看下面留着的部分判断" if snap["output_truncated"] else ""
+        if snap["running"] is False:
+            # 它起的别的程序还占着输出管道时「输出读完」永远等不到：命令自己退了，再等一小会儿就回
+            ended = ended or time.monotonic()
+            if snap["output_complete"] or time.monotonic() - ended >= _BG_WAIT_DRAIN_S:
+                return snap, f"（命令已经结束，输出里没有「{shown}」" + (f"；{lost}" if lost else "") + "）"
         if getattr(state, "stop_flag", False):
             return snap, "（用户按了停止，没有接着等）"
         if time.monotonic() - start >= limit:
-            return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，命令还在跑。要接着等就再调一次）"
+            return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，命令还在跑。" + (f"{lost}" if lost else "要接着等就再调一次") + "）"
         time.sleep(_BG_WAIT_POLL_S)
 
 
@@ -462,7 +469,7 @@ def read_background_output(bg_id: str, tail: int = 50, wait_for: str = "", timeo
     Args:
         bg_id: run_command(background=True) 返回的 bg_id。
         tail: 读最后多少行，≤0 读全部缓冲（仍有字数上限）。
-        wait_for: 等输出里出现这段文字再返回（不分大小写，之前出过的也算）；命令结束、过了 timeout 秒也会返回。
+        wait_for: 等输出里出现这段文字再返回（不分大小写；之前出过、还留在缓冲里的也算）；命令结束、过了 timeout 秒也会返回。
         timeout: 写了 wait_for 时最多等多少秒，最多 600。
     """
     owner, waited = _session.current_session().background_owner_id, ""

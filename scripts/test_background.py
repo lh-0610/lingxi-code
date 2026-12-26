@@ -630,3 +630,49 @@ class TestWaitForOutput:
         start = time.monotonic()
         assert "等" not in read_background_output.func(bg_id, wait_for="   ", timeout=60).splitlines()[0] and time.monotonic() - start < 3
 
+
+class TestWaitForOutputAfterReview:
+    """独立评审（2026-12-27）真跑出来的几条。"""
+
+    def _start(self, code, **how):
+        return _bg_id_from(run_command.func(f'"{sys.executable}" -u -c "{code}"', background=True, **how))
+
+    def test_the_command_ended_but_something_it_started_keeps_the_pipe(self, bg_env):
+        """主进程退了、它起的程序还占着输出管道：「输出读完」永远等不到。以前等满超时，还说「命令还在跑」。"""
+        child = "import time; time.sleep(40)"
+        bg_id = self._start(f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', '{child}']); print('main done', flush=True)")
+        assert _wait_until_snap(bg_id, lambda s: s["running"] is False)
+        start = time.monotonic()
+        out = read_background_output.func(bg_id, wait_for="never-printed", timeout=60)
+        assert "命令已经结束，输出里没有「never-printed」" in out and "还在跑" not in out and time.monotonic() - start < 15
+
+    def test_words_pushed_out_of_the_buffer_are_not_waited_for_blindly(self, bg_env):
+        """要找的字出过、又被后面几千行挤出了缓冲：说清楚，别劝模型接着等。"""
+        bg_id = self._start("import time; print('MARK-EARLY', flush=True); [print('line', i) for i in range(5000)]; import sys; sys.stdout.flush(); time.sleep(30)")
+        assert _wait_until_snap(bg_id, lambda s: s["output_truncated"] and s["output_total_lines"] > 5000)
+        out = read_background_output.func(bg_id, wait_for="mark-early", timeout=1)
+        assert "等了 1 秒" in out and "被挤出缓冲" in out and "要接着等就再调一次" not in out
+
+    def test_a_line_break_in_the_words_matches_windows_line_ends(self, bg_env):
+        bg_id = self._start("import time; print('step 1'); print('step 2', flush=True); time.sleep(30)")
+        assert "等到了" in read_background_output.func(bg_id, wait_for="step 1\nstep 2", timeout=15)
+
+    def test_half_a_line_without_a_line_end_is_found(self, bg_env):
+        """「继续吗? [y/N] 」后面没有换行：也要找得到。"""
+        bg_id = self._start("import sys, time; sys.stdout.write('Continue? [y/N] '); sys.stdout.flush(); time.sleep(30)", interactive=True)
+        start = time.monotonic()
+        out = read_background_output.func(bg_id, wait_for="[y/n]", timeout=20)
+        assert "等到了「[y/n]」" in out and "Continue? [y/N]" in out and time.monotonic() - start < 15
+
+    def test_another_conversation_cannot_wait_on_it(self, bg_env):
+        """等也要看归属：别的会话的后台命令等不到、读不到。"""
+        bg_id = self._start("import time; print('PRIVATE-OUTPUT', flush=True); time.sleep(30)")
+        assert "等到了" in read_background_output.func(bg_id, wait_for="private-output", timeout=15)
+        mine, other = session.get_active(), session.Session()
+        session.set_active(other)
+        try:
+            out = read_background_output.func(bg_id, wait_for="private-output", timeout=5)
+        finally:
+            session.set_active(mine)
+        assert "未找到" in out and "PRIVATE-OUTPUT" not in out
+
