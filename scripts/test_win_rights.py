@@ -42,6 +42,25 @@ def test_its_children_have_none_either(tmp_path):
 
 
 @real
+def test_it_can_stop_what_it_started():
+    """默认权限不改的话，新起的进程只给管理员：命令连自己起的子进程都结束不了（开发服务器、测试工具常这么干）。"""
+    code = ("import os, subprocess, sys\np = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], stdin=subprocess.DEVNULL)\n"
+            "os.kill(p.pid, 9)\nprint('停了', p.wait(10))")
+    out = wr.run([sys.executable, "-c", code], env={**os.environ, "PYTHONUTF8": "1"}, text=True, encoding="utf-8", **QUIET)
+    assert out.stdout.startswith("停了"), out.stderr
+    # 上面那样在这台电脑上不改也行（原来的默认权限里就有用户自己）；「以管理员身份运行」的不是这样，所以直接看写进去的是谁
+    import ctypes
+    acl = ctypes.cast(wr._info(wr._token(), 6), ctypes.POINTER(ctypes.c_void_p))[0]
+    who, at = [], acl + 8
+    for _ in range(ctypes.c_uint16.from_address(acl + 4).value):
+        text = ctypes.c_wchar_p()
+        assert wr._a.ConvertSidToStringSidW(at + 8, ctypes.byref(text))
+        who.append(text.value)
+        at += ctypes.c_uint16.from_address(at + 2).value
+    assert sorted(who)[0] == "S-1-5-18" and len(who) == 2 and sorted(who)[1].startswith("S-1-5-21-")
+
+
+@real
 def test_your_own_files_still_work(tmp_path):
     """灵犀（管理员）建的文件它改得了、删得了；它建的灵犀也动得了。"""
     for name in ("改.txt", "删.txt"):
@@ -362,6 +381,8 @@ def test_the_card_says_so():
     card = type("C", (), {"args": ("winget install x",), "holder": {"kind": pm.KIND_ADMIN, "destructive": False, "remember_key": "", "cwd": "D:/x"}})
     drawn = card_view._command(card)
     assert "管理员" in drawn["title"] and drawn["badge"] == "管理员权限" and drawn["danger"] and drawn["shell"] and [b["key"] for b in drawn["buttons"]] == ["allow", "deny"]
+    del card.holder["remember_key"]
+    assert card_view.remember_target("command", card.args, card.holder) is None
     card.holder["destructive"] = True
     assert "管理员" in card_view._command(card)["title"] and card_view._command(card)["badge"] == "危险操作"
 
