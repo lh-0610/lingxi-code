@@ -9,7 +9,7 @@ from .. import slash_commands as sc
 from . import dialogs
 
 
-MAX_ROWS = 9               # 列表最多列这么多条，再多让你接着打字筛
+MAX_ROWS = 30              # 列表最多列这么多条（能滚动），再多让你接着打字筛。自带的就有十来条，卡得太少自己写的命令就看不见了
 
 
 class SlashCommandsMixin:

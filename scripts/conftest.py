@@ -91,7 +91,10 @@ class _NoClaude:
 
     @staticmethod
     def Popen(cmd, *a, **k):
-        raise FileNotFoundError(f"测试里不起真的 Claude Code：{cmd[:1]}")
+        import subprocess
+        if os.path.basename(str(cmd[0])).lower().split(".")[0] == "claude":
+            raise FileNotFoundError(f"测试里不起真的 Claude Code：{cmd[:1]}")
+        return subprocess.Popen(cmd, *a, **k)            # 用例换上的假 claude
 
 
 _claude_code.subprocess = _NoClaude()
