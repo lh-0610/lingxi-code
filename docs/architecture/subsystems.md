@@ -137,13 +137,20 @@
 ## 定时任务（src/schedules.py + src/unattended.py + src/control/schedule_runs.py，2026-12-26）
 - **三块**：`schedules.py` 存和算时间（`chat_memory/schedules.json`）；`unattended.py` 管没人看着时准做什么；`control/schedule_runs.py` 到点开跑、记结果、错过了问。界面在设置 → 定时（`settings_lists.schedule_rows`、`edit_forms.schedule_fields`）
 - **灵犀开着才跑**（收在托盘里也算），没有系统级的计划任务：界面线程每 20 秒看一眼（`look_at_schedules`，先排好下一次再做事，出了错也不会从此不看）。晚 10 分钟以内照跑，再晚算错过：默认下次打开时问要不要补跑，也可以设成直接补跑一次；错过好几次只算一次
-- **先把下一次写进文件，再开跑**（`due`）：写不进去就这次不跑，不然每看一眼都会再跑一遍。文件读不出来当没有、而且不写回去；认不出来的条目（新版本写的）原样留着
-- **就是一个后台会话**：同一种 `Session`、同一个 `agent_loop`，走 `spawn_worker_thread` → `run_agent`；项目、模型是任务自己定的，首次存盘不跟着界面此刻开着的项目走（`memory._save_session_locked`），也不改「上次用的模型」。一次只跑一个，最多 1 小时、100 轮。跑完起的后台命令一并停掉
+- **先把下一次写进文件，再开跑**（`due`）：写不进去就这次不跑，不然每看一眼都会再跑一遍。刚跑过的是哪一次记在 `slot`：对时把钟拨回几秒，不会又跑一遍
+- **文件出了事不丢东西**：读不出来（被占用）不当成「一个都没有」，排着的留在队里等下次；跑完的结果写不进去就先记着再写；认不出来的条目原样留着，坏了的另存 `.bad` 并说一声；手改坏一条不影响别的，更不能让灵犀打不开
+- **就是一个后台会话**：同一种 `Session`、同一个 `agent_loop`，走 `spawn_worker_thread` → `run_agent`；项目、模型是任务自己定的，首次存盘不跟着界面此刻开着的项目走（`memory._save_session_locked`），也不改「上次用的模型」。一次只跑一个，最多 1 小时（电脑睡着的不算）、100 轮；叫停了三分钟还不停就说一声。跑完起的后台命令一并停掉
 - **没人点就是没同意**：`Session.unattended` 挂着时，`cards.confirm_command` / `confirm_edit` 不弹卡、不推手机，判到要问就拒绝、原因交给模型、记进 `denied`（结果里写「有 N 步没获准，没做」；不给的工具硬要调也算一步）。没信任过的项目钩子不运行，`ask_user` 让它自己选稳妥的并写明
-- **三档权限**：只读（`manual`）/ 可以改文件（`accept_edits`）/ 还可以跑命令（`auto`）。只读档连写文件、跑命令的工具都不给（`Session.allowed_tools`，模型看不到，硬调也拦），「允许并记住」过的也不算。哪一档都不给：浏览器、桌面窗口、派子 Agent、动 Git 的工具；命令里动 Git 的（提交、切分支、推送…）、`gh`、各种 publish 一样拒绝。没有「跳过权限确认」这一档。Claude Code 不能用来跑：它有自己的一套权限，管不住
-- **跑完就是普通会话**（`unattended.leave`，在 `run_agent` 收尾时、发 `finished` 之前）：工具、提示词、权限都恢复，存盘的权限模式一律「手动」——半夜放开的，白天接着聊照样先问
+- **三档权限**：只读（`manual`）/ 可以改文件（`accept_edits`）/ 还可以跑命令（`auto`）；没有「跳过权限确认」这一档
+  - 只读档连写文件、跑命令的工具都不给（`Session.allowed_tools`，模型看不到，硬调也拦），「允许并记住」过的也不算
+  - 改文件档不给 `run_tests` / `check_code` / `notebook_run`：刚写的测试里写什么就跑什么，等于能跑任意代码
+  - 哪一档都不给：浏览器、桌面窗口、派子 Agent、动 Git 的工具、长期记忆。Claude Code 不能用来跑（主模型和 `explore` 指定的都不行）：它有自己的一套权限，管不住
+  - 哪一档都不能写 `.git`、`.lingxi`、`.claude`、`.husky` 里的（钩子、设置写了就会自己跑起来）和灵犀自己的数据（不然能给自己升档）。改名、批量、补丁只问一次卡，所以落盘前再查一遍：`file_history.prepare_write` 和 `file_transaction.apply_file_changes`，**新的写盘路径也要过这两个之一**
+  - 命令照 `command_reach.py` 判：按词拆，Git 只放行认得的只读用法，往外发、删东西、改系统设置的不跑，标准输入和脚本文件的内容也看。**拦不全**：脚本里自己删文件、发请求、拼出来的命令、`npm run 某某` 背后做什么都看不出来，界面上照实写
+- **标记不许漏到别处**：跑完就摘（`unattended.leave`，在 `run_agent` 收尾时、发 `finished` 之前），工具、提示词、权限都恢复，存盘的权限模式一律「手动」；看着它跑的时候点「新对话」、切项目、分叉，也不继承放开的权限（`prefs.inherited_permission_mode`）
+- **错过的一定问得到**：没问过就记在文件里（`last.ask`），页面没了、没开窗口就退出了，下次接着问；排着队时退出的算错过
 - **说一声**：在灵犀前面短提示，不在就弹通知（跟「回复完了」的开关）；开了 Telegram 的推完整结果，没跑完的也推
-- 测试 `scripts/test_schedules.py`
+- 测试 `scripts/test_schedules.py`、`scripts/test_command_reach.py`；真窗口走一遍的在 `scripts/test_shell_settings_run.py`
 
 ## 斜杠命令（src/slash_commands.py + ui/slash_input.py + web/src/composer/lists.ts，2026-12-02，设计稿「输入框 · 斜杠命令与常用提示」）
 - **触发**：输入框**开头**打 `/` 且光标还在开头那个名字里（`slashPrefix`：名字里没有空白和 /）才弹列表；句子中间的 /、路径不触发。按名字开头匹配，顺序内置 → 本项目 → 我的，最多列 9 条

@@ -200,7 +200,7 @@ class ControlUI(ABC):
 
     @abstractmethod
     def ask_missed(self, rows) -> bool:
-        """这几个错过了，要不要现在补跑。没人答算不要。"""
+        """这几个错过了，要不要现在补跑。None：没人能点（页面没了），不算问过。"""
 
     @abstractmethod
     def schedules_changed(self):

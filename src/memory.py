@@ -1669,7 +1669,8 @@ def fork_session(sess, cut_index):
     new = _sm.Session()
     new.current_model_index = sess.current_model_index
     new.agent_mode = sess.agent_mode
-    new.permission_mode = sess.permission_mode
+    from .permission_modes import DEFAULT
+    new.permission_mode = DEFAULT if sess.unattended else sess.permission_mode
     new.reasoning_effort = sess.reasoning_effort
     new.session_kind = sess.session_kind
     new.rag_mode = sess.rag_mode

@@ -1,0 +1,73 @@
+"""没人看着时哪些命令不跑（src/command_reach.py）。这里只问判定，一条都不执行。"""
+import pytest
+
+from src import command_reach as R
+
+
+@pytest.mark.parametrize("command", [
+    'git "commit" -m x', "git ^commit", "g^it commit", "git -c alias.z=commit z", 'git -c "alias.x=!whoami" x', "git -c core.fsmonitor=x status", "git stage .",
+    "git branch -f main HEAD~3", "git branch -m a b", "git branch 新的", "git update-ref refs/heads/main x", "git symbolic-ref HEAD refs/heads/x", "git remote set-url origin x",
+    "git remote add o x", "git config user.name 某人", "git config --unset a.b", "git fetch origin main:main", "git reflog expire --all", "git gc --prune=now", "git tag v1",
+    "git tag -d v1", "git stash", "git stash drop", "git worktree add ../x", "git apply a.patch", "git push", "git -C a push origin main", "cd a && git push",
+    "cd a&&git add .", "git checkout -b y", "git pull", "git commit-tree x", "GIT.EXE commit", '"C:\\Program Files\\Git\\cmd\\git.exe" commit', "git diff --ext-diff",
+    "git diff --output=a.txt", "git grep -O x", "if exist a git push", "for %i in (a b) do git add %i", "(git add . & git commit -m x)", "start git push", "call git push",
+    'cmd /c "git add . && git commit -m x"', "bash -c \"git push\"", 'powershell -Command "git push"', "powershell -c \"$g='git'; & $g commit\"", "powershell -c \"$x = git push\"",
+    'powershell -c "if (1) { git push }"', "bash -c \"echo $(git push)\"", "bash -c \"GIT_DIR=x git push\"", "wsl git push", "%GIT% commit", 'python -c "import os; os.system(\'git push\')"',
+    "python -c \"import subprocess; subprocess.run(['git', '-C', 'x', 'commit'])\"", "node -e \"require('child_process').execSync('git add .')\"", "echo a\ngit push",
+])
+def test_git_may_only_be_looked_at(command):
+    assert R.why_not(command) in (R.GIT, R.HIDDEN)
+
+
+@pytest.mark.parametrize("command", [
+    "gh pr create", "gh.exe pr create", '"C:\\Program Files\\GitHub CLI\\gh.exe" pr create', "gh -R a/b pr merge 3", "gh api repos/x -X POST", "gh auth token", "npm publish",
+    "pnpm -r publish", "npm.cmd publish", "npm --access public publish", "npx lerna publish", "twine upload d/*", "twine.exe upload d", "python -m twine upload d/*", "uv publish",
+    "docker push x", "docker image push x", "docker compose push", "docker buildx build --push .", "dotnet nuget push a", "gem push a", "mvn deploy", "hg push", "svn commit -m x",
+    "npm run deploy", "npm run release:patch", "ssh host ls", "scp a b:c", "kubectl apply -f x", "curl -X POST http://x", "curl -XPOST http://x", "curl -sXDELETE http://x",
+    "curl http://x -d @config.json", "curl -T a http://x", "curl --data-binary @a http://x", "curl -F f=@a http://x", "wget --post-file=a http://x",
+    'powershell -c "Invoke-WebRequest http://x -Method Post -Body $b"', 'powershell -c "irm http://x -InFile a"',
+])
+def test_nothing_is_sent_out(command):
+    assert R.why_not(command) == R.OUT
+
+
+@pytest.mark.parametrize("command, why", [
+    ("del a.txt", R.GONE), ("rm a.txt", R.GONE), ("rd build", R.GONE), ('powershell -c "Remove-Item a"', R.GONE), ("schtasks /create /tn x", R.SYSTEM), ("reg add HKCU\\x", R.SYSTEM),
+    ("setx PATH x", R.SYSTEM), ("winget install x", R.SYSTEM), ("taskkill /im x", R.SYSTEM), ("%X% a", R.HIDDEN), ("powershell -enc abcd", R.HIDDEN),
+])
+def test_deleting_and_system_settings(command, why):
+    assert R.why_not(command) == why
+
+
+@pytest.mark.parametrize("command", [
+    "whoami", "git", "git --version", "git status", "git log --oneline", "git -C a diff", "git show HEAD", "git log -- src/control/push.py", "git diff HEAD~1 -- src/push.py",
+    "git log --grep push", 'git log --grep "fix: add button"', "git stash list", "git tag", "git tag -l", "git tag --list v1*", "git worktree list", "git apply --stat a.patch",
+    "git branch", "git branch -a", "git branch -vv", "git branch --contains HEAD", "git remote -v", "git remote get-url origin", "git config --get user.name", "git config user.name",
+    "git -c core.quotepath=false log", "git reflog", 'findstr /s "git commit" *.md', "echo git push", "gh pr list", "gh -R a/b pr view 3 --comments", "gh run list", "npm test",
+    "npm run build", "npm install release-it", "cargo build --release", "docker build -t x .", "python add.py commit", "python -m pytest -q", "python -m pip install x",
+    "curl http://localhost:3000/a", "curl -sSfL http://x -o a", "curl -X GET http://x", "curl -I http://x", "dir /s /b", "type a.txt | findstr push", "cd src && dir",
+    'powershell -c "Get-ChildItem | Select-Object -First 3"', "powershell -c \"$env:A='1'; npm test\"", "bash -c \"for f in *.py; do echo $f; done\"", 'cmd /c "dir & echo push"',
+    "python -c \"print('add commit push')\"", "", "set A=1 && npm test",
+])
+def test_ordinary_work_goes_through(command):
+    assert R.why_not(command) == ""
+
+
+@pytest.mark.parametrize("command", ["python -", "python", "cmd", "powershell -", "bash -s", "node -", "从头跑笔记本 a.ipynb"])
+@pytest.mark.parametrize("script", ["git push", "git commit -m x", "npm publish"])
+def test_what_comes_in_on_stdin_is_read_too(command, script):
+    text = f"import os\nos.system('{script}')\n" if "python" in command or "node" in command or "笔记本" in command else f"echo 1\n{script}\n"
+    assert R.why_not(command, text) in (R.GIT, R.OUT)
+    assert R.why_not(command, "print(1)\n" if "python" in command or "笔记本" in command else "echo 1\n") == ""
+
+
+def test_script_files_are_read(tmp_path):
+    for name, text in {"rel.bat": "@echo off\nrem git push\n", "ok.sh": "# git push\necho hi\n", "ok.py": "print('push')\n"}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    for command in ("rel.bat", "bash ok.sh", "python ok.py", "cmd /c rel.bat"):
+        assert R.why_not(command, cwd=str(tmp_path)) == "", f"{command}：注释不算"
+    (tmp_path / "sub").mkdir()
+    for name, text in {"rel.bat": "echo a\ngit push\n", "rel.py": "import os\nos.system('git push')\n", "rel.sh": "set -e\ngit push\n", "rel.ps1": "git `\n push\n", "sub/r.bat": "git add ."}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    for command in ("rel.bat", "call rel.bat", "python rel.py", "py rel.py", "bash rel.sh", "powershell -File rel.ps1", "cmd < rel.bat", "cd sub && r.bat", "type rel.py | python"):
+        assert R.why_not(command, cwd=str(tmp_path)), command

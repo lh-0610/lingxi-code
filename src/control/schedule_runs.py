@@ -19,14 +19,21 @@ from .notices import one_line
 
 FIRST_MS, EVERY_MS = 6000, 20_000        # 刚打开的几秒界面还没画好，问了也没人看得见
 LIMIT_S = 3600                           # 一次最多跑多久：没人看着，卡住了不能占着一整天
+STUCK_S = 180                            # 叫停了这么久还不停：说一声，后面的都在等它
 _STATUS = {"completed": schedules.DONE, "cancelled": schedules.STOPPED, "unverified": schedules.UNCHECKED}
 
 
 class _Run:
     def __init__(self, task, sess, last):
         self.id, self.name, self.sess, self.last = task["id"], task["name"], sess, last
-        self.denied = sess.unattended["denied"]      # 跑完标记就摘了，这份还要数
-        self.began, self.overtime = time.monotonic(), False
+        self.marks = sess.unattended                 # 跑完标记就摘了，拒绝过几步、怎么结束的还要看
+        self.seen, self.spent, self.overtime, self.told = time.monotonic(), 0.0, False, False
+
+    def tick(self):
+        """跑了多久。一眼一眼地加：中间电脑睡了一觉，那几个小时不算它的。"""
+        now = time.monotonic()
+        self.spent += min(now - self.seen, 3 * EVERY_MS / 1000)
+        self.seen = now
 
 
 def when_said(stamp) -> str:
@@ -50,30 +57,55 @@ def model_for(task) -> tuple[int, str]:
 class ScheduleControl:
     def start_schedules(self):
         """界面起来以后叫一次。"""
-        schedules.after_restart()
         self.ui.later(FIRST_MS, self.look_at_schedules)
+        for t in schedules.after_restart():
+            if t.get("late"):
+                self.line_up_schedule(t["id"])
+            else:
+                self.schedule_missed.append(t)
 
     def look_at_schedules(self):
         self.ui.later(EVERY_MS, self.look_at_schedules)      # 先排好下一次：后面出了错、问话没人答，都不能从此不看了
         run, missed = schedules.due()
+        if schedules.set_aside and not self._told_set_aside:
+            self._told_set_aside = True
+            self.ui.toast(schedules.set_aside, 8000)
         for task in run + [t for t in missed if t["late"]]:
             self.line_up_schedule(task["id"])
         self.schedule_missed += [t for t in missed if not t["late"]]
-        now = self.schedule_run
-        if now is not None and time.monotonic() - now.began > LIMIT_S and not now.overtime:
-            logger.warning(f"定时任务「{now.name}」跑了 {LIMIT_S // 60} 分钟还没完，停下它")
-            now.overtime = now.sess.stop_flag = True
+        for task_id, last in list(self.schedule_unsaved.items()):
+            self._write_down(task_id, last)
+        self._watch_the_clock()
         self.next_schedule()
         if missed:
             self.ui.schedules_changed()
         self._ask_about_missed()
+
+    def _watch_the_clock(self):
+        now = self.schedule_run
+        if now is None:
+            return
+        now.tick()
+        if now.spent > LIMIT_S and not now.overtime:
+            logger.warning(f"定时任务「{now.name}」跑了 {LIMIT_S // 60} 分钟还没完，停下它")
+            now.overtime = now.sess.stop_flag = True
+        elif now.overtime and now.spent > LIMIT_S + STUCK_S and not now.told:
+            now.told = True
+            self.ui.notify_schedule(now.sess, False, f"「{now.name}」跑满 {LIMIT_S // 60} 分钟了还停不下来，别的定时任务都在等它。重启灵犀能让它停下")
 
     def line_up_schedule(self, task_id) -> bool:
         """排进去等着跑。已经排着、正在跑的不再加一遍。"""
         if task_id in self.schedule_queue or (self.schedule_run is not None and self.schedule_run.id == task_id):
             return False
         self.schedule_queue.append(task_id)
+        self._write_down(task_id, {"at": schedules._stamp(datetime.now()), "status": schedules.QUEUED, "note": "", "session": ""})
         return True
+
+    def unqueue_schedule(self, task_id):
+        """关掉、删掉了：排着的不再跑。正在跑的跑完为止。"""
+        if task_id in self.schedule_queue:
+            self.schedule_queue.remove(task_id)
+            self._write_down(task_id, {"at": schedules._stamp(datetime.now()), "status": schedules.STOPPED, "note": "排着队的时候关掉了", "session": ""})
 
     def run_schedule_now(self, task_id) -> str:
         """「现在跑一次」。返回说给用户的话。"""
@@ -86,7 +118,12 @@ class ScheduleControl:
     def next_schedule(self):
         """手头空着就开跑下一个。"""
         while self.schedule_run is None and self.schedule_queue:
-            task = schedules.get(self.schedule_queue.pop(0))
+            try:
+                task = schedules.get(self.schedule_queue[0])
+            except schedules.Unreadable as e:                # 文件正被占用：不是没有了，留在队里下次再看
+                logger.warning(str(e))
+                return
+            self.schedule_queue.pop(0)
             if task is None:                                 # 排着的时候被删了
                 continue
             try:
@@ -136,10 +173,12 @@ class ScheduleControl:
         return ""
 
     def _write_down(self, task_id, last):
+        self.schedule_unsaved.pop(task_id, None)
         try:
             schedules.update(task_id, last=dict(last))
-        except (OSError, schedules.Unreadable) as e:
-            logger.warning(f"定时任务的结果没能写进文件: {e}")
+        except (OSError, schedules.Unreadable) as e:         # 正被别的程序开着：先记着，不然永远停在「正在跑」
+            logger.warning(f"定时任务的结果没能写进文件，过一会儿再写: {e}")
+            self.schedule_unsaved[task_id] = dict(last)
         self.ui.schedules_changed()
 
     def schedule_finished(self, sess) -> bool:
@@ -148,13 +187,14 @@ class ScheduleControl:
         if run is None or run.sess is not sess:
             return False
         self.schedule_run = None
-        snap = sess.last_result or {}
-        status = _STATUS.get(snap.get("outcome"), schedules.FAILED)
+        result, denied = run.marks["result"], len(run.marks["denied"])
+        status = _STATUS.get(getattr(result, "status", ""), schedules.FAILED)
         notes = [f"跑满 {LIMIT_S // 60} 分钟停下了"] if run.overtime else []
-        if status == schedules.FAILED and snap.get("reason"):
-            notes.append(one_line(snap["reason"]))
-        if run.denied:
-            notes.append(f"有 {len(run.denied)} 步没获准，没做")
+        if status == schedules.FAILED or status == schedules.STOPPED and not run.overtime:
+            notes.append(one_line(getattr(result, "reason", "") or ("" if result else "出错了，看日志")))
+        if denied:
+            notes.append(f"有 {denied} 步没获准，没做")
+        notes = [n for n in notes if n]
         run.last.update(status=status, note="；".join(notes), session=sess.current_session_id or "")
         self._write_down(run.id, run.last)
         self.ui.notify_schedule(sess, status == schedules.DONE, "；".join([f"「{run.name}」{schedules.SAID[status]}", *notes]))
@@ -164,17 +204,28 @@ class ScheduleControl:
         return True
 
     def _ask_about_missed(self):
-        """错过了的问要不要补跑。窗口收着、别的弹窗开着就等一等，先弹个通知。"""
+        """错过了的问要不要补跑。用户不在灵犀前面的先弹个通知；窗口收着、别的弹窗开着就等一等再问。"""
         if not self.schedule_missed or self._asking_missed:
             return
+        try:                                                 # 还没问就删了、已经自己跑过了的，不问
+            still = {t["id"] for t in schedules.listed() if (t["last"] or {}).get("status") == schedules.MISSED}
+        except schedules.Unreadable:
+            return
+        self.schedule_missed = [t for t in self.schedule_missed if t["id"] in still]
+        if not self.schedule_missed:
+            return
+        self.ui.notify_missed([t["name"] for t in self.schedule_missed])
         if not self.ui.can_ask():
-            self.ui.notify_missed([t["name"] for t in self.schedule_missed])
             return
         rows, self.schedule_missed, self._asking_missed = self.schedule_missed, [], True
         try:
             yes = self.ui.ask_missed([f"「{t['name']}」，{when_said(t['last']['at'])}" for t in rows])
         finally:
             self._asking_missed = False
+        if yes is None:                                      # 页面没了，没人看见过：下次再问
+            self.schedule_missed = rows + self.schedule_missed
+            return
+        schedules.asked({t["id"] for t in rows})
         if yes:
             for t in rows:
                 self.line_up_schedule(t["id"])

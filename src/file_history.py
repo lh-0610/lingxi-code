@@ -523,6 +523,9 @@ def prepare_write(tool: str, target: str, *, expected_raw=None,
     kind=delete/move 时目标是**被删/被挪走的源文件**：它必须此刻仍然存在（否则没有
     可恢复的东西），move 还要求 dest 此刻不存在且同样在工作区内（绝不覆盖）。
     """
+    from .unattended import blocks
+    if said := blocks(target, dest):                 # 一次改好几个文件的（改名、批量生成）只问一次，到这里才看得到每个是谁
+        return PrepareResult(None, True, said)
     operation = run_records.current_operation()
     if operation is None:
         return PrepareResult(None, False,

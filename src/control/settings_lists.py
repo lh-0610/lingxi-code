@@ -201,9 +201,13 @@ def view(name, row_key, *, project=None, models=()) -> dict:
     elif name == "folders":
         groups = [("", folder_rows(project, row_key))]
     elif name == "schedules":
-        groups = [("", schedule_rows(row_key))]
+        try:
+            groups = [("", schedule_rows(row_key))]
+            errors = [schedules.set_aside] if schedules.set_aside else []
+        except schedules.Unreadable as e:
+            errors = [str(e)]
     else:
         groups = [("", [_row(row_key(m), model_name(m[1]), " · ".join(f"{head}: {word}" if head else word for head, word in model_parts(m[1])),
                              [_button("editModel", "编辑"), _button("deleteModel", "删除")]) for m in models])]
     groups = [{"title": title, "rows": rows} for title, rows in groups if rows]
-    return {"name": name, "errors": errors, "empty": "" if groups else EMPTY[name], "groups": groups}
+    return {"name": name, "errors": errors, "empty": "" if groups or name == "schedules" and errors else EMPTY[name], "groups": groups}

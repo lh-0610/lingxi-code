@@ -24,8 +24,11 @@ WEEK = "一二三四五六日"
 GRACE = timedelta(minutes=10)            # 晚这么久以内照跑（上一个还没跑完、机器正忙），再晚算错过
 NAME_MAX, PROMPT_MAX, COUNT_MAX = 40, 20_000, 50
 
-RUNNING, DONE, UNCHECKED, FAILED, STOPPED, MISSED, BROKEN = "running", "done", "unchecked", "failed", "stopped", "missed", "broken"
-SAID = {RUNNING: "正在跑", DONE: "做完了", UNCHECKED: "做完了，改的没核对过", FAILED: "没跑完", STOPPED: "停下了", MISSED: "错过了", BROKEN: "跑到一半灵犀退出了"}
+QUEUED, RUNNING, DONE, UNCHECKED, FAILED, STOPPED, MISSED, BROKEN = "queued", "running", "done", "unchecked", "failed", "stopped", "missed", "broken"
+SAID = {QUEUED: "排着队", RUNNING: "正在跑", DONE: "做完了", UNCHECKED: "做完了，改的没核对过", FAILED: "没跑完", STOPPED: "停下了", MISSED: "错过了", BROKEN: "跑到一半灵犀退出了"}
+
+
+set_aside = ""                           # 文件坏了挪到哪儿去了：说给用户听，设置里那一页也写着
 
 
 class Unreadable(Exception):
@@ -35,24 +38,31 @@ class Unreadable(Exception):
 # ── 存取 ─────────────────────────────────────────────────
 
 def _valid(t) -> bool:
+    """用得了的一条：手改坏了哪一项都不能让灵犀打不开。"""
     try:
-        return (isinstance(t, dict) and all(isinstance(t.get(k), str) and t[k] for k in ("id", "name", "prompt"))
-                and t.get("access") in ACCESS and next_after(t["when"], datetime.now()) is not False)
-    except (KeyError, TypeError, ValueError):
+        last = t["last"]
+        next_after(t["when"], datetime.now())
+        words(t["when"])
+        return (all(isinstance(t[k], str) and t[k] for k in ("id", "name", "prompt")) and isinstance(t["model"], str) and t["access"] in ACCESS
+                and isinstance(t["project"], str | None) and isinstance(t["next"], str | None) and (last is None or all(isinstance(last[k], str) for k in (
+                    "at", "status", "note", "session"))))
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError):
         return False
 
 
 def _raw() -> list:
     path = paths.schedules_file()
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:          # 记事本存的带 BOM
             data = json.load(f)
     except FileNotFoundError:
         return []
     except ValueError as e:                              # 内容坏了：留个底再从头来，别每次都读不出来
+        global set_aside
         logger.warning(f"定时任务文件坏了，另存成 .bad 后重来: {e}")
         with contextlib.suppress(OSError):
             os.replace(path, path + ".bad")
+            set_aside = f"定时任务的文件坏了，原来那些现在用不了。原文件另存在 {path}.bad"
         return []
     except OSError as e:
         raise Unreadable(f"定时任务文件现在读不出来：{e}") from e
@@ -77,16 +87,13 @@ def _save(tasks) -> None:
 
 
 def listed() -> list:
-    """现在有哪些。读不出来是空的（只拿来看）。"""
+    """现在有哪些。读不出来抛 Unreadable：不能说成一个都没有。"""
     with _LOCK:
-        try:
-            return _load()
-        except Unreadable as e:
-            logger.warning(str(e))
-            return []
+        return _load()
 
 
 def get(task_id):
+    """没有这一条是 None；读不出来抛 Unreadable。"""
     return next((t for t in listed() if t["id"] == task_id), None)
 
 
@@ -118,12 +125,13 @@ def put(*, name, prompt, project, access, model, when, late, editing=None, now=N
     if at is None:
         raise ValueError("这个时间已经过了")
     new = {"name": name, "prompt": prompt, "project": project or None, "access": access, "model": model, "when": when, "late": bool(late),
-           "enabled": True, "next": _stamp(at)}
+           "enabled": True, "next": _stamp(at), "over": False}
     with _LOCK:
         tasks = _load()
         old = next((t for t in tasks if t["id"] == editing), None)
         if old is not None:
-            old.update(new, enabled=old["enabled"] or old["when"] != when)       # 跑过的「只一次」改了时间就是还要跑
+            on = old.get("enabled") or old.get("over") and old["when"] != when        # 跑过的「只一次」改了时间就是还要跑；自己关掉的改什么都还是关着
+            old.update(new, enabled=bool(on), over=bool(old.get("over") and not on))
         else:
             if len(tasks) >= COUNT_MAX:
                 raise ValueError(f"最多 {COUNT_MAX} 个")
@@ -146,7 +154,7 @@ def switch(task_id, on: bool, now=None) -> None:
     at = next_after(t["when"], now or datetime.now())
     if on and at is None:
         raise ValueError("它只跑一次，时间已经过了。点「编辑」换个时间。")
-    update(task_id, enabled=bool(on), next=_stamp(at) if at else None)
+    update(task_id, enabled=bool(on), next=_stamp(at) if at else None, over=False)
 
 
 # ── 什么时候 ──────────────────────────────────────────────
@@ -236,18 +244,20 @@ def due(now=None) -> tuple[list, list]:
             except (KeyError, TypeError, ValueError):    # 文件被手改过：从现在往后算
                 at = coming
             if at is not None and at > now:
-                if coming is not None and at > coming:   # 钟往回拨过：不然要等到原来那个日子
+                # 钟往回拨过：不然要等到原来那个日子。对时拨回几秒、下一次又成了刚跑过的那一次，不算
+                if coming is not None and at > coming and _stamp(coming) != t.get("slot"):
                     t["next"], changed = _stamp(coming), True
                 continue
             changed = True
             t["next"] = _stamp(coming) if coming else None
-            t["enabled"] = coming is not None
+            t["enabled"], t["over"] = coming is not None, coming is None
             if at is None:
                 continue
+            t["slot"] = _stamp(at)
             if now - at <= GRACE:
                 run.append(dict(t))
             else:
-                t["last"] = {"at": _stamp(at), "status": MISSED, "note": "", "session": ""}
+                t["last"] = {"at": _stamp(at), "status": MISSED, "note": "", "session": "", "ask": not t.get("late")}
                 missed.append(dict(t))
         if changed:
             try:
@@ -258,18 +268,37 @@ def due(now=None) -> tuple[list, list]:
     return run, missed
 
 
-def after_restart() -> None:
-    """启动时：上次记着「正在跑」的，是跑到一半灵犀没了。"""
+def after_restart() -> list:
+    """启动时把上次没了结的理一遍：「正在跑」的是跑到一半灵犀没了；「排着队」的没轮到，算错过。
+    返回错过了、还没问过用户的那些：上次只弹了通知、没来得及问就关了的也在里面。"""
+    with _LOCK:
+        try:
+            tasks, changed = _load(), False
+            for t in tasks:
+                last = t["last"] or {}
+                if last.get("status") in (RUNNING, QUEUED):
+                    late = last["status"] == QUEUED
+                    last.update(status=MISSED if late else BROKEN, ask=late)
+                    changed = True
+            if changed:
+                _save(tasks)
+            return [t for t in tasks if (t["last"] or {}).get("status") == MISSED and t["last"].get("ask")]
+        except (Unreadable, OSError) as e:
+            logger.warning(f"定时任务上次的结果没改成: {e}")
+            return []
+
+
+def asked(task_ids) -> None:
+    """错过的问过用户了，下次打开不再问。"""
     with _LOCK:
         try:
             tasks = _load()
-            left = [t for t in tasks if (t.get("last") or {}).get("status") == RUNNING]
-            for t in left:
-                t["last"]["status"] = BROKEN
-            if left:
-                _save(tasks)
+            for t in tasks:
+                if t["id"] in task_ids and t["last"]:
+                    t["last"]["ask"] = False
+            _save(tasks)
         except (Unreadable, OSError) as e:
-            logger.warning(f"定时任务上次的结果没改成: {e}")
+            logger.warning(f"定时任务「问过了」没记上，下次打开可能再问一遍: {e}")
 
 
 def words(when) -> str:

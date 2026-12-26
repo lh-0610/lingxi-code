@@ -345,10 +345,11 @@ class SendControl:
         sess.worker_token = token
         _session.bind_thread(sess)
         sess.role_snapshot = roles.capture_active_role()  # 冻结本轮人格（防生成途中被换卡）
+        result = None
         try:
-            agent.agent_loop(self.ui.agent_ui, resume=resume)
+            result = agent.agent_loop(self.ui.agent_ui, resume=resume)
         finally:
-            unattended.leave(sess)
+            unattended.leave(sess, result)
             # 只有仍然是当前 worker 才清运行态：用户可能在这条 finally 之前就点了发送、
             # 新 worker 已经起来了，这时把 is_generating 清掉会让两轮的按钮状态打架。
             if sess.worker_token is token:

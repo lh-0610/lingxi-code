@@ -105,6 +105,9 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
         tools, model = who.allowed(EXPLORE_TOOL_NAMES), agent_defs.model_index(who)
         if not tools:
             return f"「{who.name}」的定义里没有一个只读的工具，不能用 explore 派；要它改文件就用 spawn_agents。"
+        from .models import MODEL_LIST
+        if model is not None and MODEL_LIST[model][1] == "claude-code":
+            return f"「{who.name}」指定的模型是 Claude Code：它用自己的一套工具，管不住「只读」，不能用 explore 派。换一个，或者不写 agent。"
 
     child = _session.Session()
     child.is_subagent = True

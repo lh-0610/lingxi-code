@@ -129,7 +129,7 @@ class CardDesk:
         chk = _pm.check_command(sess, command, kind=kind, tool=tool, stdin=stdin,
                                 browser_consequential=browser_consequential)
         if sess.unattended:                    # 定时任务：没有人会来点，不弹卡、不推手机
-            return unattended.command(sess, chk, command, kind)
+            return unattended.command(sess, chk, command, kind, stdin)
         if chk.allowed:
             return True, ""
         # 携带发起会话（界面线程据此判断是否后台、把"记住"加对会话），以及卡片要的判定结果——

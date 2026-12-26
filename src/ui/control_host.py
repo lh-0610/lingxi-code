@@ -11,6 +11,7 @@ import inspect
 from contextlib import contextmanager
 
 from ..control import ChatControl, ControlUI
+from ..control.leaving import Act
 from ..control.ui_port import MessagesUI
 from ..loop import Timer
 from . import desktop
@@ -226,14 +227,14 @@ class WindowUI(ControlUI):
         self._w._desktop_notify(None, "schedule_missed", "、".join(names))
 
     def can_ask(self):
-        w = self._w
-        return w.presence.shown and w.web_popups.desk.top is None and not control_of(w).cards.open
+        w, desk = self._w, self._w.web_popups.desk
+        return w.presence.shown and desk.top is None and not desk.away and not desk.closed and not control_of(w).cards.open
 
     def ask_missed(self, rows):
-        from . import dialogs
         # 弹得突然，用户可能正在打字：回车不算补跑（补跑要花钱）
-        return dialogs.question(self._w, "有定时任务错过了", "那时候灵犀没开着，或者电脑睡着了。现在补跑吗？", dialogs.Yes | dialogs.No, dialogs.No,
-                                labels={dialogs.Yes: "现在补跑", dialogs.No: "不用了"}, bullets=rows) == dialogs.Yes
+        return self._w.web_popups.ask_leaving({
+            "title": "有定时任务错过了", "text": "那时候灵犀没开着，或者电脑睡着了。现在补跑吗？", "bullets": rows, "tone": "info", "glyph": "question",
+            "default": "no", "escape": "no", "actions": [Act("no", "不用了", "secondary"), Act("yes", "现在补跑", "primary")]})
 
     def schedules_changed(self):
         self._w.web_popups.settings.relist("schedules")

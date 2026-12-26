@@ -6,6 +6,7 @@ from .. import state
 from ..control import ChatControl
 from ..control.leaving import running_work
 from ..loop import Timer
+from ..paths import logger
 from .control_host import control_of
 from .prefs import _load_ui_prefs
 from .signal_bridge import SignalBridge
@@ -73,7 +74,10 @@ class WindowPartsMixin:
         self._refresh_session_list()
         self._restore_role_card_ui()
         self._show_empty_state()
-        control_of(self).start_schedules()
+        try:
+            control_of(self).start_schedules()
+        except Exception:                        # 定时任务出了什么事，都不能让灵犀打不开
+            logger.exception("定时任务没能开始")
         Timer.singleShot(300, self, self._show_current_model_config_warning)
         # 启动后空闲时预热知识库（加载向量库 + 读一次状态，首次约 1.8s）：第一次切到知识库就不卡
         Timer.singleShot(2500, self, self._prewarm_kb_status)

@@ -35,6 +35,9 @@ def _read_bytes(path):
 
 def apply_file_changes(changes):
     """changes 为 (绝对路径, 审批前的 bytes 或 None, 新文本或 None)。"""
+    from .unattended import blocks
+    if said := blocks(*(path for path, *_ in changes)):          # 补丁不走 file_history.prepare_write，这里另问
+        raise PatchApplyError(said)
     prepared = []
     applied = []
     created_dirs = []

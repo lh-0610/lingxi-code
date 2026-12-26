@@ -35,7 +35,8 @@ def _save_ui_prefs(prefs):
 
 
 def inherited_permission_mode(prev_sess):
-    """新会话的放行规则：沿用上一个会话的；"跳过权限确认"不往下传，退回上次记住的模式。"""
+    """新会话的放行规则：沿用上一个会话的；"跳过权限确认"、定时任务这一轮放开的，不往下传，退回上次记住的模式。"""
     from .permission_modes import default_for_new_session
-    return default_for_new_session(getattr(prev_sess, "permission_mode", "manual"),
+    borrowed = getattr(prev_sess, "unattended", None)           # 看着它跑的时候点「新对话」：放开的是那个任务，不是你
+    return default_for_new_session("bypass" if borrowed else getattr(prev_sess, "permission_mode", "manual"),
                                    _load_ui_prefs().get("permission_mode"))

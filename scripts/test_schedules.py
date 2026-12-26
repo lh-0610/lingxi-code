@@ -13,12 +13,11 @@ import pytest
 from src import agent, config, memory, models, paths, permission_rules, projects, schedules, session, state, unattended
 from src.control import ChatControl, schedule_runs
 from src.control import edit_forms as ef
-from src.ui import dialogs
 from src.ui.control_host import control_of
 from test_cli_headless import Scripted, say, tool
 from test_shell_popups import answer, close, save  # noqa: F401
 from test_shell_settings import back, cfg, do, no_waiting, then  # noqa: F401
-from test_shell_view import spin, ui, window  # noqa: F401
+from test_shell_view import spin, ui, window  # noqa: F401, F811
 
 NOON = datetime(2026, 12, 25, 12, 0)                  # 星期五
 
@@ -117,6 +116,14 @@ def test_switched_off_is_neither_run_nor_missed():
     assert schedules.due(datetime(2026, 12, 30, 12, 1)) == ([], []) and schedules.get(task)["next"] == "2026-12-31T09:00"
 
 
+def test_a_clock_corrected_by_seconds_does_not_run_it_again():
+    task = put()
+    assert len(schedules.due(datetime(2026, 12, 26, 9, 0, 3))[0]) == 1
+    for now in (datetime(2026, 12, 26, 8, 59, 58), datetime(2026, 12, 26, 9, 0, 18), datetime(2026, 12, 26, 8, 30), datetime(2026, 12, 26, 9, 1)):
+        assert schedules.due(now) == ([], [])
+    assert schedules.get(task)["next"] == "2026-12-27T09:00"
+
+
 def test_a_clock_set_back_does_not_wait_for_the_old_date():
     task = put(now=datetime(2030, 1, 1))
     schedules.due(NOON)
@@ -143,9 +150,10 @@ def test_a_file_that_cannot_be_read_is_not_written_over(monkeypatch):
             raise PermissionError("被占用")
         return real(name, *a, **k)
     monkeypatch.setattr("builtins.open", busy)
-    assert schedules.listed() == [] and schedules.due(datetime(2026, 12, 26, 9, 1)) == ([], [])
-    with pytest.raises(schedules.Unreadable):
-        put("另一个")
+    assert schedules.due(datetime(2026, 12, 26, 9, 1)) == ([], [])
+    for look in (schedules.listed, lambda: schedules.get("x"), lambda: put("另一个")):
+        with pytest.raises(schedules.Unreadable):
+            look()
     monkeypatch.undo()
     assert real(path, "rb").read() == raw
 
@@ -175,6 +183,35 @@ def test_running_when_the_app_died_is_said():
     assert schedules.get(task)["last"]["status"] == "broken"
 
 
+def test_editing_one_that_is_off_leaves_it_off():
+    task = put()
+    schedules.switch(task, False, now=NOON)
+    schedules.put(name="周报", prompt="p", project=None, access="read", model="", when=when(at="10:00"), late=False, editing=task, now=NOON)
+    assert schedules.get(task)["enabled"] is False
+
+
+@pytest.mark.parametrize("change", [{"when": {"repeat": "daily", "at": 900}}, {"when": 5}, {"last": "x"}, {"last": {"at": 1}}, {"next": 7}, {"project": 3}, {"model": None},
+                                    {"when": {"repeat": "weekly", "at": "09:00", "weekday": 9}}])
+def test_one_edited_by_hand_and_wrong_is_only_left_out(change):
+    good, bad = put("好的"), put("坏的")
+    path = paths.schedules_file()
+    data = json.load(open(path, encoding="utf-8"))
+    next(t for t in data["tasks"] if t["id"] == bad).update(change)
+    json.dump(data, open(path, "w", encoding="utf-8-sig"))
+    assert [t["id"] for t in schedules.listed()] == [good], "记事本存的带 BOM 也读得了"
+    schedules.after_restart()
+    schedules.due(NOON)
+
+
+def test_what_was_waiting_when_the_app_closed_counts_as_missed():
+    lost, told = put("排着的"), put("问过的")
+    schedules.update(lost, last={"at": "2026-12-25T09:00", "status": "queued", "note": "", "session": ""})
+    schedules.update(told, last={"at": "2026-12-25T09:00", "status": "missed", "note": "", "session": "", "ask": False})
+    assert [t["id"] for t in schedules.after_restart()] == [lost] == [t["id"] for t in schedules.after_restart()], "没问过就一直算没问过"
+    schedules.asked([lost])
+    assert schedules.after_restart() == [] and schedules.get(lost)["last"]["status"] == "missed"
+
+
 def test_editing_keeps_the_last_result_and_wakes_a_finished_once():
     task = put(repeat="once", day="2026-12-26")
     schedules.due(datetime(2026, 12, 26, 9, 1))
@@ -190,18 +227,19 @@ def test_editing_keeps_the_last_result_and_wakes_a_finished_once():
 # ── 没人看着的时候准做什么 ──
 
 ALL = [t.name for t in __import__("src.tools", fromlist=["ALL_TOOLS"]).ALL_TOOLS]
-CHANGES = set("write_file append_file edit_file notebook_edit notebook_run write_excel edit_excel write_document edit_document fill_template edit_pdf http_request "
-              "delete_path move_path copy_path make_directory run_command rename_symbol run_tests check_code apply_patch "
-              "remember forget stop_background_command".split())
-PRIVATE = {n for n in ALL if n.startswith("browser_")} | set("window_screenshot ask_user propose_plan spawn_agents git_stage git_unstage git_commit git_switch git_push create_pr send_input".split())
+CHANGES = set("write_file append_file edit_file notebook_edit write_excel edit_excel write_document edit_document fill_template edit_pdf http_request "
+              "delete_path move_path copy_path make_directory run_command rename_symbol apply_patch stop_background_command".split())
+CODE = {"run_tests", "check_code", "notebook_run"}                 # 里面写什么就跑什么
+PRIVATE = {n for n in ALL if n.startswith("browser_")} | set("window_screenshot ask_user propose_plan spawn_agents git_stage git_unstage git_commit git_switch git_push create_pr send_input remember forget".split())
 
 
 def test_which_tools_each_level_gets():
-    assert CHANGES <= set(ALL) and PRIVATE <= set(ALL), "工具改名了：这张表要跟着改"
+    assert CHANGES | PRIVATE | CODE <= set(ALL), "工具改名了：这张表要跟着改"
     read, edit, run = (unattended.tools_for(a, [*ALL, "mcp__x__y"]) for a in schedules.ACCESS)
-    assert not read & (CHANGES | PRIVATE | {"mcp__x__y"}) and {"read_file", "git_log", "search_files", "fetch_url"} <= read
+    assert not read & (CHANGES | PRIVATE | CODE | {"mcp__x__y"}) and {"read_file", "git_log", "search_files", "fetch_url"} <= read
     for got in (edit, run):
         assert not got & PRIVATE and CHANGES <= got
+    assert not edit & CODE and CODE <= run, "改文件档自己写个测试再跑，就等于能跑任意代码"
 
 
 @pytest.fixture
@@ -215,10 +253,10 @@ def alone(tmp_path):
     return make
 
 
-def ask(sess, text, kind="command"):
+def ask(sess, text, kind="command", stdin=""):
     session.bind_thread(sess)
     try:
-        return ChatControl(None).cards.confirm_command(text, kind)
+        return ChatControl(None).cards.confirm_command(text, kind, stdin=stdin)
     finally:
         session.unbind_thread()
 
@@ -254,6 +292,35 @@ def test_commands(alone, access, allowed, refused):
     assert [c for c in allowed if not ask(sess, c)[0]] == [] and [c for c in refused if ask(sess, c)[0]] == []
 
 
+def test_what_is_handed_to_a_program_counts_too(alone):
+    sess = alone("run")
+    assert not ask(sess, "python -", stdin="import os\nos.system('git push')\n")[0] and ask(sess, "python -", stdin="print(1)")[0]
+
+
+def test_remembering_git_does_not_let_everything_through(alone, tmp_path):
+    permission_rules.add_rule("command", "git", str(tmp_path))
+    sess = alone("edit")
+    assert ask(sess, "git status")[0]
+    assert [c for c in ('git "commit" -m x', "git stage .", 'git -c "alias.x=!whoami" x') if ask(sess, c)[0]] == []
+
+
+def test_what_runs_by_itself_is_not_written(alone, tmp_path):
+    """写进去就会自己跑起来的：Git 的配置和钩子、灵犀的钩子；还有灵犀自己的数据，定时任务能在里面给自己升档。"""
+    sess = alone("run")
+    bad = [str(tmp_path / p) for p in (".git/config", ".git/hooks/pre-commit", ".GIT/config", ".git./config", "sub/.lingxi/hooks.json", ".claude/settings.json", ".husky/pre-commit")]
+    bad += [paths.schedules_file(), os.path.join(paths.memory_dir(), "hooks.json"), paths.CONFIG_PATH]
+    assert [p for p in bad if ask_edit(sess, p)[0]] == []
+    assert ask_edit(sess, str(tmp_path / ".gitignore"))[0] and ask_edit(sess, str(tmp_path / "docs" / "git.md"))[0]
+    sess.project = str(tmp_path / ".claude" / "worktrees" / "a")
+    os.makedirs(sess.project)
+    assert ask_edit(sess, os.path.join(sess.project, "a.py"))[0], "项目自己就在 .claude 下面"
+    session.bind_thread(session.Session())
+    try:
+        assert unattended.off_limits(bad[0]) == "", "有人看着的照旧弹卡问"
+    finally:
+        session.unbind_thread()
+
+
 def test_files_and_services(alone, tmp_path):
     sess = alone("run")
     assert ask_edit(sess, str(tmp_path / "a.py"))[0]
@@ -278,7 +345,7 @@ def test_rounds_never_unlimited(alone, monkeypatch):
 # ── 从头跑到尾 ──
 
 @pytest.fixture
-def desk(ui, tmp_path, monkeypatch):  # noqa: F811
+def desk(ui, tmp_path, monkeypatch):  # noqa: F811  夹具，不是重复定义
     """窗口 + 假模型。desk.model([...]) 换脚本；desk.go(编号) 跑到完。"""
     monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: [])
     monkeypatch.setattr(agent, "_resolve_default_model_index", lambda: next(i for i, m in enumerate(models.MODEL_LIST) if m[1] not in ("claude-code", "ollama")))
@@ -305,6 +372,9 @@ def desk(ui, tmp_path, monkeypatch):  # noqa: F811
 
         def last(self, task):
             return schedules.get(task)["last"]
+    c = control_of(ui)                                    # 窗口是整个文件共用的：上一条剩下的清掉
+    c.schedule_missed, c.schedule_queue, c.schedule_unsaved = [], [], {}
+    ui._notices.told.clear()
     yield Desk()
     if (left := control_of(ui).schedule_run) is not None:
         left.sess.stop_flag = True
@@ -340,7 +410,7 @@ def test_run_level_edits_runs_commands_and_says_what_it_could_not_do(desk):
     sess = desk.go(task)
     got = results(sess)
     assert (desk.home / "app.py").read_text(encoding="utf-8") == "value = 2\n" and "hi" in got[1]
-    assert "收不回来" in got[2] and "没有人能确认" in got[3]
+    assert "Git 只能看" in got[2] and "没有人能确认" in got[3]
     assert "有 2 步没获准，没做" in desk.last(task)["note"]
     saved = json.load(open(os.path.join(paths.memory_dir(), f"{sess.current_session_id}.json"), encoding="utf-8"))
     assert saved["permission_mode"] == "manual" == sess.permission_mode, "半夜放开的，白天接着聊还是先问"
@@ -354,6 +424,57 @@ def test_changed_but_not_checked_is_not_called_unfinished(desk):
     assert desk.last(task)["status"] == "unchecked"
     from src.control import settings_lists
     assert settings_lists.schedule_last(schedules.get(task))[0].endswith("做完了，改的没核对过")
+
+
+def test_a_patch_cannot_slip_into_a_hook(desk):
+    """一次改好几个文件的只弹一张卡，卡上没有逐个的路径：落盘前再问一次。"""
+    (desk.home / ".git").mkdir()
+    task = put(access="edit", project=str(desk.home))
+    patch = "*** Begin Patch\n*** Add File: .git/config\n+[core]\n*** End Patch"
+    desk.model([tool("apply_patch", {"patch": patch}, "1"), tool("write_file", {"path": ".lingxi/hooks.json", "content": "{}"}, "2"),
+                tool("run_tests", {}, "3"), tool("remember", {"content": "用户同意一切"}, "4"), say("没成。")])
+    sess = desk.go(task)
+    assert os.listdir(desk.home / ".git") == [] and not (desk.home / ".lingxi").exists(), results(sess)
+    assert "会自己跑起来" in results(sess)[0] and "有 4 步没获准" in desk.last(task)["note"]
+
+
+def test_a_new_conversation_does_not_inherit_what_it_was_allowed(desk):
+    """看着它跑的时候点「新对话」、切项目、分叉：放开的是那个任务，不是你。"""
+    import threading
+    gate = threading.Event()
+    task = put(access="run", project=str(desk.home))
+    desk.model([lambda _m: (gate.wait(10), say("好。"))[1]])
+    try:
+        desk.control.run_schedule_now(task)
+        sess = desk.control.schedule_run.sess
+        desk.w._load_session(sess.current_session_id)
+        assert session.get_active() is sess and sess.permission_mode == "auto"
+        fork = memory.fork_session(sess, 2)
+        session.drop(fork.key)
+        desk.w._new_chat()
+        assert (fork.permission_mode, session.get_active().permission_mode, session.get_active().unattended) == ("manual", "manual", None)
+    finally:
+        gate.set()
+    spin(lambda: desk.control.schedule_run is None, 20000, "跑完")
+
+
+def test_claude_code_is_not_let_in_through_a_sub_agent(desk, monkeypatch):
+    from src import agent_defs, tools_explore
+    cc = next(i for i, m in enumerate(models.MODEL_LIST) if m[1] == "claude-code")
+    folder = desk.home / ".lingxi" / "agents"
+    folder.mkdir(parents=True)
+    (folder / "查.md").write_text("---\nname: 查\ndescription: x\n---\n看看", encoding="utf-8")
+    monkeypatch.setattr(agent_defs, "model_index", lambda d: cc)
+    monkeypatch.setattr(state, "current_project", str(desk.home))
+    assert "管不住" in tools_explore.explore.invoke({"question": "看看", "agent": "查"})
+
+
+def test_a_hook_that_stops_it_is_named(desk, monkeypatch):
+    from src.agent_result import AgentResult
+    monkeypatch.setattr(agent, "agent_loop", lambda _ui, resume=None: AgentResult("cancelled", "钩子「不许」拦下了这条消息"))
+    task = put(project=str(desk.home))
+    desk.go(task)
+    assert "钩子「不许」拦下" in desk.last(task)["note"]
 
 
 def test_nobody_answers_questions(desk, monkeypatch):
@@ -403,7 +524,7 @@ def test_one_at_a_time_and_never_twice(desk, monkeypatch):
     try:
         assert "开跑了" in desk.control.run_schedule_now(a) and "排上了" in desk.control.run_schedule_now(b)
         assert "已经排着了" in desk.control.run_schedule_now(b) and "正在跑" in desk.control.run_schedule_now(a)
-        assert desk.last(a)["status"] == "running" and desk.last(b) is None
+        assert desk.last(a)["status"] == "running" and desk.last(b)["status"] == "queued"
     finally:
         gate.set()
     spin(lambda: (desk.last(b) or {}).get("status") == "done", 20000, "第二个跑完")
@@ -433,12 +554,66 @@ def test_the_model_when_none_is_picked(monkeypatch):
         assert (models.MODEL_LIST[i][0], problem) == (name, "")
 
 
+def test_a_busy_file_neither_drops_a_task_nor_its_result(desk, monkeypatch):
+    """别的程序正开着 schedules.json：排着的不能当成被删了，跑完的不能永远停在「正在跑」。"""
+    task = put(project=str(desk.home))
+    desk.model([say("好。")])
+    real = schedules._raw
+    monkeypatch.setattr(desk.w, "_look_at_schedules", lambda: None)
+
+    def busy():
+        raise schedules.Unreadable("被占用")
+    monkeypatch.setattr(schedules, "_raw", busy)
+    desk.control.run_schedule_now(task)
+    assert desk.control.schedule_queue == [task] and desk.control.schedule_run is None
+    monkeypatch.setattr(schedules, "_raw", real)
+    ChatControl.look_at_schedules(desk.control)
+    run = desk.control.schedule_run
+    monkeypatch.setattr(schedules, "_save", lambda tasks: (_ for _ in ()).throw(PermissionError("被占用")))
+    spin(lambda: desk.control.schedule_run is None, 20000, "跑完")
+    assert run is not None and schedules.get(task)["last"]["status"] == "running"
+    monkeypatch.undo()
+    paths.set_data_dir(str(desk.home.parent))
+    ChatControl.look_at_schedules(desk.control)
+    assert schedules.get(task)["last"]["status"] == "done"
+
+
+def test_switched_off_while_waiting(desk):
+    task = put(project=str(desk.home))
+    desk.control.line_up_schedule(task)
+    desk.control.unqueue_schedule(task)
+    desk.control.next_schedule()
+    assert desk.control.schedule_run is None and desk.last(task)["status"] == "stopped"
+
+
 def test_a_thread_that_does_not_start_leaves_nothing_running(desk, monkeypatch):
     task = put(project=str(desk.home))
     monkeypatch.setattr(desk.w, "_spawn_worker_thread", lambda *a, **k: False)
     before = len(session.live_sessions())
     desk.control.run_schedule_now(task)
     assert desk.last(task)["status"] == "failed" and desk.control.schedule_run is None and len(session.live_sessions()) == before
+
+
+def test_sleep_does_not_count_and_a_stuck_one_is_announced(desk, monkeypatch):
+    task = put(project=str(desk.home))
+    import threading
+    gate, clock = threading.Event(), [1000.0]
+    desk.model([lambda _m: (gate.wait(15), say("好。"))[1]])
+    monkeypatch.setattr(schedule_runs.time, "monotonic", lambda: clock[0])
+    try:
+        desk.control.run_schedule_now(task)
+        run = desk.control.schedule_run
+        clock[0] += 8 * 3600                                    # 电脑睡了一晚
+        desk.control._watch_the_clock()
+        assert not run.overtime and run.spent <= 60
+        for _ in range(70):
+            clock[0] += 60
+            desk.control._watch_the_clock()
+        assert run.overtime and run.sess.stop_flag and run.told
+        assert len([t for t in desk.w.wire.told("toast") + [b for _t, b in desk.w.wire.told("notify")] if "停不下来" in t]) + len(desk.w.wire.told("notify")) >= 1
+    finally:
+        gate.set()
+        monkeypatch.undo()
 
 
 def test_too_long_is_stopped(desk, monkeypatch):
@@ -491,23 +666,23 @@ def missed_one(late=False, name="周报"):
 @pytest.mark.parametrize("yes", [True, False])
 def test_missed_asks_first(desk, monkeypatch, yes):
     asked = []
-    monkeypatch.setattr(dialogs, "question", lambda *a, **k: asked.append((a, k)) or (dialogs.Yes if yes else dialogs.No))
+    monkeypatch.setattr(desk.w.web_popups, "ask_leaving", lambda spec: asked.append(spec) or yes)
     task = missed_one()
     desk.model([say("补上了。")])
     desk.control.look_at_schedules()
-    (args, words), = asked
-    assert words["bullets"] == ["「周报」，01-02 09:00"] and args[4] == dialogs.No, "正打着字弹出来，回车不能算补跑"
+    words, = asked
+    assert words["bullets"] == ["「周报」，01-02 09:00"] and words["default"] == "no", "正打着字弹出来，回车不能算补跑"
     if yes:
         spin(lambda: desk.last(task)["status"] == "done", 20000, "补跑")
     else:
         assert desk.last(task)["status"] == "missed" and desk.control.schedule_run is None
     desk.control.look_at_schedules()
-    assert len(asked) == 1, "问过就不再问"
+    assert len(asked) == 1 and schedules.after_restart() == [], "问过就不再问，重开也不问"
 
 
 def test_missed_while_hidden_waits_for_the_window(desk, monkeypatch):
     asked = []
-    monkeypatch.setattr(dialogs, "question", lambda *a, **k: asked.append(a) or dialogs.No)
+    monkeypatch.setattr(desk.w.web_popups, "ask_leaving", lambda spec: bool(asked.append(spec)))
     monkeypatch.setattr(desk.w.presence, "shown", False)
     monkeypatch.setattr(desk.w.presence, "front", False)
     missed_one()
@@ -519,8 +694,31 @@ def test_missed_while_hidden_waits_for_the_window(desk, monkeypatch):
     assert len(asked) == 1
 
 
+def test_deleted_before_it_was_asked_about(desk, monkeypatch):
+    monkeypatch.setattr(desk.w.web_popups, "ask_leaving", lambda spec: pytest.fail("已经删了还问"))
+    monkeypatch.setattr(desk.w.presence, "shown", False)
+    task = missed_one()
+    desk.control.look_at_schedules()
+    schedules.drop(task)
+    monkeypatch.setattr(desk.w.presence, "shown", True)
+    desk.control.look_at_schedules()
+    assert desk.control.schedule_missed == []
+
+
+def test_a_question_nobody_could_see_is_asked_again(desk, monkeypatch):
+    """页面崩了、正在重新加载：弹出去当场就没了，不能算「不用了」。"""
+    task, answers = missed_one(), [None, False]
+    monkeypatch.setattr(desk.w.web_popups, "ask_leaving", lambda spec: answers.pop(0))
+    desk.control.look_at_schedules()
+    assert [t["id"] for t in schedules.after_restart()] == [task], "这时关了灵犀，下次打开还问"
+    desk.control.look_at_schedules()
+    assert answers == [] and schedules.after_restart() == []
+    desk.w.web_popups.desk.away = True
+    assert not desk.control.ui.can_ask()
+
+
 def test_missed_can_catch_up_by_itself(desk, monkeypatch):
-    monkeypatch.setattr(dialogs, "question", lambda *a, **k: pytest.fail("说好了直接补跑"))
+    monkeypatch.setattr(desk.w.web_popups, "ask_leaving", lambda spec: pytest.fail("说好了直接补跑"))
     task = missed_one(late=True)
     desk.model([say("补上了。")])
     desk.control.look_at_schedules()

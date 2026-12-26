@@ -115,7 +115,8 @@ class WebPopups(PagePart):
         return popup.result, popup.text
 
     def ask_leaving(self, spec) -> bool | None:
-        """退出、重启前的那一问（control/leaving.py）：True 走 / False 不走 / None 没人能点，不算回答过。"""
+        """要分得清「不」和「没人能点」的那种问（退出、重启前的 control/leaving.py，补不补跑定时任务）：
+        True 第二个按钮 / False 不 / None 没人能点，不算回答过。"""
         popup = self.wait(dialog_view(**spec))
         return None if popup.dropped else popup.result == spec["actions"][1].key
 

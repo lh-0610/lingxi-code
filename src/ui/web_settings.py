@@ -189,17 +189,26 @@ class SettingsWindow(Form):
         self._host.edit_schedule(project=self.sheet.project)
         self._relist("schedules")
 
+    def _schedule(self, key):
+        """点的那一行现在的样子。读不出来的说一声，当没点。"""
+        try:
+            return schedules.get(self.sheet.thing("schedules", key))
+        except schedules.Unreadable as e:
+            dialogs.warning(self._w, "现在读不出来", str(e))
+            return None
+
     def _do_editSchedule(self, key):
-        task = schedules.get(self.sheet.thing("schedules", key))
+        task = self._schedule(key)
         if task is not None:
             self._host.edit_schedule(project=self.sheet.project, editing=task)
         self._relist("schedules")
 
     def _do_deleteSchedule(self, key):
-        task = schedules.get(self.sheet.thing("schedules", key))
+        task = self._schedule(key)
         if task is not None and self._sure("schedules", task):
             try:
                 schedules.drop(task["id"])
+                control_of(self._w).unqueue_schedule(task["id"])
             except (OSError, schedules.Unreadable) as e:
                 dialogs.critical(self._w, "没删掉", str(e))
         self._relist("schedules")
@@ -212,6 +221,8 @@ class SettingsWindow(Form):
     def _switch_schedule(self, task_id, on):
         try:
             schedules.switch(task_id, on)
+            if not on:
+                control_of(self._w).unqueue_schedule(task_id)
         except (ValueError, OSError, schedules.Unreadable) as e:
             dialogs.critical(self._w, "没改成", str(e))
         self._relist("schedules")
