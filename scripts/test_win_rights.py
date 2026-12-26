@@ -418,6 +418,18 @@ def test_the_hint_about_rights(monkeypatch, said, hint):
     assert wr.denied_note(said) == ""
 
 
+@pytest.mark.parametrize("gap", [" ", "\t", " \t"])
+def test_a_long_run_of_blanks_does_not_freeze_the_hint(monkeypatch, gap):
+    """进度条、对齐用的一长串空格：把折开的行接起来那一步以前用 `[ \\t]*\\n` 这种开头没锚住的正则，没有换行的空白按长度的平方回溯——
+    re 跑的时候整个程序都停着，停止也按不动。6 万个以前要半分钟：量得出来，又不至于把测试卡死。"""
+    monkeypatch.setattr(wr, "dropping", lambda: True)
+    blank = (gap * 60_000)[:60_000]
+    start = time.monotonic()
+    assert not wr.denied_note("x" + blank + "y")
+    assert wr.denied_note("对路径的访问被" + blank + "\r\n" + blank + "拒绝。")
+    assert time.monotonic() - start < 3
+
+
 @real
 def test_the_hint_only_comes_with_a_failure(ui):
     assert "admin=True" in run("echo 拒绝访问 & exit 1") and "admin=True" not in run("echo 拒绝访问 & exit 0")

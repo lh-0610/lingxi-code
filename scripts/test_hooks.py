@@ -959,3 +959,17 @@ def test_moving_a_guard_to_an_event_that_cannot_block_forgets_on_error(isolated_
     edit_forms.save_hook({**values, "event": hooks.SESSION_START}, None, pre)
     (moved,) = hooks.all_hooks(None)[0]
     assert moved.event == hooks.SESSION_START and moved.on_error == hooks.ON_ERROR_ALLOW
+
+
+def test_one_odd_value_does_not_take_every_hook_down(tmp_path, monkeypatch):
+    """一项写了 1e999（读出来是无穷大）：以前读配置整个抛 OverflowError，调用方把读不了当成「钩子没有意见」——克隆来的项目里
+    一个怪值，就让「我的」里拦危险操作的钩子悄悄不跑了（2026-12-26 评审）。"""
+    path = tmp_path / "hooks.json"
+    path.write_text('{"PreToolUse": [{"run": "echo a", "timeout": 1e999}, {"run": "echo b", "timeout": 7}]}', encoding="utf-8")
+    found, errors = hooks.load_file(str(path), hooks.SCOPE_PROJECT)
+    assert [(h.run, h.timeout) for h in found] == [("echo a", hooks.DEFAULT_TIMEOUT), ("echo b", 7)] and not errors
+    real = hooks._parse_entry
+    monkeypatch.setattr(hooks, "_parse_entry", lambda event, raw, **place: 1 / 0 if raw["run"] == "echo a" else real(event, raw, **place))
+    found, errors = hooks.load_file(str(path), hooks.SCOPE_PROJECT)
+    assert [h.run for h in found] == ["echo b"] and len(errors) == 1 and "第 1 个读不了" in errors[0]
+

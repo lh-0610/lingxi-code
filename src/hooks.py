@@ -336,7 +336,7 @@ def _parse_one(event: str, raw: dict, match, *, where: str, **place) -> tuple[Ho
         return None, f"{where}没写 run（要运行的命令）"
     try:
         timeout = int(raw.get("timeout", DEFAULT_TIMEOUT))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):       # OverflowError：写了 1e999（读出来是无穷大）
         timeout = DEFAULT_TIMEOUT
     name = raw.get("name") if isinstance(raw.get("name"), str) else ""
     return Hook(
@@ -425,8 +425,13 @@ def parse(data: dict, scope: str, path: str) -> tuple[list, list]:
                 errors.append(f"{EVENT_LABELS[event]}（{key}）要是一个列表")
                 continue
             for i, raw in enumerate(items):
-                found, problems = _parse_entry(event, raw, scope=scope, path=path, index=i,
-                                               section=key, wrapped=wrapped)
+                try:
+                    found, problems = _parse_entry(event, raw, scope=scope, path=path, index=i,
+                                                   section=key, wrapped=wrapped)
+                except Exception as e:
+                    # 一项读不了只丢这一项。抛出去的话这份配置、连同别的配置里的钩子全都不跑了：项目里的一项怪值
+                    # 就能让「我的」里拦危险操作的钩子悄悄失效（调用方把读不了当成钩子没有意见）
+                    found, problems = [], [f"{EVENT_LABELS[event]}第 {i + 1} 个读不了：{type(e).__name__} {e}"]
                 hooks += found
                 errors += problems
     if unknown:

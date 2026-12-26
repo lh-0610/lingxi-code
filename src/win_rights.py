@@ -117,7 +117,6 @@ def git_env(env: dict | None, *folders) -> dict | None:
 # 命令没做成、像是缺管理员权限时打的字（中英文系统）。740：程序自己写明了要管理员；1314：建符号链接这类要特权的
 _DENIED = re.compile(r"拒绝访问|访问被拒绝|需要提升|没有足够的权限|所需的特权|管理权限|以管理员身份|Access (?:to .{1,300} )?is denied|required privilege|requires elevation|"
                      r"(?:run as|as an?|requires?) administrator|\bEACCES\b|\bEPERM\b|WinError (?:5|740|1314)\b|Permission denied(?! *\(| to\b|, please)", re.I)
-_FOLD = re.compile(r"[ \t]*\r?\n[ \t]*")
 
 
 def denied_note(output: str, how="确实是要改系统的东西、装软件，再用 admin=True 重跑，会先问用户") -> str:
@@ -126,7 +125,10 @@ def denied_note(output: str, how="确实是要改系统的东西、装软件，�
         return ""
     if len(output) > 400_000:
         output = output[:200_000] + output[-200_000:]
-    if not any(_DENIED.search(t) for t in (output, _FOLD.sub("", output), _FOLD.sub(" ", output))):      # PowerShell 按窗口宽度折行，会从「访问被」中间断开
+    # PowerShell 按窗口宽度折行，会从「访问被」中间断开：把各行接起来再认一遍。按行切，不用正则去掉换行两边的空白——
+    # `[ \t]*\n` 这种开头没锚住的，碰上一长串没有换行的空格（进度条、对齐用的）要按长度的平方回溯，整个程序跟着卡住，停止也按不动
+    lines = [line.strip(" \t\r") for line in output.split("\n")]
+    if not any(_DENIED.search(t) for t in (output, "".join(lines), " ".join(lines))):
         return ""
     return f"\n（这是去掉管理员权限跑的，里面有「拒绝访问」这类话。文件正被占着、只读也会这样，先看清是哪个；{how}。）"
 
