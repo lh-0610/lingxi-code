@@ -138,6 +138,7 @@
 
 ## 定时任务（src/schedules.py + src/unattended.py + src/control/schedule_runs.py，2026-12-26）
 - **三块**：`schedules.py` 存和算时间（`chat_memory/schedules.json`）；`unattended.py` 管没人看着时准做什么；`control/schedule_runs.py` 到点开跑、记结果、错过了问。界面在设置 → 定时（`settings_lists.schedule_rows`、`edit_forms.schedule_fields`）
+- **两条路建**：设置 → 定时 里填，或者在对话里说一句、灵犀用 `schedule_task` 建（每次弹卡，见 [tools.md](tools.md)）。填得对不对都由 `schedules.check` 说了算，权限那三档的说明也只有一份（`ACCESS_NOTES`）
 - **灵犀开着才跑**（收在托盘里也算），没有系统级的计划任务：界面线程每 20 秒看一眼（`look_at_schedules`，先排好下一次再做事，出了错也不会从此不看）。晚 10 分钟以内照跑，再晚算错过：默认下次打开时问要不要补跑，也可以设成直接补跑一次；错过好几次只算一次
 - **也能有事了就跑**（`watches.py`，2026-12-26）：项目现在的分支有新提交时、某个文件夹里有新文件时（只看这一层，`*.pdf | *.xlsx` 筛）。和看钟的在一张表里、同一套跑法，多的是 `seen`（看到哪儿了）和 `why`（这次为什么跑，围成 `<trigger>` 接在要做的事后面）
   - 后台线程里看（`schedules.noticed`，可能是网络盘），`_look_around` 下一眼来收；`.git` 直接读文件，不起进程

@@ -106,6 +106,7 @@ src/                     # 主代码
   tools_rename.py        # rename_symbol：按真实绑定改名，一张卡、写不成就还原
   video_frames.py        # read_image 看视频：抽几帧拼成一张标着时间的图（electron/frames.js）
   tools_deps.py / dep_files.py   # check_dependencies：依赖有没有已知漏洞（OSV）/ 从各种锁文件里读装了哪些
+  tools_schedule.py      # schedule_task：在对话里建、改、删定时任务，每次弹卡
   tools_http.py          # http_request：调接口，每个请求都问；本机地址可以记住
   tools_git_remote.py    # 换分支、推送、开 PR、看 PR 评论；每次都问、不强推
   docx_edit.py / docx_toc.py   # 改 Word：换字、段落、表格增删行、批注、页眉页脚，可以留痕（修订）/ 目录，页码问 Word

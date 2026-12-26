@@ -335,3 +335,26 @@ def test_the_page_crashes_then_the_backend_dies(shell):
     s.js("(document.querySelector('a[href$=restart]').click(), 1)")
     s.ready()
     assert s.ask("state")["pid"] != pids[0]
+
+
+def test_a_scheduled_task_made_in_the_chat(shell):
+    """对话里说一句：弹确认卡，点了允许，设置 → 定时 里就有了。"""
+    s, shots = shell, os.environ.get("LINGXI_SHOTS")                     # 给了文件夹就顺便存两张图
+
+    def shot(name):
+        time.sleep(0.6)
+        if shots:
+            s.ask("shot", path=os.path.join(shots, f"{name}.png"))
+    s.say("帮我建个定时")
+    card = s.js("document.querySelector('.gate').innerText")
+    for word in ("确认定时任务", "新建定时任务「提交小结」", "周一到周五 09:30，下一次", "只读", "到点做什么", "写三到五句话的小结"):
+        assert word in card, word
+    assert "记住" not in s.js("[...document.querySelectorAll('.gate button')].map(b => b.innerText).join()"), "每次都问"
+    shot("schedule_card")
+    s.click("允许")
+    s.until("document.querySelector('#col').innerText.includes('建好了')")
+    s.js("(document.querySelector('#side .gear').click(), 1)")
+    s.until("!!document.querySelector('#popups .settings')")
+    s.js("([...document.querySelectorAll('#popups button')].find(b => b.innerText.trim() === '定时').click(), 1)")
+    s.until("document.querySelector('#popups').innerText.includes('提交小结')")
+    shot("schedule_list")

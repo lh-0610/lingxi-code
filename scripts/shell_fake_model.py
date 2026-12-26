@@ -74,6 +74,9 @@ def answer(messages) -> list:
     if "跑命令" in text:
         rest = text.split("跑命令", 1)[1].strip(" ：:\n")
         return ["好，跑一条命令。", _call("run_command", command=rest.splitlines()[0] if rest else "echo hello-shell> made-by-command.txt")]
+    if "定时" in text:
+        return ["好，建一个。", {"tool": "schedule_task", "args": {
+            "action": "create", "name": "提交小结", "prompt": "看这个项目前一天的 Git 提交，写三到五句话的小结：改了什么、还有什么没做完。没有提交就说没有。", "repeat": "weekdays", "at": "09:30"}}]
     if "提问" in text:
         return [_call("ask_user", questions=[{"question": "选哪个？", "header": "选择", "options": [
             {"label": "甲", "description": "第一个"}, {"label": "乙", "description": "第二个"}]}])]

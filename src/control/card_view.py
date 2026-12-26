@@ -214,8 +214,8 @@ def _command(card) -> dict:
         buttons.append(_button("remember", "允许并记住", 3, tip=_remember_tip(target)))
     shell = kind == _pm.KIND_COMMAND
     # 工作目录：发起确认的线程算好带过来的实际执行目录（跟随 cd、隔离区、会话自己的项目），不能在这里读全局
-    # 当前项目——cd 过、或会话属于别的项目时，写的和真正执行的不是一个目录。浏览器卡正文已有页面网址，不写
-    cwd = "" if kind == _pm.KIND_BROWSER else holder.get("cwd") or _state.current_project or "（无项目 · 全局工作区）"
+    # 当前项目——cd 过、或会话属于别的项目时，写的和真正执行的不是一个目录。浏览器卡正文已有页面网址、定时任务的已有项目，不写
+    cwd = "" if kind in (_pm.KIND_BROWSER, _pm.KIND_SCHEDULE) else holder.get("cwd") or _state.current_project or "（无项目 · 全局工作区）"
     return {"icon": "code_lucide.svg", "title": title, "badge": badge, "danger": danger, "desc": desc,
             "rewrite": holder.get("rewrite") or "",
             # MCP / Git 写 / 派子 Agent 的说明是 JSON 或成段文字，不按 shell 上色
