@@ -199,8 +199,8 @@ class SettingsWindow(Form):
 
     def _do_editSchedule(self, key):
         task = self._schedule(key)
-        if task is not None:
-            self._host.edit_schedule(project=self.sheet.project, editing=task)
+        if task is not None and self._host.edit_schedule(project=self.sheet.project, editing=task):
+            control_of(self._w).unqueue_schedule(task["id"], "排着队的时候改了")
         self._relist("schedules")
 
     def _do_deleteSchedule(self, key):

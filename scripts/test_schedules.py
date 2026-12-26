@@ -30,8 +30,16 @@ def put(name="周报", access="read", project=None, now=NOON, late=False, model=
     return schedules.put(name=name, prompt=prompt, project=project, access=access, model=model, when=when(**w), late=late, now=now)
 
 
+class Still(datetime):
+    """钟停在 NOON：不然这份测试今天过、明天就不过。"""
+    @classmethod
+    def now(cls, tz=None):
+        return NOON
+
+
 @pytest.fixture(autouse=True)
 def apart(isolated_memory, monkeypatch):
+    monkeypatch.setattr(schedules, "datetime", Still)
     def no(*a, **k):
         raise AssertionError("测试里不许联网")
     monkeypatch.setattr(socket.socket, "connect", no)
@@ -206,10 +214,32 @@ def test_one_edited_by_hand_and_wrong_is_only_left_out(change):
 def test_what_was_waiting_when_the_app_closed_counts_as_missed():
     lost, told = put("排着的"), put("问过的")
     schedules.update(lost, last={"at": "2026-12-25T09:00", "status": "queued", "note": "", "session": ""})
-    schedules.update(told, last={"at": "2026-12-25T09:00", "status": "missed", "note": "", "session": "", "ask": False})
-    assert [t["id"] for t in schedules.after_restart()] == [lost] == [t["id"] for t in schedules.after_restart()], "没问过就一直算没问过"
+    schedules.update(told, last={"at": "2026-12-25T09:00", "status": "missed", "note": "", "session": ""})
+    for _ in range(2):
+        assert schedules.after_restart() == [] and [t["id"] for t in schedules.unasked()] == [lost], "没问过就一直算没问过"
     schedules.asked([lost])
-    assert schedules.after_restart() == [] and schedules.get(lost)["last"]["status"] == "missed"
+    assert schedules.unasked() == [] and schedules.get(lost)["last"]["status"] == "missed"
+    late = put("直接补跑的", late=True)
+    schedules.update(late, last={"at": "2026-12-25T09:00", "status": "queued", "note": "", "session": ""})
+    assert schedules.after_restart([late]) == [], "这次启动才排上的不算"
+    assert schedules.after_restart() == [late] and schedules.unasked() == []
+
+
+def test_a_clock_that_was_a_day_ahead():
+    """钟快了一天，27 号的那次提前跑了；拨回来以后真正的 27 号还要跑。"""
+    task = put()
+    assert len(schedules.due(datetime(2026, 12, 27, 9, 0, 5))[1]) + len(schedules.due(datetime(2026, 12, 27, 9, 0, 5))[0]) == 1
+    schedules.update(task, slot="2026-12-27T09:00", ran="2026-12-27T09:00", next="2026-12-28T09:00")
+    assert schedules.due(datetime(2026, 12, 26, 9, 30)) == ([], []) and schedules.get(task)["next"] == "2026-12-27T09:00"
+
+
+def test_missing_it_again_does_not_hide_the_first(monkeypatch):
+    """跑到一半合上电脑，醒来又错过：晚到的结果不能把「还没问」盖掉；一条任务也只问一次。"""
+    task = put()
+    for day in (27, 28, 29):
+        schedules.due(datetime(2026, 12, day, 20, 0))
+    schedules.update(task, last={"at": "2026-12-26T09:00", "status": "done", "note": "", "session": ""})
+    assert [(t["id"], t["ask"]) for t in schedules.unasked()] == [(task, "2026-12-29T09:00")]
 
 
 def test_editing_keeps_the_last_result_and_wakes_a_finished_once():
@@ -374,7 +404,7 @@ def desk(ui, tmp_path, monkeypatch):  # noqa: F811  夹具，不是重复定义
             return schedules.get(task)["last"]
     projects.add_project(str(project))
     c = control_of(ui)                                    # 窗口是整个文件共用的：上一条剩下的清掉
-    c.schedule_missed, c.schedule_queue, c.schedule_unsaved = [], [], {}
+    c.schedule_queue, c.schedule_unsaved, c.schedules_tidy = [], {}, True
     ui._notices.told.clear()
     yield Desk()
     if (left := control_of(ui).schedule_run) is not None:
@@ -584,6 +614,12 @@ def test_switched_off_while_waiting(desk):
     desk.control.unqueue_schedule(task)
     desk.control.next_schedule()
     assert desk.control.schedule_run is None and desk.last(task)["status"] == "stopped"
+    from src.control import settings_lists
+    once = put("只一次的", repeat="once", day="2026-12-26")
+    schedules.due(datetime(2026, 12, 26, 9, 1))
+    desk.control.line_up_schedule(once)
+    assert next(r for r in settings_lists.schedule_rows(lambda i: i) if r["key"] == once)["on"], "排着队时还能关"
+    desk.control.unqueue_schedule(once)
 
 
 def test_a_project_taken_off_the_list(desk):
@@ -666,7 +702,7 @@ def test_the_phone_hears_about_it_too(desk, monkeypatch):
 
 
 def missed_one(late=False, name="周报"):
-    task = put(name, late=late, now=datetime(2020, 1, 1))
+    task = put(name, late=late)
     schedules.update(task, next="2020-01-02T09:00")
     return task
 
@@ -685,7 +721,7 @@ def test_missed_asks_first(desk, monkeypatch, yes):
     else:
         assert desk.last(task)["status"] == "missed" and desk.control.schedule_run is None
     desk.control.look_at_schedules()
-    assert len(asked) == 1 and schedules.after_restart() == [], "问过就不再问，重开也不问"
+    assert len(asked) == 1 and schedules.unasked() == [], "问过就不再问，重开也不问"
 
 
 def test_missed_while_hidden_waits_for_the_window(desk, monkeypatch):
@@ -710,7 +746,28 @@ def test_deleted_before_it_was_asked_about(desk, monkeypatch):
     schedules.drop(task)
     monkeypatch.setattr(desk.w.presence, "shown", True)
     desk.control.look_at_schedules()
-    assert desk.control.schedule_missed == []
+    assert schedules.unasked() == []
+
+
+def test_busy_at_launch_is_tidied_later(desk, monkeypatch):
+    lost, half = put("排着的"), put("跑一半的")
+    for task, status in ((lost, "queued"), (half, "running")):
+        schedules.update(task, last={"at": "2026-12-25T09:00", "status": status, "note": "", "session": ""})
+    real = schedules._raw
+    monkeypatch.setattr(desk.w.presence, "shown", False)
+    monkeypatch.setattr(schedules, "_raw", lambda: (_ for _ in ()).throw(schedules.Unreadable("被占用")))
+    desk.control.schedules_tidy = False
+    desk.control.start_schedules()
+    desk.control.look_at_schedules()
+    monkeypatch.setattr(schedules, "_raw", real)
+    desk.control.look_at_schedules()
+    assert (desk.last(lost)["status"], desk.last(half)["status"]) == ("missed", "broken") and [t["id"] for t in schedules.unasked()] == [lost]
+
+
+def test_a_reason_that_cannot_be_written(desk):
+    task = put()
+    desk.control._write_down(task, {"at": "2026-12-26T09:00", "status": "failed", "note": "坏了\ud83d", "session": ""})
+    assert desk.last(task) == {"at": "2026-12-26T09:00", "status": "failed", "note": "", "session": ""}
 
 
 def test_a_question_nobody_could_see_is_asked_again(desk, monkeypatch):
@@ -718,9 +775,9 @@ def test_a_question_nobody_could_see_is_asked_again(desk, monkeypatch):
     task, answers = missed_one(), [None, False]
     monkeypatch.setattr(desk.w.web_popups, "ask_leaving", lambda spec: answers.pop(0))
     desk.control.look_at_schedules()
-    assert [t["id"] for t in schedules.after_restart()] == [task], "这时关了灵犀，下次打开还问"
+    assert [t["id"] for t in schedules.unasked()] == [task], "这时关了灵犀，下次打开还问"
     desk.control.look_at_schedules()
-    assert answers == [] and schedules.after_restart() == []
+    assert answers == [] and schedules.unasked() == []
     desk.w.web_popups.desk.away = True
     assert not desk.control.ui.can_ask()
 

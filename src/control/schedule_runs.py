@@ -58,21 +58,27 @@ class ScheduleControl:
     def start_schedules(self):
         """界面起来以后叫一次。"""
         self.ui.later(FIRST_MS, self.look_at_schedules)
-        for t in schedules.after_restart():
-            if t.get("late"):
-                self.line_up_schedule(t["id"])
-            else:
-                self.schedule_missed.append(t)
+        self._tidy_schedules()
+
+    def _tidy_schedules(self) -> bool:
+        """上次没了结的理一遍。文件正被占用就没理成，下次看一眼时再来。"""
+        if not self.schedules_tidy:
+            again = schedules.after_restart({*self.schedule_queue, *([self.schedule_run.id] if self.schedule_run else [])})
+            self.schedules_tidy = again is not None
+            for task_id in again or ():
+                self.line_up_schedule(task_id)
+        return self.schedules_tidy
 
     def look_at_schedules(self):
         self.ui.later(EVERY_MS, self.look_at_schedules)      # 先排好下一次：后面出了错、问话没人答，都不能从此不看了
+        if not self._tidy_schedules():
+            return
         run, missed = schedules.due()
         if schedules.set_aside and not self._told_set_aside:
             self._told_set_aside = True
             self.ui.toast(schedules.set_aside, 8000)
-        for task in run + [t for t in missed if t["late"]]:
+        for task in run + [t for t in missed if t.get("late")]:
             self.line_up_schedule(task["id"])
-        self.schedule_missed += [t for t in missed if not t["late"]]
         for task_id, last in list(self.schedule_unsaved.items()):
             self._write_down(task_id, last)
         self._watch_the_clock()
@@ -101,11 +107,11 @@ class ScheduleControl:
         self._write_down(task_id, {"at": schedules._stamp(datetime.now()), "status": schedules.QUEUED, "note": "", "session": ""})
         return True
 
-    def unqueue_schedule(self, task_id):
-        """关掉、删掉了：排着的不再跑。正在跑的跑完为止。"""
+    def unqueue_schedule(self, task_id, why="排着队的时候关掉了"):
+        """关掉、删掉、改了：排着的不再跑。正在跑的跑完为止。"""
         if task_id in self.schedule_queue:
             self.schedule_queue.remove(task_id)
-            self._write_down(task_id, {"at": schedules._stamp(datetime.now()), "status": schedules.STOPPED, "note": "排着队的时候关掉了", "session": ""})
+            self._write_down(task_id, {"at": schedules._stamp(datetime.now()), "status": schedules.STOPPED, "note": why, "session": ""})
 
     def run_schedule_now(self, task_id) -> str:
         """「现在跑一次」。返回说给用户的话。"""
@@ -178,6 +184,10 @@ class ScheduleControl:
         self.schedule_unsaved.pop(task_id, None)
         try:
             schedules.update(task_id, last=dict(last))
+        except ValueError as e:                              # 原因里有写不出来的字（半个表情）：不要原因了，状态得留下
+            logger.warning(f"定时任务的原因写不出来: {e}")
+            if last.get("note"):
+                self._write_down(task_id, {**last, "note": ""})
         except (OSError, schedules.Unreadable) as e:         # 正被别的程序开着：先记着，不然永远停在「正在跑」
             logger.warning(f"定时任务的结果没能写进文件，过一会儿再写: {e}")
             self.schedule_unsaved[task_id] = dict(last)
@@ -207,25 +217,23 @@ class ScheduleControl:
 
     def _ask_about_missed(self):
         """错过了的问要不要补跑。用户不在灵犀前面的先弹个通知；窗口收着、别的弹窗开着就等一等再问。"""
-        if not self.schedule_missed or self._asking_missed:
+        if self._asking_missed:
             return
-        try:                                                 # 还没问就删了、已经自己跑过了的，不问
-            still = {t["id"] for t in schedules.listed() if (t["last"] or {}).get("status") == schedules.MISSED}
+        try:
+            rows = schedules.unasked()
         except schedules.Unreadable:
             return
-        self.schedule_missed = [t for t in self.schedule_missed if t["id"] in still]
-        if not self.schedule_missed:
+        if not rows:
             return
-        self.ui.notify_missed([t["name"] for t in self.schedule_missed])
+        self.ui.notify_missed([t["name"] for t in rows])
         if not self.ui.can_ask():
             return
-        rows, self.schedule_missed, self._asking_missed = self.schedule_missed, [], True
+        self._asking_missed = True
         try:
-            yes = self.ui.ask_missed([f"「{t['name']}」，{when_said(t['last']['at'])}" for t in rows])
+            yes = self.ui.ask_missed([f"「{t['name']}」，{when_said(t['ask'])}" for t in rows])
         finally:
             self._asking_missed = False
         if yes is None:                                      # 页面没了，没人看见过：下次再问
-            self.schedule_missed = rows + self.schedule_missed
             return
         schedules.asked({t["id"] for t in rows})
         if yes:

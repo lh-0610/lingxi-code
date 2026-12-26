@@ -77,6 +77,17 @@ def _refuse(sess, what, why="") -> tuple[bool, str]:
                    "不要重试同样的操作：换一个不需要确认的做法；做不到就在最终回复里写明需要用户做什么。")
 
 
+def runs_by_itself(full, root="") -> bool:
+    """在 .git、.lingxi 这些文件夹里（或者就是它）。项目自己放在 .claude/worktrees 下面的，从 root 往里算，不能整个都不让写。"""
+    real = os.path.realpath(full)
+    try:
+        inside = os.path.relpath(real, os.path.realpath(root)) if root else real
+    except ValueError:                                                   # 在另一个盘
+        inside = real
+    inside = real if inside.startswith("..") else inside
+    return bool({p.split(":")[0].rstrip(". ").casefold() for p in inside.split(os.sep)} & _AUTORUN)          # .git::$INDEX_ALLOCATION、「.git.」也是它
+
+
 def off_limits(full) -> str:
     """没人看着的这一轮不能写这个文件的原因；能写（或者有人看着）返回空串。真正落盘前也会再问一次（file_history.prepare_write）。"""
     from . import session
@@ -84,11 +95,8 @@ def off_limits(full) -> str:
         return ""
     from .tools_common import root_of
     real = os.path.realpath(full)
-    root = root_of(real)
-    inside = os.path.relpath(real, root) if root else real       # 项目自己放在 .claude/worktrees 下面的，不能整个都不让写
-    parts = {p.split(":")[0].rstrip(". ").casefold() for p in inside.split(os.sep)}          # .git::$INDEX_ALLOCATION、「.git.」也是它
-    if parts & _AUTORUN:
-        return "这里面的钩子、设置写了就会自己跑起来"
+    if runs_by_itself(real, root_of(real)):
+        return command_reach.HOOKS
     own = [paths.memory_dir(), paths.CONFIG_PATH, paths.LOG_DIR, paths.roles_dir()]
     at = os.path.normcase(real)
     if any(at == (o := os.path.normcase(os.path.realpath(p))) or at.startswith(o + os.sep) for p in own):
@@ -109,11 +117,11 @@ def blocks(*targets) -> str:
 def command(sess, check, text, kind, stdin="") -> tuple[bool, str]:
     """命令类的确认。check：permission_modes.check_command 判的。"""
     from .headless import what_command
-    from .tools_common import _shell_cwd
+    from .tools_common import _shell_cwd, work_root
     what = what_command(text, kind)
     if sess.unattended["access"] == schedules.READ:
         return _refuse(sess, what, "只读的任务")
-    if kind == _pm.KIND_COMMAND and (why := command_reach.why_not(text, stdin, _shell_cwd())):
+    if kind == _pm.KIND_COMMAND and (why := command_reach.why_not(text, stdin, _shell_cwd(), work_root(_shell_cwd()))):
         return _refuse(sess, what, why)
     if check.allowed:
         return True, ""

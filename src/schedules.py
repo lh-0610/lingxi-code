@@ -21,6 +21,7 @@ DAILY, WEEKDAYS, WEEKLY, MONTHLY, ONCE = REPEATS = ("daily", "weekdays", "weekly
 # 没人看着的时候准它做到哪一步：只读 / 改项目里的文件 / 再加跑命令
 READ, EDIT, RUN = ACCESS = ("read", "edit", "run")
 WEEK = "一二三四五六日"
+CORRECTED = timedelta(hours=2)           # 刚跑过又往回拨了这么多以内：对时、夏令时，不是钟错了
 GRACE = timedelta(minutes=10)            # 晚这么久以内照跑（上一个还没跑完、机器正忙），再晚算错过
 NAME_MAX, PROMPT_MAX, COUNT_MAX = 40, 20_000, 50
 
@@ -44,7 +45,7 @@ def _valid(t) -> bool:
         next_after(t["when"], datetime.now())
         words(t["when"])
         return (all(isinstance(t[k], str) and t[k] for k in ("id", "name", "prompt")) and isinstance(t["model"], str) and t["access"] in ACCESS
-                and isinstance(t["project"], str | None) and isinstance(t["next"], str | None) and (last is None or all(isinstance(last[k], str) for k in (
+                and isinstance(t["project"], str | None) and isinstance(t["next"], str | None) and isinstance(t.get("ask"), str | None) and (last is None or all(isinstance(last[k], str) for k in (
                     "at", "status", "note", "session"))))
     except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError):
         return False
@@ -245,7 +246,7 @@ def due(now=None) -> tuple[list, list]:
                 at = coming
             if at is not None and at > now:
                 # 钟往回拨过：不然要等到原来那个日子。对时拨回几秒、下一次又成了刚跑过的那一次，不算
-                if coming is not None and at > coming and _stamp(coming) != t.get("slot"):
+                if coming is not None and at > coming and not (_stamp(coming) == t.get("slot") and _just(t.get("ran"), now)):
                     t["next"], changed = _stamp(coming), True
                 continue
             changed = True
@@ -253,11 +254,12 @@ def due(now=None) -> tuple[list, list]:
             t["enabled"], t["over"] = coming is not None, coming is None
             if at is None:
                 continue
-            t["slot"] = _stamp(at)
+            t["slot"], t["ran"] = _stamp(at), _stamp(now)
             if now - at <= GRACE:
                 run.append(dict(t))
             else:
-                t["last"] = {"at": _stamp(at), "status": MISSED, "note": "", "session": "", "ask": not t.get("late")}
+                t["last"] = {"at": _stamp(at), "status": MISSED, "note": "", "session": ""}
+                t["ask"] = None if t.get("late") else _stamp(at)
                 missed.append(dict(t))
         if changed:
             try:
@@ -268,34 +270,54 @@ def due(now=None) -> tuple[list, list]:
     return run, missed
 
 
-def after_restart() -> list:
-    """启动时把上次没了结的理一遍：「正在跑」的是跑到一半灵犀没了；「排着队」的没轮到，算错过。
-    返回错过了、还没问过用户的那些：上次只弹了通知、没来得及问就关了的也在里面。"""
+def _just(ran, now) -> bool:
+    """上次跑的时候，和现在的钟差得不多。钟快了一天时跑过的那次不算数，拨回来以后真正的那一次还要跑。"""
+    try:
+        return abs(datetime.fromisoformat(ran) - now) <= CORRECTED
+    except (TypeError, ValueError):
+        return False
+
+
+def after_restart(alive=()) -> list | None:
+    """启动时把上次没了结的理一遍：「正在跑」的是跑到一半灵犀没了；「排着队」的没轮到，算错过。alive：这次启动以后才排上的，不算。
+    返回没轮到、又说好了直接补跑的那些；文件读写不了返回 None，过一会儿再理。"""
     with _LOCK:
         try:
-            tasks, changed = _load(), False
+            tasks, again, changed = _load(), [], False
             for t in tasks:
                 last = t["last"] or {}
-                if last.get("status") in (RUNNING, QUEUED):
-                    late = last["status"] == QUEUED
-                    last.update(status=MISSED if late else BROKEN, ask=late)
-                    changed = True
+                if t["id"] in alive or last.get("status") not in (RUNNING, QUEUED):
+                    continue
+                changed = True
+                if last["status"] == RUNNING:
+                    last["status"] = BROKEN
+                    continue
+                last["status"] = MISSED
+                if t.get("late"):
+                    again.append(t["id"])
+                else:
+                    t["ask"] = last["at"]
             if changed:
                 _save(tasks)
-            return [t for t in tasks if (t["last"] or {}).get("status") == MISSED and t["last"].get("ask")]
+            return again
         except (Unreadable, OSError) as e:
-            logger.warning(f"定时任务上次的结果没改成: {e}")
-            return []
+            logger.warning(f"定时任务上次的结果没改成，过一会儿再来: {e}")
+            return None
+
+
+def unasked() -> list:
+    """错过了、还没问过用户要不要补跑的。单独记着，不看 last：后来又跑了一次、上次的结果晚到，都不能把它盖掉。"""
+    return [t for t in listed() if t.get("ask")]
 
 
 def asked(task_ids) -> None:
-    """错过的问过用户了，下次打开不再问。"""
+    """错过的问过用户了，以后不再问。"""
     with _LOCK:
         try:
             tasks = _load()
             for t in tasks:
-                if t["id"] in task_ids and t["last"]:
-                    t["last"]["ask"] = False
+                if t["id"] in task_ids:
+                    t["ask"] = None
             _save(tasks)
         except (Unreadable, OSError) as e:
             logger.warning(f"定时任务「问过了」没记上，下次打开可能再问一遍: {e}")

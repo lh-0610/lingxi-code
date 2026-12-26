@@ -1,6 +1,10 @@
 """没人看着时哪些命令不跑（src/command_reach.py）。这里只问判定，一条都不执行。"""
+import os
+import venv
+
 import pytest
 
+import command_samples as samples
 from src import command_reach as R
 
 
@@ -77,3 +81,39 @@ def test_script_files_are_read(tmp_path):
         (tmp_path / name).write_text(text, encoding="utf-8")
     for command in ("rel.bat", "call rel.bat", "python rel.py", "py rel.py", "bash rel.sh", "powershell -File rel.ps1", "cmd < rel.bat", "cd sub && r.bat", "type rel.py | python"):
         assert R.why_not(command, cwd=str(tmp_path)), command
+
+
+@pytest.fixture
+def place(tmp_path):
+    """像个项目的样子：有 gradlew、build.ps1、虚拟环境的 activate，还有几份会推送的脚本。"""
+    (tmp_path / "gradlew.bat").write_text(samples.GRADLEW, encoding="utf-8")
+    (tmp_path / "gradlew").write_text("#!/bin/sh\nexec java -jar x\n", encoding="utf-8")
+    (tmp_path / "build.ps1").write_text(samples.BUILD_PS1, encoding="utf-8")
+    for name in ("rel.bat", "rel", "rel.sh"):
+        (tmp_path / name).write_text("git push\n", encoding="utf-8")
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    scripts = tmp_path / ".venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    given = os.path.join(os.path.dirname(venv.__file__), "scripts", "nt")
+    for name in os.listdir(given):
+        if name.endswith((".bat", ".ps1")):
+            with open(os.path.join(given, name), "rb") as f:
+                (scripts / name).write_bytes(f.read())
+    return str(tmp_path)
+
+
+def test_two_hundred_everyday_commands(place):
+    """拦得太宽的话，这一档等于不能用。"""
+    asked = [(c, "") for c in samples.CMD + ["powershell -File build.ps1", ".venv\\Scripts\\activate.bat && pip list"]]
+    asked += [("powershell -NoProfile -", c) for c in samples.PS] + [("bash -s", c) for c in samples.BASH] + [("python -", c) for c in samples.PY.values()]
+    assert [(c, s, why) for c, s in asked if (why := R.why_not(c, s, place, place))] == [] and len(asked) > 190
+
+
+def test_roundabout_ways(place):
+    assert [c for c in samples.BAD if not R.why_not(c, "", place, place)] == [] and len(samples.BAD) > 85
+
+
+def test_a_project_inside_a_dot_folder(tmp_path):
+    here = tmp_path / ".claude" / "worktrees" / "a"
+    here.mkdir(parents=True)
+    assert R.why_not("echo x > a.txt", "", str(here), str(here)) == "" and R.why_not("echo x > .git\\config", "", str(here), str(here)) == R.HOOKS

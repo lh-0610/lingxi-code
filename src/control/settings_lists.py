@@ -142,7 +142,8 @@ def schedule_rows(row_key) -> list:
         rows.append(_row(row_key(t["id"]), t["name"], " · ".join((schedules.words(t["when"]), os.path.basename(project.rstrip("\\/")) or project if project else "无项目",
                                                                 ACCESS_WORDS[t["access"]])),
                          [_button("runSchedule", "现在跑一次"), _button("editSchedule", "编辑"), _button("deleteSchedule", "删除")], tip=t["prompt"][:500],
-                         where=f"下次 {t['next'][5:].replace('T', ' ')}" if t["enabled"] and t.get("next") else "", state=state, bad=bad, on=bool(t["enabled"])))
+                         where=f"下次 {t['next'][5:].replace('T', ' ')}" if t["enabled"] and t.get("next") else "", state=state, bad=bad,
+                         on=bool(t["enabled"]) or (t["last"] or {}).get("status") == schedules.QUEUED))         # 「只一次」到点就算关了，排着队时得能关掉
     return rows
 
 
