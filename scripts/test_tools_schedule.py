@@ -100,7 +100,7 @@ def test_without_a_project(do, monkeypatch):
 
 @pytest.mark.parametrize("prompt, file", [
     ("把文件名和日期登记到 台账.md 里", "台账.md"), ("在台账.md 中追加一行记录", "台账.md"), ("写一份周报，存成 docs/周报.md", "周报.md"), ("汇总到 销售.xlsx", "销售.xlsx"), ("更新 CHANGELOG.md", "CHANGELOG.md"),
-    ("看 README.md 写了什么，写三句话小结", ""), ("看昨天的提交，写一份小结", ""), ("看 a.py 和 b.py 改了什么", ""), ("到 example.com 看有没有更新", ""), ("读 report.md，写三句话", ""),
+    ("看 README.md 写了什么，写三句话小结", ""), ("看昨天的提交，写一份小结", ""), ("看 a.py 和 b.py 改了什么", ""), ("到 example.com 看有没有更新", ""), ("读 report.md，写三句话", ""), ("同步到 example.com", ""),
 ])
 def test_read_only_cannot_write_a_file(do, prompt, file):
     """真模型跑出来的：要登记到 台账.md，却选了只读，到时候写不进去。"""
@@ -197,6 +197,11 @@ def test_a_false_written_as_a_word(do):
     assert "开关：开着\n    改成 → 关着" in card and not schedules.get(task)["enabled"]
     out, card = do(action="update", task_id=task, enabled="也许")
     assert schedules.get(task)["enabled"] is False, "认不出来的什么都不做"
+
+
+def test_only_what_was_given_is_passed_on():
+    assert streaming._as_called("create_pr", {"title": "t", "body": "b", "draft": "false"}) == {"title": "t", "body": "b", "draft": False}
+    assert streaming._as_called("schedule_task", {"action": "没有这个"}) == {"action": "没有这个"} and streaming._as_called("没有的工具", {"a": 1}) == {"a": 1}
 
 
 def test_changed_in_settings_while_it_was_asked(do):

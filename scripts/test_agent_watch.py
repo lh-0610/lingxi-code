@@ -6,7 +6,7 @@ import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 
 from src import agent_watch as W
-from src import session
+from src import background, session
 from src.agent_result import AgentResult
 from src.control.background_view import BackgroundDesk
 from test_explore import fake_model, runtime  # noqa: F401
@@ -15,6 +15,7 @@ from test_explore import fake_model, runtime  # noqa: F401
 @pytest.fixture(autouse=True)
 def alone(monkeypatch):
     monkeypatch.setattr(W, "_all", type(W._all)())
+    monkeypatch.setattr(background, "_tasks", {})        # 同一页还列着后台命令：别的测试留下的不算
 
 
 def child(*messages):
