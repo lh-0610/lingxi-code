@@ -175,6 +175,16 @@ def test_switching_off_and_deleting(do):
     assert "没有编号是" in out and card == ""
 
 
+def test_a_false_written_as_a_word(do):
+    """真模型会写 "false"：卡上不能当成开着。"""
+    do(**DAILY)
+    task = schedules.listed()[0]["id"]
+    _out, card = do(action="update", task_id=task, enabled="false")
+    assert "开关：开着\n    改成 → 关着" in card and not schedules.get(task)["enabled"]
+    out, card = do(action="update", task_id=task, enabled="也许")
+    assert schedules.get(task)["enabled"] is False, "认不出来的什么都不做"
+
+
 def test_changed_in_settings_while_it_was_asked(do):
     do(**DAILY)
     task = schedules.listed()[0]["id"]

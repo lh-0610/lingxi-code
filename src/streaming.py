@@ -1925,6 +1925,17 @@ def _mcp_call_refusal(mcp_name: str, ui) -> str:
     return ""
 
 
+def _as_called(name: str, args: dict) -> dict:
+    """模型写的参数 → 工具真正会收到的："false" → False、"7" → 7。确认卡按这份画，不然卡上写的和做的不是一回事
+    （真模型会把 enabled 写成 "false"，按有没有字判就成了开着）。对不上参数结构的原样返回：工具自己会报错，什么都不做。"""
+    schema = getattr(get_tool_map().get(name), "args_schema", None)
+    try:
+        got = schema.model_validate(args).model_dump()
+    except (ValueError, TypeError, AttributeError):
+        return args
+    return {k: got[k] for k in args if k in got}
+
+
 def _no_one_to_ask(name: str, args: dict) -> str:
     """每次都要先问的工具，子 Agent 那边没人能答：它的确认是自动放行的（HeadlessUI），派出时那次同意只说了改文件、跑命令，
     管不到往外发请求、读外部服务。返回拒绝说明；放行返回空串。本机的接口可以调：试自己刚改的服务要用。"""
@@ -2208,6 +2219,8 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
         if _ui is not None:
             from .permission_modes import KIND_GIT_WRITE, KIND_HTTP, KIND_MCP
             _what = mcp_name or name
+            if not mcp_name:
+                args = _as_called(name, args)
             if name == "http_request":
                 from .tools_http import confirmation as _http_card
                 _msg, _what = _http_card(args)       # _what：能记住的来源，空串 = 不能记住

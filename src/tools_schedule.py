@@ -150,7 +150,7 @@ _WRITES = re.compile(rf"(?:写|存|保存|记|记录|登记|追加|添加|导出
 def _writes(prompt) -> str:
     """要做的事里像是要往哪个文件里写。没有是空串。"""
     m = _WRITES.search(prompt)
-    return next((g for g in m.groups() if g), "") if m else ""
+    return next((g for g in m.groups() if g), "").lstrip("在往到把向给") if m else ""
 
 
 def _next(when) -> str:
@@ -187,7 +187,7 @@ def schedule_task(action: Literal["list", "create", "update", "delete"], task_id
         action: list 看有哪些（也告诉你现在几点）；create 新建；update 只改给了的几项；delete 删掉就没了。用户说「先关掉、停一停」是 update 加 enabled=false，不是 delete。
         task_id: 改、删哪一个，用 list 里的编号。
         name: 名字，几个字。
-        prompt: 到点做什么。那时候看不到这次对话、没有人能回答，要写完整：看什么、做到什么程度、结果写成什么样。只写用户要的，别自己加删除、发送这类事。
+        prompt: 到点做什么。那时候看不到这次对话、没有人能回答，要写完整：看什么、做到什么程度、结果写成什么样。只写用户要的，别自己加删除、发送这类事；别写死今天的日期，写「前一天」「这一周」。
         repeat: 多久一次。commit 是当前项目有新提交时，files 是 folder 里有新文件时。
         at: 几点，24 小时制，如 "09:00"。
         day: weekly 写 1 到 7（1 是周一）；monthly 写几号；once 写日期，如 "2026-12-31"。

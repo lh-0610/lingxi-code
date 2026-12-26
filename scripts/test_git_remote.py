@@ -690,5 +690,14 @@ def test_every_one_of_them_asks_first(repo, name, args, monkeypatch):
     assert name not in streaming.PLAN_MODE_READONLY_TOOLS and name not in streaming.PARALLEL_SAFE_TOOLS and run_records.needs_record(name) and permission_modes.KIND_GIT_WRITE in permission_modes.ALWAYS_ASK_KINDS
 
 
+def test_the_card_reads_words_the_way_the_tool_does(repo, monkeypatch):
+    """模型把 draft 写成 "false"：工具当成不是草稿，卡上也不能写「草稿」。"""
+    ui = Card(False)
+    monkeypatch.setattr(state, "ui_ref", ui)
+    session.current_session().active_run_id = "run-git"
+    streaming._execute_tool({"name": "create_pr", "args": {"title": "t", "body": "b", "draft": "false"}, "id": "c1"}, ui)
+    assert "GitHub 上开 PR" in ui.seen[0][0] and "草稿" not in ui.seen[0][0]
+
+
 def test_reading_is_free():
     assert "read_pr" in streaming.PLAN_MODE_READONLY_TOOLS and not run_records.needs_record("read_pr") and {"git_switch", "git_push", "create_pr", "read_pr"} <= set(tools.TOOL_DISPLAY_NAMES)
