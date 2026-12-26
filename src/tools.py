@@ -41,7 +41,7 @@ from .tools_nav import (  # noqa: F401  转出给外部 / 测试用
     find_definition, find_references,
 )
 from .tools_plan import (  # noqa: F401  转出给外部 / 测试用
-    remember, forget, get_project_instructions, notify_user, _auto_advance_plan, update_plan,
+    remember, forget, search_chats, get_project_instructions, notify_user, _auto_advance_plan, update_plan,
     _STEP_STATUS_ALIASES, _normalize_step_status, _plan_status_regresses, set_step_status,
 )
 from .tools_agents import (  # noqa: F401  转出给外部 / 测试用
@@ -100,7 +100,7 @@ ALL_TOOLS = [
     find_tests, related_files,
     explore, run_code,
     read_image, window_screenshot, load_skill,
-    remember, forget,
+    remember, forget, search_chats,
     spawn_agents, agent_status, message_agent, stop_agent,
     update_plan,
     set_step_status,
@@ -272,6 +272,7 @@ TOOL_DISPLAY_NAMES = {
     "related_files": "📁 关联文件",
     "remember": "🧠 记住事实",
     "forget": "🗑️ 遗忘记忆",
+    "search_chats": "💬 找以前的对话",
     "spawn_agents": "🤖 并行子 Agent",
     "update_plan": "📋 更新计划",
     "set_step_status": "📍 更新步骤",

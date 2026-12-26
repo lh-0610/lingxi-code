@@ -249,6 +249,7 @@ _OPEN_PAGE_NOTE_TOOLS = {"run_command", "run_code", "fetch_url"}
 PLAN_MODE_READONLY_TOOLS = {
     "read_file", "read_files", "explore", "run_code", "list_directory", "search_in_file", "search_files",
     "remember", "forget",  # 记笔记不该被 Plan 拦
+    "search_chats",  # 翻这个项目以前的对话：只读
     "update_plan",  # 列计划是 Plan 模式的核心动作
     "set_step_status",  # 更新单步状态是 Plan 模式的核心动作
     "notify_user",  # 通知用户不该被 Plan 拦
@@ -1807,7 +1808,7 @@ PARALLEL_SAFE_TOOLS = {
     "read_file", "read_files", "explore", "run_code", "search_in_file", "search_files", "list_directory", "code_map",
     "find_definition", "find_references",  # jedi 代码导航，纯读无副作用
     "find_tests", "related_files",  # 测试发现 / 关联文件，纯读无副作用
-    "git_diff", "git_log", "git_show", "git_status", "read_pr", "load_skill", "check_code", "read_background_output",
+    "git_diff", "git_log", "git_show", "git_status", "read_pr", "load_skill", "check_code", "read_background_output", "search_chats",
     "list_background_commands", "fetch_url", "web_search",
     "read_image",  # 读图：只读文件 + 视觉识别，无磁盘副作用
     "query_table",  # 查表：只读；自己有锁，一次查一个

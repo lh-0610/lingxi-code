@@ -730,7 +730,7 @@ def _run_claude_code(ui):
 
 
 _READ_ONLY_TOOLS = {"read_file", "read_files", "explore", "run_code", "search_files", "search_in_file", "list_directory", "find_definition",
-                    "find_references", "code_map", "git_diff", "git_status", "git_log", "git_show", "related_files",
+                    "find_references", "code_map", "git_diff", "git_status", "git_log", "git_show", "related_files", "search_chats",
                     "find_tests", "query_table", "fetch_url", "web_search"}
 
 

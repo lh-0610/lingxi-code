@@ -173,6 +173,7 @@ SIDE_EFFECT_FREE_TOOLS = frozenset({
     "code_map", "find_definition", "find_references", "find_tests", "related_files",
     "query_table",  # 读进内存的库里查，不碰原文件
     "git_diff", "git_log", "git_show", "git_status", "read_pr",
+    "search_chats",  # 只读以前的会话文件
     "read_background_output", "list_background_commands",
     "get_project_instructions", "search_knowledge",
     "describe_mcp_tools",  # 只读本地已拉到的 MCP 工具说明（转发调用 call_mcp_tool 照常记录）
