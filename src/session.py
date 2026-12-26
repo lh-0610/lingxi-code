@@ -138,7 +138,7 @@ class Session:
         "background_owner_id", "replay_pending",
         "hooks_declined", "hooks_started", "hook_session_context", "hook_turn_context", "hook_stop",
         "child_agents", "parent_inbox",
-        "headless", "also_reads", "extra_dirs", "ephemeral", "unattended",
+        "headless", "also_reads", "extra_dirs", "ephemeral", "unattended", "goal",
     )
 
     # 旧的布尔开关保留为派生视图（不是存储字段）：读 = 档位不是 off；写 = 开→high、关→off。
@@ -238,6 +238,8 @@ class Session:
         # 命令行无界面运行（main.py -p，见 cli.py）：照常写运行记录、走权限闸门，但不起标题、
         # 不推完成通知、不改"上次用的模型"（那是给界面下次打开用的）
         self.headless = False
+        # /goal 定的目标：没通过那条检查命令就接着修（goals.new）；达到了、放弃了、发了别的消息就清掉。运行期，不落盘
+        self.goal = None
         # 正在跑的是没人看着的一轮（定时任务）：{id, name, access, denied}；跑完就摘掉。见 unattended.py
         self.unattended = None
         # 探索子代理（只有读和搜的工具）除了自己的根还能读的目录：派它的那个会话的附加目录

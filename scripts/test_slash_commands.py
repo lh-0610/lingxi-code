@@ -101,7 +101,7 @@ def test_matching_is_by_prefix_and_ordered(dirs):
     _write(proj, "check-api.md", "x")
     names = [c.name for c in sc.matching("C", project)]
     assert names == ["compact", "clear", "check-api", "commit-msg"]
-    assert [c.name for c in sc.matching("", project)][:5] == [c.name for c in sc.BUILTINS]
+    assert [c.name for c in sc.matching("", project)][:len(sc.BUILTINS)] == [c.name for c in sc.BUILTINS]
     assert sc.matching("zzz", project) == []
 
 
@@ -340,7 +340,7 @@ def w(ui, monkeypatch):
     from src.control import ChatControl
     monkeypatch.setattr(state, "current_project", None)
     ui.sent = []
-    monkeypatch.setattr(ChatControl, "do_send", lambda self, text, images=None, message_id=None, command=None: (ui.sent.append((text, command)), True)[1])
+    monkeypatch.setattr(ChatControl, "do_send", lambda self, text, images=None, message_id=None, command=None, goal=None: (ui.sent.append((text, command)), True)[1])
     monkeypatch.setattr(ChatControl, "gate_new_run_request", lambda *a, **k: "start")
     sess = session.get_active()
     sess.agent_mode, sess.permission_mode = "act", "manual"
@@ -582,7 +582,7 @@ def test_shipped_ones_go_to_the_model_and_mine_win(dirs):
     kind, full, label = sc.resolve("/security-review src/登录")
     assert (kind, label) == ("custom", "/security-review src/登录") and "要看的：src/登录\n" in full and "「查安全」" in full and sc.ARGS_TOKEN not in full
     assert sc.resolve("/Review")[2] == "/review" and "要看的：\n（上面空着" in sc.resolve("/review")[1]
-    assert [c.name for c in sc.matching("re", project)] == ["review"] and [c.name for c in sc.all_commands(project)][5:7] == ["review", "security-review"]
+    assert [c.name for c in sc.matching("re", project)] == ["review"] and [c.name for c in sc.all_commands(project)][len(sc.BUILTINS):][:2] == ["review", "security-review"]
     assert sc.validate_name("review") == "", "名字没占着：自己可以存一个"
     _write(mine, "review.md", "我的审法")
     assert sc.find("review", project).body == "我的审法" and [c.name for c in sc.all_commands(project)].count("review") == 1

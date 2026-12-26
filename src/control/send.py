@@ -196,7 +196,7 @@ class SendControl:
             sess.rag_kb_dir = cur_kb
         return ""
 
-    def do_send(self, text: str, images=None, message_id=None, command=None) -> bool:
+    def do_send(self, text: str, images=None, message_id=None, command=None, goal=None) -> bool:
         """核心发送逻辑，GUI 和远程共用。返回是否真的启动了新一轮 worker。
 
         message_id 非空 = B09b 队列条目的正式接纳：沿用入队时分配的稳定消息 ID
@@ -233,6 +233,7 @@ class SendControl:
         self.ui.set_send_button("stop")
         # 捕获当前会话——worker 线程绑到它，不受后续切换 active 影响
         sess = _session.get_active()
+        sess.goal = goal          # 发了别的消息，之前的目标就不算了
         _session.register(sess)   # 确保在注册表里（启动初始会话首次发消息时落册）
         sess.is_generating = True
 

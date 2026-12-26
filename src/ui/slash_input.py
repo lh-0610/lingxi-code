@@ -56,12 +56,32 @@ class SlashCommandsMixin:
         if name == "act":
             self._choose_mode(_pm.normalize(getattr(sess, "permission_mode", _pm.DEFAULT)))
             return True
+        if name == "goal":
+            return self._set_goal(sess, args)
         if name == "help":
             self._clear_empty_state()
             self.chat_area.notice(sc.help_text())
             self._scroll_to_bottom()
             return True
         return False
+
+    def _set_goal(self, sess, args) -> bool:
+        """/goal：第一行是检查命令，后面是要做的事。真开跑了才清输入框。"""
+        from .. import goals, models
+        from .. import permission_modes as _pm
+        command, what = goals.parse(args)
+        if not command:
+            self._clear_empty_state()
+            self.chat_area.notice(goals.USAGE)
+            self._scroll_to_bottom()
+            return False
+        busy = ("灵犀正在干活，这一轮做完再 /goal" if getattr(sess, "is_generating", False) else "正在压缩上下文，压完再发" if sess in self._compacting
+                else "知识库模式只能检索，用不了 /goal" if getattr(sess, "rag_mode", False) else "Plan 模式不动手改，先切到 Act" if _pm.current(sess) == _pm.PLAN
+                else "Claude Code 自己管自己的收尾，用不了 /goal，换个模型" if models.MODEL_LIST[sess.current_model_index][1] == "claude-code" else "")
+        if busy:
+            self._show_toast(busy, 2500)
+            return False
+        return self._do_send(goals.message(command, what), command=sc.display_label("goal", command), goal=goals.new(command))
 
     def _compact_now(self, sess) -> bool:
         from ..streaming import HISTORY_KEEP_RECENT

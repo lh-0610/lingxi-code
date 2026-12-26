@@ -36,6 +36,7 @@ BUILTINS = (
     Command("clear", "开新对话（这段对话留在侧栏里）", SOURCE_BUILTIN),
     Command("plan", "切到 Plan：只调研、出方案", SOURCE_BUILTIN),
     Command("act", "切到 Act：动手改", SOURCE_BUILTIN),
+    Command("goal", "给一条检查命令，没通过就接着修，直到通过", SOURCE_BUILTIN),
     Command("help", "列出所有命令和它们存在哪", SOURCE_BUILTIN),
 )
 BUILTIN_NAMES = frozenset(c.name for c in BUILTINS)

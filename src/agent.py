@@ -662,6 +662,9 @@ def _agent_loop_body(ui):
             clean_text, rerun, children_result = _child_agents_gate(ui, clean_text)
             if rerun:
                 continue
+            missed, rerun = _goal_gate(ui, gathered, clean_text)
+            if rerun:
+                continue
             result, clean_text, rerun = _completion_gate(ui, clean_text)
             if rerun:
                 continue
@@ -674,6 +677,7 @@ def _agent_loop_body(ui):
             if rerun:
                 continue
             finish_views = finish_views + stop_views
+            result, clean_text = _settle_goal(result, clean_text, missed)
             final_msg = _build_ai_message(gathered, clean_text, [])
             if finish_views:
                 # 最后一次没通过、不再交回：钩子那几行随回答落盘，重画历史照样画
@@ -1074,6 +1078,48 @@ def _empty_reply_result(ui, gathered, round_i):
             f"疑似服务端 idle timeout 中断"
         )
     return AgentResult("failed", f"模型未返回正文（结束原因: {stop_reason or '空流'}）。")
+
+
+def _goal_gate(ui, gathered, clean_text) -> tuple:
+    """/goal：模型想收工时，程序自己跑一遍用户给的那条检查命令。返回 (没达到、也不再继续的原因, 要不要接着跑)。
+
+    排在验证闸门前面：目标命令就是测试的话，跑过就算验证过了。"""
+    sess = _session_mod.current_session()
+    goal = sess.goal
+    if not goal or state.stop_flag or getattr(state, "agent_mode", "act") == "plan" or getattr(state, "rag_mode", False):
+        return "", False
+    from . import goals, hooks
+    if goals.still_passed(goal, state.chat_history):
+        return "", False
+    hooks.begin_tool_call()
+    try:
+        run = goals.check(goal, state.chat_history)
+    finally:
+        views = hooks.end_tool_call()[0]
+    if run.outcome in (hooks.OK, hooks.STOPPED) or state.stop_flag:
+        return "", False
+    if why := goals.given_up(goal):
+        return why, False
+    from . import task_state as _ts
+    state.chat_history.append(_build_ai_message(gathered, clean_text, []))           # 它这次说的话留着：下一次才知道自己试过什么
+    msg = _ts.tag_internal_message(HumanMessage(content=(
+        f"[目标还没达到]\n程序跑了 `{goal['command']}`，{run.status()}：\n\n{hooks._mask(hooks._tail(run.text(), hooks.MODEL_OUTPUT_CHARS)) or '（没有输出）'}\n\n"
+        f"接着修（第 {goal['runs']} / {goals.LIMIT} 次）。上一次的改法没解决的话，先弄清原因再动手，不要换着花样重试同一个办法。确实过不了就说清楚卡在哪。")), kind="hook")
+    msg.additional_kwargs["lingxi_hooks"] = views
+    state.chat_history.append(msg)
+    return "", True
+
+
+def _settle_goal(result, clean_text, missed) -> tuple:
+    """这一轮真要结束了：目标达到了没有，写在回答最前面。"""
+    sess = _session_mod.current_session()
+    goal, sess.goal = sess.goal, None
+    if not goal or state.stop_flag or not goal["runs"]:
+        return result, clean_text
+    if goal["passed_at"] is not None:
+        return result, f"目标达到了：`{goal['command']}` 通过（核对了 {goal['runs']} 次）。\n\n{clean_text or ''}"
+    why = missed or "没达到"
+    return AgentResult("unverified", f"目标没达到：{goal['command']} 没通过，{why}"), f"目标没达到：`{goal['command']}` 还没通过，{why}。\n\n{clean_text or ''}"
 
 
 def _stop_hooks_gate(ui, result, clean_text):

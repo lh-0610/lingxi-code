@@ -182,7 +182,7 @@ def test_quote_alone_can_be_sent_and_send_clears_the_cards(box, monkeypatch):
     """只引用不打字也能发；发出去的是 Markdown 引用；发送后卡片清掉。"""
     from src.control import ChatControl
     out = []
-    monkeypatch.setattr(ChatControl, "do_send", lambda self, text, images=None, message_id=None, command=None: out.append(text) or True)
+    monkeypatch.setattr(ChatControl, "do_send", lambda self, text, images=None, message_id=None, command=None, goal=None: out.append(text) or True)
     monkeypatch.setattr(ChatControl, "gate_new_run_request", lambda *a, **k: "start")
     box.context_menu_quote("一段")
     box.chat_area._flush()

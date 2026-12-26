@@ -31,9 +31,9 @@ class SendMixin:
         """显示用户消息（MessageView 用户气泡）：开头的引用画成引用块，@文件引用靛蓝加粗。"""
         self.chat_area.append_user_text(text)
 
-    def _do_send(self, text: str, images=None, message_id=None, command=None) -> bool:
+    def _do_send(self, text: str, images=None, message_id=None, command=None, goal=None) -> bool:
         return ChatControl.do_send(control_of(self), text, images=images, message_id=message_id,
-                                   command=command)
+                                   command=command, goal=goal)
 
     def _run_agent(self, sess=None, resume=None):
         ChatControl.run_agent(control_of(self), sess=sess, resume=resume)
