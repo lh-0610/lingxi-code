@@ -588,6 +588,26 @@ def test_names_that_will_be_notified_are_on_the_card(hub):
     said = R.confirmation("review_pr", review(("src/a.py", 11, "这里 @property 会炸，见 `@staticmethod`\n```\n@app.route\n```\n@torvalds 看看，a@b.com 不算"), summary="@me/core 请看"))
     assert "⚠️ 里面有 @me/core、@property、@torvalds：" in said
     assert "真有这个人" not in R.confirmation("review_pr", review(("src/a.py", 11, "用 `@property`")))
+    assert "里面有 @alice、@bob、@eve：" in R.confirmation("review_pr", review(("src/a.py", 11, "请@alice看一下，麻烦 @bob确认。谢谢@eve！a@b.com 不算")))
+
+
+def test_a_pull_request_is_what_the_card_said(hub):
+    repo, calls, _answers = hub
+    for name in ("one", "two"):
+        git(repo, "switch", "-c", name)
+        commit(repo, f"{name}.py")
+        push()
+    card("create_pr", {"title": "加功能", "body": ""})
+    git(repo, "switch", "one")
+    assert "和确认卡上写的不一样了" in R.create_pr.invoke({"title": "加功能", "body": ""}) and not [a for a, _t in calls if a[:2] == ("pr", "create")]
+
+
+def test_other_trouble_is_not_called_too_big(hub, monkeypatch):
+    _repo, _calls, answers = hub
+    reviewed(answers)
+    works = R._gh
+    monkeypatch.setattr(R, "_gh", lambda cwd, *a, **k: (_ for _ in ()).throw(R._Refused("gh 报错：HTTP 502 https://api.github.com/repos/a/b/pulls/406")) if a[:2] == ("pr", "diff") else works(cwd, *a, **k))
+    assert "502" in R.confirmation("review_pr", review(("src/a.py", 11, "x")))
 
 
 def test_a_change_too_big_for_github_still_gets_a_comment(hub, monkeypatch):

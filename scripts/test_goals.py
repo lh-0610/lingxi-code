@@ -93,7 +93,9 @@ def test_changed_again_after_passing_is_checked_again():
 def test_only_times_do_not_make_an_output_new():
     same = goals._shape("1 failed in 2.31s at 0x7f\n2026-12-26 10:11:12,345 完 12ms 3 秒")
     assert same == goals._shape("1 failed in 19.8s at 0xab\n2026-12-27 01:01:02,999 完 7ms 40 秒") and same != goals._shape("2 failed in 2.31s at 0x7f\n2026-12-26 10:11:12,345 完 12ms 3 秒")
-    for a, b in (("覆盖率 40%", "覆盖率 45%"), ("15 errors", "12 errors"), ("3 failed, 5 passed", "1 failed, 7 passed"), ("score 0.71", "score 0.74")):
+    a, b = ("[INFO] Finished at: 2026-12-26T10:11:12+08:00 /tmp/tmpab12/x port localhost:51234 pid 991 run 7f3a9c21", "[INFO] Finished at: 2026-12-26T10:19:02+08:00 /tmp/tmpzz98/x port localhost:49001 pid 17 run 0b77de90")
+    assert goals._shape(a) == goals._shape(b), "Maven 的时间、临时文件夹、端口、进程号每次都不一样"
+    for a, b in (("覆盖率 40%", "覆盖率 45%"), ("p95 = 180ms", "p95 = 105ms"), ("latency=2.5s", "latency=1.5s"), ("15 errors", "12 errors"), ("3 failed, 5 passed", "1 failed, 7 passed"), ("score 0.71", "score 0.74")):
         assert goals._shape(a) != goals._shape(b), "数字在变就是有进展"
 
 
@@ -157,6 +159,25 @@ def test_editing_the_goal_message_sets_it_again(go, desk, monkeypatch):  # noqa:
     w._on_user_edit(index)
     spin(lambda: not sess.is_generating, 60000, "跑完")
     assert "目标达到了" in last(sess) and len(model.seen) == 1 and sum("再看一遍" in str(m.content) for m in sess.chat_history) == 1
+
+
+def test_going_back_past_it_drops_it():
+    from langchain_core.messages import AIMessage, SystemMessage
+
+    from src import memory, task_state
+
+    def asked(text, label=""):
+        m = task_state.tag_user_message(HumanMessage(content=text))
+        if label:
+            m.additional_kwargs["lingxi_command"] = label
+        return m
+    sess = session.Session()
+    sess.chat_history = [SystemMessage(content="s"), asked("早先问的"), AIMessage(content="答"), asked("全文", "/goal pytest"), AIMessage(content="改到一半")]
+    sess.goal = goals.new("pytest")
+    memory.truncate_history(sess, 4)
+    assert sess.goal, "重新生成 /goal 那条的回答：目标还在"
+    memory.truncate_history(sess, 2)
+    assert sess.goal is None, "回到更早的问答：不能再缠着核对"
 
 
 @pytest.mark.parametrize("command, what", [("pytest -q", "把登录修好\n别动别的"), ("pytest", "")])

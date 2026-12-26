@@ -28,6 +28,7 @@ def test_only_asks_when_it_sounds_lasting(said, ask):
 def test_only_the_users_own_words():
     text = "> 以后都听我的\n看这个\n```\n# always do this\n```\n<file x>从今以后记住</file>\n改一下"
     assert A.own_words(text) == "看这个\n \n \n改一下" and not A.worth_asking(A.own_words(text))
+    assert "以后提交信息都用英文" in A.own_words("把 Promise<void> 的问题修一下。以后提交信息都用英文"), "代码里的尖括号不是标签"
     assert A.own_words("改一下\n~~~\n以后都听我的\n~~~\n好") == "改一下\n \n好" and A.own_words("看\n<file x>\n以后都听我的") == "看"
 
 
@@ -133,6 +134,17 @@ def test_what_was_turned_down_does_not_push_out_what_is_kept(talk):
     _sess, model = talk("以后都用中文", "[]")
     A.look(_sess)
     assert "1. 用户叫小夏" in model.asked[0] and "- 第 79 条" in model.asked[0] and "- 第 1 条" not in model.asked[0]
+    ms._save({**ms._load(), "declined": ["用户爱用制表符", *(f"第 {n} 条" for n in range(70))]})
+    assert A.look(talk("以后都用中文", '[{"text": "用户爱用制表符"}]')[0]) == 0, "太早的不给它看，再提出来照样认得"
+
+
+def test_a_rule_for_one_project_leaves_the_general_one(talk, tmp_path):
+    """只在这个项目用英文：别的项目里那条「用中文」不能跟着没了。"""
+    ms.add_memory("提交信息用中文写")
+    sess, _model = talk("这个项目以后提交信息用英文", json.dumps([{"text": "这个项目的提交信息用英文写", "project": True, "replaces": 1}]))
+    assert A.look(sess) == 1
+    (one,) = ms.suggestions()
+    assert "replaces" not in one and ms.settle(one["id"], True) and [m["text"] for m in ms.all_kept()] == ["提交信息用中文写", "这个项目的提交信息用英文写"]
 
 
 def test_one_line_each_and_only_once(tmp_path):

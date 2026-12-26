@@ -7,6 +7,7 @@
 - check_ollama()：检测 Ollama 本机服务是否在线
 """
 import os
+import re
 import urllib.request
 
 from langchain_ollama import ChatOllama
@@ -77,8 +78,10 @@ def _build_model_list():
     for i, (name, mtype, mid, think) in enumerate(base):             # 同名的后几个说明白是哪条路：菜单里分得清，设置里按名字存也不会选到前一个
         seen[name] = seen.get(name, 0) + 1
         if seen[name] > 1:
-            shown = f"{name}（{'Responses' if mtype == 'responses' else seen[name]}）"
-            base[i] = (shown, mtype, mid, think)
+            label = "Responses" if mtype == "responses" else str(mid or mtype)          # 不写第几个：删掉前面一个，编号就悄悄指到别的模型上了
+            shown = f"{name}（{label}）"
+            base[i] = (shown if shown not in seen else f"{shown}（{seen[name]}）", mtype, mid, think)
+            seen[shown] = seen.get(shown, 0) + 1
     return base
 
 
@@ -163,6 +166,9 @@ def resolve_model_ref(ref, model_list=None, exclude_types=()):
             best, best_rank = i, rank
             if rank == 0:      # 已有最优匹配，同 rank 只需保留靠前的
                 break
+    if best < 0 and (m := re.fullmatch(r"(.+?)（(.+)）", target)):          # 存的时候有同名的、带着后缀；那个删掉以后它就叫回原名了
+        best = next((i for i, (name, mtype, model_id, _) in enumerate(entries) if mtype not in exclude_types and _strip_gear(name) == _strip_gear(m[1])
+                     and m[2].casefold() in (str(model_id).casefold(), str(mtype).casefold())), -1)
     return best
 
 

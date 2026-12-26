@@ -160,7 +160,7 @@ def test_any_arguments_can_be_described():
 def test_done_is_done_even_when_it_cannot_be_written_down(monkeypatch):
     one = W.started(child(AIMessage(content="x")), "甲", "乙", session.Session())
     W.running(one)
-    monkeypatch.setattr(W, "_written", lambda sess: 1 / 0)
+    monkeypatch.setattr(W, "_written", lambda sess: (W.snapshots()[0]["running"] or pytest.fail("文字还没写好就说跑完了，那一页会闪一下空")) and 1 / 0)
     W.finished(one, AgentResult("completed", ""))
     assert not W.snapshots()[0]["running"] and W._all[one].sess is None and "没能写出来" in W.transcript(one)
 

@@ -52,10 +52,10 @@ async function draw({ src, from, to, count, wide }) {
     for (let i = 0; i < n; i++) {
       const t = Math.min(start + (end - start) * (n === 1 ? 0.5 : i / (n - 1)), Math.max(all - 0.05, 0));
       // 第一格也跳一下；「跳到了」不等于「画出来了」：再等画面真换上，不然偶尔（约 1%）画的是空的或者上一格的
-      const there = heard('seeked', 20000), shown = new Promise(ok => { v.requestVideoFrameCallback(ok); setTimeout(ok, 300); });
+      const there = heard('seeked', 20000), shown = new Promise(ok => v.requestVideoFrameCallback(ok));
       v.currentTime = Math.abs(v.currentTime - t) > 0.0004 ? t : t + 0.0005;
       await there;
-      await shown;
+      await Promise.race([shown, new Promise(ok => setTimeout(ok, 300))]);          // 从跳到了才开始数
       const x = (i % across) * w, y = Math.floor(i / across) * h, tenth = Math.round(t * 10) / 10, said = `${Math.floor(tenth / 60)}:${(tenth % 60).toFixed(1).padStart(4, '0')}`;
       pen.drawImage(v, x, y, w, h);
       pen.font = `bold ${Math.max(12, Math.round(w / 24))}px sans-serif`;

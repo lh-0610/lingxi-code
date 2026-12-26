@@ -1625,6 +1625,10 @@ def truncate_history(sess, cut_index):
         sess.evicted_tool_results = _evicted_ids_for_save(sess, hist)
         # 运行态整体重置（RLock 可重入）：上一轮的 run/结果卡/义务/任务身份都已不属于这段对话
         _clear_progress(sess, keep_queue=True)
+        from .task_state import is_verified_user_input
+        last = next((m for m in reversed(hist) if is_verified_user_input(m)), None)
+        if not str((getattr(last, "additional_kwargs", None) or {}).get("lingxi_command") or "").startswith("/goal "):
+            sess.goal = None          # 定目标的那条没了，目标跟着没：不然会缠上更早的问答
     return dropped
 
 

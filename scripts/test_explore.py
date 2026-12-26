@@ -222,6 +222,13 @@ def test_a_second_opinion_never_falls_back_to_the_first(runtime, monkeypatch):
     assert used == other and f"用的 {other}" in out and "同一个" not in out
     monkeypatch.setattr(config, "SECOND_MODEL_ID", mine)
     assert "和你现在用的是同一个" in used_model(monkeypatch, agent, agent="第二意见")[1]
+    twin = (f"{mine}（Responses）", "responses", agent.MODEL_LIST[parent.current_model_index][2], True)
+    agent.MODEL_LIST.append(twin)
+    try:
+        monkeypatch.setattr(config, "SECOND_MODEL_ID", twin[0])
+        assert "和你现在用的是同一个" in used_model(monkeypatch, agent, agent="第二意见")[1], "换条通道还是同一个模型"
+    finally:
+        agent.MODEL_LIST.remove(twin)
     monkeypatch.setattr(config, "SECOND_MODEL_ID", other)
     monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: ["没填 key"])
     assert "还不能用：没填 key" in used_model(monkeypatch, agent, agent="第二意见")[1]

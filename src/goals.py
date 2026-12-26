@@ -75,9 +75,14 @@ def check(goal, history):
     return run
 
 
+# 时间、耗时（「p95 = 180ms」这种等号后面的是指标，留着）、内存地址、编号、临时文件夹、端口、进程号
+_NOISE = re.compile(r"(?:\d{4}-\d\d-\d\d[T ]?)?(?<!\d)\d\d?:\d\d:\d\d(?:[.,]\d+)?Z?|(?<![\w.])(?<![=<>])(?<![=<>] )\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|毫秒|秒)(?![A-Za-z0-9_])|0x[0-9a-f]+|"
+                    r"\b(?=[0-9a-f-]*\d)[0-9a-f]{8}[0-9a-f-]*\b|\bpytest-\d+|[\\/]tmp\w*|(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+|\bpid\W{1,3}\d+", re.I)
+
+
 def _shape(text) -> str:
     """输出的样子，耗时、几点几分、内存地址不算：只有这些变了就是一模一样。别的数字留着：覆盖率、还剩几个错，看的就是数字。"""
-    return hashlib.sha1(re.sub(r"0x[0-9a-f]+|\b\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|毫秒|秒)\b|(?:\d{4}-\d\d-\d\d[T ])?\b\d\d?:\d\d:\d\d(?:[.,]\d+)?", "0", text, flags=re.I).encode("utf-8", "replace")).hexdigest()
+    return hashlib.sha1(_NOISE.sub("0", text).encode("utf-8", "replace")).hexdigest()
 
 
 def given_up(goal) -> str:

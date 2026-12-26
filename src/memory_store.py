@@ -158,10 +158,12 @@ def known(project=None) -> tuple[list, list[str]]:
 
 
 def suggest(text, scope=GLOBAL, replaces="") -> bool:
-    """放进等用户点头的那一堆。replaces：点了「记住」就换掉的那一条的编号。返回放没放进去。"""
+    """放进等用户点头的那一堆。replaces：点了「记住」就换掉的那一条的编号；只管一个项目的换不掉管所有项目的，两条都留着。返回放没放进去。"""
     text = _one_line(text)
     with _LOCK:
         data = _load()
+        if scope != GLOBAL and any(m.get("id") == replaces and m.get("scope") == GLOBAL for m in data["memories"]):
+            replaces = ""
         waiting = data.setdefault("suggested", [])
         if not text or _has([*data["memories"], *waiting], text, scope):
             return False

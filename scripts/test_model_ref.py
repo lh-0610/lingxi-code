@@ -118,8 +118,16 @@ def test_two_of_the_same_name_can_be_told_apart(monkeypatch):
     monkeypatch.setattr(models, "BUILTIN_MODEL_LIST", [("deepseek-flash", "deepseek", "deepseek-flash", False), ("deepseek-flash", "responses", "deepseek-flash", True)])
     monkeypatch.setattr(models.config, "CUSTOM_MODELS", [{"name": "甲", "model_id": "x"}, {"name": "甲", "model_id": "y"}])
     built = models._build_model_list()
-    assert [m[0] for m in built] == ["deepseek-flash", "deepseek-flash（Responses）", "⚙ 甲", "⚙ 甲（2）"] and [m[2] for m in built] == ["deepseek-flash", "deepseek-flash", "x", "y"]
+    assert [m[0] for m in built] == ["deepseek-flash", "deepseek-flash（Responses）", "⚙ 甲", "⚙ 甲（y）"] and [m[2] for m in built] == ["deepseek-flash", "deepseek-flash", "x", "y"]
     assert models.resolve_model_ref("deepseek-flash（Responses）", model_list=built) == 1 and models.resolve_model_ref("deepseek-flash", model_list=built) == 0
+    # 前面同名的删掉以后，存着的名字还找得到原来那个，不会指到别的上
+    monkeypatch.setattr(models, "BUILTIN_MODEL_LIST", [("deepseek-flash", "responses", "deepseek-flash", True)])
+    monkeypatch.setattr(models.config, "CUSTOM_MODELS", [{"name": "甲", "model_id": "z"}, {"name": "甲", "model_id": "y"}])
+    built = models._build_model_list()
+    assert built[models.resolve_model_ref("deepseek-flash（Responses）", model_list=built)][1] == "responses" and built[models.resolve_model_ref("⚙ 甲（y）", model_list=built)][2] == "y"
+    monkeypatch.setattr(models.config, "CUSTOM_MODELS", [{"name": "甲", "model_id": "y"}, {"name": "乙", "model_id": "w"}])
+    built = models._build_model_list()
+    assert built[models.resolve_model_ref("⚙ 甲（y）", model_list=built)][2] == "y" and models.resolve_model_ref("⚙ 甲（x）", model_list=built) == -1, "删掉的那个就是没有了"
 
 
 class TestModelSupportsImages:

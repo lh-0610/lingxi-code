@@ -39,7 +39,8 @@ _ASK = """下面是用户对编程助手说的话。找出**以后别的对话�
 def own_words(text) -> str:
     """去掉引用的、贴的代码和围起来的资料。"""
     text = re.sub(r"(```|~~~).*?(?:\1|\Z)", " ", text, flags=re.S)
-    text = re.sub(r"<([\w-]+)[^>]*>.*?(?:</\1>|\Z)", " ", text, flags=re.S)
+    text = re.sub(r"<([\w-]+)[^>]*>.*?</\1>", " ", text, flags=re.S)
+    text = re.sub(r"^[ \t]*<[\w-]+[^>\n]*>[ \t]*$.*", " ", text, flags=re.S | re.M)          # 单独占一行又没闭合的，后面都当是贴的；Promise<void> 不是
     return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith(">")).strip()
 
 
@@ -96,10 +97,10 @@ def look(sess) -> int:
         kept, passed = memory_store.known(project)
     except memory_store.MemoryStoreError:
         return 0
-    kept, passed = kept[-SHOWN:], passed[-SHOWN:]
+    had, kept, passed = [*(m["text"] for m in kept), *passed], kept[-SHOWN:], passed[-SHOWN:]          # 给它看最近的；一字不差的和全部的比
     prompt = _ASK.format(kept="\n".join(f"{n}. {m['text']}" for n, m in enumerate(kept, 1)) or "（没有）", passed="\n".join(f"- {p}" for p in passed) or "（没有）", said=said, most=MOST)
     reply = _create_llm(sess.current_model_index, reasoning=False).invoke([SystemMessage(content="你只负责从用户的话里挑出值得长期记住的事实，输出 JSON。"), HumanMessage(content=prompt)])
-    rows = read_reply(_extract_text_content(reply), [*(m["text"] for m in kept), *passed], len(kept))
+    rows = read_reply(_extract_text_content(reply), had, len(kept))
     return sum(memory_store.suggest(text, memory_store.scope_of(project) if only and project else memory_store.GLOBAL, kept[n]["id"] if n is not None else "") for text, only, n in rows)
 
 

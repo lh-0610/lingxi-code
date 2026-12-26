@@ -205,7 +205,7 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
         logger.info(f"explore（{depth}）：{rounds} 轮，输入 {usage.get('input', 0)} token，"
                     f"{time.monotonic() - started:.0f}s，问题 {question[:60]!r}")
         by = f"子 Agent「{who.name}」，用的 {models.MODEL_LIST[child.current_model_index][0]}" if who else "探索子代理"
-        same = "\n**注意：这个模型和你现在用的是同一个，算不上另一双眼睛**，告诉用户可以到 设置 → 模型 → 分工 换一家。" if who and who.second and child.current_model_index == parent.current_model_index else ""
+        same = "\n**注意：这个模型和你现在用的是同一个，算不上另一双眼睛**，告诉用户可以到 设置 → 模型 → 分工 换一家。" if who and who.second and models.MODEL_LIST[child.current_model_index][2] == models.MODEL_LIST[parent.current_model_index][2] else ""
         return f"{report}\n\n（{by}：{depth}，{rounds} 轮）{same}"
     finally:
         if child.key:

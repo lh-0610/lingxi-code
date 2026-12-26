@@ -235,7 +235,7 @@ def _agreed(name, repo):
 def _named(text) -> str:
     """意见里提到的 @名字：GitHub 会通知到真有的那个人。反引号里的不算。"""
     bare = re.sub(r"(`{3,}|~{3,}).*?(?:\1|\Z)|`[^`\n]*`", " ", text, flags=re.S)
-    who = list(dict.fromkeys(re.findall(r"(?<![\w.+/@-])@([A-Za-z0-9][A-Za-z0-9-]{0,38}(?:/[\w.-]+)?)(?![\w@])", bare)))
+    who = list(dict.fromkeys(re.findall(r"(?<![A-Za-z0-9_.+/@-])@([A-Za-z0-9][A-Za-z0-9-]{0,38}(?:/[A-Za-z0-9_.-]+)?)(?![A-Za-z0-9_@])", bare)))          # 「请@alice看」挨着汉字的也算
     return f"⚠️ 里面有 {'、'.join('@' + w for w in who[:20])}{'……' if len(who) > 20 else ''}：真有这个人（或团队）的话会通知到他。不是在叫人的，让它写进反引号里。\n" if who else ""
 
 
@@ -274,9 +274,9 @@ def _push_card(cwd, args) -> tuple:
 def _pr_card(cwd, args) -> tuple:
     branch = _branch(cwd)
     remote = _remote(cwd, branch)
-    body = str(args.get("body") or "").strip()
-    return (f"将在 GitHub 上开{'草稿 ' if args.get('draft') else ' '}PR（{_safe_url(_git(cwd, 'remote', 'get-url', remote))}）\n\n{branch} → {args.get('base') or _main_branch(cwd, remote) or '主分支'}\n\n"
-            f"标题：{args.get('title') or '（空）'}\n\n{body or '（没写说明）'}\n\n{_named(body)}会通知到仓库里的人。是否允许？"), None
+    body, main = str(args.get("body") or "").strip(), str(args.get("base") or "").strip() or _main_branch(cwd, remote)
+    return (f"将在 GitHub 上开{'草稿 ' if args.get('draft') else ' '}PR（{_safe_url(_git(cwd, 'remote', 'get-url', remote))}）\n\n{branch} → {main or '主分支'}\n\n"
+            f"标题：{args.get('title') or '（空）'}\n\n{body or '（没写说明）'}\n\n{_named(body)}会通知到仓库里的人。是否允许？"), (branch, main, _slug(cwd, remote))
 
 
 def _review_card(cwd, args) -> tuple:
@@ -452,7 +452,8 @@ def _create_pr(title, body, base, draft, repo) -> str:
     page = f"https://{host}/{slug}/compare/{quote(main, safe='')}...{quote(branch, safe='')}?expand=1"
     if host != "github.com" and "github" not in host:
         raise _Refused(f"{host} 不是 GitHub，开不了。请用户在网页上建")
-    _agreed("create_pr", repo)
+    if (shown := _agreed("create_pr", repo)) is not None and shown != (branch, main, (host, slug)):
+        raise _Refused("确认的时候换了分支或者远端，和确认卡上写的不一样了，没有开。再调一次")
     try:
         out = _gh(cwd, "pr", "create", "--repo", f"{host}/{slug}", "--head", branch, *(["--base", main] if main else []), "--title", title.strip(), "--body-file", "-", *(["--draft"] if draft else []), text=body or "")
     except _Refused as e:
@@ -574,7 +575,7 @@ def _make_review(cwd, args) -> tuple:
     try:
         files = _files(_gh(cwd, "pr", "diff", str(number), *where)) if given else {}
     except _Refused as e:
-        if "406" not in str(e) and "too_large" not in str(e):
+        if "HTTP 406" not in str(e) and "too_large" not in str(e):
             raise
         why = "没法写在行上：这个 PR 改得太多，GitHub 给不出改动"
     lines = {p: {n for n, _row in rows if n} for p, rows in files.items()}

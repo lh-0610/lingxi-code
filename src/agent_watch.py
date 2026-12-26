@@ -49,14 +49,14 @@ def finished(agent_id, result) -> None:
     one = _all.get(agent_id)
     if one is None or one.ended is not None:
         return
-    sess, one.sess, one.ended = one.sess, None, time.time()          # 先定下来跑完了：后面写文字出错也不能让它一直「在跑」
     status, reason = getattr(result, "status", "failed"), " ".join(str(getattr(result, "reason", "") or "").split())[:200]
     one.end = _ENDS.get(status, "没跑成") + (f"：{reason}" if reason and status != "completed" else "")
     try:
-        one.said = _written(sess)
-    except Exception:
+        one.said = _written(one.sess)
+    except Exception:                                    # 写不出来也算跑完了，不能一直「在跑」
         logger.exception("子 Agent 的过程没能写成文字")
         one.said = "（过程没能写出来）\n"
+    one.ended, one.sess = time.time(), None
 
 
 def stop(agent_id) -> bool:
