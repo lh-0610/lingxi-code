@@ -427,7 +427,7 @@ class TestExpanded:
         chat, panel = region(big), region(big, "#file")
         click(big, tool("放大浏览器"))
         settled(big)
-        assert big._browser_expanded and region(big, "#file") == [260, 56, 1240, 744] == place(big, big.file_panel)
+        assert big._browser_expanded and region(big, "#file") == [260, 47, 1240, 753] == place(big, big.file_panel)
         assert js(big, "document.getElementById('chat').inert") is True
         big._toggle_sidebar()
         settled(big)
@@ -606,7 +606,7 @@ class TestBrowser:
         click(web, "document.querySelector('#file .ftab')")
         click(web, tool("放大浏览器"))
         settled(web)
-        assert geometry(web.file_panel.content) == [273, 100, 1215, 692]
+        assert geometry(web.file_panel.content) == [273, 91, 1215, 701]
         spin(lambda: (self.shown_at(web) or [0])[::2] == [273, 1215], what="网页跟着放大")
         web.file_panel.close_file(f"lingxi:browser#{web.browser.current_tab_id()}")
         spin(lambda: not web._browser_expanded, 3000, "网页都关了：没有可放大的")
@@ -858,7 +858,7 @@ class TestOverlay:
     def test_what_is_under_it_is_cut_not_squeezed(self, over):
         fp, left = over.file_panel, over.width() - 360
         full = fp.content_rect()
-        assert region(over, "#task") == [left, 56, 360, 704] and region(over, "#file") == place(over, fp), "不占别人的地方"
+        assert region(over, "#task") == [left, 47, 360, 713] and region(over, "#file") == place(over, fp), "不占别人的地方"
         assert geometry(fp.content) == [full.x(), full.y(), left - full.x(), full.height()]
         assert fp.stack.width() == full.width(), "里面不重排，只是露得少了"
         over._toggle_task_panel()
@@ -912,7 +912,7 @@ class TestOverlay:
         grab(over, x + 2, y + 300)
         held(over, x - 98, y + 300)
         settled(over)
-        assert region(over, "#task") == [x - 100, y, w + 100, 704]
+        assert region(over, "#task") == [x - 100, y, w + 100, 713]
         assert over.file_panel.content.width() == 0, "整个盖住了"
         let_go(over, x - 98, y + 300)
 

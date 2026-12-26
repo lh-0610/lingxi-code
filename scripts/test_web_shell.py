@@ -6,6 +6,7 @@ import pytest
 
 from live_page import middle, mouse, nap, region
 from src.box import Point
+from src.shell.app import WINDOW_BUTTONS
 from test_web_composer import js, press, spin, text, typing, ui, window  # noqa: F401 - 夹具
 
 
@@ -28,6 +29,22 @@ def wide(ui):  # noqa: F811
     ui._set_browser_expanded(False)
     ui.file_panel.close_all()
     ui.resize(1100, 760)
+
+
+def test_the_window_buttons_are_square_and_line_up_with_the_header(ui):  # noqa: F811
+    """系统画的三个按钮：宽 46 一个，高也是 46（和顶栏一样高时，指着「关闭」是一条竖着的红）。换主题会重设一次，不能变回去。
+    顶栏和它一样高：两边的图标在一条线上，红块正好到底下那条线（2026-12-26 用户：矮了一截、图标不齐）。"""
+    def room():
+        wide, high = js(ui, "(r => [innerWidth - r.right, r.height])(navigator.windowControlsOverlay.getTitlebarAreaRect())")
+        assert abs(high - WINDOW_BUTTONS / 3) <= 1 and WINDOW_BUTTONS - 2 <= wide <= WINDOW_BUTTONS      # 屏幕有缩放时差一点零头
+        top, line, *icons = js(ui, """(m => [document.querySelector('#top').getBoundingClientRect().height, parseFloat(getComputedStyle(document.querySelector('#top')).borderBottomWidth),
+            ...[...document.querySelectorAll('#top button, #side .brand img, #side .brand .nologo')].map(m)])(e => (r => r.top + r.height / 2)(e.getBoundingClientRect()))""")
+        assert abs(top - line - high) <= 1 and len(icons) > 4 and all(abs(y - high / 2) <= 1 for y in icons), (top, line, high, icons)
+    for _ in range(2):
+        room()
+        ui._toggle_theme()
+        nap(150)
+    room()
 
 
 class TestPlacement:

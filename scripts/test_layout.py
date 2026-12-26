@@ -47,7 +47,7 @@ def test_where_everything_is(width, how, chat, file, task):
     got, docked = place(width, **how)
     left = 260 if how.get("side", True) else 0
     right = sum(p[0] for p in (file, task and not task[1] and task) if p)
-    assert got == {"chat": {"left": left, "top": 56, "right": right, "bottom": 31}, "shown": True, "side": left,
+    assert got == {"chat": {"left": left, "top": 47, "right": right, "bottom": 31}, "shown": True, "side": left,
                    "file": file and {"width": file[0], "right": file[1]}, "task": task and {"width": task[0], "over": task[1]}}
     assert width - left - right == chat
     assert docked is (task is not None and not task[1]) or task is None

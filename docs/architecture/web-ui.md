@@ -70,7 +70,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **搜索框**的字归网页管，停手 250 毫秒才搜由 Python 的定时器定；Python 清空时版本号加一，之前打的字迟到了不算
 - **有没有可撤销的要翻磁盘**（一百条记录约 10 毫秒）：只在换会话、跑完一轮、撤销之后算，改窗口大小不算
 - **拖窗口**：顶栏和侧栏的空白处，由主进程写成 `-webkit-app-region`（`main.ts` 的 `insertCSS`），能点的都不算。弹窗开着时顶上空白处照样能拖；菜单开着时哪儿都不能拖，点一下是收起它。拖动、双击最大化、贴边、分屏布局都是系统的
-- **窗口按钮是系统画的**（`titleBarOverlay`），顶栏按 `--window-buttons` 让出地方，最窄的窗口（600）开着侧栏时按钮挤一挤也不伸到它底下
+- **窗口按钮是系统画的**（`titleBarOverlay`；宽 46 是系统定的，高也给 46，指着「关闭」时那块红是方的）。顶栏高 47 = 按钮 46 + 底下那条线（`electron/main.ts` 的 `BUTTON`、`header.css`、`control/layout.py` 的 `TOP` 一起改），两边的图标在一条线上、红块正好到底，顶栏按 `--window-buttons` 让出地方，最窄的窗口（600）开着侧栏时按钮挤一挤也不伸到它底下
 - **样式一律带 `#side` / `#top` 前缀**：几份 CSS 拼在一起，短名字会和别处撞
 
 ## 右侧面板（web_panels.py、web_task.py、web_background.py、web_bodies.py、web_docs.py + web/src/panels）

@@ -74,13 +74,15 @@ const say = (text: string, ms = 2500) => {
 /** 界面归外壳自己画的时候（后台没了、页面反复崩、正在重启）：换成一页说明，和后台、旧页面都不再有关系。 */
 const explain = (title: string, text: string, buttons: Button[]) => show(freshId(), plainPage(title, text, buttons), buttons.map(([name]) => name));
 
+const BUTTON = 46;                               // 系统画的窗口按钮多高：宽是系统定的 46，一样高，指着「关闭」时那块红是方的。顶栏照着它定高（header.css），改了要一起改
+
 // ── 后台说的 ──
 interface Pick { id: number; what: string; title?: string; at?: string; filters: FileFilter[] }
 const HEARD: Record<string, (what: any, words: any) => void> = {
   load: (id: string) => show(id, pageHtml(root, look)),
   paint: (color: string, { ink }: { ink: string }) => {
     win.setBackgroundColor(color);
-    win.setTitleBarOverlay({ color: '#00000000', symbolColor: ink, height: 55 });
+    win.setTitleBarOverlay({ color: '#00000000', symbolColor: ink, height: BUTTON });
     if (color !== look.back || ink !== look.ink) place.saveLook(LOOK, look = { back: color, ink });
   },
   toast: (text: string, { ms }: { ms?: number }) => say(text, ms),
@@ -324,7 +326,7 @@ function open() {
   if (opts.quiet) { marks.place = { ...at, maximized: !!last?.maximized }; at.x = (at.x ?? 0) + shift; at.y ??= 0; }
   win = new BrowserWindow({
     ...at, minWidth: MIN.width, minHeight: MIN.height, skipTaskbar: !!opts.quiet, show: false, title: '灵犀', icon: join(root, 'icon.ico'),
-    titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: look.ink, height: 55 }, backgroundColor: look.back,
+    titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: look.ink, height: BUTTON }, backgroundColor: look.back,
     webPreferences: {
       preload: join(__dirname, 'preload.js'), session: ui, sandbox: true, contextIsolation: true, nodeIntegration: false,
       webviewTag: false, navigateOnDragDrop: false, spellcheck: false, devTools: !!opts.devTools,

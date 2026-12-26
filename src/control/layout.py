@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from .panels import RightPanels, Space
 
-SIDE, TOP, FOOT = 260, 56, 31            # 侧栏多宽，顶栏、底下那行多高
+SIDE, TOP, FOOT = 260, 47, 31            # 侧栏多宽，顶栏（窗口按钮 46 + 一条线，见 header.css）、底下那行多高
 
 
 @dataclass

@@ -92,11 +92,12 @@ const say = (text, ms = 2500) => {
     win.webContents.send('toast', text, ms, left > 500 ? { left: left / 2, bottom: 150, width: left - 24 } : { top: 10 });
 };
 const explain = (title, text, buttons) => show(freshId(), (0, page_1.plainPage)(title, text, buttons), buttons.map(([name]) => name));
+const BUTTON = 46;
 const HEARD = {
     load: (id) => show(id, (0, page_1.pageHtml)(root, look)),
     paint: (color, { ink }) => {
         win.setBackgroundColor(color);
-        win.setTitleBarOverlay({ color: '#00000000', symbolColor: ink, height: 55 });
+        win.setTitleBarOverlay({ color: '#00000000', symbolColor: ink, height: BUTTON });
         if (color !== look.back || ink !== look.ink)
             place.saveLook(LOOK, look = { back: color, ink });
     },
@@ -358,7 +359,7 @@ function open() {
     }
     win = new electron_1.BrowserWindow({
         ...at, minWidth: MIN.width, minHeight: MIN.height, skipTaskbar: !!opts.quiet, show: false, title: '灵犀', icon: (0, node_path_1.join)(root, 'icon.ico'),
-        titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: look.ink, height: 55 }, backgroundColor: look.back,
+        titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: look.ink, height: BUTTON }, backgroundColor: look.back,
         webPreferences: {
             preload: (0, node_path_1.join)(__dirname, 'preload.js'), session: ui, sandbox: true, contextIsolation: true, nodeIntegration: false,
             webviewTag: false, navigateOnDragDrop: false, spellcheck: false, devTools: !!opts.devTools,
