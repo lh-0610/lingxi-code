@@ -334,7 +334,8 @@ class TestWhereCardsLive:
         got = subprocess.run(run, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=60)
         assert got.stdout.strip() == str(data / "roles"), got.stderr
         assert (data / "roles" / "example.md").is_file()
+        rest = set(os.listdir(data / "roles")) - {"example.md"}          # 项目的 roles 里用户自己的卡也会抄过去
         (data / "roles" / "example.md").unlink()
         (data / "roles" / "小夏.md").write_text("我的", encoding="utf-8")
         subprocess.run(run, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
-        assert os.listdir(data / "roles") == ["小夏.md"]
+        assert set(os.listdir(data / "roles")) == rest | {"小夏.md"} and (data / "roles" / "小夏.md").read_text(encoding="utf-8") == "我的"
