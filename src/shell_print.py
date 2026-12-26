@@ -1,4 +1,4 @@
-"""外壳里排 PDF：HTML 交给 Electron 的浏览器内核打印（electron/print.js），这里写好文件、等它回话。
+"""外壳里排 PDF、抽视频的帧：交给 Electron 的浏览器内核做（electron/print.js、frames.js），这里写好文件、等它回话。
 
 工作线程里叫，分片等：停下、超时、外壳没了都马上返回。编号只用一次，晚到的回话没人认。
 """
@@ -54,6 +54,33 @@ class ShellPrinter:
             return {"pdf": data, "pages": pdf_pages.page_count(data), "blocked": blocked} if data else {"error": "打印出来是空的", "blocked": blocked}
         except OSError as e:
             return {"error": f"{type(e).__name__}: {e}", "blocked": []}
+        finally:
+            self._waiting.pop(id, None)
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def frames(self, video, start, end, count, wide, timeout, stopped) -> dict | None:
+        """视频抽成一张拼图（video_frames.py）。返回 {"jpeg", "times", "duration", "width", "height"} 或 {"error"}；停了是 None。"""
+        if threading.current_thread() is threading.main_thread():
+            return {"error": "界面线程里不能等"}
+        id, done, got = secrets.token_hex(8), threading.Event(), {}
+        folder = tempfile.mkdtemp(prefix="lingxi_frames_", dir=self._folder)
+        try:
+            to = os.path.join(folder, "sheet.jpg")
+            self._waiting[id] = done, got
+            if self._closed:
+                return {"error": "外壳没了"}
+            self._tell(frames={"id": id, "video": video, "to": to, "from": start, "until": end, "count": count, "wide": wide, "ms": int(timeout * 1000)})
+            deadline = time.monotonic() + timeout + GRACE_S
+            while not done.wait(0.2):
+                if stopped() or time.monotonic() > deadline:
+                    self._tell(unprint=id)
+                    return None if stopped() else {"error": "外壳没有回应"}
+            if got.get("error"):
+                return {"error": str(got["error"])[:300]}
+            with open(to, "rb") as f:
+                return {"jpeg": f.read(), "times": [float(t) for t in got["times"]], "duration": float(got["duration"]), "width": int(got["width"]), "height": int(got["height"])}
+        except (OSError, KeyError, TypeError, ValueError) as e:
+            return {"error": f"{type(e).__name__}: {e}"}
         finally:
             self._waiting.pop(id, None)
             shutil.rmtree(folder, ignore_errors=True)

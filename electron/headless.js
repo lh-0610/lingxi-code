@@ -1,6 +1,6 @@
 /** 命令行无界面运行（python main.py -p）用的：只有侧栏浏览器和排 PDF，不露面、不出声、不抢焦点。由 src/electron_app.py 起。
 
-    标准输入一行一条：{ site } 说给浏览器听（同外壳），{ print } / { unprint } 排 PDF，{ bye } 要走了；标准输出回 { site }、{ printed }、{ up }。
+    标准输入一行一条：{ site } 说给浏览器听（同外壳），{ print } / { frames } / { unprint } 排 PDF、抽视频的帧，{ bye } 要走了；标准输出回 { site }、{ printed }、{ up }。
     - **没有人在看**：窗口在所有屏幕外面，不进任务栏。网页一直当露着，不用每个动作挪一遍。
     - **不碰用户的东西**：网站的数据只在内存里，数据目录是一个用完就删的临时文件夹，剪贴板用自己的一份（browser_input.js、browser_preload.js）。
     - **管道一断就走**：起我们的那个进程没了（被杀了来不及说 bye），收掉网页就退，留一个帮手等我们退干净以后把临时文件夹删掉。 */
@@ -22,6 +22,7 @@ app.on('window-all-closed', () => {});
 
 const { Browser } = require('./browser');
 const paper = require('./print');
+const film = require('./frames');
 const SIZE = { width: 1280, height: 800 };
 const say = words => process.stdout.write(`${JSON.stringify(words)}\n`);
 let site, left = false, bye = false, swept = false;
@@ -43,6 +44,7 @@ async function leave() {
   setTimeout(() => app.exit(0), 3000);          // 网页卡住了也要走
   sweep();
   paper.stopAll();
+  film.stopAll();
   await site?.shut().catch(() => {});
   app.exit(0);
 }
@@ -59,7 +61,8 @@ app.whenReady().then(() => {
   const hear = words => {
     if (words.site) site.hear(words.site);
     else if (words.print) paper.print(words.print).then(got => say({ printed: words.print.id, ...got }));
-    else if (words.unprint) paper.stop(words.unprint);
+    else if (words.frames) film.frames(words.frames).then(got => say({ printed: words.frames.id, ...got }));
+    else if (words.unprint) { paper.stop(words.unprint); film.stop(words.unprint); }
     else if (words.bye) bye = true;
   };
   const chunk = Buffer.alloc(1 << 16);

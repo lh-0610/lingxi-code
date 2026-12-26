@@ -18,6 +18,7 @@ import os
 
 from langchain_core.tools import tool
 
+from . import video_frames
 from .tools_common import _find_path, _subagent_path_rejection
 
 # 只认视觉模型能直接吃的栅格图。SVG 是文本（XML）→ 交给 read_file 当文本读；
@@ -41,13 +42,13 @@ _MAX_PAGES = 4                  # 一次最多看几页；表格没指定页码�
 
 @tool(parse_docstring=True)
 def read_image(path: str, question: str = "", pages: str = "") -> str:
-    """看一张图片（截图里的报错、设计稿、图表、照片里的文字），或者看 PDF / Word / PPT / Excel 排成页的样子。当前模型能看图时图片直接交给你看；看不了图时用图片识别模型转成文字交回（那是识别结果，不是原图）。
+    """看一张图片（截图里的报错、设计稿、图表、照片里的文字）、一段视频（录屏；按时间抽成一张拼图，没有声音），或者看 PDF / Word / PPT / Excel 排成页的样子。当前模型能看图时图片直接交给你看；看不了图时用图片识别模型转成文字交回（那是识别结果，不是原图）。
     生成或改完文档，要核对版面时看一眼；只要文字内容用 read_file。结果里写明是谁排的版：LibreOffice 排的和用 Office 打开可能有出入。Excel 另外列出公式结果、出错的格、因为列太窄显示成 #### 的格（要装了 Excel）。
 
     Args:
-        path: 图片（png / jpg / gif / bmp / webp / tiff）或文档（pdf / docx / pptx / xlsx / xlsm，老格式 doc / ppt / xls 也行）的路径。
+        path: 图片（png / jpg / gif / bmp / webp / tiff）、视频（mp4 / webm / mov）或文档（pdf / docx / pptx / xlsx / xlsm，老格式 doc / ppt / xls 也行）的路径。
         question: 交给识别模型时想让它侧重什么，如「读出完整的报错和行号」。
-        pages: 只对文档有用：看哪几页，如 "3" 或 "1-3"，一次最多 4 页。不写看前两页。Excel 一个工作表排成一页（行多的接着往下排），不写 pages 时另外带上图表的图。
+        pages: 视频写看哪一段，如 "0:05-0:20"，不写看整段。文档：看哪几页，如 "3" 或 "1-3"，一次最多 4 页。不写看前两页。Excel 一个工作表排成一页（行多的接着往下排），不写 pages 时另外带上图表的图。
     """
     try:
         full = _find_path(path)
@@ -59,6 +60,12 @@ def read_image(path: str, question: str = "", pages: str = "") -> str:
         ext = os.path.splitext(full)[1].lower()
         if ext in _DOC_EXTS:
             return _read_document_pages(full, question, pages)
+        if ext in video_frames.KINDS:
+            try:
+                jpeg, said = video_frames.sheet(full, pages)
+            except video_frames.FrameError as e:
+                return f"看视频失败: {e}"
+            return show_picture(jpeg, ".jpg", os.path.basename(full), question or "这是一段视频按时间抽出来的几帧，左上角是时间。按时间顺序说清每一格里有什么、和前一格比变了什么。", note=f"\n{said}")
         if ext not in _IMAGE_EXTS:
             return (f"读图失败: 扩展名 {ext or '(无)'} 不是支持的图片格式"
                     f"（{', '.join(sorted(_IMAGE_EXTS))}），也不是能排成页看的文档（pdf / docx / pptx / xlsx / xlsm）。"

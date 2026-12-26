@@ -104,6 +104,7 @@ src/                     # 主代码
   tools_window.py / win_windows.py   # window_screenshot：看桌面窗口；自己起的程序直接看，别的每次都问
   notebook_run.py        # 从头跑笔记本、输出写回；不需要装 Jupyter
   tools_rename.py        # rename_symbol：按真实绑定改名，一张卡、写不成就还原
+  video_frames.py        # read_image 看视频：抽几帧拼成一张标着时间的图（electron/frames.js）
   tools_deps.py / dep_files.py   # check_dependencies：依赖有没有已知漏洞（OSV）/ 从各种锁文件里读装了哪些
   tools_http.py          # http_request：调接口，每个请求都问；本机地址可以记住
   tools_git_remote.py    # 换分支、推送、开 PR、看 PR 评论；每次都问、不强推

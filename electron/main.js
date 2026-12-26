@@ -13,6 +13,7 @@ const { Backend } = require('./backend');
 const { Browser } = require('./browser');
 const { Outside } = require('./outside');
 const paper = require('./print');
+const film = require('./frames');
 const place = require('./place');
 const { where } = require('./where');
 
@@ -102,7 +103,8 @@ const HEARD = {
   },
   pick: request => pick(request),
   print: request => { const from = backend; paper.print(request).then(got => from.tell({ printed: request.id, ...got })); },
-  unprint: id => paper.stop(id),
+  frames: request => { const from = backend; film.frames(request).then(got => from.tell({ printed: request.id, ...got })); },
+  unprint: id => { paper.stop(id); film.stop(id); },
   site: words => site.hear(words),
   lost: why => {
     explain('对话页面画不出来了', `${why}。等着你确认的操作都已经按「没同意」处理。`, [['reload', '重新加载'], ['quit', '退出']]);
@@ -267,6 +269,7 @@ function start() {
     line: heard,
     gone: why => {
       paper.stopAll();
+      film.stopAll();
       site.shut();                      // 网页跟着后台一起收掉：没人管得着它了
       if (leaving || refused) return;
       if (waiting) return go(wish);      // 正等它回话：没有什么可问的了

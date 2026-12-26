@@ -213,6 +213,19 @@ def printer(html, setup, timeout, stopped):
     return app.printer(html, setup, timeout, stopped)
 
 
+def frames(video, start, end, count, wide, timeout, stopped):
+    """视频抽帧（video_frames.py），命令行 -p 用。"""
+    from .shell_print import ShellPrinter
+    try:
+        app = _running()
+    except RuntimeError as e:
+        return None if stopped() else {"error": str(e)}
+    with _lock:
+        if app.printer is None:
+            app.printer = ShellPrinter(app.tell, app.folder)
+    return app.printer.frames(video, start, end, count, wide, timeout, stopped)
+
+
 def _lost(app):
     """它没了：等着的都放掉。不是我们关的，下次用到再起一个。"""
     global _app
