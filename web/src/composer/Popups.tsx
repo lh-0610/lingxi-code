@@ -4,8 +4,8 @@ import { Icon } from '../shared/ui';
 import type { CommandRow, FileRow } from '../protocol.gen';
 import { choose, lists, type List } from './lists';
 
-const TAG = { builtin: '内置', project: '本项目', mine: '我的' };
-const GROUP = { builtin: '内置', project: '本项目（.lingxi/commands）', mine: '我的命令' };
+const TAG = { builtin: '内置', project: '本项目', mine: '我的', plugin: '插件' };
+const GROUP = { builtin: '内置', project: '本项目（.lingxi/commands）', mine: '我的命令', plugin: '插件带的' };
 const keepFocus = (e: MouseEvent) => e.preventDefault();
 
 function Row({ on, i, children }: { on: boolean; i: number; children: ReactNode }) {
@@ -15,8 +15,9 @@ function Row({ on, i, children }: { on: boolean; i: number; children: ReactNode 
 }
 
 function Command({ row, prefix }: { row: CommandRow; prefix: string }) {
+  const at = row.name.toLowerCase().startsWith(prefix.toLowerCase()) ? 0 : row.name.indexOf(':') + 1;      // 插件的命令从后半截打也行
   return <>
-    <span className="cname">/<b>{row.name.slice(0, prefix.length)}</b>{row.name.slice(prefix.length)}</span>
+    <span className="cname">/{row.name.slice(0, at)}<b>{row.name.slice(at, at + prefix.length)}</b>{row.name.slice(at + prefix.length)}</span>
     <span className="cdesc" title={row.desc}>{row.desc}</span>
     <span className={`ctag ${row.source}`}>{TAG[row.source]}</span>
   </>;

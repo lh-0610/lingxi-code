@@ -124,15 +124,18 @@ _mcp_lock = threading.Lock()
 def _restart_mcp_bg():
     """MCP 连接要几秒到十几秒，放后台线程。连续改两次时第二次排在第一次后面（锁），
     最后一次重连读到的总是最新的配置文件。"""
-    def run():
-        with _mcp_lock:
-            try:
-                from . import agent, mcp_client
-                tools = mcp_client.restart()
-                # 绑定的工具列表变了：丢掉带旧 MCP 工具的绑定，当前模型立刻按新工具重新绑定
-                agent._BOUND_LLM_CACHE.clear()
-                agent._activate_llm()
-                logger.info(f"MCP 已按新配置重连：可用 {len(tools)} 个工具")
-            except Exception as e:
-                logger.warning(f"MCP 重连失败: {e}", exc_info=True)
-    threading.Thread(target=run, daemon=True, name="mcp-restart").start()
+    threading.Thread(target=restart_mcp, daemon=True, name="mcp-restart").start()
+
+
+def restart_mcp():
+    """在当前线程里重连，连完（最多约 20 秒）才回来。别在界面线程里调。"""
+    with _mcp_lock:
+        try:
+            from . import agent, mcp_client
+            tools = mcp_client.restart()
+            # 绑定的工具列表变了：丢掉带旧 MCP 工具的绑定，当前模型立刻按新工具重新绑定
+            agent._BOUND_LLM_CACHE.clear()
+            agent._activate_llm()
+            logger.info(f"MCP 已按新配置重连：可用 {len(tools)} 个工具")
+        except Exception as e:
+            logger.warning(f"MCP 重连失败: {e}", exc_info=True)

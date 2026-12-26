@@ -104,7 +104,7 @@ _RANK = {"": 0, ALLOW: 1, ASK: 2, DENY: 3}
 TOOL_RESPONSE_CHARS = 20000     # PostToolUse 交给脚本的工具结果（取开头）
 SESSION_END_EXIT_TIMEOUT = 10   # 退出灵犀时所有「会话结束时」钩子**一共**最多等这么久（别让退出卡住）
 
-SCOPE_MINE, SCOPE_PROJECT = "mine", "project"
+SCOPE_MINE, SCOPE_PROJECT, SCOPE_PLUGIN = "mine", "project", "plugin"
 ON_ERROR_ALLOW, ON_ERROR_BLOCK = "allow", "block"
 
 DEFAULT_TIMEOUT = 60
@@ -142,6 +142,8 @@ class Hook:
     section: str = ""       # 文件里这个时机实际写的键（pre_tool_use 这类别名），空 = event
     wrapped: bool = False   # 写在最外层的 "hooks" 里（Claude Code 的 settings 写法）
     sub: int = -1           # Claude Code 写法的一组里第几个（{"matcher", "hooks": [...]}）；-1 = 单独一项
+    plugin: str = ""        # 哪个插件带来的（plugins.py）；path 是它的文件夹
+    raw: dict = field(default_factory=dict, repr=False, compare=False)      # 配置里写的原样
 
     @property
     def label(self) -> str:
@@ -319,6 +321,11 @@ def _cmd_of(raw: dict) -> str:
     return run.strip() if isinstance(run, str) else ""
 
 
+def shown_call(command: str, args: list) -> str:
+    """命令和分开写的参数，写成给人看的一行。"""
+    return " ".join([command, *(f'"{a}"' if not a or re.search(r"\s", a) else a for a in args)])
+
+
 def _parse_one(event: str, raw: dict, match, *, where: str, **place) -> tuple[Hook | None, str]:
     run = _cmd_of(raw)
     if not run:
@@ -334,6 +341,7 @@ def _parse_one(event: str, raw: dict, match, *, where: str, **place) -> tuple[Ho
         timeout=max(1, min(timeout, MAX_TIMEOUT)),
         on_error=ON_ERROR_BLOCK if raw.get("on_error") == ON_ERROR_BLOCK else ON_ERROR_ALLOW,
         enabled=raw.get("enabled", True) is not False,
+        raw=raw,
         **place,
     ), ""
 
@@ -389,7 +397,13 @@ def load_file(path: str, scope: str) -> tuple[list, list]:
 
     最外层直接写时机，或者像 Claude Code 的 settings 那样包在 "hooks" 里，两种都认。"""
     data, err = _read_json(path)
-    errors = [err] if err else []
+    hooks, errors = parse(data, scope, path)
+    return hooks, [err] * bool(err) + errors
+
+
+def parse(data: dict, scope: str, path: str) -> tuple[list, list]:
+    """读出来的内容 → (钩子, 错误说明)。"""
+    errors = []
     hooks = []
     unknown = []
     containers = [(data, False)]
@@ -416,7 +430,7 @@ def load_file(path: str, scope: str) -> tuple[list, list]:
     return hooks, errors
 
 
-def all_hooks(project: str | None) -> tuple[list, list]:
+def own_hooks(project: str | None) -> tuple[list, list]:
     """我的 + 本项目的全部钩子（含关掉的），我的在前。返回 (钩子, 错误说明)。"""
     hooks, errors = load_file(mine_path(), SCOPE_MINE)
     if project:
@@ -424,6 +438,13 @@ def all_hooks(project: str | None) -> tuple[list, list]:
         hooks += p_hooks
         errors += p_errors
     return hooks, errors
+
+
+def all_hooks(project: str | None) -> tuple[list, list]:
+    """上面那些，再加上开着的插件带的。插件里写得不对的在「插件」页说，不在这里反复报。"""
+    from . import plugins
+    hooks, errors = own_hooks(project)
+    return hooks + plugins.hooks(), errors
 
 
 def _write_json(path: str, data: dict) -> None:
@@ -852,7 +873,7 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
     sess = _session.current_session()
     shown_file = _rel(file, cwd) if file else ""
     try:
-        cmdline, refused = hook.run if as_typed else _fill_file(hook.run, shown_file), ""
+        cmdline, refused = hook.run if as_typed or hook.plugin else _fill_file(hook.run, shown_file), ""
     except ValueError as e:
         cmdline, refused = hook.run, str(e)
     run = HookRun(event=hook.event, name=hook.label, command=cmdline, scope=hook.scope,
@@ -876,9 +897,14 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
         env["LINGXI_TOOL_NAME"] = str(payload["tool_name"])
     limit = min(hook.timeout, timeout) if timeout else hook.timeout
     t0 = time.monotonic()
+    call, shell = cmdline, True
     try:
+        if hook.plugin:
+            from . import plugins
+            call, shell, more = plugins.hook_call(hook, cwd)
+            env.update(more)
         proc = subprocess.Popen(
-            cmdline, shell=True, cwd=cwd or None, env=env,
+            call, shell=shell, cwd=cwd or None, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError as e:
@@ -897,6 +923,13 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
     talker = threading.Thread(target=_talk, daemon=True)
     talker.start()
     deadline = t0 + limit
+    if hook.plugin and hook.raw.get("async") is True:    # 作者写明不用等：到时间没完照样结束它，结果不看
+        def _reap():
+            talker.join(limit)
+            _kill_tree(proc)
+        threading.Thread(target=_reap, daemon=True).start()
+        run.note = "在后台跑"
+        return _remember(hook, run)
     stopped = timed_out = False
     while talker.is_alive():
         talker.join(0.2)
@@ -939,13 +972,13 @@ def _stop_requested() -> bool:
 
 def hooks_for(event: str, project: str | None, *, file: str = "", command: str = "", root: str = "",
               tools: tuple = (), source: str = "", ask_trust: bool = True) -> list:
-    """这个时机要跑的钩子（开着的、匹配上的；项目的要信任过），我的在前。"""
+    """这个时机要跑的钩子（开着的、匹配上的；项目的要信任过）：我的、插件的、本项目的。"""
     hooks, errors = all_hooks(project)
     for e in errors:
         logger.warning(f"钩子配置有问题：{e}")
     picked = [h for h in hooks if h.event == event and h.enabled
               and matches(h, file=file, command=command, root=root, tools=tools, source=source)]
-    mine = [h for h in picked if h.scope == SCOPE_MINE]
+    mine = [h for h in picked if h.scope != SCOPE_PROJECT]         # 插件是用户自己装的，装的时候看过
     theirs = [h for h in picked if h.scope == SCOPE_PROJECT]
     if theirs:
         if ask_trust:

@@ -11,7 +11,7 @@ from .. import pictures
 from ..box import Point
 from ..control.input_text import fuzzy_match_positions
 from ..loop import Object, Signal
-from ..slash_commands import SOURCE_BUILTIN, SOURCE_PROJECT
+from ..slash_commands import SOURCE_BUILTIN, SOURCE_PLUGIN, SOURCE_PROJECT
 from .desktop import clipboard
 from .web_cards import WebCards
 
@@ -287,7 +287,7 @@ class WebComposer(Object):
         from .. import slash_commands as sc
         from .slash_input import MAX_ROWS
         found = sc.matching(prefix)
-        source = {SOURCE_BUILTIN: "builtin", SOURCE_PROJECT: "project"}
+        source = {SOURCE_BUILTIN: "builtin", SOURCE_PROJECT: "project", SOURCE_PLUGIN: "plugin"}
         self.send("commands", prefix, [{"name": c.name, "desc": c.description or "", "source": source.get(c.source, "mine")}
                                        for c in found[:MAX_ROWS]], max(0, len(found) - MAX_ROWS))
 

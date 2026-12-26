@@ -7,6 +7,7 @@
   - 我的：数据目录 chat_memory/commands（所有项目都能用）
   - 本项目：<项目>/.lingxi/commands（可以提交进仓库，大家共用）
   同名时本项目盖过我的；内置命令的名字不能被盖。
+- 装了的插件（plugins.py）带的命令和手册排在最后，名字是「插件:命令」；后半截没和别人重的，只打后半截也行。
 
 文件随时读（不缓存）：改了文件不用重启，下次打 / 就是新的。
 """
@@ -18,7 +19,7 @@ from . import paths
 
 NAME_RE = re.compile(r"^[A-Za-z0-9一-鿿][A-Za-z0-9_\-一-鿿]{0,39}$")
 ARGS_TOKEN = "$ARGUMENTS"
-SOURCE_BUILTIN, SOURCE_PROJECT, SOURCE_MINE = "builtin", "project", "mine"
+SOURCE_BUILTIN, SOURCE_PROJECT, SOURCE_MINE, SOURCE_PLUGIN = "builtin", "project", "mine", "plugin"
 MAX_FILE_BYTES = 64 * 1024
 
 
@@ -26,7 +27,7 @@ MAX_FILE_BYTES = 64 * 1024
 class Command:
     name: str
     description: str
-    source: str            # builtin / project / mine
+    source: str            # builtin / project / mine / plugin
     body: str = ""         # 自定义命令的内容（内置命令为空）
     path: str = ""         # 自定义命令的文件
 
@@ -152,17 +153,20 @@ def _load_dir(directory: str, source: str) -> list[Command]:
         full = os.path.join(directory, fn)
         if ext.lower() != ".md" or not NAME_RE.match(stem) or not os.path.isfile(full):
             continue
-        try:
-            if os.path.getsize(full) > MAX_FILE_BYTES:
-                continue
-            with open(full, encoding="utf-8") as f:
-                description, body = parse_file(f.read())
-        except (OSError, UnicodeDecodeError):
-            continue
-        if not body.strip():
-            continue
-        out.append(Command(stem, description, source, body, full))
+        if cmd := _load_one(full, stem, source):
+            out.append(cmd)
     return out
+
+
+def _load_one(full: str, name: str, source: str) -> Command | None:
+    try:
+        if os.path.getsize(full) > MAX_FILE_BYTES:
+            return None
+        with open(full, encoding="utf-8") as f:
+            description, body = parse_file(f.read())
+    except (OSError, UnicodeDecodeError):
+        return None
+    return Command(name, description, source, body, full) if body.strip() else None
 
 
 def custom_commands(project: str | None = None) -> list[Command]:
@@ -177,21 +181,45 @@ def custom_commands(project: str | None = None) -> list[Command]:
     return out
 
 
+def plugin_commands() -> list[Command]:
+    """开着的插件带的：命令，和它的手册（发出去就是让模型翻开那本照着做）。"""
+    from . import plugins, skills
+    out = {}
+    for p in plugins.active():
+        for name, file, written in p.commands:
+            description, body = parse_file(written)
+            cmd = _load_one(file, name, SOURCE_PLUGIN) if file else Command(name, description, SOURCE_PLUGIN, body, "") if body.strip() else None
+            if cmd:
+                whole = f"{p.name}:{name}"
+                out.setdefault(whole.lower(), Command(whole, cmd.description, SOURCE_PLUGIN, plugins.text(p, cmd.body), cmd.path))
+    for s in skills.from_plugins():
+        out.setdefault(s.name.lower(), Command(s.name, s.about, SOURCE_PLUGIN, f"用 load_skill 翻开手册「{s.name}」，照着做。\n\n{ARGS_TOKEN}", s.folder))
+    return list(out.values())
+
+
 def all_commands(project: str | None = None) -> list[Command]:
     custom = custom_commands(project)
     taken = {c.name.lower() for c in custom}
-    return [*BUILTINS, *(c for c in SHIPPED if c.name not in taken), *custom]
+    return [*BUILTINS, *(c for c in SHIPPED if c.name not in taken), *custom, *plugin_commands()]
+
+
+def _short(cmd: Command) -> str:
+    """插件命令去掉插件名剩下的；别的是空串。"""
+    return cmd.name.partition(":")[2].lower() if cmd.source == SOURCE_PLUGIN else ""
 
 
 def matching(prefix: str, project: str | None = None) -> list[Command]:
-    """按名字开头匹配（不分大小写），列表顺序：内置、自带的几段话、本项目、我的。"""
+    """按名字开头匹配（不分大小写），插件的从插件名、从后半截打都行。列表顺序：内置、自带的几段话、本项目、我的、插件的。"""
     p = (prefix or "").lower()
-    return [c for c in all_commands(project) if c.name.lower().startswith(p)]
+    return [c for c in all_commands(project) if c.name.lower().startswith(p) or _short(c).startswith(p) and _short(c)]
 
 
 def find(name: str, project: str | None = None) -> Command | None:
-    n = (name or "").lower()
-    return next((c for c in all_commands(project) if c.name.lower() == n), None)
+    n, every = (name or "").lower(), all_commands(project)
+    if whole := next((c for c in every if c.name.lower() == n), None):
+        return whole
+    ends = [c for c in every if n and _short(c) == n]
+    return ends[0] if len(ends) == 1 else None
 
 
 def split_input(text: str) -> tuple[str, str] | None:
@@ -293,6 +321,9 @@ def help_text(project: str | None = None) -> str:
         lines += [f"  /{c.name}（{where[c.source]}）　{c.description or '没写说明'}" for c in custom]
     else:
         lines.append("还没有自己的命令：打 / 选「新建命令…」，或在设置 →「命令」里新建。")
+    if theirs := plugin_commands():
+        lines.append("插件带的（在 设置 →「插件」里管）：")
+        lines += [f"  /{c.name}　{c.description or '没写说明'}" for c in theirs]
     lines.append(f"我的命令存在 {mine_dir()}")
     if project_dir(project):
         lines.append(f"本项目的存在 {project_dir(project)}")

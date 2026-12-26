@@ -229,6 +229,22 @@
 - **界面**：`hook_row` 消息（JSON，`HookRun.view()`）：调用工具前 / 后、改完文件后、执行命令前的挂在当前工具行下面（`tool_view.HOOK_ON_TOOL`），执行命令前 / 调用工具前拦下时那一行标「被钩子拦下」；完成前检查、回答结束前等单独一行。拦下 / 没通过的标红、默认展开输出（框最多 40 行高）。状态文字按时机：拦下 / 要求接着做 / 有反馈 / ✗ 没通过，JSON 决定（退出码 0）不写退出码。不画的：发消息前、一轮结束后、会话开始时、提交消息时、回答结束前、压缩前**通过**的，调用工具前没意见的、调用工具后没说话的（每次都画太吵）。钩子行随消息落盘（`lingxi_hooks`：ToolMessage、回答、交回的那条内部消息上才认，`hooks.clean_views` 过滤），重画历史照样画
 - **设置**：「钩子」标签按时机分组列出（标题「中文名　英文名」），开关 / 编辑 / 删除 / 打开配置文件，右边是上次结果（`hooks.last_run`，只在内存里，重启后是「没运行过」）；新建 / 编辑框（`web_settings.edit_hook`，规则在 `control/edit_forms.py`）：时机下拉框「调用工具前　PreToolUse」、下面一句说明这个时机脚本怎么影响灵犀；有匹配的时机才能填匹配；拦不了的时机「脚本出错 / 超时时」灰掉。改动直接写配置文件（`save_hook` 原位改、保留不认识的键；换时机或存放位置、或原来在 Claude Code 写法的一组里，先删原来那条再新加）
 
+## 插件（src/plugins.py，2026-12-26）
+
+一个文件夹打包命令、操作手册、子 Agent、钩子、MCP 服务，设置 → 插件 里一次装好、一起开关、一起删。格式是 Claude Code 的（`.claude-plugin/plugin.json`，也认 `.lingxi-plugin/`、优先；没有清单但有那些文件夹的，名字取文件夹名）。只从本机文件夹装，没有在线市场、自动更新；模型自己不能装。
+
+- **装 = 抄一份**到 `chat_memory/plugins/<名字>/`，里面的 `.installed.json`（从哪来、什么时候、开没开）是装过的凭据：没有它的文件夹不加载，来源文件夹里自带的不算数。原文件夹以后怎么变都不影响，「更新」是照记着的来源重看一遍、再点头、再抄。抄到 `.new-*` 再改名换上，旧的挪到 `.old-*` 再删：中途失败旧的还在。链接不跟、`.git` 不抄，最多 2 万个文件 / 300 MB。它自己存的东西在 `plugins/.data/<名字>/`，更新不丢，删插件时一起删。
+- **会自己跑的先给人看全**（`settings_lists.plugin_detail`）：每个钩子的命令、每个 MCP 服务的命令 / 参数 / 环境变量 / 工作目录，换行和看不见的字画出来；多到、长到看不过来的不装。抄完再读一遍和看过的比（`Plugin.what`），不一样就不装。装好以后和「我的」钩子一样不再问——和项目里的不同：那是 clone 下来就带着的，插件是用户自己选的。脚本内容没有检查，框上写明。
+- **名字都是「插件:名字」**：盖不掉自己的、自带的，两个插件撞不上；子文件夹再加一段（`commands/db/migrate.md` → `/插件:db:migrate`）。只写后半截、又只有一个插件对得上时也认。名额不够时插件的排最后。插件的手册在 `/` 列表里也有一条（发出去是让模型翻开它）。
+- **各处怎么接的**：`skills.from_plugins`、`agent_defs.from_plugins`、`slash_commands.plugin_commands`、`hooks.all_hooks`（设置里的「钩子」页只列 `own_hooks`）、`mcp_client._load_mcp_config`（服务名 `插件-服务`，config.json 里同名的在前；一律按需加载，插件写 `load: always` 不认；matcher 里的名字是 `mcp__plugin_插件_服务__工具`）。手册和子 Agent 的正文前注明是插件带来的、盖不过安全约束；子 Agent 的 `model` 不认。
+- **`${CLAUDE_PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_DATA}`**：正文里换成路径；钩子、MCP 服务里换掉，也放进环境变量。MCP 配置里还认 `${环境变量}`、`${变量:-默认}`。
+- **钩子怎么起**（`hook_call`）：它们是照 bash 写的，Windows 上用 Git 自带的 bash（`System32\bash.exe` 是 WSL，不能用）；没装 Git 退到 cmd，路径自己换好、带空格的加引号。写了 `args` 的不过 shell；`shell: powershell` 的用 PowerShell；`async: true` 的不等它。
+- **用不上的说出来**（`unused`，装之前就列）：语言服务器、主题、输出样式、工作流、`bin/`、要先填设置的（`${user_config.…}`）、带请求头或要登录的远程服务、不是 command 的钩子、灵犀没有的时机、带 `if` 条件的钩子（不会判断条件，照跑就比作者说的多跑，所以不跑）。
+- **正在跑的服务占着文件夹**（Windows 上改不了名）：先停用、`config_apply.restart_mcp` 重连放开，再挪；还不行就原样留着、说一声。装、删在后台线程做，一次一件。
+- `installed()` 按几个清单文件的时间和大小记着：每次调工具都要问有没有钩子（5 个大插件：不记 61 毫秒，记了 0.4 毫秒）。
+
+拿官方市场的 58 个真插件过了一遍（只装不跑）：44 个有灵犀用得上的东西，数出来的手册、命令、子 Agent 都真能加载；其余只有语言服务器、主题，或者要登录。真跑过的钩子只有一个（explanatory-output-style）。测试 `test_plugins.py`、`test_plugins_mcp.py`（真起一个服务）、`test_shell_plugins.py`。
+
 ## MCP 客户端（src/mcp_client.py，可选功能）
 - 让灵犀连外部 MCP server（filesystem / fetch / context7 等），把远程工具给 AI 用（默认按需加载，见下）。**没装 `mcp` 包 / 没配 `mcp_servers` 时整段静默跳过**（零回归）
 - 配置在 `config.json` 的 `mcp_servers`（dict，key=server 名）：`transport` 支持 `stdio`（command+args）/ `sse`（url）/ `streamable_http`（url；mcp 2.x 的函数叫 `streamable_http_client`、返回 2 个值，1.x 叫 `streamablehttp_client`、返回 3 个，`_connect_http` 两个都认——锁定的 2.3.0 里只有新名，以前只认旧名时远程 MCP 全连不上）。不用密钥的远程服务连得快（不起 npx）：Kiwi 机票 `https://mcp.kiwi.com`（2 个工具、约 3000 token）、DeepWiki `https://mcp.deepwiki.com/mcp`（问任意 GitHub 仓库，3 个工具、约 300 token）。工具说明的 token 见下面按需加载一条
@@ -403,6 +419,7 @@ src/ui/shell_browser.py      # 面板里的网页标签、网页露在哪；shel
 | `chat_memory/commands/<名字>.md` | 「我的」斜杠命令（所有项目都能用）；`<项目>/.lingxi/commands/<名字>.md` 是本项目的 |
 | `chat_memory/schedules.json` | 定时任务：做什么、多久一次、准做到哪一步、下一次、上次怎么样；坏了的另存成 `.bad` |
 | `chat_memory/skills/<名字>/SKILL.md` | 「我的」操作手册；`<项目>/.lingxi/skills/` 是本项目的 |
+| `chat_memory/plugins/<名字>/` | 装了的插件（抄进来的一份），`.installed.json` 记来源和开关；`plugins/.data/<名字>/` 是它自己存的 |
 | `chat_memory/hooks.json` | 「我的」钩子（所有项目都生效）；`<项目>/.lingxi/hooks.json` 是本项目的 |
 | `chat_memory/hooks_trust.json` | 信任过的项目钩子：项目根（normcase + realpath）→ 当时 hooks.json 的 sha256 |
 | `logs/YYYYMMDD.log` | 按日期分的日志。**没接住的 Python 异常也记在这里**（`crash_log.install_exception_logging`，开崩溃记录后紧接着装）：`sys.excepthook` 接界面线程上排着的活、定时器、`threading.excepthook` 接后台线程（写明线程名），完整堆栈写进日志再交给原来的钩子；Ctrl+C、线程里的 SystemExit 不记。同一处（异常类型 + 出错的文件和行）反复抛的只记前 3 次完整堆栈、之后每 100 次记一行计数。起因：pythonw 启动没有标准错误，`/help` 抛 AttributeError 时界面上只是「按了没反应」、日志一个字没有（2026-12-02）。 |

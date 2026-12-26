@@ -108,8 +108,8 @@ EACH = {
 
 def test_every_item_is_listed():
     assert set(EACH) == set(sf.ITEMS), "加了设置项要在这里补上它怎么存、管哪个常量"
-    assert [p.title for p in sf.PAGES] == ["模型", "远程", "知识库", "记忆", "权限", "命令", "钩子", "定时", "用量", "高级"]
-    assert [b.name for p in sf.PAGES for b in p.blocks if isinstance(b, sf.Part)] == ["models", "memories", "rules", "commands", "hooks", "schedules"]
+    assert [p.title for p in sf.PAGES] == ["模型", "远程", "知识库", "记忆", "权限", "命令", "钩子", "插件", "定时", "用量", "高级"]
+    assert [b.name for p in sf.PAGES for b in p.blocks if isinstance(b, sf.Part)] == ["models", "memories", "rules", "commands", "hooks", "plugins", "schedules"]
 
 
 @pytest.fixture

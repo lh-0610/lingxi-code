@@ -740,7 +740,7 @@ class MenuItem(TypedDict):
 class CommandRow(TypedDict):
     name: str
     desc: str
-    source: Literal["builtin", "project", "mine"]
+    source: Literal["builtin", "project", "mine", "plugin"]
 
 
 class FileRow(TypedDict):
@@ -994,7 +994,8 @@ class FieldPatch(TypedDict, total=False):
 SetAction = Literal[
     "addModel", "editModel", "deleteModel", "revoke", "newCommand", "editCommand", "deleteCommand", "openMyCommands", "openProjectCommands",
     "newHook", "editHook", "deleteHook", "openMyHooks", "openProjectHooks", "rowOn", "rowOff",
-    "newMemory", "editMemory", "deleteMemory", "keepMemory", "dropMemory", "newSchedule", "editSchedule", "deleteSchedule", "runSchedule", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder", "usage"]
+    "newMemory", "editMemory", "deleteMemory", "keepMemory", "dropMemory", "newSchedule", "editSchedule", "deleteSchedule", "runSchedule",
+    "installPlugin", "showPlugin", "updatePlugin", "deletePlugin", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder", "usage"]
 
 
 class SetButton(TypedDict):
@@ -1025,7 +1026,7 @@ class SetGroup(TypedDict):
 
 
 class SetList(TypedDict):
-    name: Literal["models", "rules", "commands", "hooks", "folders", "schedules", "memories"]
+    name: Literal["models", "rules", "commands", "hooks", "folders", "schedules", "memories", "plugins"]
     errors: list[str]
     empty: str                               # 一行都没有时的话
     groups: list[SetGroup]

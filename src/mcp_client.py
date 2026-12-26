@@ -106,10 +106,11 @@ def _command_exists(command: str, env: dict) -> bool:
 def _load_mcp_config() -> dict:
     """从 config.json 读取 mcp_servers 字典，配置缺失时返回空字典。
 
-    同时兼容 ``mcp_servers`` 和 ``mcp`` 两种 key 名称（优先前者）。
+    同时兼容 ``mcp_servers`` 和 ``mcp`` 两种 key 名称（优先前者）。开着的插件带的也在里面（plugins.py）。
     """
+    from . import plugins
     if not os.path.isfile(CONFIG_PATH):
-        return {}
+        return plugins.servers()
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             cfg = json.load(f)
@@ -123,7 +124,7 @@ def _load_mcp_config() -> dict:
                if isinstance(s, dict) and (s.get("enabled") is False or s.get("disabled") is True)]
         if off:
             logger.info(f"[MCP] 已在配置里关掉，不启动: {off}")
-        return {n: s for n, s in servers.items() if n not in off}
+        return {**plugins.servers(), **{n: s for n, s in servers.items() if n not in off}}
     except Exception as e:
         logger.error(f"[MCP] 读取配置失败: {e}")
         return {}
@@ -322,7 +323,7 @@ async def _server_loop(name: str, cfg: dict):
         _exit_stacks[name] = stack
 
         merged_env = _merge_env(env)
-        server_params = StdioServerParameters(command=command, args=args, env=merged_env)
+        server_params = StdioServerParameters(command=command, args=args, env=merged_env, cwd=cfg.get("cwd") or None)
 
         # 进入 stdio transport（启动子进程，保活直到 stack close）
         read_stream, write_stream = await stack.enter_async_context(
@@ -910,6 +911,8 @@ def claude_style_name(wrapped_name: str) -> str:
         if t.name == wrapped_name:
             meta = _meta(t)
             if meta.get("mcp_server") and meta.get("mcp_tool"):
+                if whose := (_configured.get(meta["mcp_server"]) or {}).get("plugin"):       # 插件带的，那边叫 plugin_插件_服务
+                    return "mcp__plugin_" + re.sub(r"[^\w-]", "_", "_".join(whose), flags=re.A) + f"__{meta['mcp_tool']}"
                 return f"mcp__{meta['mcp_server']}__{meta['mcp_tool']}"
     return ""
 

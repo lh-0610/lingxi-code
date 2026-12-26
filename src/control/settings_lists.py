@@ -1,11 +1,13 @@
-"""设置里的几张列表：记住的权限、自己的命令、钩子、自定义模型、定时任务。列什么、每行写什么、撤销和开关怎么做。
+"""设置里的几张列表：记住的权限、自己的命令、钩子、插件、自定义模型、定时任务。列什么、每行写什么、撤销和开关怎么做。
 
 撤销、开关、删除当场生效，不等「保存」。含义都在各自的模块里（permission_rules / slash_commands / hooks），这里只是列出来和转一手。
 """
+import json
 import os
+import re
 import time
 
-from .. import hooks, memory_store, permission_rules, projects, schedules
+from .. import hooks, memory_store, permission_rules, plugins, projects, schedules
 from .. import slash_commands as sc
 from .settings_form import model_name
 
@@ -14,6 +16,7 @@ EMPTY = {"rules": "（还没有记住任何权限——在确认卡上点「允�
          "hooks": "（还没有钩子——点「新建钩子」，或直接写配置文件）",
          "models": "（还没有自定义模型，点下面的按钮添加）",
          "folders": "（还没有附加目录）",
+         "plugins": "（还没有插件——点「从文件夹安装…」）",
          "memories": "（还没有记住什么）",
          "schedules": "（还没有定时任务——点「新建定时任务」）"}
 ACCESS_WORDS = {schedules.READ: "只读", schedules.EDIT: "可以改文件", schedules.RUN: "可以改文件、跑命令"}
@@ -78,7 +81,7 @@ def make_commands_dir(source, project) -> str:
 
 def hook_groups(project) -> tuple[list, list]:
     """按时机分组：([(小标题, [钩子])], 配置文件里写得不对的地方)。"""
-    found, errors = hooks.all_hooks(project)
+    found, errors = hooks.own_hooks(project)                # 插件带的在「插件」页
     return [(f"{hooks.EVENT_LABELS[event]}　{event}", group) for event in hooks.EVENTS if (group := [h for h in found if h.event == event])], errors
 
 
@@ -111,6 +114,65 @@ def make_hooks_file(scope, project) -> str:
         with open(path, "w", encoding="utf-8") as f:
             f.write("{}\n")
     return path
+
+
+# ── 插件 ──
+
+# 换行、看不见的、会把字倒过来排的：命令里夹着这些，用户看到的就不是要运行的
+_HIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]|[\U000e0000-\U000e0fff]")
+
+
+def plain(words) -> str:
+    """别人写的字，画在一行里：换行画成 ⏎，看不见的画成编号。"""
+    return _HIDDEN.sub(lambda m: " ⏎ " if m[0] == "\n" else " " if m[0] in "\t\r" else f"⟨U+{ord(m[0]):04X}⟩", str(words))
+
+
+def plugin_count(p) -> str:
+    parts = ((len(p.commands), "条命令"), (len(p.skills), "本手册"), (len(p.agents), "个子 Agent"), (len(p.hooks), "个钩子"), (len(p.servers), "个 MCP 服务"))
+    return "、".join(f"{n} {word}" for n, word in parts if n)
+
+
+def server_call(cfg) -> str:
+    """一个 MCP 服务要起什么、连哪里，写全：参数、环境变量、在哪个文件夹里跑。"""
+    call = cfg.get("url") or hooks.shown_call(cfg["command"], [str(a) for a in cfg.get("args") or []])
+    env = " ".join(f"{k}={v}" for k, v in (cfg.get("env") or {}).items())
+    return call + (f"　环境变量 {env}" if env else "") + (f"　在 {cfg['cwd']} 里" if cfg.get("cwd") else "")
+
+
+def plugin_detail(p) -> str:
+    """装之前、点「看看」时列的：会自己跑的在最前面，一条不落。"""
+    out = []
+    if p.hooks:
+        out += ["会自己运行的钩子：", *(f"  {hooks.EVENT_LABELS[h.event]}{f'（{plain(chr(124).join(h.match))}）' if h.match else ''}　{plain(h.run)}" for h in p.hooks), ""]
+    if p.servers:
+        out += ["会启动的 MCP 服务：", *(f"  {name}　{plain(server_call(cfg))}" for name, cfg in p.servers.items()), ""]
+    if p.commands:
+        out += ["命令：" + "、".join(f"/{p.name}:{name}" for name, *_ in p.commands), ""]
+    if p.skills:
+        out += ["手册：" + "、".join(plain(os.path.basename(f)) for f in p.skills), ""]
+    if p.agents:
+        out += ["子 Agent：" + "、".join(name for name, _file in p.agents), ""]
+    if p.unused:
+        out += ["灵犀用不上的：", *(f"  {plain(line)}" for line in p.unused), ""]
+    return "\n".join(out).rstrip()
+
+
+def install_words(p, old) -> dict:
+    """装之前问的那句（参数同 ui/dialogs.confirm_danger）。old：装着的那份。"""
+    name = plain(p.title or p.name)
+    version = f"（{plain(old.version) or '没写版本'} → {plain(p.version) or '没写版本'}）" if old else f"（{plain(p.version)}）" if p.version else ""
+    runs = "它的钩子和 MCP 服务会在你的电脑上直接运行，装好以后不再问你。灵犀没有检查过它的脚本，只装信得过的。" if p.runs else "它不会自己运行什么，只是一些写给模型看的话。"
+    return {"title": f"{'更新' if old else '安装'}插件「{name}」{version}？", "text": plain(p.about) or "（它没写自己是做什么的）", "informative": f"里面有 {plugin_count(p)}。{runs}",
+            "detail": plugin_detail(p), "detail_label": "里面有什么", "confirm_text": "更新" if old else "安装", "tone": "warning"}
+
+
+def plugin_rows(row_key) -> list:
+    rows = []
+    for p in plugins.installed():
+        buttons = [_button("showPlugin", "看看"), *([_button("updatePlugin", "更新", f"从 {p.source} 再抄一份，装之前先给你看")] if p.source else []), _button("deletePlugin", "删除")]
+        rows.append(_row(row_key(p.name), plain(p.title or p.name), " · ".join(t for t in (plugin_count(p), plain(p.about)) if t), buttons if not p.problem else buttons[1:],
+                         tip=plain(p.about), where=plain(p.version), state=p.problem, bad=bool(p.problem), on=p.enabled))
+    return rows
 
 
 # ── 自定义模型 ──
@@ -171,6 +233,8 @@ def delete_words(name, thing) -> dict:
         return {"title": f"删除 /{thing.name}？", "text": "命令文件会被删掉，不能恢复。", "detail": thing.path}
     if name == "hooks":
         return {"title": f"删除钩子「{thing.label}」？", "text": "会从配置文件里删掉这一项。", "detail": thing.run}
+    if name == "plugins":
+        return {"title": f"删除插件「{plain(thing.title or thing.name)}」？", "text": "它带的命令、手册、钩子、MCP 服务都没有了，它自己存的东西也一起删，不能恢复。", "informative": "原来的文件夹不动。"}
     if name == "memories":
         return {"title": "删掉这一条？", "text": thing, "informative": "以后的对话里灵犀就看不到它了。"}
     if name == "schedules":
@@ -219,6 +283,8 @@ def view(name, row_key, *, project=None, models=()) -> dict:
                 rows.append(_row(row_key(h), h.label, hook_command(h), [_button("editHook", "编辑"), _button("deleteHook", "删除")], tip=h.path,
                                  where=where(h.scope), state=state, bad=bad, on=h.enabled))
             groups.append((title, rows))
+    elif name == "plugins":
+        groups = [("", plugin_rows(row_key))]
     elif name == "folders":
         groups = [("", folder_rows(project, row_key))]
     elif name == "memories":

@@ -4,14 +4,14 @@
 画什么、怎么核对、怎么存在 control/settings_view.py 和 edit_forms.py；这里只管开、问、转一手。
 
 - **密钥**：已经存着的不发给网页，点了眼睛才单独给那一个（`formReveal`）；交上来的不进日志（web_message_view._on_post 认得 formSave）。
-- 命令、钩子、权限规则改了当场生效，不等「保存」；自定义模型和表单里的项点了「保存」才写。
+- 命令、钩子、权限规则、插件改了当场生效，不等「保存」；自定义模型和表单里的项点了「保存」才写。
 """
 import itertools
 import os
 import threading
 from datetime import date
 
-from .. import __version__, hooks, memory_store, paths, projects, schedules, usage_stats
+from .. import __version__, config_apply, hooks, memory_store, paths, plugins, projects, schedules, usage_stats
 from .. import slash_commands as sc
 from ..control import edit_forms as ef
 from ..control import form_view as fv
@@ -20,7 +20,7 @@ from ..control import settings_lists as lists
 from ..control import usage_view
 from ..control.popups import Popup
 from ..control.settings_view import SettingsSheet
-from ..loop import Object, Signal
+from ..loop import Object, Signal, loop
 from . import desktop, dialogs
 from .control_host import control_of
 from .desktop import FileDialog as QFileDialog
@@ -275,6 +275,83 @@ class SettingsWindow(Form):
         if task_id is not None and (said := control_of(self._w).run_schedule_now(task_id)):
             self._send("popupNote", said, False, True)
 
+    # ── 插件：抄文件、等它的服务放手可能要好一会儿，都在后台线程里做 ──
+
+    def _do_installPlugin(self, _key):
+        if path := QFileDialog.getExistingDirectory(self._w, "选插件的文件夹", self._picked.get("plugin", "")):
+            self._picked["plugin"] = os.path.dirname(path)
+            self._install_plugin(path)
+
+    def _do_updatePlugin(self, key):
+        p = plugins.find(self.sheet.thing("plugins", key))
+        if p is not None and p.source:
+            self._install_plugin(p.source, p.name)
+
+    def _install_plugin(self, folder, name=""):
+        """看一遍里面有什么，点了才装。name：更新的是哪个，那边改了名就不是它了。"""
+        try:
+            new = plugins.read(folder)
+            if name and new.name.casefold() != name.casefold():
+                raise ValueError(f"那里现在是另一个插件「{lists.plain(new.name)}」，要装它就从文件夹安装")
+        except (OSError, ValueError) as e:
+            dialogs.warning(self._w, "没装上", lists.plain(e), detail=folder, detail_label="选择的文件夹")
+            return
+        old = plugins.find(new.name)
+        if dialogs.confirm_danger(self._w, **lists.install_words(new, old)):
+            self._plugin_work("正在装…", "没装上", lambda: plugins.install(folder, new, config_apply.restart_mcp), new.servers or old and old.servers)
+
+    def _do_deletePlugin(self, key):
+        p = plugins.find(self.sheet.thing("plugins", key))
+        if p is not None and self._sure("plugins", p):
+            self._plugin_work("正在删…", "没删掉", lambda: plugins.remove(p.name, config_apply.restart_mcp), p.servers)
+        else:
+            self._relist("plugins")
+
+    def _do_showPlugin(self, key):
+        if (p := plugins.find(self.sheet.thing("plugins", key))) is not None:
+            dialogs.information(self._w, f"插件「{lists.plain(p.title or p.name)}」", lists.plain(p.about) or "（它没写自己是做什么的）", detail=lists.plugin_detail(p), detail_label="里面有什么",
+                                informative=f"从 {p.source} 装的" if p.source else "")
+
+    def _switch_plugin(self, name, on):
+        p = plugins.find(name)
+        if p is not None:
+            self._plugin_work("", "没改成", lambda: plugins.switch(name, on), p.servers)
+
+    def _plugin_work(self, doing, failed, work, servers):
+        """在后台做一件插件的事，做完重列；带 MCP 服务的跟着重连。一次只做一件。"""
+        if self._host.plugin_busy:
+            self._send("popupNote", "上一件还没做完，稍等一下", False, True)
+            self._relist("plugins")
+            return
+        self._host.plugin_busy = True
+        if doing:
+            self._send("popupNote", doing, False, True)
+        root = paths.get_data_dir()
+
+        def done(error):
+            self._host.plugin_busy = False
+            self._send("popupNote", self._host.waiting, False, True)
+            self._relist("plugins")
+            if error:
+                dialogs.critical(self._w, failed, "有文件正被别的程序占着，或者没有权限。过一会儿再试。" if isinstance(error, OSError) else lists.plain(error),
+                                 detail=str(error) if isinstance(error, OSError) else "")
+
+        def run():
+            paths.set_data_dir(root)
+            error = None
+            try:
+                work()
+            except (OSError, ValueError) as e:
+                error = e
+            except Exception as e:                       # 不能让「正在装…」一直挂着
+                paths.logger.exception("插件")
+                error = ValueError(f"{type(e).__name__}：{e}")
+            loop.post(lambda: done(error))
+            if servers:
+                config_apply.restart_mcp()
+            paths.set_data_dir(None)
+        threading.Thread(target=run, daemon=True, name="plugins").start()
+
     def _switch_schedule(self, task_id, on):
         try:
             schedules.switch(task_id, on)
@@ -287,6 +364,9 @@ class SettingsWindow(Form):
     def _do_rowOn(self, key, on=True):
         if (task_id := self.sheet.thing("schedules", key)) is not None:
             self._switch_schedule(task_id, on)
+            return
+        if (name := self.sheet.thing("plugins", key)) is not None:
+            self._switch_plugin(name, on)
             return
         hook = self.sheet.thing("hooks", key)
         if hook is None:
@@ -393,6 +473,7 @@ class WebSettings(Object):
         self._popups, self._w = popups, window
         self._open = {}                          # 开着的：编号 → Form
         self.window = None                       # 开着的设置窗口
+        self.plugin_busy = False                 # 正在装、删插件
         self.waiting = ""                        # 有要点的卡在等：设置盖着看不见，在底栏说一声
 
     def send(self, *op):
