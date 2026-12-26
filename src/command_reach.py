@@ -9,6 +9,7 @@
 """
 import os
 import re
+from bisect import bisect_left
 
 from .permission_modes import _CD_COMMANDS, _GIT_VALUE_OPTIONS, _SCRIPT_SCAN_MAX, _follow_dir, _script_source, _split_segments, _stdin_script, _unwrap
 
@@ -61,12 +62,35 @@ def _braces(text) -> str:
     return "".join(out)
 
 
-def _without_heredocs(text) -> str:
-    """cat <<EOF 后面那段是字，不是命令；交给 bash、python 的留着看。"""
-    def one(m):
-        head = m[1].split("|")[-1].split("&&")[-1].split(";")[-1].split()
-        return m[1] + m[4] if head and _name(head[0]) in ("cat", "tee", "echo", "printf") else m[0]
-    return re.sub(r"([^\n]*)<<-?[ \t]*(['\"]?)(\w+)\2([^\n]*)\n.*?^[ \t]*\3[ \t]*$", one, text, flags=re.S | re.M)
+_SHELLS = frozenset("bash sh zsh dash ksh".split())
+_CODERS = frozenset("python node ruby perl php deno bun".split())
+
+
+def _heredocs(text) -> tuple[str, list]:
+    """bash 的 <<EOF：(剩下的命令, 交给 python 这些的代码)。交给 bash 的留着当命令看，别的（cat、tee、git commit -F -）只是字，去掉；
+    没加引号的，字里面的 $( ) 和反引号照样会跑，留下。一行一行找，不用一条正则从头吃到尾：一行几万字的脚本会按长度的平方变慢，正则跑的时候整个程序都动不了。"""
+    if "<<" not in text:
+        return text, []
+    lines, out, codes, where, i = text.split("\n"), [], [], {}, 0
+    for n, ln in enumerate(lines):
+        where.setdefault(ln.strip(), []).append(n)
+    while i < len(lines):
+        line, i = lines[i], i + 1
+        out.append(line)
+        m = re.search(r"(?<!<)<<(?!<)-?[ \t]*(['\"\\]?)([A-Za-z_]\w*)", line)
+        ends = where.get(m[2], ()) if m else ()
+        at = bisect_left(ends, i)
+        if at == len(ends):
+            continue
+        body, i = lines[i:ends[at]], ends[at] + 1
+        words = {_name(w) for w in re.split(r"[\s|;&()]+", re.split(r"\|\||&&|;", line[:m.start()])[-1] + " " + line[m.end():]) if w}
+        if words & _SHELLS:
+            out += body
+        elif words & _CODERS:
+            codes.append("\n".join(body))
+        elif not m[1]:
+            out += re.findall(r"\$\([^()\n]*\)|`[^`\n]*`", "\n".join(body))
+    return "\n".join(out), codes
 
 
 def _mark_writes(text, quotes) -> str:
@@ -98,7 +122,7 @@ def _positionals(args, valued=()) -> list:
 
 class _Look:
     def __init__(self, root):
-        self.root, self.tries = root, 0
+        self.root, self.tries, self.own = root, 0, set()                         # own：脚本自己定义的函数名
 
     def line(self, text, stdin, cwd, lang, depth, strict=True) -> str:
         """一段命令行。strict：用户命令行上写的（看不出跑什么就不让）；脚本文件里的变量太常见，看不出就算了。"""
@@ -118,7 +142,11 @@ class _Look:
                 return SYSTEM
             if lang == "ps1" and re.search(r"\.Upload(?:String|File|Data|Values)(?:Async|TaskAsync)?\(", text, re.I):
                 return OUT
-            text = _without_heredocs(text) if lang == "sh" else text
+            if lang == "sh":
+                text, codes = _heredocs(text)
+                if why := next((why for c in codes if (why := _code(c))), "") or (HIDDEN if re.search(r"(?:\b(?:ba|z)?sh|\bsource|\s\.)\s+<\(\s*(?:curl|wget)\b", text) else ""):
+                    return why
+            self.own |= {n.lower() for n in re.findall(r"^[ \t]*(?:function[ \t]+)?([\w-]+)[ \t]*\(\)|^[ \t]*function[ \t]+([\w-]+)", text, re.M | re.I) for n in n if n}
             if lang == "ps1" and strict and re.search(r"(?:^|[;{(|\n])\s*[&.]\s*[($]", text):     # & $g commit
                 return HIDDEN
             for inner in re.findall(r"\$\(([^()]*)\)", text) + (re.findall(r"`([^`]*)`", text) if lang == "sh" else []):          # 双引号里的 $( )
@@ -168,7 +196,7 @@ class _Look:
             return "", cwd
         if len(seg) < len(words) and _name(seg[0]) == "cmd" and any(a.lower() in ("/c", "/k") for a in seg):          # 一层套一层的 cmd /c
             return self.line(" ".join(seg), stdin, at, "cmd", depth + 1, strict), cwd
-        why = self.program(seg, at, lang, depth, strict) or self.script(seg, stdin, at, infile, before, depth)
+        why = self.program(seg, at, lang, depth, strict, True) or self.script(seg, stdin, at, infile, before, depth)
         if not why and started:
             why = self.opens(seg) or (self.program(seg[1:], at, lang, depth, False) if len(seg) > 1 else "")          # start "标题" git push
         if _name(seg[0]) in _CD_COMMANDS and len(seg) > 1:
@@ -182,7 +210,7 @@ class _Look:
             return ""
         ext = os.path.splitext(full)[1].lower()
         lang = {".bat": "cmd", ".cmd": "cmd", ".ps1": "ps1", ".sh": "sh"}.get(ext, "code" if ext in _CODE_FILES else lang)
-        text = _read(full)
+        text = _read(full, _BIG if lang == "code" else _BIG // 8)
         if text is None:
             return HIDDEN
         return _code(text) if lang == "code" else self.line(text, "", cwd, lang, depth + 1, False)
@@ -212,8 +240,8 @@ class _Look:
 
     # ── 是哪个程序 ──
 
-    def program(self, seg, cwd, lang, depth, strict=False) -> str:
-        """strict=False：只是猜这个词是个程序名，认得出来的才算。"""
+    def program(self, seg, cwd, lang, depth, strict=False, sure=False) -> str:
+        """strict：名字里有变量、看不出是哪个程序就不让。sure：这个位置肯定是程序名，不是猜的——不认识的程序也看它的子命令。"""
         while seg and re.match(r"\w+\+?=", seg[0]):                               # GIT_DIR=x git push
             seg = seg[1:]
         if seg and seg[0].startswith(("$", "[")) and lang == "ps1":               # $x -replace …、$x.Foo( 不是在跑程序
@@ -224,6 +252,8 @@ class _Look:
         if strict and re.search(r"%\w+%|![\w]+!|^\$", name):
             return HIDDEN
         low = [a.lower() for a in args]
+        if len(low) == 1 and low[0] in ("--version", "-v", "version", "--help", "-h", "help", "/?", "/help"):
+            return ""
         again = lambda rest: self.start(rest, cwd, lang, depth)         # noqa: E731
         if name == "if":
             if lang != "cmd":
@@ -232,6 +262,8 @@ class _Look:
             return again(_after_if(args)) or (self.known(args[at + 1:], cwd, lang, depth) if at >= 0 else "")
         if name in ("for", "foreach", "case", "select", "read", "function"):     # for push in …：后面跟的是变量名
             return again(args[low.index("do") + 1:]) if "do" in low else ""
+        if name == "wsl" and "--unregister" in low:
+            return GONE
         if name in ("do", "then", "else", "elif", "while", "until", "not", "!", "time", "nohup", "winpty", "wsl", "busybox", "command", "exec", "call", "return", "try", "catch",
                     "finally", "measure-command", "invoke-command", "foreach-object", "where-object", "where", "%", "?", "nice", "caffeinate", "setsid", "ionice", "chronic", "doas"):
             return again(_positionals_from(args, ("-n", "-d", "--distribution", "-u", "--user", "--cd")) if name in ("nice", "wsl") else args)
@@ -282,13 +314,14 @@ class _Look:
             return "" if _SYSTEM_READS[name](low) else SYSTEM
         if name in _DATA:                                                        # 库里的东西：删了没有备份就没了
             return GONE if any(re.search(p, " ".join(low)) for p in _DATA[name]) else ""
+        if name == "electron-builder" and any(a in ("--publish", "-p") and low[i + 1:i + 2] != ["never"] or re.match(r"(?:--publish|-p)=(?!never)", a) for i, a in enumerate(low)):
+            return OUT
         if name in _FAR:
             return "" if _FAR[name](low) else OUT
         if why := next((why for names, why in _ALWAYS if name in names), ""):
-            return "" if why == OUT and "--dry-run" in low else why
-        # 不认识的程序：子命令是 publish / deploy 这种的也不让。同名的文件、文件夹在就是在说它们
-        verb = low[0] if low else ""
-        return OUT if strict and verb in _SENDS - {"ship", "release"} and name not in _PLAIN and not os.path.exists(os.path.join(cwd, verb)) else ""
+            return "" if why in (OUT, GIT) and {"--dry-run", "--help", "-h"} & set(low) else why
+        # 不认识的程序：子命令是 publish / deploy 这种的也不让。后面跟的是文件、是字的那些（_PLAIN）、脚本自己的函数不算
+        return OUT if sure and low[:1] and low[0] in _SENDS - {"ship", "release"} and name not in _PLAIN and name not in self.own and not {"--dry-run", "--help", "-h"} & set(low) else ""
 
     def known(self, seg, cwd, lang, depth) -> str:
         """也许这里才是程序名：认得出来的才算，看不出的不拦。"""
@@ -297,10 +330,11 @@ class _Look:
 
     def start(self, seg, cwd, lang, depth) -> str:
         """夹在别的命令里跑起来的：time bash -c "git push"。"""
-        return (self.program(seg, cwd, lang, depth) or self.script(seg, "", cwd, "", None, depth)) if seg else ""
+        return (self.program(seg, cwd, lang, depth, False, True) or self.script(seg, "", cwd, "", None, depth)) if seg else ""
 
     def anywhere(self, args, cwd, lang, depth) -> str:
         """真正要跑的在后面某处，前面几个选项有没有带值说不准：从每个词起都看看。"""
+        first = next((i for i, a in enumerate(args) if not a.startswith("-") and not re.match(r"[\d.]+[a-z]?$|\w+=", a)), -1)          # timeout 60 sam deploy
         for i, a in enumerate(args):
             self.tries += 1
             if self.tries > _TRIES:
@@ -309,7 +343,7 @@ class _Look:
             if ext and (ext in _CODE_FILES or ext in (".sh", ".bat", ".cmd", ".ps1")) and (why := self.file(a, cwd, lang, depth)):          # uv run rel.py
                 return why
             look = self.start if _name(a) in ("bash", "sh", "powershell", "pwsh", "cmd", "python", "node") else self.program
-            if not a.startswith("-") and (why := look(args[i:], cwd, lang, depth)):
+            if not a.startswith("-") and (why := look(args[i:], cwd, lang, depth) or (self.program(args[i:], cwd, lang, depth, False, True) if i == first else "")):
                 return why
         return ""
 
@@ -326,9 +360,12 @@ class _Look:
             return self.tool("npm", rest, cwd, lang, depth)
         if name == "yarn" and verb == "workspace":
             return self.tool("yarn", args[[a.lower() for a in args].index(verb) + 2:], cwd, lang, depth)
-        if spec is _NODE and {"-g", "--global"} & set(args) and verb in ("install", "i", "add", "uninstall", "un", "remove", "rm", "update", "up", "link"):
+        if name == "yarn" and verb == "workspaces" and "npm" in args:            # yarn workspaces foreach -A npm publish
+            return self.tool("yarn", args[args.index("npm"):], cwd, lang, depth)
+        node = name in ("npm", "pnpm", "yarn", "bun")
+        if node and ({"-g", "--global"} & set(args) and verb in ("install", "i", "add", "uninstall", "un", "remove", "rm", "update", "up", "link") or name == "yarn" and "global" in args[:1]):
             return SYSTEM
-        if spec is _NODE or spec.get("shorthand"):
+        if node:
             if verb == "version" and (rest or any(a.startswith(("--patch", "--minor", "--major", "--new-version", "--pre")) for a in args)) and "--no-git-tag-version" not in args:
                 return GIT                                                       # 会提交、打标签
         if verb in spec.get("scripts", ()) or not verb and spec.get("shorthand"):          # npm run X、yarn X：看名字
@@ -399,14 +436,14 @@ def _after_if(args) -> list:
     return args[1:] if "==" in args[0] and not args[0].endswith("==") else args[2:] if args[0].endswith("==") or args[1:2] and args[1].startswith("==") and args[1] != "==" else args[3:]
 
 
-def _read(path) -> str | None:
+def _read(path, most) -> str | None:
     """整个脚本文件。太大的看不过来。"""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            text = f.read(_BIG + 1)
+            text = f.read(most + 1)
     except OSError:
         return None
-    return None if len(text) > _BIG else text
+    return None if len(text) > most else text
 
 
 # ── 各种工具 ──────────────────────────────────────────────
@@ -418,7 +455,8 @@ _TS_RUNNERS = frozenset("tsx ts-node ts-node-esm deno bun nodemon electron coffe
 _PLAIN = frozenset("""echo printf cd chdir pushd popd dir ls ll cat type more less head tail sort uniq wc cut tr sed awk gawk grep egrep rg findstr find where which whoami mkdir md test [ [[ set export unset
     title color cls clear pause sleep tar zip unzip 7z gzip gunzip jq yq tree stat file du df diff fc cmp basename dirname realpath readlink seq date hostname ver chcp help man info alias local declare readonly let
     pytest py.test eslint prettier tsc vitest jest mocha ruff black isort mypy flake8 pylint pyright code cursor vim nano notepad write-output write-host write-error get-childitem gci get-content gc get-item test-path
-    select-object where-object sort-object measure-object select-string sls set-location sl push-location pop-location new-variable join-path split-path resolve-path cp mv ln touch chmod chown source""".split())
+    select-object where-object sort-object measure-object select-string sls set-location sl push-location pop-location new-variable join-path split-path resolve-path cp mv ln touch chmod chown source fd ag ack bat eza exa lsd nl od xxd md5sum sha256sum tokei cloc scc ctags pandoc ffmpeg magick convert act adb shellcheck shfmt
+    stylua markdownlint cspell codespell typos sqlfluff yamllint hadolint golangci-lint gofmt goimports swiftlint ktlint phpcs phpstan rubocop biome oxlint stylelint cmake ninja meson javac dot log usage step run info warn error die""".split())
 _SENDS = frozenset("publish push deploy release upload unpublish deprecate yank ship".split())
 _GROUP_VERBS = frozenset("push delete pull up down exec run build logs ps ls list start stop restart config create rm inspect tag prune save load imagetools bake locals add remove publish get upgrade outdated deps cache global".split())
 _NODE = {"knows": frozenset("""install i ci add run run-script test t tst start stop restart ls list uninstall un remove rm r update up upgrade outdated audit view info show init create link unlink
@@ -446,6 +484,8 @@ _MVN = {"knows": (), "sends": (), "goals": lambda w: w in ("deploy", "site-deplo
 def _sending_name(name) -> bool:
     """脚本、目标的名字像不像往外发的：deploy、deploy:prod、prod-deploy。build:release、deploy:dry 不算。"""
     parts = re.split(r"[:_.-]", name)
+    if parts[0] in ("lint", "test", "check", "format", "typecheck", "validate", "verify", "mock", "dev", "start"):
+        return False
     return "gh-pages" in name or (parts[0] in _SENDS or bool({"publish", "deploy", "upload"} & set(parts))) and not {"dry", "dryrun", "local", "check", "test"} & set(parts)
 
 
@@ -463,7 +503,7 @@ _TOOLS = {
     "cargo": _verbs("publish yank owner login logout release", "build test run check clippy fmt doc bench add remove update tree metadata install uninstall clean new init fetch vendor fix search nextest expand"),
     "twine": _verbs("upload register", "check"), "dotnet": _verbs("", "nuget build test run restore publish pack add remove new tool sln clean watch format", groups=("nuget",)),
     "nuget": _verbs("push delete setapikey", "restore install pack list locals"), "gem": _verbs("push yank owner signin", "install build list update uninstall env"),
-    "supabase": _verbs("login link", "db start stop status gen migration init functions", groups=("db", "functions")), "helm": _verbs("push install upgrade uninstall rollback delete", "template lint list ls show search dependency package status get history repo pull create test"),
+    "mkdocs": _verbs("gh-deploy", "build serve new"), "supabase": _verbs("login link", "db start stop status gen migration init functions", groups=("db", "functions")), "helm": _verbs("push install upgrade uninstall rollback delete", "template lint list ls show search dependency package status get history repo pull create test"),
     "lerna": _verbs("publish version", "run exec bootstrap list changed diff clean", scripts=("run",)), "nx": {**_verbs("release", "run build test lint affected graph serve run-many"), "goals": lambda w: _sending_name(w.rpartition(":")[2]) and w != "release"},
     "turbo": {**_verbs("login link", "run build test lint prune daemon"), "goals": lambda w: _sending_name(w.rpartition(":")[2])},
     "cdk": _verbs("deploy destroy bootstrap import", "synth synthesize diff list ls init doctor docs watch"), "flutter": _verbs("", "pub build run test analyze clean doctor create devices", groups=("pub",)),
@@ -478,9 +518,9 @@ _TOOLS = {
 _ALWAYS = (
     (frozenset("del erase rd rmdir rm remove-item ri unlink shred rimraf clear-recyclebin".split()), GONE),
     (frozenset("git-push git-commit hub git-gui gitk tortoisegitproc bumpversion bump2version bump-my-version standard-version commit-and-tag-version".split()), GIT),
-    (frozenset("""scp sftp ftp tftp rsync rclone telnet nc ncat plink pscp psftp winscp goreleaser semantic-release release-it np wrangler vercel netlify firebase firebase-tools heroku fly flyctl
-        serverless sls eb gsutil pulumi ansible ansible-playbook cap surge gh-pages send-mailmessage bitsadmin ngrok localtunnel lt cloudflared sst eas railway fastlane s3cmd s5cmd azcopy skopeo""".split()), OUT),
-    (frozenset("""regedit regsvr32 setx bcdedit diskpart format shutdown takeown icacls runas sudo gpupdate msiexec winget choco scoop at crontab systemctl set-executionpolicy msg
+    (frozenset("""scp sftp ftp tftp rsync telnet nc ncat plink pscp psftp winscp semantic-release release-it np wrangler vercel netlify firebase firebase-tools heroku fly flyctl
+        serverless sls eb gsutil ansible ansible-playbook cap surge gh-pages send-mailmessage bitsadmin ngrok localtunnel lt cloudflared sst eas eas-cli railway fastlane s3cmd s5cmd azcopy skopeo""".split()), OUT),
+    (frozenset("""regedit regsvr32 setx bcdedit diskpart format shutdown takeown icacls runas sudo gpupdate msiexec at set-executionpolicy msg
         register-scheduledtask unregister-scheduledtask new-service set-service stop-service restart-service stop-computer restart-computer new-itemproperty set-itemproperty remove-itemproperty
         taskkill stop-process spps kill pkill killall wt clip set-clipboard install-module uninstall-module install-package
         sp spsv sasv new-localuser add-localgroupmember new-netfirewallrule set-mppreference add-mppreference disable-netadapter start-scheduledtask format-volume add-appxpackage""".split()), SYSTEM),
@@ -491,20 +531,24 @@ _SYSTEM_READS = {
     "net": lambda a: a[:1] in ([], ["statistics"], ["view"], ["config"], ["time"], ["help"]) or len(a) == 1, "netsh": lambda a: "show" in a,
     "wmic": lambda a: bool({"get", "list"} & set(a)) and not {"call", "delete", "set", "create"} & set(a), "service": lambda a: "--status-all" in a or a[1:] == ["status"],
     "attrib": lambda a: not any(re.match(r"[+-][a-z]", x) for x in a), "crontab": lambda a: a == ["-l"],
+    "winget": lambda a: a[:1] in (["list"], ["search"], ["show"]), "choco": lambda a: a[:1] in (["list"], ["search"], ["info"], ["outdated"]), "scoop": lambda a: a[:1] in ([], ["list"], ["search"], ["info"], ["status"]),
+    "systemctl": lambda a: _positionals(a)[:1] in (["status"], ["is-active"], ["is-enabled"], ["list-units"], ["show"]),
 }
 _SECRET_WORDS = re.compile(r"secret|password|token|credential|kubeconfig|access-key")
 # 连着外面，但这些只是看
 _FAR = {
     "ssh": lambda a: a in (["-v"], ["-V"]),
-    "kubectl": lambda a: next((w for w in a if not w.startswith("-")), "") in ("get", "describe", "logs", "top", "explain", "version", "api-resources", "api-versions", "cluster-info", "diff", "help") and not _SECRET_WORDS.search(" ".join(a)),
-    "terraform": lambda a: next((w for w in a if not w.startswith("-")), "") in ("plan", "fmt", "validate", "show", "version", "providers", "graph", "help"),
+    "kubectl": lambda a: next((w for w in a if not w.startswith("-")), "") in ("get", "describe", "logs", "top", "explain", "version", "api-resources", "api-versions", "cluster-info", "diff", "help", "kustomize") and not _SECRET_WORDS.search(" ".join(a)),
+    "terraform": lambda a: next((w for w in a if not w.startswith("-")), "") in ("plan", "fmt", "validate", "show", "version", "providers", "graph", "help", "output") or _positionals(a)[:2] in (["state", "list"], ["state", "show"], ["workspace", "list"], ["workspace", "show"]),
+    "rclone": lambda a: _positionals(a)[:1] in (["ls"], ["lsd"], ["lsl"], ["lsf"], ["size"], ["about"], ["check"]), "goreleaser": lambda a: "--snapshot" in a or _positionals(a)[:1] == ["check"], "pulumi": lambda a: _positionals(a)[:1] in (["preview"], ["stack"], ["logs"]),
     "aws": lambda a: any(re.match(r"(?:ls|describe|list|get|help)(?:-|$)", w) for w in _positionals(a, ("--profile", "--region", "--output"))[1:2]) and not _SECRET_WORDS.search(" ".join(a)),
     "az": lambda a: _positionals(a)[-1:] in (["list"], ["show"], ["version"]) and not _SECRET_WORDS.search(" ".join(a)),
     "gcloud": lambda a: bool({"list", "describe", "version", "info"} & set(_positionals(a))) and not _SECRET_WORDS.search(" ".join(a)),
 }
+_DROPS = r"\bdrop\s+(?:table|database|schema|view|index|user|role|column|materialized)\b|\btruncate\s+(?:table\s+)?[\w.\"`]+|\bdelete\s+from\b"
 _DATA = {
     "prisma": (r"\bmigrate reset\b", r"--(?:force-reset|accept-data-loss)\b"), "redis-cli": (r"\bflush(?:all|db)\b",), "dropdb": ("",), "mysqladmin": (r"\bdrop\b",),
-    "psql": (r"\b(?:drop|truncate)\b|\bdelete\s+from\b",), "mysql": (r"\b(?:drop|truncate)\b|\bdelete\s+from\b",), "sqlite3": (r"\b(?:drop|truncate)\b|\bdelete\s+from\b",), "mongosh": (r"\bdrop(?:database)?\s*\(",),
+    "psql": (_DROPS,), "mysql": (_DROPS,), "mariadb": (_DROPS,), "sqlite3": (_DROPS,), "sequelize": (r"\bdb:(?:drop|migrate:undo:all)\b",), "sequelize-cli": (r"\bdb:(?:drop|migrate:undo:all)\b",), "mongosh": (r"\bdrop(?:database)?\s*\(",),
 }
 _INTO = frozenset("certutil gcc g++ dd install tar sed unzip expand-archive".split())
 _WRITERS = frozenset("tee tee-object set-content add-content ac clear-content clc out-file new-item ni touch".split())
@@ -552,7 +596,7 @@ def _sends(name, args) -> bool:
 # ── Git、gh 只读的用法 ──
 
 _GIT_READS = frozenset("""status log diff show blame annotate ls-files ls-tree ls-remote rev-parse rev-list shortlog describe grep cat-file show-ref for-each-ref
-    name-rev merge-base diff-tree diff-index diff-files whatchanged count-objects check-ignore check-attr var version help range-diff cherry show-branch fsck""".split())
+    name-rev merge-base diff-tree diff-index diff-files whatchanged count-objects check-ignore check-attr var version help range-diff cherry show-branch fsck merge-tree verify-commit verify-tag patch-id""".split())
 # 只读子命令里也会跑程序、写文件的选项
 _GIT_TRAPS = ("--ext-diff", "--textconv", "--output", "--open-files-in-pager", "--exec", "--upload-pack")
 _GIT_QUIET_CONFIG = re.compile(r"(?:core\.quotepath|color\.[\w.]+|i18n\.\w+|log\.\w+|core\.pager)=(?:[\w-]*|cat)", re.I)
@@ -584,6 +628,10 @@ def _git_reads(args) -> bool:
     sub, rest = args[0].lower(), args[1:]
     if sub == "archive":                                                         # 打个包放在项目里；写进 .git 的不行
         return not any(a.startswith(("--remote", "--exec")) or re.search(r"(?:^|[=\\/])\.git(?:[\\/]|$)", a) for a in rest)
+    if sub == "symbolic-ref":
+        return len([a for a in rest if not a.startswith("-")]) == 1 and not {"-d", "--delete"} & set(rest)
+    if sub == "format-patch" and "--stdout" in rest:
+        return True
     if any(_trap(a) for a in rest) or sub == "grep" and any(re.match(r"-[a-zA-Z]*O", a) for a in rest):
         return False
     options, names = [a for a in rest if a.startswith("-")], [a for a in rest if not a.startswith("-")]

