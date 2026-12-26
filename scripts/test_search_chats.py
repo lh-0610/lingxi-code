@@ -91,3 +91,42 @@ def test_it_gives_up_after_a_while_and_says_so(chats, monkeypatch):
     monkeypatch.setattr(tools_plan, "CHATS_SCAN", 1)
     out = search_chats.func("JWT")                                   # 最近的一次是「查了一圈」，里面没有（工具输出不算）
     assert "只翻了最近 1 次" in out and "登录怎么做" not in out
+
+
+# ── 几个词一起找：真模型就是这么用的（2026-12-27 用本机 qwen3.5 试，它搜的是「除法 除数 零」）──
+
+@pytest.fixture
+def division(chats):
+    """两次以前的对话：一次把除法、除数、零都说到了（分散在几条里），一次只说到除法。"""
+    whole = _save("除数是零怎么办", [HumanMessage(content="除法要是除数是 0 怎么办？"), AIMessage(content="两种做法：抛异常，或者返回 None。"),
+                                HumanMessage(content="定了：抛 CalcError，消息写「除数不能是零」。"), AIMessage(content="好，除法就抛 CalcError(\"除数不能是零\")。")], project=chats["a"])
+    time.sleep(0.02)
+    part = _save("除法取整", [HumanMessage(content="除法要不要取整？"), AIMessage(content="不取整，保留小数。")], project=chats["a"])
+    return {"whole": whole, "part": part}
+
+
+def test_several_words_are_looked_for_one_by_one(division):
+    out = search_chats.func("除法 除数 零")
+    assert "没有" not in out.splitlines()[0] and "「除数是零怎么办」" in out and "好，除法就抛 CalcError" in out
+    assert out.index("「除数是零怎么办」") < out.index("「除法取整」"), "几个词都提到的排前面，哪怕它更早"
+    assert "「除法」、「除数」、「零」：前 1 次都提到了，后面的只提到一部分" in out
+    assert search_chats.func("除法   除数\n零") == out and search_chats.func("除法 除法 除数 零") == out, "空白多少、词重复都一样"
+
+
+def test_the_passages_shown_are_the_ones_with_most_of_the_words(division, monkeypatch):
+    from src import tools_plan
+    monkeypatch.setattr(tools_plan, "CHATS_EACH", 1)
+    out = search_chats.func("除法 除数 零")
+    block = out[out.index("「除数是零怎么办」"):out.index("「除法取整」")]
+    assert "灵犀：好，除法就抛 CalcError" in block and "除法要是除数是 0" not in block, "只给一段时给三个词都有的那条"
+    monkeypatch.setattr(tools_plan, "CHATS_EACH", 3)
+    one = search_chats.func("除法 除数 零", session_id=division["whole"].current_session_id)
+    assert "出现在 3 条消息里" in one and one.index("用户：除法要是除数是 0") < one.index("用户：定了：抛 CalcError") < one.index("灵犀：好，除法就抛"), "一次对话里照原来的先后"
+
+
+def test_no_chat_has_all_the_words(division):
+    out = search_chats.func("取整 CalcError")
+    assert "没有哪次对话把「取整」、「calcerror」都提到，下面 2 次各提到一部分" in out and "「除法取整」" in out and "「除数是零怎么办」" in out
+    none = search_chats.func("量子 纠缠")
+    assert "没有「量子」、「纠缠」" in none and "几个词用空格隔开" in none
+
