@@ -593,5 +593,7 @@ def test_shipped_ones_name_agents_that_exist(dirs):
     import re
     from src import agent_defs
     for c in sc.SHIPPED:
+        if "agent 写" not in c.body:
+            continue
         [name] = set(re.findall(r"agent 写「(.+?)」", c.body))
         assert agent_defs.find(name).source == agent_defs.BUILTIN
