@@ -142,7 +142,7 @@
 - **就是一个后台会话**：同一种 `Session`、同一个 `agent_loop`，走 `spawn_worker_thread` → `run_agent`；项目、模型是任务自己定的，首次存盘不跟着界面此刻开着的项目走（`memory._save_session_locked`），也不改「上次用的模型」。一次只跑一个，最多 1 小时（电脑睡着的不算）、100 轮；叫停了三分钟还不停就说一声。跑完起的后台命令一并停掉
 - **没人点就是没同意**：`Session.unattended` 挂着时，`cards.confirm_command` / `confirm_edit` 不弹卡、不推手机，判到要问就拒绝、原因交给模型、记进 `denied`（结果里写「有 N 步没获准，没做」；不给的工具硬要调也算一步）。没信任过的项目钩子不运行，`ask_user` 让它自己选稳妥的并写明
 - **三档权限**：只读（`manual`）/ 可以改文件（`accept_edits`）/ 还可以跑命令（`auto`）；没有「跳过权限确认」这一档
-  - 只读档连写文件、跑命令的工具都不给（`Session.allowed_tools`，模型看不到，硬调也拦），「允许并记住」过的也不算
+  - 只读档连写文件、跑命令的工具都不给（`Session.allowed_tools`，模型看不到，硬调也拦），「允许并记住」过的也不算，只有 `check_dependencies` 例外（只发依赖的名字和版本号）
   - 改文件档不给 `run_tests` / `check_code` / `notebook_run`：刚写的测试里写什么就跑什么，等于能跑任意代码
   - 哪一档都不给：浏览器、桌面窗口、派子 Agent、动 Git 的工具、长期记忆。Claude Code 不能用来跑（主模型和 `explore` 指定的都不行）：它有自己的一套权限，管不住
   - 哪一档都不能写 `.git`、`.lingxi`、`.claude`、`.husky` 里的（钩子、设置写了就会自己跑起来）和灵犀自己的数据（不然能给自己升档）。改名、批量、补丁只问一次卡，所以落盘前再查一遍：`file_history.prepare_write` 和 `file_transaction.apply_file_changes`，**新的写盘路径也要过这两个之一**

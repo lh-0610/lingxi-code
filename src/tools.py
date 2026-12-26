@@ -69,6 +69,7 @@ from .skills import load_skill
 from .tools_window import window_screenshot
 from .notebook_run import notebook_run
 from .tools_rename import rename_symbol
+from .tools_deps import check_dependencies
 from .tools_http import http_request
 from .tools_git_remote import git_switch, git_push, create_pr, read_pr
 from .tools_template import fill_template
@@ -90,7 +91,7 @@ from .tools_browser import (
 # 导出
 ALL_TOOLS = [
     read_file, read_files, write_file, append_file, edit_file, notebook_edit, notebook_run,
-    query_table, write_excel, edit_excel, write_document, edit_document, fill_template, edit_pdf, http_request,
+    query_table, write_excel, edit_excel, write_document, edit_document, fill_template, edit_pdf, http_request, check_dependencies,
     delete_path, move_path, copy_path, make_directory,
     list_directory, run_command,
     search_in_file, search_files,
@@ -289,6 +290,7 @@ TOOL_DISPLAY_NAMES = {
     "create_pr": "🔀 开 PR",
     "read_pr": "🔀 查看 PR",
     "http_request": "📡 发送请求",
+    "check_dependencies": "🛡️ 查依赖漏洞",
     "run_tests": "🧪 跑测试",
     "check_code": "🔎 代码检查",
     "apply_patch": "📦 批量补丁",

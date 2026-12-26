@@ -33,7 +33,7 @@ def tools_for(access, names) -> frozenset:
     got = {n for n in names if n not in _NEVER and not n.startswith("browser_")}
     if access == schedules.READ:
         from .streaming import PLAN_MODE_READONLY_TOOLS
-        got &= PLAN_MODE_READONLY_TOOLS - _NOT_READING
+        got &= PLAN_MODE_READONLY_TOOLS - _NOT_READING | {"check_dependencies"}
     elif access == schedules.EDIT:
         got -= _RUNS_CODE
     return frozenset(got)
@@ -114,12 +114,15 @@ def blocks(*targets) -> str:
     return ""
 
 
-def command(sess, check, text, kind, stdin="") -> tuple[bool, str]:
+def command(sess, check, text, kind, stdin="", tool="") -> tuple[bool, str]:
     """命令类的确认。check：permission_modes.check_command 判的。"""
     from .headless import what_command
     from .tools_common import _shell_cwd, work_root
     what = what_command(text, kind)
     if sess.unattended["access"] == schedules.READ:
+        from .tools_deps import REMEMBER
+        if check.allowed and tool == REMEMBER:           # 只发依赖的名字和版本号，不碰项目；要你在卡上记住过
+            return True, ""
         return _refuse(sess, what, "只读的任务")
     if kind == _pm.KIND_COMMAND and (why := command_reach.why_not(text, stdin, _shell_cwd(), work_root(_shell_cwd()))):
         return _refuse(sess, what, why)

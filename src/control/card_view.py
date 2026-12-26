@@ -78,6 +78,9 @@ def _remember_tip(target) -> str:
         return "信任对此文件的所有后续修改（设置 → 权限 可撤销）"
     if scope == "command":
         if value.startswith("http:"):
+            from ..tools_deps import REMEMBER
+            if value[5:] == REMEMBER:
+                return "以后核对依赖漏洞不再询问（设置 → 权限 可撤销）"
             return f"信任发往 {value[5:]} 的所有请求，以后不再询问（设置 → 权限 可撤销）"
         return (f"信任 MCP 工具 `{value[4:]}`，以后不再询问（设置 → 权限 可撤销）" if value.startswith("mcp:")
                 else f"信任所有 `{value}` 类命令，以后不再询问（设置 → 权限 可撤销）")

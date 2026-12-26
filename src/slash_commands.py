@@ -55,7 +55,8 @@ SHIPPED = (
     Command("review", "派一个没参与的子 Agent 审查改动，核实后列出真问题", SOURCE_BUILTIN,
             _review("审查代码", "审查一段改动，找会真正出错的地方。", "在哪个文件第几行、什么情况下出错、怎么改")),
     Command("security-review", "派子 Agent 查改动里的安全漏洞", SOURCE_BUILTIN,
-            _review("查安全", "查一段改动里的安全漏洞。", "在哪个文件第几行、外面的人怎么利用、能造成什么、怎么修")),
+            _review("查安全", "查一段改动里的安全漏洞。", "在哪个文件第几行、外面的人怎么利用、能造成什么、怎么修")
+            + "\n改动里动了依赖（锁文件、requirements、package.json 这些），你自己再用 check_dependencies 核对一遍已知漏洞，一起写进结果。"),
 )
 
 

@@ -87,6 +87,8 @@ def describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = f"{args.get('name', '')} → {args.get('new_name', '')}（{args.get('path', '')}）"
     elif name == "http_request":
         detail = f"{str(args.get('method') or 'GET').upper()} {args.get('url', '')}"
+    elif name == "check_dependencies":
+        detail = str(args.get("path") or "整个项目")
     elif name == "edit_pdf":
         files = list(dict.fromkeys(os.path.basename(str(p.get("file", ""))) for p in args.get("parts") or [] if isinstance(p, dict)))
         detail = "、".join(files[:4]) + ("…" if len(files) > 4 else "") + f" → {args.get('output', '')}"
@@ -1921,6 +1923,8 @@ def _no_one_to_ask(name: str, args: dict) -> str:
         return ""
     if name == "read_mcp":
         return "已拒绝：子 Agent 不能读 MCP 服务的资源和提示词，那是用户的外部服务和真实数据。把需要的写进结果，交回主会话去读。"
+    if name == "check_dependencies":
+        return "已拒绝：子 Agent 不能把依赖清单发出去核对，那要先问用户。写进结果，交回主会话去查。"
     if name == "http_request":
         from .tools_http import confirmation
         if not confirmation(args)[1]:            # 第二项是能记住的来源：只有本机地址有
@@ -2175,7 +2179,7 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             logger.warning(f"拒绝 MCP 调用 {mcp_name}：{_mcp_refusal[:40]}")
             return
     _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr"}
-    _asks_first = _git_write_tools | {"http_request", "read_mcp"}
+    _asks_first = _git_write_tools | {"http_request", "check_dependencies", "read_mcp"}
     if _refused := _no_one_to_ask(name, args):
         state.chat_history.append(ToolMessage(content=_refused, tool_call_id=call_id))
         logger.warning(f"子 Agent 调 {name} 没让")
@@ -2195,6 +2199,10 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             if name == "http_request":
                 from .tools_http import confirmation as _http_card
                 _msg, _what = _http_card(args)       # _what：能记住的来源，空串 = 不能记住
+                _kind = KIND_HTTP
+            elif name == "check_dependencies":
+                from .tools_deps import confirmation as _deps_card
+                _msg, _what = _deps_card(args)
                 _kind = KIND_HTTP
             elif name == "read_mcp":
                 _msg = f"将从 MCP 服务 {args.get('server', '')} 读取:\n" + _pretty_args({k: v for k, v in args.items() if k != "server" and v})

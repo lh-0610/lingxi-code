@@ -142,7 +142,7 @@ def command_fields(*, name="", description="", body="", source=sc.SOURCE_MINE, p
 
 SCHEDULE_HINT = "灵犀开着才跑，收在托盘里也算"
 _ACCESS_NOTES = {
-    schedules.READ: "只看不动：读文件、查 Git 记录、搜网页。记住过的权限也不算",
+    schedules.READ: "只看不动：读文件、查 Git 记录、搜网页。记住过的权限也不算，只有核对依赖漏洞例外",
     schedules.EDIT: "能改这个项目里的文件，命令只能跑你记住过的，不跑测试。删除、移动、改项目外的不行",
     schedules.RUN: "再加上命令和测试。删除、Git 提交和推送、发布、改系统设置的会拦下，但它自己写的脚本里做的拦不全：只交给信得过的活",
 }

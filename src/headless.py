@@ -137,7 +137,7 @@ def ledger_summary(sess):
 
 _KIND_WHAT = {
     "git_write": "Git 写操作", "mcp": "调用 MCP 工具", "spawn_agents": "派出并行子 Agent",
-    "browser": "这个浏览器操作",
+    "browser": "这个浏览器操作", "http": "往外发这个请求",
 }
 _OP_WHAT = {"edit": "改文件", "copy": "复制文件", "delete": "删除文件", "move": "移动文件",
             "outside": "改项目外的文件"}
