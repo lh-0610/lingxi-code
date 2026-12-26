@@ -4,6 +4,8 @@ exports.same = void 0;
 exports.fit = fit;
 exports.load = load;
 exports.save = save;
+exports.loadLook = loadLook;
+exports.saveLook = saveLook;
 const node_fs_1 = require("node:fs");
 const GRIP = { width: 120, height: 24 };
 function fit(saved, areas, min) {
@@ -34,5 +36,22 @@ function save(file, place) {
     }
     catch (e) {
         console.error('窗口位置没存下：', e);
+    }
+}
+function loadLook(file) {
+    try {
+        const { back, ink } = JSON.parse((0, node_fs_1.readFileSync)(file, 'utf8'));
+        if ([back, ink].every(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)))
+            return { back, ink };
+    }
+    catch { }
+    return { back: '#ffffff', ink: '#222838' };
+}
+function saveLook(file, look) {
+    try {
+        (0, node_fs_1.writeFileSync)(file, JSON.stringify(look));
+    }
+    catch (e) {
+        console.error('颜色没存下：', e);
     }
 }

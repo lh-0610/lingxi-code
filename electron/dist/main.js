@@ -60,10 +60,11 @@ electron_1.protocol.registerSchemesAsPrivileged([{ scheme: page_1.SCHEME, privil
 if (!electron_1.app.requestSingleInstanceLock())
     electron_1.app.exit(0);
 const ANSWER_MS = opts.answerMs ?? 4000;
-const PLACE = (0, node_path_1.join)(electron_1.app.getPath('userData'), 'window.json');
+const PLACE = (0, node_path_1.join)(electron_1.app.getPath('userData'), 'window.json'), LOOK = (0, node_path_1.join)(electron_1.app.getPath('userData'), 'look.json');
 const MIN = { width: 600, height: 400 };
 let win, backend, page = '', html = '';
 let site;
+let look = place.loadLook(LOOK);
 let leaving = false;
 let then = null;
 let over = false;
@@ -92,10 +93,12 @@ const say = (text, ms = 2500) => {
 };
 const explain = (title, text, buttons) => show(freshId(), (0, page_1.plainPage)(title, text, buttons), buttons.map(([name]) => name));
 const HEARD = {
-    load: (id) => show(id, (0, page_1.pageHtml)(root)),
+    load: (id) => show(id, (0, page_1.pageHtml)(root, look)),
     paint: (color, { ink }) => {
         win.setBackgroundColor(color);
         win.setTitleBarOverlay({ color: '#00000000', symbolColor: ink, height: 55 });
+        if (color !== look.back || ink !== look.ink)
+            place.saveLook(LOOK, look = { back: color, ink });
     },
     toast: (text, { ms }) => say(text, ms),
     blocked: (name) => say(`原型里还没有「${name}」，按取消处理`, 3500),
@@ -316,7 +319,7 @@ function start() {
         },
     });
     stand(true);
-    show(id, (0, page_1.pageHtml)(root));
+    show(id, (0, page_1.pageHtml)(root, look));
 }
 const DO = { restart, reload: () => backend.tell({ reload: true }), quit: () => wantOut() };
 const ours = (event) => event.sender === win?.webContents && event.senderFrame === win.webContents.mainFrame;
@@ -355,7 +358,7 @@ function open() {
     }
     win = new electron_1.BrowserWindow({
         ...at, minWidth: MIN.width, minHeight: MIN.height, skipTaskbar: !!opts.quiet, show: false, title: '灵犀', icon: (0, node_path_1.join)(root, 'icon.ico'),
-        titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', height: 55 }, backgroundColor: '#f7f8fb',
+        titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: look.ink, height: 55 }, backgroundColor: look.back,
         webPreferences: {
             preload: (0, node_path_1.join)(__dirname, 'preload.js'), session: ui, sandbox: true, contextIsolation: true, nodeIntegration: false,
             webviewTag: false, navigateOnDragDrop: false, spellcheck: false, devTools: !!opts.devTools,
@@ -404,7 +407,7 @@ function open() {
         lost('页面被换掉了'); });
     web.on('did-finish-load', () => mark('loaded'));
     web.on('dom-ready', () => web.insertCSS(`
-    #top, #side { -webkit-app-region: drag } #top :is(button, a, input, [role]), #side > :not(.brand), #file, #task, #popups .pscrim > *, #popups .pback { -webkit-app-region: no-drag }`));
+    #top, #side, #boot { -webkit-app-region: drag } #top :is(button, a, input, [role]), #side > :not(.brand), #file, #task, #popups .pscrim > *, #popups .pback { -webkit-app-region: no-drag }`));
     const lost = (why) => {
         if (leaving)
             return;

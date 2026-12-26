@@ -3,16 +3,17 @@ import type { Session } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Look } from './place';
 
 export const SCHEME = 'lx';
 
-/** 和 web_message_view._page_html 照同一份模板拼，CSP 一样：只认带一次性编号的那段脚本，不许任何网络请求。 */
-export function pageHtml(root: string) {
+/** 照 page.html 拼：只认带一次性编号的那段脚本，不许任何网络请求。look：启动画面用什么颜色（web/src/shell/boot.css）。 */
+export function pageHtml(root: string, look: Look) {
   const read = (name: string) => readFileSync(join(root, 'src', 'ui', 'web', name), 'utf8');
   const nonce = randomBytes(16).toString('base64url');
   const parts: Record<string, string> = {
     csp: `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:`,
-    css: read('messages.css'), nonce, script: read('messages.js').replaceAll('</script', '<\\/script'),
+    css: `:root{--boot-back:${look.back};--boot-ink:${look.ink}}${read('messages.css')}`, nonce, script: read('messages.js').replaceAll('</script', '<\\/script'),
   };
   return read('page.html').trim().replace(/\{\{(\w+)\}\}/g, (_all, name: string) => parts[name]!);
 }

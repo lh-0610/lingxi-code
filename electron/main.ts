@@ -38,11 +38,12 @@ protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: 
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
 const ANSWER_MS = opts.answerMs ?? 4000;                      // 点了退出，后台多久没回话就当它卡住了
-const PLACE = join(app.getPath('userData'), 'window.json');
+const PLACE = join(app.getPath('userData'), 'window.json'), LOOK = join(app.getPath('userData'), 'look.json');
 const MIN = { width: 600, height: 400 };
 
 let win: BrowserWindow, backend: Backend, page = '', html = '';
 let site: Browser;                               // 侧栏浏览器（browser.ts）
+let look = place.loadLook(LOOK);         // 上次的颜色，启动画面用
 let leaving = false;                    // 正等后台收拾：退出或者重启
 let then: (() => void) | null = null;                        // 等它收拾完做什么
 let over = false;                       // 都收拾完了，窗口可以真关
@@ -76,10 +77,11 @@ const explain = (title: string, text: string, buttons: Button[]) => show(freshId
 // ── 后台说的 ──
 interface Pick { id: number; what: string; title?: string; at?: string; filters: FileFilter[] }
 const HEARD: Record<string, (what: any, words: any) => void> = {
-  load: (id: string) => show(id, pageHtml(root)),
+  load: (id: string) => show(id, pageHtml(root, look)),
   paint: (color: string, { ink }: { ink: string }) => {
     win.setBackgroundColor(color);
     win.setTitleBarOverlay({ color: '#00000000', symbolColor: ink, height: 55 });
+    if (color !== look.back || ink !== look.ink) place.saveLook(LOOK, look = { back: color, ink });
   },
   toast: (text: string, { ms }: { ms?: number }) => say(text, ms),
   blocked: (name: string) => say(`原型里还没有「${name}」，按取消处理`, 3500),
@@ -285,7 +287,7 @@ function start() {
     },
   });
   stand(true);
-  show(id, pageHtml(root));             // 不等后台：页面先加载，它说的话在管道里排着
+  show(id, pageHtml(root, look));             // 不等后台：页面先加载，它说的话在管道里排着
 }
 
 const DO: Record<string, () => void> = { restart, reload: () => backend.tell({ reload: true }), quit: () => wantOut() };
@@ -322,7 +324,7 @@ function open() {
   if (opts.quiet) { marks.place = { ...at, maximized: !!last?.maximized }; at.x = (at.x ?? 0) + shift; at.y ??= 0; }
   win = new BrowserWindow({
     ...at, minWidth: MIN.width, minHeight: MIN.height, skipTaskbar: !!opts.quiet, show: false, title: '灵犀', icon: join(root, 'icon.ico'),
-    titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', height: 55 }, backgroundColor: '#f7f8fb',
+    titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: look.ink, height: 55 }, backgroundColor: look.back,
     webPreferences: {
       preload: join(__dirname, 'preload.js'), session: ui, sandbox: true, contextIsolation: true, nodeIntegration: false,
       webviewTag: false, navigateOnDragDrop: false, spellcheck: false, devTools: !!opts.devTools,
@@ -366,7 +368,7 @@ function open() {
   // 空白处拖窗口：能点的都不算。写在这里，不写进网页的样式。弹窗开着时顶上空白处照样能拖；
   // 菜单开着时哪儿都不能拖，点一下是收起它
   web.on('dom-ready', () => web.insertCSS(`
-    #top, #side { -webkit-app-region: drag } #top :is(button, a, input, [role]), #side > :not(.brand), #file, #task, #popups .pscrim > *, #popups .pback { -webkit-app-region: no-drag }`));
+    #top, #side, #boot { -webkit-app-region: drag } #top :is(button, a, input, [role]), #side > :not(.brand), #file, #task, #popups .pscrim > *, #popups .pback { -webkit-app-region: no-drag }`));
   const lost = (why: string) => {
     if (leaving) return;
     if (backend.gone) explain('后台进程没了', '没做完的事都停了，等着你确认的操作一律没有执行。', [['restart', '重新启动'], ['quit', '退出']]);

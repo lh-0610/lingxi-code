@@ -106,6 +106,24 @@ def shell(tmp_path):
     s.p.wait(10)
 
 
+def test_nothing_half_drawn_shows_while_it_starts(tmp_path):
+    """窗口一秒就开，后台要十来秒：这期间只有启动画面，露不出没颜色、没图标的框架，按键也落不到它们上面（用户截图反馈）。"""
+    s = Shell(str(tmp_path))
+    try:
+        s.until("!!document.querySelector('#side .brand') && !!document.querySelector('#boot')", 30)
+        assert s.js("document.body.classList.contains('boot')"), "后台这么快就好了？那这条没试到"
+        seen = "[...document.querySelectorAll('body *')].filter(e => e.checkVisibility({ visibilityProperty: true }) && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())).map(e => e.innerText)"
+        assert s.js(seen) == ["灵", "正在启动…", "还在准备，刚装好的第一次会久一些"]
+        assert s.js("(document.querySelector('#side button').focus(), document.activeElement === document.body)")
+        s.ready()
+        assert not s.js("document.querySelector('#boot').checkVisibility()") and "正在启动" not in "".join(s.js(seen))
+        s.until("document.activeElement === document.querySelector('#input')", 5)       # 打开就能打字
+    finally:
+        s.ask("close")
+        s.p.stdin.close()
+        s.p.wait(20)
+
+
 def test_the_page_is_closed_off_and_a_card_works(shell):
     s = shell
     at = s.ask("state")["bounds"]

@@ -1,4 +1,4 @@
-/** 窗口上次摆在哪、多大、是不是最大化：存在外壳自己的数据目录里，下次照样开。 */
+/** 窗口上次摆在哪、多大、是不是最大化，上次是什么颜色：存在外壳自己的数据目录里，下次照样开。 */
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { Rect, Size } from './types';
 
@@ -28,4 +28,20 @@ export function load(file: string): Partial<Place> | null {
 
 export function save(file: string, place: Place) {
   try { writeFileSync(file, JSON.stringify(place)); } catch (e) { console.error('窗口位置没存下：', e); }
+}
+
+/** 底色、字的颜色：后台就绪之前的启动画面用上次主题的，深色的人不会先被白屏闪一下。 */
+export interface Look { back: string; ink: string }
+
+/** 会写进页面的样式里：不是颜色的一律不要，用默认的（浅色主题）。 */
+export function loadLook(file: string): Look {
+  try {
+    const { back, ink } = JSON.parse(readFileSync(file, 'utf8'));
+    if ([back, ink].every(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c))) return { back, ink };
+  } catch { /* 第一次开，还没有 */ }
+  return { back: '#ffffff', ink: '#222838' };
+}
+
+export function saveLook(file: string, look: Look) {
+  try { writeFileSync(file, JSON.stringify(look)); } catch (e) { console.error('颜色没存下：', e); }
 }

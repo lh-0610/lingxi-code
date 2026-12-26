@@ -231,6 +231,22 @@ def test_the_window_comes_back_where_it_was():
     assert dict(zip(cases, got)) == {name: want for name, (_s, _a, want) in cases.items()}
 
 
+def test_the_first_picture_wears_last_times_colours(tmp_path):
+    """后台就绪之前的启动画面用上次主题的颜色。存着的会写进页面的样式里：不是颜色的一律不要。"""
+    first = {"back": "#ffffff", "ink": "#222838"}
+    cases = [('{"back":"#16181d","ink":"#E7E9EE"}', {"back": "#16181d", "ink": "#E7E9EE"}), ("", first), ("null", first), ("坏了", first),
+             ('{"back":"#16181d"}', first), ('{"back":"#fff}</style><script>1</script>","ink":"#222838"}', first), ('{"back":["#16181d"],"ink":"#222838"}', first)]
+    for i, (text, _want) in enumerate(cases):
+        (tmp_path / f"{i}.json").write_text(text, encoding="utf-8")
+    where, root = json.dumps(str(tmp_path)), json.dumps(run_shell.ROOT)
+    got = node(f"""const {{ loadLook, saveLook }} = require('./place.js'), {{ pageHtml }} = require('./page.js'), {{ join }} = require('node:path');
+        const read = [...Array({len(cases)}).keys(), 'none'].map(i => loadLook(join({where}, i + '.json')));
+        saveLook(join({where}, 'new.json'), read[0]);
+        const html = pageHtml({root}, read[0]);
+        console.log(JSON.stringify([read, loadLook(join({where}, 'new.json')), html.includes(':root{{--boot-back:#16181d;--boot-ink:#E7E9EE}}'), /<body class="boot">/.test(html)]))""")
+    assert got == [[want for _text, want in cases] + [first], cases[0][1], True, True]
+
+
 def test_the_tray_menu_offers_to_ask_again_only_when_remembered():
     got = node("""
         const load = require('node:module')._load, set = [];

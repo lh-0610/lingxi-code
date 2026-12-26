@@ -17,6 +17,7 @@ import './header/header.css';
 import './panels/panels.css';
 import './panels/site.css';
 import './popup/popup.css';
+import './shell/boot.css';
 
 side.mount(document.getElementById('side')!);
 header.mount(document.getElementById('top')!);
@@ -25,6 +26,7 @@ messages.mount(document.getElementById('col')!);
 composer.mount(document.getElementById('composer')!);
 popup.mount(document.getElementById('popups')!, document.getElementById('foot')!);
 connect(batch => {
+  if (batch.some(op => op[0] === 'setup')) document.body.classList.remove('boot');      // 第一批什么都带齐了。先露出来再摆：藏着的输入框拿不到光标
   shell.apply(batch.filter(shell.isMine));              // 先摆好位置，再定输入区的高度，消息区最后滚到底
   side.apply(batch.filter(side.isMine));
   header.apply(batch.filter(header.isMine));

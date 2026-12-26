@@ -14,7 +14,7 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/protocol.gen.ts      # 生成的，不手改
   src/shared/              # 各块共用：bridge 通道、html 不可信内容、ui 图标 / 按钮 / 展开收起、clock 走秒、format
   src/main.tsx             # 入口：一批操作按名字分给下面几块
-  src/shell/               # 窗口的摆法：各块离窗口四边多远（layout）
+  src/shell/               # 窗口的摆法：各块离窗口四边多远（layout）、启动画面（boot.css）
   src/side/                # 侧栏：app 应用操作和整块布局 · List 会话列表 · SearchBox
   src/header/              # 顶栏
   src/panels/              # 右侧面板：app 应用操作 · Shell 文件面板的外壳 · Bodies 文件差异和文档预览 · diff 差异正文 · pages 文档的页面 · picking 拖着选字 · held 选中的字 · Task 任务面板 · Background 后台任务页 · output 命令输出 · Edge 左边缘的拖动条
@@ -244,6 +244,7 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
 - **只开一个**有两层：Electron 的（按 `userData`）管再点图标，把窗口拿出来，正在退的话收拾完接着开；Python 的（`single_instance`，按数据目录）管和别的灵犀（包括装着的旧版）抢同一份数据，把那个窗口叫出来、自己退，叫不应就说清楚，绝不两个一起用
 - **后台没了**：窗口换成说明页，不在最前就再弹一条（不看通知设置）。没有后台时关窗口就是退出，没东西可留
 - **窗口位置**存在 `userData/window.json`，标题栏那一条落不到现有屏幕上的只留大小
+- **启动画面**（`web/src/shell/boot.css`，写在 `page.html` 里）：窗口一秒就开，后台要十来秒，颜色、图标、列表都等它给。第一批（带 `setup` 的那批，什么都齐了）到之前页面是 `body.boot`：只画「正在启动…」，别的藏着、按不到。底色和字色用上次主题的，外壳记在 `userData/look.json`
 - **窗口被盖住也不停画**（关掉 `CalculateNativeWinOcclusion`）：不然灵犀在后台点侧栏浏览器，页面收不到
 - **侧栏浏览器的网页是盖在界面页上面的单独一层**（`src/ui/shell_browser.py` 的 `place_site`）：画在文件面板给内容留出来的那一块，工具条这些界面页自己画，挪动照旧等界面画到了再挪；弹窗、盖得到它的菜单开着时整个收起来、垫一张截图（先说收、再画弹窗，走同一根管道不会乱），任务面板的浮层压着时只露没被压住的那截、里面不重排。它的界面见 subsystems.md「浏览器的界面」
 - **键盘在网页里时界面看不见**，由主进程说一声（`main.ts` 的 `siteFocus` → `lx-elsewhere`）：确认卡不再接快捷键、新来的弹窗等停手两秒；正拿着键盘的网页被收起来，也等停手两秒才把键盘给界面

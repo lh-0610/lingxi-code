@@ -8,12 +8,12 @@ const node_crypto_1 = require("node:crypto");
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 exports.SCHEME = 'lx';
-function pageHtml(root) {
+function pageHtml(root, look) {
     const read = (name) => (0, node_fs_1.readFileSync)((0, node_path_1.join)(root, 'src', 'ui', 'web', name), 'utf8');
     const nonce = (0, node_crypto_1.randomBytes)(16).toString('base64url');
     const parts = {
         csp: `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:`,
-        css: read('messages.css'), nonce, script: read('messages.js').replaceAll('</script', '<\\/script'),
+        css: `:root{--boot-back:${look.back};--boot-ink:${look.ink}}${read('messages.css')}`, nonce, script: read('messages.js').replaceAll('</script', '<\\/script'),
     };
     return read('page.html').trim().replace(/\{\{(\w+)\}\}/g, (_all, name) => parts[name]);
 }

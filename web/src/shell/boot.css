@@ -1,0 +1,15 @@
+/* 启动画面：窗口一秒就开，后台要十来秒才就绪，颜色、图标、列表都等它给。到齐之前盖着这一张，别的一律不画、也按不到。
+   两个颜色是上次的主题，由外壳写进来（electron/page.ts）。 */
+#boot { display: none; }
+.boot > :not(#boot) { visibility: hidden !important; }
+.boot #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+              font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--boot-ink, #222838); background: var(--boot-back, #ffffff);
+              user-select: none; cursor: default; }
+#boot > * { animation: booting .25s .15s both; } @keyframes booting { from { opacity: 0; } }          /* 重新加载时一闪就过，别闪出字来 */
+#boot b { width: 56px; height: 56px; border-radius: 50%; display: grid; place-content: center; font: 600 24px/1 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+          color: #6573f2; background: color-mix(in srgb, #6573f2 13%, transparent); }
+#boot i { position: relative; width: 132px; height: 3px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, currentColor 10%, transparent); }
+#boot i::before { content: ""; position: absolute; inset: 0; width: 40%; border-radius: 2px; background: #6573f2; animation: bootrun 1.3s ease-in-out infinite; }
+@keyframes bootrun { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+#boot small { height: 20px; font-size: 12px; opacity: .65; } #boot small span { animation: booting .3s 20s both; }
+@media (prefers-reduced-motion: reduce) { #boot i::before { width: 100%; animation: none; opacity: .5; } }
