@@ -149,6 +149,6 @@ class WebBackground(Box):
         """用户主动点的：导航放行、不需确认，来源加进这条命令所属会话的白名单。网址是这里认出来的，不收网页传来的。"""
         from ..background import dev_server_url
         snap = self._desk.snapshots.get(self._ids.get(key))
-        url = dev_server_url(snap) if snap is not None else ""
+        url = dev_server_url(snap) if snap is not None and snap.get("kind") != "agent" else ""
         if url and self.open_browser_fn is not None:
             self.open_browser_fn(url, owner_session(snap) or _session.get_active())

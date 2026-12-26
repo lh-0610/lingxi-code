@@ -124,6 +124,7 @@ src/                     # 主代码
   code_graph.py          # 文件之间的引用图（A 用到 B 定义的名字）+ PageRank，供代码地图 / related_files
   repo_map.py            # 开工前按任务挑出相关文件的代码地图
   lsp_client.py          # find_definition/find_references 的后端：LSP → jedi → 降级链
+  agent_watch.py         # 派出去的子 Agent 各在干什么：给「后台」那一页看、单独停一个
   subagent.py            # 并行子 Agent（spawn_agents 实现：各自在隔离 worktree 跑、合并改动；HeadlessUI 内部协议）
   worktree.py            # git worktree 隔离区（创建/完成/清理；子 Agent 沙箱根）
   mcp_client.py          # MCP 客户端：常驻 asyncio loop 连外部 server，远程工具包成 StructuredTool 注入

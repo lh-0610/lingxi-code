@@ -7,7 +7,7 @@ import threading
 
 from langchain_core.messages import HumanMessage
 
-from .. import background
+from .. import agent_watch, background
 from .. import session as _session
 
 NOTE_MAX = 160           # 停止的回执最多显示这么多字，完整的在悬停提示里
@@ -17,6 +17,10 @@ _BADGES = {"badge_warn_text": "badge_warn_bg", "badge_done_text": "badge_done_bg
 
 def process_status(snap, *, busy=False):
     """只报告主进程事实；正常退出不等于代码验证或任务完成。"""
+    if snap.get("kind") == "agent":
+        if snap["running"]:
+            return ("正在停下" if snap["stop_requested"] else snap["doing"]), "badge_run_text"
+        return snap["end"][:40], "badge_done_text" if snap["end"].startswith("跑完了") else "text_dim" if snap["end"].startswith("停下了") else "badge_warn_text"
     running = snap.get("running")
     if running is None:
         return "状态未知", "badge_warn_text"
@@ -38,6 +42,8 @@ def process_status(snap, *, busy=False):
 
 
 def output_notes(snap):
+    if snap.get("kind") == "agent":
+        return "它一路做了什么：说的话、调的工具（→）、工具回的开头。它自己的报告会交给派它的那个对话。"
     notes = []
     if snap.get("output_truncated"):
         notes.append(f"仅保留最新输出；较早的 {snap.get('output_dropped_chars', 0):,} "
@@ -94,7 +100,7 @@ class BackgroundDesk:
     def refresh(self) -> bool:
         owner = _session.get_active().background_owner_id if self.mine else None
         try:
-            snaps = background.list_snapshots(owner_id=owner)
+            snaps = background.list_snapshots(owner_id=owner) + agent_watch.snapshots(owner)
         except Exception as exc:
             self.error = f"刷新失败，以下为旧数据：{type(exc).__name__}: {exc}"
             return False
@@ -119,7 +125,7 @@ class BackgroundDesk:
         if self.snapshots:
             return ""
         return ("当前会话没有后台任务，可切换到“全部会话”查看其他来源。" if self.mine
-                else "还没有后台任务。让灵犀在后台运行命令后，即可在这里查看。")
+                else "还没有后台任务。灵犀在后台跑的命令、派出去的子 Agent，都会列在这里。")
 
     def rows(self) -> list:
         out = []
@@ -146,6 +152,14 @@ class BackgroundDesk:
         # 停过但没停下来才叫「重试停止」；已经退出了按钮只是灰着，不再提示重试
         retry = s.get("stop_requested") and s["running"] is not False
         cwd = s.get("cwd") or "未知"
+        if s.get("kind") == "agent":
+            from ..models import MODEL_LIST
+            model = MODEL_LIST[s["model"]][0] if s["model"] < len(MODEL_LIST) else "未知"
+            return view | {
+                "id": bg_id, "title": process_status(s)[0], "command": s["command"], "cwd": f"在哪干活：{cwd}", "warn": False, "note": output_notes(s),
+                "info": f"要做的：{s['command']}\n派它的：{source(s)}\n模型：{model}\n项目：{s.get('project') or '无项目'}\n在哪干活：{cwd}\n开始：{s['started_iso']}   编号：{bg_id}"
+                        + (f"\n结果：{s['end']}" if s["end"] else ""),
+                "stop": "停止中…" if s["stop_requested"] and s["running"] else "停止这个子 Agent", "can_stop": s["running"] and not s["stop_requested"] and not self.error}
         return view | {
             "id": bg_id, "title": process_status(s, busy=bg_id in self.busy)[0], "command": s["command"], "cwd": f"工作目录：{cwd}",
             "info": (f"命令：{s['command']}\n来源：{source(s)}（会话 id：{s['session_id']}）\n"
@@ -159,6 +173,8 @@ class BackgroundDesk:
 
     def output(self) -> str:
         s = self.snapshots.get(self.selected)
+        if s is not None and s.get("kind") == "agent":
+            return agent_watch.transcript(self.selected)
         return "" if s is None else "".join(s["output_tail"])
 
     # ── 停 ──
@@ -167,6 +183,10 @@ class BackgroundDesk:
         """停这一条。返回 False：它已经退出、不在了或者正停着，没有请求停止，界面重新取一遍快照。"""
         if not bg_id or bg_id in self.busy or self.error:
             return True
+        if (self.snapshots.get(bg_id) or {}).get("kind") == "agent":
+            alive = agent_watch.stop(bg_id)
+            self.feedback[bg_id] = "已请它停下，做完手上这一步就停。" if alive else ""
+            return False                 # 状态变了，重新取一遍
         # 点击时重新核对，不用上次刷新的状态；管理器停之前还会再核对一次
         try:
             snap = background.get_snapshot(bg_id)

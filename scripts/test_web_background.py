@@ -105,7 +105,7 @@ class TestPage:
         assert len(texts(wide, "#file .brow")) == 2
 
     def test_nothing_to_list(self, wide, page):
-        assert texts(wide, "#file .bempty") == ["还没有后台任务。让灵犀在后台运行命令后，即可在这里查看。"]
+        assert texts(wide, "#file .bempty") == ["还没有后台任务。灵犀在后台跑的命令、派出去的子 Agent，都会列在这里。"]
 
     def test_a_failed_refresh_shows_old_data_and_stops_nothing(self, wide, page, monkeypatch):
         a = register()

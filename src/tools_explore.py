@@ -143,6 +143,8 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
     ]
     _session.register(child)
 
+    from . import agent_watch
+    watched = agent_watch.started(child, f"查代码{f'：{who.name}' if who else ''}", question, parent)
     ui = HeadlessUI(parent_ui=getattr(state, "ui_ref", None), label="探索")
     outcome = {}
 
@@ -150,12 +152,14 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
         _session.bind_thread(child)
         try:
             child.is_generating = True
+            agent_watch.running(watched)
             outcome["result"] = agent_loop(ui)
         except Exception as e:
             logger.error(f"explore 子代理失败: {e}", exc_info=True)
             outcome["result"] = AgentResult("failed", str(e))
         finally:
             child.is_generating = False
+            agent_watch.finished(watched, outcome.get("result"))
             _session.unbind_thread()
 
     started = time.monotonic()

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from . import session as _session, worktree
+from . import agent_watch, session as _session, worktree
 from .paths import logger
 from .roles import get_system_prompt
 from .agent_result import AgentResult
@@ -229,10 +229,12 @@ def _start(run: _ChildRun, parent_sess) -> None:
     run.result = None
     run.runs += 1
     run.deadline = 0.0
+    watched = agent_watch.started(run.session, f"子 Agent {run.agent_id}", run.task, parent_sess)
 
     def _runner(r=run):
         with _SEMAPHORE:
             r.started = True
+            agent_watch.running(watched)
             r.deadline = time.monotonic() + _TIMEOUT_SECONDS
             if data_dir:
                 _paths.set_data_dir(data_dir)
@@ -248,6 +250,7 @@ def _start(run: _ChildRun, parent_sess) -> None:
                 logger.error(f"子 Agent {r.agent_id} 失败: {e}", exc_info=True)
             finally:
                 r.session.is_generating = False
+                agent_watch.finished(watched, AgentResult("limit_reached", "超过时限") if r.timed_out else r.result)
                 r.finished = True
                 _session.unbind_thread()
                 if data_dir:
