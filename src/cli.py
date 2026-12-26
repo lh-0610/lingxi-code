@@ -322,6 +322,16 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
         sess.max_rounds = args.max_rounds
     state.current_project = project      # 进程级：这个进程只跑这一个任务
 
+    # 任务写成 /命令：自带的（/review、/init……）、自己的、项目的、插件的，和窗口里一样展开成全文再发。
+    # /compact、/plan 这些是窗口里的动作，这里没有对应的事可做
+    from src import slash_commands as _sc
+    command = _sc.resolve(prompt)
+    if command is not None and command[0] == "builtin":
+        err.write(f"/{command[1]} 是窗口里的命令，命令行里用不了。\n")
+        return EXIT_USAGE
+    if command is not None:
+        prompt = command[1]
+
     prev_ui = state.ui_ref
     prev_bound = _session.get_bound()
     _session.bind_thread(sess)

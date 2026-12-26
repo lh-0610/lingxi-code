@@ -571,3 +571,49 @@ def test_folders_added_in_the_window_are_there_too(env, tmp_path):
     use_model([say("好。")])
     _code, out, _err = run("--add-dir", str(dirs[1]), "--add-dir", str(dirs[0]), "--add-dir", str(dirs[1]), output="stream-json")
     assert _started(out)["extra_dirs"] == [os.path.realpath(d) for d in dirs], "重复给的不算错，也不列两遍"
+
+
+# ══════════════════════════════════════
+# 任务写成 /命令
+# ══════════════════════════════════════
+
+def _main(project, prompt, *extra):
+    from src import cli, models
+    out, err = io.StringIO(), io.StringIO()
+    name = next(m[0] for m in models.MODEL_LIST if m[1] not in ("claude-code", "ollama"))
+    code = cli.main(["-p", prompt, "--project", str(project), "--model", name, "--output", "json", *extra], stdout=out, stderr=err, shutdown=False)
+    return code, out.getvalue(), err.getvalue()
+
+
+def _sent(model) -> str:
+    """模型第一轮收到的那条用户消息（最后面还跟着一条程序加的提醒，不是它）。"""
+    from langchain_core.messages import HumanMessage
+    return str(next(m.content for m in model.seen[0] if isinstance(m, HumanMessage)))
+
+
+def test_a_slash_command_is_expanded_like_in_the_window(env):
+    """自带的、项目里的命令都认；后面带的话换进 $ARGUMENTS。以前 `-p "/review"` 是把这几个字原样发给模型。"""
+    run, use_model, project, _ = env
+    model = use_model([say("看过了。")])
+    code, out, err = _main(project, "/review src/登录")
+    assert code == 0 and "要看的：src/登录" in _sent(model) and "审查代码" in _sent(model) and "/review" not in _sent(model).splitlines()[0]
+    (project / ".lingxi" / "commands").mkdir(parents=True)
+    (project / ".lingxi" / "commands" / "发版.md").write_text("照 docs/发版.md 做：$ARGUMENTS", encoding="utf-8")
+    model = use_model([say("好。")])
+    assert _main(project, "/发版 1.2.3")[0] == 0 and _sent(model).endswith("照 docs/发版.md 做：1.2.3")
+
+
+def test_what_only_looks_like_a_command_goes_as_it_is(env):
+    run, use_model, project, _ = env
+    for prompt in ("/tmp 里有什么", "/usr/bin/python 是哪个版本", "/没有这个命令 做点事"):
+        model = use_model([say("好。")])
+        assert _main(project, prompt)[0] == 0 and _sent(model).endswith(prompt), prompt
+
+
+@pytest.mark.parametrize("prompt", ["/compact", "/plan", "/goal pytest -q", "/doctor", "/context", "/help"])
+def test_window_commands_are_refused_before_the_model_is_asked(env, prompt):
+    run, use_model, project, _ = env
+    model = use_model([say("不该问到我。")])
+    code, out, err = _main(project, prompt)
+    assert code == 2 and "是窗口里的命令，命令行里用不了" in err and out == "" and model.calls == 0
+
