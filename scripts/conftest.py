@@ -181,6 +181,14 @@ def _isolated_permission_rules(tmp_path, monkeypatch):
                         lambda: str(tmp_path / "permission_rules.json"))
 
 
+@pytest.fixture(autouse=True)
+def _no_agents_from_before():
+    """派出去过的子 Agent 是进程级的记录：留到后面，「后台」那一页就多出几行。"""
+    agents = sys.modules.get("src.agent_watch")
+    if agents is not None:
+        agents._all.clear()
+
+
 @pytest.fixture()
 def project_dir(tmp_path):
     """创建临时项目目录，并注入 state.current_project / state.ui_ref。

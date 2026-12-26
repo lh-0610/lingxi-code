@@ -305,7 +305,7 @@ class TestBackgroundPage:
 
     def test_nothing_to_show(self, panel):
         panel.refresh()
-        assert panel.page.drawn["bgPage"]["note"] == "还没有后台任务。让灵犀在后台运行命令后，即可在这里查看。"
+        assert panel.page.drawn["bgPage"]["note"] == "还没有后台任务。灵犀在后台跑的命令、派出去的子 Agent，都会列在这里。"
         panel._got_bgScope(True)
         assert panel.page.drawn["bgPage"]["note"] == "当前会话没有后台任务，可切换到“全部会话”查看其他来源。"
         assert detail(panel)["title"] == "选择任务以查看输出"
