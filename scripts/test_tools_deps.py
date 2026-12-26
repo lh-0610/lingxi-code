@@ -1,6 +1,7 @@
 """check_dependencies（src/tools_deps.py）。漏洞库是本机起的假的，不连公网。"""
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -15,7 +16,7 @@ from test_tools_fs import workspace  # noqa: F401
 
 def vuln(name, *fixed, aliases=(), level=None, summary="坏", eco="PyPI", **more):
     return {"summary": summary, "aliases": list(aliases), "affected": [{"package": {"name": name, "ecosystem": eco}, "ranges": [
-        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": f}]} for f in fixed]}], **({"database_specific": {"severity": level}} if level else {}), **more}
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, *([{"fixed": f}] if f else [])]} for f in fixed or [""]]}], **({"database_specific": {"severity": level}} if level else {}), **more}
 
 
 class Osv(BaseHTTPRequestHandler):
@@ -133,6 +134,43 @@ def test_when_the_database_misbehaves(workspace, osv, monkeypatch):  # noqa: F81
     assert "连不上" in check()
 
 
+def test_unanswered_is_not_clean(workspace, osv, monkeypatch):  # noqa: F811
+    need(workspace, "a==1\nb==1\nc==1\n")
+    osv.answer = lambda out: {"results": [None, {"error": "x"}, {}]}
+    out = check()
+    assert "核对了 1 个依赖" in out and "2 个漏洞库没答上来：a、b" in out
+    monkeypatch.setattr(T, "PAGES", 3)
+    osv.answer = lambda out: {"results": [{"next_page_token": str(len(osv.asked))} for _ in out]}
+    assert "3 个漏洞库没答上来" in check() and len(osv.asked) < 10, "翻页没完没了：有个头"
+    osv.answer, osv.hits, osv.about = None, {"a": ["GHSA-1"]}, {}
+    assert "不清楚修在哪个版本" in check(), "详情没要到，不能说还没有修好的版本"
+
+
+def test_stopping_does_not_wait_for_the_server(workspace, osv, monkeypatch):  # noqa: F811
+    need(workspace, "a==1\n")
+    hold = threading.Event()
+    osv.answer = lambda out: hold.wait(20) and {"results": out}
+    sess = session.current_session()
+    threading.Timer(.3, lambda: setattr(sess, "stop_flag", True)).start()
+    began = time.monotonic()
+    try:
+        assert "停止" in check() and time.monotonic() - began < 5
+        sess.stop_flag = False
+        monkeypatch.setattr(T, "SECONDS", .5)
+        assert "还没答完" in check()
+    finally:
+        hold.set()
+        sess.stop_flag = False
+
+
+def test_private_ones_come_first_on_the_card(workspace):  # noqa: F811
+    packages = {f"node_modules/p{n}": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/x"} for n in range(900)}
+    packages["node_modules/z-pay"] = {"version": "1.0.0", "resolved": "https://npm.corp.example/z-pay"}
+    (workspace / "package-lock.json").write_text(json.dumps({"packages": packages}), encoding="utf-8")
+    text, _ = T.confirmation({})
+    assert text.index("z-pay") < text.index("p0") and "可能是内部的包" in text and all(f"p{n}" in text for n in range(900)), "发出去的每个名字都在卡上"
+
+
 def test_stopping(workspace, osv, monkeypatch):  # noqa: F811
     need(workspace, "a==1\n")
     monkeypatch.setattr(state, "stop_flag", True)
@@ -147,7 +185,24 @@ def test_versions(small, big):
 def test_the_fix_nearest_to_what_is_installed():
     v = vuln("a", "1.5", "2.3", "3.1")
     assert [T._fixed(v, Dep("PyPI", "A", x)) for x in ("1.0", "2.0", "3.0", "4.0")] == ["1.5", "2.3", "3.1", ""]
-    assert T._fixed(v, Dep("npm", "a", "1.0")) == "" == T._fixed(v, Dep("PyPI", "b", "1.0"))
+    assert T._fixed(v, Dep("npm", "a", "1.0")) is None is T._fixed(v, Dep("PyPI", "b", "1.0")), "说的不是这个包：不知道，不能说没有修好的版本"
+    assert T._fixed(vuln("a"), Dep("PyPI", "a", "1.0")) == "" and T._fixed({}, Dep("PyPI", "a", "1.0")) is None
+    until = vuln("a")
+    until["affected"][0]["ranges"][0]["events"].append({"last_affected": "1.0"})
+    assert T._fixed(until, Dep("PyPI", "a", "1.0")) is None
+
+
+@pytest.mark.parametrize("eco, small, big", [("npm", "15.0.0-canary.180", "15.0.0"), ("npm", "15.0.0-canary.9", "15.0.0-canary.180"), ("Go", "0.3.1-0.20210101000000-abcdef", "0.3.1"), ("crates.io", "1.0.0-nightly", "1.0.0"),
+                                             ("npm", "1.0.0-next.1", "1.0.0"), ("npm", "1.0.0-alpha", "1.0.0-alpha.1"), ("NuGet", "8.0.0-preview.1", "8.0.0"), ("npm", "1.9.0", "1.10.0"), ("npm", "1.0.0-1", "1.0.0-a")])
+def test_versions_where_a_dash_means_not_yet(eco, small, big):
+    assert T._key(small, eco) < T._key(big, eco) and T._key("v1.0.0+build", eco) == T._key("1.0", eco)
+
+
+def test_a_release_is_never_told_to_go_back_to_a_preview():
+    v = vuln("next", "15.0.0-canary.180", "15.2.0-canary.1", "15.1.0", eco="npm")
+    assert T._fixed(v, Dep("npm", "next", "15.0.0")) == "15.1.0" and T._fixed(v, Dep("npm", "next", "15.0.0-canary.5")) == "15.0.0-canary.180"
+    assert T._fixed(vuln("next", "15.0.0", eco="npm"), Dep("npm", "next", "15.0.0-canary.200")) == "15.0.0"
+    assert T._fixed(vuln("next", "16.0.0-beta.1", eco="npm"), Dep("npm", "next", "15.0.0")) == "16.0.0-beta.1", "只有预发布版修了：照实说"
     assert T._merge(["X"], {"X": vuln("a", withdrawn="2025")}, Dep("PyPI", "a", "1")) == [], "撤回了的不算"
 
 
