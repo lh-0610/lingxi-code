@@ -577,3 +577,56 @@ class TestEvictionAndCleanup:
         assert echo["end_kind"] == "natural" and not echo["stop_requested"]
         assert all(s["running"] is False for s in snaps)
         assert any(s["stop_requested"] for s in snaps)
+
+
+class TestWaitForOutput:
+    """read_background_output(wait_for=…)：等到输出里出那句话再回来，不用模型隔一会儿读一次。"""
+
+    def _start(self, code):
+        return _bg_id_from(run_command.func(f'"{sys.executable}" -u -c "{code}"', background=True))
+
+    def test_returns_as_soon_as_the_words_show_up(self, bg_env):
+        bg_id = self._start("import time; print('starting', flush=True); time.sleep(1.2); print('Server READY on 8000', flush=True); time.sleep(30)")
+        start = time.monotonic()
+        out = read_background_output.func(bg_id, wait_for="server ready", timeout=20)
+        took = time.monotonic() - start
+        assert "等到了「server ready」" in out and "Server READY on 8000" in out and "运行中" in out
+        assert 0.8 < took < 10, took                     # 真等了，又没等到超时
+        assert "等到了" in read_background_output.func(bg_id, wait_for="starting", timeout=20), "之前出过的也算"
+
+    def test_gives_up_when_the_time_is_over(self, bg_env):
+        bg_id = self._start("import time; print('working', flush=True); time.sleep(30)")
+        start = time.monotonic()
+        out = read_background_output.func(bg_id, wait_for="never-printed", timeout=1)
+        assert "等了 1 秒" in out and "还没有「never-printed」" in out and "working" in out
+        assert 0.9 < time.monotonic() - start < 6
+
+    def test_the_wait_is_capped(self, bg_env, monkeypatch):
+        """写多大都不超过上限；不是数的按默认。"""
+        from src import tools_exec
+        bg_id = self._start("import time; time.sleep(30)")
+        monkeypatch.setattr(tools_exec, "BG_WAIT_MAX_S", 1)
+        assert "等了 1 秒" in read_background_output.func(bg_id, wait_for="never-printed", timeout=99999)
+        monkeypatch.setattr(tools_exec, "BG_WAIT_DEFAULT_S", 1)
+        assert "等了 1 秒" in read_background_output.func(bg_id, wait_for="never-printed", timeout="不是数")
+
+    def test_stops_waiting_when_the_command_ends(self, bg_env):
+        bg_id = self._start("import time; time.sleep(0.8); print('bye', flush=True)")
+        start = time.monotonic()
+        out = read_background_output.func(bg_id, wait_for="never-printed", timeout=60)
+        assert "命令已经结束，输出里没有「never-printed」" in out and "bye" in out and time.monotonic() - start < 20
+
+    def test_stop_button_ends_the_wait(self, bg_env, monkeypatch):
+        bg_id = self._start("import time; time.sleep(30)")
+        threading.Timer(0.6, lambda: setattr(state, "stop_flag", True)).start()
+        monkeypatch.setattr(state, "stop_flag", False)
+        start = time.monotonic()
+        out = read_background_output.func(bg_id, wait_for="never-printed", timeout=60)
+        assert "用户按了停止" in out and time.monotonic() - start < 10
+
+    def test_unknown_command_and_blank_words(self, bg_env):
+        assert "未找到" in read_background_output.func("bg999-deadbeef", wait_for="x", timeout=5)
+        bg_id = self._start("import time; print('hi', flush=True); time.sleep(30)")
+        start = time.monotonic()
+        assert "等" not in read_background_output.func(bg_id, wait_for="   ", timeout=60).splitlines()[0] and time.monotonic() - start < 3
+

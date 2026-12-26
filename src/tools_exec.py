@@ -99,7 +99,7 @@ def run_command(command: str, timeout: int | None = None, background: bool = Fal
     Args:
         command: 要执行的命令。跑多行脚本写 "python -"（或 "node -"），代码放进 stdin——别拼 python -c，也别在项目里写临时脚本。
         timeout: 超时秒数，默认 300，最多 600。
-        background: True 时转后台运行（dev server、watch 等长服务），立即返回 bg_id，用 read_background_output / stop_background_command 管理。不能和 stdin 一起用。
+        background: True 时转后台运行（dev server、watch 等长服务），立即返回 bg_id，用 read_background_output（等它起好就写 wait_for）/ stop_background_command 管理。不能和 stdin 一起用。
         stdin: 交给命令标准输入的文本。
         interactive: 和 background 一起用：之后要用 send_input 给它打字时写 True。
         admin: 命令平时不带管理员权限跑。确实要管理员的（装软件、改系统设置、写系统目录）才写 True，每次都会问用户，只能在前台跑。
@@ -425,22 +425,59 @@ run_command.description += (
 # ══════════════════════════════════════
 
 
+BG_WAIT_DEFAULT_S, BG_WAIT_MAX_S, _BG_WAIT_POLL_S = 30, 600, 0.2
+
+
+def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
+    """等后台命令的输出里出现 want（不分大小写；还留在缓冲里的旧输出也算）。命令结束、到时间、用户按了停止都不再等。
+    返回 (最后看到的快照；找不到这个命令是 None, 给模型的一句话)。"""
+    try:
+        limit = max(1, min(int(seconds), BG_WAIT_MAX_S))
+    except (TypeError, ValueError):
+        limit = BG_WAIT_DEFAULT_S
+    needle, shown, seen, start = want.casefold(), want[:80], None, time.monotonic()
+    while True:
+        snap = _bg.get_snapshot(bg_id, owner_id=owner_id)
+        if snap is None:
+            return None, ""
+        partial = snap["output_partial"] or ""
+        mark = (snap["output_total_chars"], len(partial))
+        if mark != seen:                                 # 有新输出才重新找：缓冲可能有几十万字
+            seen = mark
+            if needle in ("".join(snap["output_tail"]) + partial).casefold():
+                return snap, f"（等到了「{shown}」，等了 {int(time.monotonic() - start)} 秒）"
+        if snap["running"] is False and snap["output_complete"]:
+            return snap, f"（命令已经结束，输出里没有「{shown}」）"
+        if getattr(state, "stop_flag", False):
+            return snap, "（用户按了停止，没有接着等）"
+        if time.monotonic() - start >= limit:
+            return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，命令还在跑。要接着等就再调一次）"
+        time.sleep(_BG_WAIT_POLL_S)
+
+
 @tool(parse_docstring=True)
-def read_background_output(bg_id: str, tail: int = 50) -> str:
-    """读一个后台命令最近的输出。
+def read_background_output(bg_id: str, tail: int = 50, wait_for: str = "", timeout: int = BG_WAIT_DEFAULT_S) -> str:
+    """读一个后台命令最近的输出。要等它出某句话（服务起好了、编译完了）就写 wait_for，不用隔一会儿读一次。
 
     Args:
         bg_id: run_command(background=True) 返回的 bg_id。
         tail: 读最后多少行，≤0 读全部缓冲（仍有字数上限）。
+        wait_for: 等输出里出现这段文字再返回（不分大小写，之前出过的也算）；命令结束、过了 timeout 秒也会返回。
+        timeout: 写了 wait_for 时最多等多少秒，最多 600。
     """
-    snap = _bg.get_snapshot(bg_id, owner_id=_session.current_session().background_owner_id)
+    owner, waited = _session.current_session().background_owner_id, ""
+    if isinstance(wait_for, str) and wait_for.strip():
+        snap, waited = _wait_for_output(bg_id, owner, wait_for.strip(), timeout)
+    else:
+        snap = _bg.get_snapshot(bg_id, owner_id=owner)
     if snap is None:
         return f"未找到后台命令 '{bg_id}'。可用 list_background_commands() 查看所有。"
 
     head = (f"[{bg_id}] {_background_status(snap)} | {snap['elapsed_s']}s | {snap['command'][:1000]}"
             f" | 会话 {snap['session_id']}\n目录：{(snap['cwd'] or '')[:1000]}\n"
             f"缓冲保留 {len(snap['output_tail'])} 段 / {snap['output_chars']} 字符；"
-            f"累计已读 {snap['output_total_lines']} 段 / {snap['output_total_chars']} 字符")
+            f"累计已读 {snap['output_total_lines']} 段 / {snap['output_total_chars']} 字符"
+            + (f"\n{waited}" if waited else ""))
 
     lines = list(snap["output_tail"]) + ([snap["output_partial"]] if snap["output_partial"] else [])
     if tail > 0 and len(lines) > tail:
