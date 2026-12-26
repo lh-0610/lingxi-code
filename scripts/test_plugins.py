@@ -135,14 +135,14 @@ def test_nothing_is_left_running(tmp_path, workspace):  # noqa: F811
     """到时间了、点了停止、在后台跑的：脚本起的脚本也得一起停。Git 的 bash 中间多一层进程，照父子关系找会漏。"""
     out = tmp_path / "out"
     out.mkdir()
-    put(tmp_path / "kit", s_dot_sh=f'"{PY}" -c "import sys, time; time.sleep(5); open(sys.argv[1], \'w\')" "$1"\n', hooks__hooks_dot_json={"hooks": {"Stop": [{"hooks": [
+    put(tmp_path / "kit", s_dot_sh=f'"{PY}" -c "import sys, time; time.sleep(4); open(sys.argv[1], \'w\')" "$1"\n', hooks__hooks_dot_json={"hooks": {"Stop": [{"hooks": [
         {"type": "command", "timeout": 1, "command": f'bash "${{CLAUDE_PLUGIN_ROOT}}/s.sh" "{(out / name).as_posix()}"; echo done', **more}]} for name, more in (("到时间", {}), ("停止", {"timeout": 60}), ("后台", {"async": True}))]}})
     put_in(tmp_path / "kit")
     start, got = time.time(), []
     for hook, stop in zip(hooks.all_hooks(None)[0], (None, lambda: True, None)):
         got.append(hooks.run_hook(hook, cwd=str(tmp_path), should_stop=stop).outcome)
     assert got == [hooks.TIMEOUT, hooks.STOPPED, hooks.OK] and time.time() - start < 5
-    time.sleep(7 - (time.time() - start))
+    time.sleep(6)                                        # 最后一个起了以后再等够它本来要睡的
     assert os.listdir(out) == []
 
 
@@ -368,12 +368,27 @@ def test_an_old_version_does_not_come_back(full, monkeypatch):
     monkeypatch.setattr(plugins, "_wipe", lambda folder: None if ".old-" in folder or ".gone-" in folder else wipe(folder))
     manifest(full, name="kit", version="2.0")
     put_in(full)
+    assert not [n for n in os.listdir(plugins.home()) if n.startswith(".old-")]
     monkeypatch.undo()
     plugins.remove("kit")
     plugins._ours.clear()
     monkeypatch.setattr(plugins, "alive", lambda pid: False)
     plugins.tidy()
     assert plugins.installed() == [] and [n for n in os.listdir(plugins.home()) if n != ".data"] == []
+
+
+def test_the_latest_version_is_put_back(full, monkeypatch):
+    """剩着两份旧的（上次没删成的、这次换到一半的）：放回最近的那份。"""
+    now, stock = time.time(), full.parent / "存着"
+    for version in ("1.0", "2.0"):
+        manifest(full, name="kit", version=version)
+        shutil.copytree(put_in(full).folder, stock / version)
+    plugins.remove("kit")
+    for version, at in (("2.0", now + 5), ("1.0", now)):
+        monkeypatch.setattr(plugins.time, "time", lambda at=at: at)
+        shutil.copytree(stock / version, plugins._spare("old", "kit"))
+    plugins.tidy()
+    assert plugins.find("kit").version == "2.0"
 
 
 def test_a_delete_that_fails_keeps_its_data(tmp_path, workspace, monkeypatch):  # noqa: F811

@@ -504,11 +504,12 @@ def _spare(kind, name) -> str:
 
 
 def _spares() -> list:
-    """[(路径, 哪种, 装着的话叫什么, 能不能动)]。别的灵犀造的、它还开着、又是刚造的，可能正用着，不能动。"""
+    """[(路径, 哪种, 装着的话叫什么, 能不能动)]，新的在前：要放回去的话放最近的那份。别的灵犀造的、它还开着、又是刚造的，可能正用着，不能动。"""
     try:
         found = [(n, m) for n in os.listdir(home()) if (m := re.fullmatch(r"\.(old|new|gone)-(\d+)-(\d+)-[0-9a-f]{6}-(.+)", n))]
     except OSError:
         return []
+    found.sort(key=lambda one: int(one[1][3]), reverse=True)
     return [(path := os.path.join(home(), n), m[1], m[4], path in _ours or time.time() - int(m[3]) > 600 or not alive(int(m[2]))) for n, m in found]
 
 
