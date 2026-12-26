@@ -21,6 +21,7 @@ def test_which_part(text, want):
 
 @pytest.mark.parametrize("text", ["五秒", "0:20-0:05", "1:2:3:4", "-5", "a-b"])
 def test_parts_that_make_no_sense(text):
+    assert [V.clock(t) for t in (0, 59.94, 59.97, 125.25)] == ["0:00.0", "0:59.9", "1:00.0", "2:05.2"]
     with pytest.raises(V.FrameError):
         V.span(text)
 

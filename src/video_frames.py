@@ -44,6 +44,7 @@ def span(text) -> tuple[float, float]:
 
 
 def clock(t) -> str:
+    t = round(t, 1)                          # 先四舍五入再拆：59.97 秒是 1:00.0，不是 0:60.0
     return f"{int(t // 60)}:{t % 60:04.1f}"
 
 
