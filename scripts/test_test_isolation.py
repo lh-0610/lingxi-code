@@ -127,3 +127,16 @@ def test_is_really_gone_by_the_next_test():
     if not _closed:
         pytest.skip("要和上一条一起跑")
     assert not alive(_closed[0])
+
+
+def test_the_real_claude_code_is_never_started():
+    """哪条起法都拦。2026-12-26 漏过两回：第二回是起法换了一层，原来的拦法就空了。"""
+    import subprocess
+
+    import pytest
+
+    from src import claude_code, win_rights
+    for start in (claude_code.subprocess.Popen, claude_code.win_rights.popen, win_rights.popen, win_rights.run):
+        for cmd in (["claude", "-p"], [r"C:\\x\\claude.cmd", "-p"], ["CLAUDE.EXE"], "claude -p x"):
+            with pytest.raises(FileNotFoundError, match="不起真的"):
+                start(cmd, stdin=subprocess.DEVNULL)

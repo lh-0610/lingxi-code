@@ -81,7 +81,25 @@ _external_editor.find = lambda: None
 
 # 也不许起用户机器上真的 Claude Code：MODEL_LIST 第一项就是它，忘了选模型的用例会一路跑到 `claude -p`
 # （2026-12-26 查出来已经起过 6 次，好在都没登录上）。要测那条路的用例自己换 claude_code.subprocess.Popen。
+# 同一天又漏了一回：起法换成 win_rights.popen，绕过了这里。所以哪条起法都拦，claude_code 用的那份再转到用例换得到的地方
 import src.claude_code as _claude_code  # noqa: E402
+import src.win_rights as _win_rights  # noqa: E402
+
+
+def _is_claude(cmd) -> bool:
+    first = cmd.split() if isinstance(cmd, str) else [str(c) for c in cmd]
+    return bool(first) and os.path.basename(first[0].strip('"')).lower().split(".")[0] == "claude"
+
+
+def _guarded(start):
+    def go(cmd, *a, **k):
+        if _is_claude(cmd):
+            raise FileNotFoundError(f"测试里不起真的 Claude Code：{cmd[:1]}")
+        return start(cmd, *a, **k)
+    return go
+
+
+_win_rights.popen, _win_rights.run = _guarded(_win_rights.popen), _guarded(_win_rights.run)
 
 
 class _NoClaude:
@@ -92,12 +110,19 @@ class _NoClaude:
     @staticmethod
     def Popen(cmd, *a, **k):
         import subprocess
-        if os.path.basename(str(cmd[0])).lower().split(".")[0] == "claude":
-            raise FileNotFoundError(f"测试里不起真的 Claude Code：{cmd[:1]}")
-        return subprocess.Popen(cmd, *a, **k)            # 用例换上的假 claude
+        return _guarded(subprocess.Popen)(cmd, *a, **k)            # 用例换上的假 claude
 
 
-_claude_code.subprocess = _NoClaude()
+class _ClaudeRights:
+    def __getattr__(self, name):
+        return getattr(_win_rights, name)
+
+    @staticmethod
+    def popen(cmd, *a, **k):
+        return _claude_code.subprocess.Popen(cmd, *a, **k)
+
+
+_claude_code.subprocess, _claude_code.win_rights = _NoClaude(), _ClaudeRights()
 
 # 5. 测试大多不挂界面（state.ui_ref = None）。正常程序没有界面时一律拒绝改文件 / 跑命令
 #    （fail-closed），测试是明确的无界面环境、自己在临时目录里，显式打开放行。

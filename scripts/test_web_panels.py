@@ -527,9 +527,11 @@ class TestBrowser:
         view = web.file_panel._browser_view
         assert tabs(web) == [view.tab_title()] == ["表单页"] and self.shown_at(web) == js(web, "(r => [r.left, r.top, r.width, r.height])(document.querySelector('#file .shole').getBoundingClientRect())")
         assert js(web, f"{tab(view.tab_title())}.title") == f"{view.tab_title()}\n{view.page_url()}"
+        bold = "document.querySelectorAll('#file b').length"
+        before = js(web, bold)                           # 别的标签里本来就可能有（同一个进程里前面的测试留下的调试记录）
         web.live.ask("site", code="return site.tab.web.executeJavaScript(\"document.title = '<b>改了</b>'\")")
         spin(lambda: tabs(web) == ["<b>改了</b>"], 5000, "标题跟着变，按纯文本画")
-        assert js(web, "document.querySelectorAll('#file b, #file iframe, #file webview').length") == 0
+        assert js(web, bold) == before and js(web, "document.querySelectorAll('#file iframe, #file webview').length") == 0
 
     def test_new_pages_switching_and_closing_one(self, web):
         page = web.browser
