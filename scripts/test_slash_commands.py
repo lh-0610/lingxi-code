@@ -100,7 +100,7 @@ def test_matching_is_by_prefix_and_ordered(dirs):
     _write(mine, "commit-msg.md", "x")
     _write(proj, "check-api.md", "x")
     names = [c.name for c in sc.matching("C", project)]
-    assert names == ["compact", "clear", "check-api", "commit-msg"]
+    assert names == ["compact", "clear", "context", "check-api", "commit-msg"]
     assert [c.name for c in sc.matching("", project)][:len(sc.BUILTINS)] == [c.name for c in sc.BUILTINS]
     assert sc.matching("zzz", project) == []
 
@@ -396,7 +396,7 @@ def _during(w, act):
 
 def test_the_list_follows_what_was_typed(w):
     sc.save("review", "看改动", "x", sc.SOURCE_MINE)
-    assert _listed(w, "c") == ["compact", "clear"] and _listed(w, "rev") == ["review"] and _listed(w, "zzz") == []
+    assert _listed(w, "c") == ["compact", "clear", "context"] and _listed(w, "rev") == ["review"] and _listed(w, "zzz") == []
     assert {"name": "review", "desc": "看改动", "source": "mine"} in _said(w, "commands")[1][2]
 
 
@@ -431,6 +431,16 @@ def test_doctor_checks_in_the_background_and_says_what_it_found(w, monkeypatch):
     post(w, t="runCommand", name="doctor")
     spin(lambda: any("环境自检没做完：ZeroDivisionError" in n for n in _notices(w)), what="没做完也回一句")
     assert [c.name for c in sc.matching("doc")] == ["doctor"] and "/doctor　环境自检" in sc.help_text()
+
+
+def test_context_says_what_fills_the_conversation(w, monkeypatch):
+    """/context：在本机算，不发给模型，不动对话。"""
+    monkeypatch.setattr(state, "chat_history", [SystemMessage(content="系统提示" * 50), HumanMessage(content="看看 a.py"),
+                                              AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": "a.py"}, "id": "c1"}])])
+    before = list(state.chat_history)
+    _enter(w, "/context")
+    [said] = [n for n in _notices(w) if "上下文（估算）" in n]
+    assert "系统提示" in said and "工具说明" in said and "你说的" in said and w.entry.toPlainText() == "" and w.sent == [] and list(state.chat_history) == before
 
 
 @pytest.mark.parametrize("name,mode", [("plan", "plan"), ("act", "act")])

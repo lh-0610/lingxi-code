@@ -63,6 +63,12 @@ class SlashCommandsMixin:
             self.chat_area.notice(sc.help_text())
             self._scroll_to_bottom()
             return True
+        if name == "context":
+            from ..control import context_view
+            self._clear_empty_state()
+            self.chat_area.notice(context_view.text(sess))
+            self._scroll_to_bottom()
+            return True
         if name == "doctor":
             return self._doctor()
         return False

@@ -39,6 +39,7 @@ BUILTINS = (
     Command("act", "切到 Act：动手改", SOURCE_BUILTIN),
     Command("goal", "给一条检查命令，没通过就接着修，直到通过", SOURCE_BUILTIN),
     Command("help", "列出所有命令和它们存在哪", SOURCE_BUILTIN),
+    Command("context", "这次对话的上下文被什么占着：系统提示、工具说明、读过的文件……", SOURCE_BUILTIN),
     Command("doctor", "环境自检：哪些东西没装、哪些坏了、各少了什么功能", SOURCE_BUILTIN),
 )
 BUILTIN_NAMES = frozenset(c.name for c in BUILTINS)

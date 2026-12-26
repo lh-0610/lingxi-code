@@ -184,6 +184,7 @@ src/                     # 主代码
     push.py              # worker 线程推界面的入口：后台会话 / 正在重画时只记不推
     input_text.py        # 用户输入 → 发给模型的内容：图片块、追加的 @ 引用 / 图片路径提示，以及剥掉它们
     usage_text.py        # 底栏 Token 用量的文字
+    context_view.py      # /context：这次对话的上下文被什么占着（估算）
 
   ui/                    # 窗口的各部分在 Python 这边的一半：画都在网页里，这里管「点了做什么、发什么过去」
     window_parts.py      # WindowPartsMixin：构造时的状态、接信号、听网页说什么、Esc 先收什么、开后台 / 调试标签

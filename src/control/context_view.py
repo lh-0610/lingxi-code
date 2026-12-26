@@ -1,0 +1,92 @@
+"""/context：这次对话的上下文被什么占着。
+
+底栏那行「上下文 12K/200K」只有一个总数。对话长了想知道是谁占的——系统提示、工具说明、读过的文件、贴的图——好决定要不要
+/compact、要不要开新对话，就打 /context。
+
+数字是估的（`streaming._estimate_tokens`，和决定什么时候回收用的是同一把尺），按**完整的对话记录**算：真正发出去时，较早的
+大工具结果可能已经折成一行，实际会小一些。服务商报的真实数字在底栏。只读，不动对话。
+"""
+from __future__ import annotations
+
+from .message_text import strip_leading_emoji
+from .usage_text import _short, _short_window, context_window_of
+
+BIGGEST = 3              # 工具结果里点名最大的几个
+
+
+def _is_internal(msg) -> bool:
+    return (getattr(msg, "additional_kwargs", None) or {}).get("lingxi_internal") is True
+
+
+def _images(msg) -> int:
+    content = getattr(msg, "content", None)
+    return sum(1 for b in content if isinstance(b, dict) and b.get("type") in ("image", "image_url")) if isinstance(content, list) else 0
+
+
+def _called(history) -> dict:
+    """tool_call_id → 「显示名 第一个参数」：说得出哪个工具结果最大。"""
+    from ..tools import TOOL_DISPLAY_NAMES
+    out = {}
+    for msg in history:
+        for call in getattr(msg, "tool_calls", None) or []:
+            if isinstance(call, dict) and call.get("id"):
+                name = strip_leading_emoji(TOOL_DISPLAY_NAMES.get(call.get("name"), call.get("name") or "工具")).strip()
+                args = call.get("args") if isinstance(call.get("args"), dict) else {}
+                first = next((" ".join(str(v).split()) for v in args.values() if isinstance(v, (str, int, float)) and str(v).strip()), "")
+                out[call["id"]] = f"{name} {first[:40]}".strip()
+    return out
+
+
+def breakdown(sess) -> dict:
+    """各部分估了多少 token。parts：[(叫什么, token, 几条)]，从大到小；biggest：[(哪个工具结果, token)]。"""
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+    from .. import streaming
+    history = list(getattr(sess, "chat_history", None) or [])
+    est = lambda msgs: streaming._estimate_tokens(msgs)                                                                    # noqa: E731
+    lead = history[:1] if history and isinstance(history[0], SystemMessage) else []
+    rest = history[len(lead):]
+    mine = [m for m in rest if isinstance(m, HumanMessage) and not _is_internal(m)]
+    said = [m for m in rest if isinstance(m, AIMessage)]
+    results = [m for m in rest if isinstance(m, ToolMessage)]
+    known = {id(m) for m in mine}
+    other = [m for m in rest if id(m) not in known and not isinstance(m, (AIMessage, ToolMessage))]
+    pictures = sum(_images(m) for m in rest)
+    names = _called(history)
+    each = sorted(((est([m]) - 1000 * _images(m), names.get(getattr(m, "tool_call_id", ""), "工具结果")) for m in results), reverse=True)
+    tools = streaming._tools_overhead_tokens()
+    try:
+        count = len(streaming._bound_tools())
+    except Exception:
+        count = 0
+    parts = [("系统提示（含项目说明、记忆、手册目录）", est(lead), 0), (f"工具说明（{count} 个工具）" if count else "工具说明", tools, 0),
+             ("你说的", est(mine) - 1000 * sum(_images(m) for m in mine), len(mine)), ("灵犀说的（含思考和调用工具的参数）", est(said), len(said)),
+             ("工具结果", sum(t for t, _name in each), len(results)), ("图片", 1000 * pictures, pictures),
+             ("摘要和内部提示", est(other) - 1000 * sum(_images(m) for m in other), len(other))]
+    parts = [(what, max(0, int(n)), many) for what, n, many in parts]
+    return {"total": sum(n for _what, n, _many in parts), "window": context_window_of(sess), "line": streaming._context_trim_tokens(),
+            "parts": [p for p in sorted(parts, key=lambda p: -p[1]) if p[1] or p[2]], "biggest": [(name, n) for n, name in each[:BIGGEST] if n > 0]}
+
+
+def text(sess) -> str:
+    """给用户看的那一段。"""
+    b = breakdown(sess)
+    total, window = b["total"], b["window"]
+    head = f"上下文（估算）：约 {_short(total)}"
+    if window:
+        head += f"，是模型窗口 {_short_window(window)} 的 {max(1, round(total * 100 / window)) if total else 0}%"
+    if b["line"]:
+        head += f"；涨过 {_short_window(b['line'])} 会自动把较早的大工具结果折成一行"
+    lines = [head + "。"]
+    width = max((len(what) for what, _n, _many in b["parts"]), default=0)
+    for what, n, many in b["parts"]:
+        lines.append(f"  {what}{'　' * (width - len(what))}　{_short(n):>7}" + (f"（{many} {'张' if what == '图片' else '条'}）" if many else ""))
+        if what == "工具结果" and b["biggest"]:
+            lines.append("    最大的：" + "；".join(f"{name} {_short(n)}" for name, n in b["biggest"]))
+    most = b["parts"][0][0] if b["parts"] else ""
+    if window and total > window * 0.8:
+        lines.append("快满了：打 /compact 把早先的对话换成摘要，或者开一个新对话。")
+    elif total and most == "工具结果" and b["parts"][0][1] > total / 2:
+        lines.append("占得最多的是工具结果（读过的文件、命令输出）。对话还要接着做很久的话，可以 /compact。")
+    lines.append("按完整的对话记录估的；真正发出去时较早的大工具结果可能已经折过，实际会小一些。服务商报的数字在底栏。")
+    return "\n".join(lines)
