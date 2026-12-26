@@ -16,8 +16,8 @@ class SchedulesMixin:
     def _line_up_schedule(self, task_id) -> bool:
         return ChatControl.line_up_schedule(control_of(self), task_id)
 
-    def _unqueue_schedule(self, task_id, *why):
-        ChatControl.unqueue_schedule(control_of(self), task_id, *why)
+    def _unqueue_schedule(self, task_id, why="排着队的时候关掉了"):
+        ChatControl.unqueue_schedule(control_of(self), task_id, why)
 
     def _run_schedule_now(self, task_id) -> str:
         return ChatControl.run_schedule_now(control_of(self), task_id)
