@@ -37,7 +37,7 @@ def page_list(text, total: int) -> list:
         return list(range(1, total + 1))
     out = []
     for piece in filter(None, (p.strip() for p in text.split(","))):
-        m = re.fullmatch(r"(\d*)\s*(-?)\s*(\d*)", piece)
+        m = re.fullmatch(r"(\d*+)\s*+(-?)\s*+(\d*)", piece)          # *+：吃了就不退。前后两段数字、两段空白来回让的话，一长串数字或空格是平方
         if not m or not (m[1] or m[3]):
             raise PdfEditError(f"页码写错了：{piece}（例：1-3,8,10-）")
         first = int(m[1] or 1)

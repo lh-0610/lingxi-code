@@ -9,27 +9,37 @@ import datetime as _dt
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
-_TOKEN = re.compile(r'"([^"]*)"|\\(.)|_(.)|\*(.)|\[([^\]]*)\]|(General|AM/PM|A/P|上午/下午|E[+-]0+|y+|m+|d+|h+|s+(?:\.0+)?|a{3,}|[0#?]|[.,%@])|(.)', re.I | re.S)
+# 一段格式拆成记号。方括号要有 ] 收尾才算（第 5 组）；后面再没有 ] 的那个 [ 连同剩下的整截进第 8 组，交给不认方括号的 _LOOSE 接着拆。
+# 那以后的 [ 都配不上，让每个都往后找一遍 ] 的话，一长串 [ 就按长度的平方变慢（re 跑的时候整个程序都停着）
+_HEAD = r'"([^"]*)"|\\(.)|_(.)|\*(.)|'
+_TAIL = r'|(General|AM/PM|A/P|上午/下午|E[+-]0+|y+|m+|d+|h+|s+(?:\.0+)?|a{3,}|[0#?]|[.,%@])|'
+_TOKEN = re.compile(_HEAD + r'\[([^\]]*)\]' + _TAIL + r'([^\[])|(\[.*)', re.I | re.S)
+_LOOSE = re.compile(_HEAD + r'(?!)()' + _TAIL + r'(.)', re.I | re.S)          # (?!)()：这一支永远配不上，只占住第 5 组的位置
+_PIECE = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]|;|[^\[]|(\[.*)', re.S)            # 分段用的，同样的办法：第 1 组是没有 ] 收尾的那一截
+_PIECE_LOOSE = re.compile(r'"[^"]*"|\\.|;|.', re.S)
 _WEEK, _WEEK_EN = "一二三四五六日", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 _MONTH_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
 
 def sections(fmt: str) -> list:
-    """分号隔开的几段；引号、反斜杠里的分号不算。"""
+    """分号隔开的几段；引号、反斜杠、方括号里的分号不算。"""
     out, now = [], ""
-    for m in re.finditer(r'"[^"]*"|\\.|\[[^\]]*\]|;|.', fmt, re.S):
-        if m[0] == ";":
-            out.append(now)
-            now = ""
-        else:
-            now += m[0]
+    for m in _PIECE.finditer(fmt):
+        for piece in _PIECE_LOOSE.findall(m[1]) if m[1] else (m[0],):
+            if piece == ";":
+                out.append(now)
+                now = ""
+            else:
+                now += piece
     return [*out, now]
 
 
 def _tokens(section: str) -> list:
     """[(种类, 文字)]：text 原样的字、tag 方括号里的、code 有意义的记号。"""
-    out = []
-    for quoted, escaped, gap, _fill, tag, code, other in _TOKEN.findall(section):
+    out, found = [], _TOKEN.findall(section)
+    if found and found[-1][7]:                           # 没有 ] 收尾的那一截只会是最后一个
+        found[-1:] = [(*t, "") for t in _LOOSE.findall(found[-1][7])]
+    for quoted, escaped, gap, _fill, tag, code, other, _rest in found:
         if tag:
             if tag.startswith("$"):                      # [$¥-804]：货币符号 + 地区
                 sign, _, place = tag[1:].partition("-")

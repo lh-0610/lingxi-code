@@ -38,9 +38,10 @@ def _parse_pytest_output(stdout: str, elapsed: float = 0.0) -> str:
 
     # ── 计数：从末尾 summary 行抓 passed / failed / error ──
     passed = failed = errors = 0
-    m_passed = re.search(r'(\d+)\s+passed', stdout)
-    m_failed = re.search(r'(\d+)\s+failed', stdout)
-    m_error  = re.search(r'(\d+)\s+error', stdout)
+    # (?<!\d)：只从一串数字的开头配。不加的话一长串数字里每个位置都要往后扫一遍，按长度的平方变慢
+    m_passed = re.search(r'(?<!\d)(\d+)\s+passed', stdout)
+    m_failed = re.search(r'(?<!\d)(\d+)\s+failed', stdout)
+    m_error  = re.search(r'(?<!\d)(\d+)\s+error', stdout)
     if m_passed:
         passed = int(m_passed.group(1))
     if m_failed:
@@ -67,7 +68,7 @@ def _parse_pytest_output(stdout: str, elapsed: float = 0.0) -> str:
     #   或在 stdout 中间有 "____ test_bar ____" 分隔段 + traceback
     error_details: dict[str, str] = {}  # test_id -> 最后几行错误信息
     _tb_section_re = re.compile(r'^_{2,}\s+(.+?)\s+_{2,}$')  # ______ test_bar ______
-    _file_line_re = re.compile(r'^\s+(.+\.py):(\d+):\s+in\s+')  # 文件:行号: in func
+    _file_line_re = re.compile(r'^\s+(\S.*\.py):(\d+):\s+in\s+')  # 文件:行号: in func（路径从第一个不是空白的字起：\s+ 和 .+ 抢同一串空格是平方）
     _assertion_re = re.compile(r'^[Ee]\s+(.+)$')  # E   AssertionError: ...
 
     i = 0

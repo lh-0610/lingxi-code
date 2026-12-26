@@ -147,7 +147,7 @@ def _inline(node, fmt=None) -> list:
     """一个节点里的行内内容 → [(文字, 格式)]。格式键：b 粗体、i 斜体、code 代码、link 链接地址。"""
     fmt = dict(fmt or {})
     if isinstance(node, str):
-        return [(re.sub(r"\s*\n\s*", " ", node), fmt)]
+        return [(re.sub(r"(?<!\s)\s*\n\s*", " ", node), fmt)]          # (?<!\s)：只从一串空白的开头配，不然一长串空格是平方
     tag = node.tag
     if tag == "br":
         return [("\n", fmt)]
@@ -956,7 +956,8 @@ class _Like:
         from docx.oxml.ns import qn
         seen = {}
         for p in doc.element.body.iterchildren(qn("w:p")):
-            text, ppr = re.sub(r"\{\{.*?\}\}", "", "".join(t.text or "" for t in p.iter(qn("w:t")))), p.find(qn("w:pPr"))
+            # 后一半只为了快：这一行后面再没有 }} 的 {{，连同剩下的一次拿走、原样放回，不然一长串 { 是平方
+            text, ppr = re.sub(r"\{\{.*?\}\}|(\{\{.*)", lambda m: m[1] or "", "".join(t.text or "" for t in p.iter(qn("w:t")))), p.find(qn("w:pPr"))
             style = ppr.find(qn("w:pStyle")) if ppr is not None else None
             name = doc.styles.element.find(f"{qn('w:style')}[@{qn('w:styleId')}='{style.get(qn('w:val'))}']/{qn('w:name')}") if style is not None else None
             name = (name.get(qn("w:val")) if name is not None else "").lower()

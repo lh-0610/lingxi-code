@@ -235,8 +235,9 @@ _TEST_COMMANDS = (
 # 允许带路径写（C:\...\python.exe -m pytest、./node_modules/.bin/vitest）
 _TEST_RES = [(name, re.compile(rf'^"?(?:[^\s"]*[\\/])?(?:{pat})', re.IGNORECASE))
              for name, pat in _TEST_COMMANDS]
-# 命令分段：&& / ; / 单个 &（cmd 的顺序执行）；2>&1 这类重定向里的 & 不算
-_SPLIT = re.compile(r"\s*(?:&&|;|(?<![<>&0-9])&(?![&0-9>]))\s*")
+# 命令分段：&& / ; / 单个 &（cmd 的顺序执行）；2>&1 这类重定向里的 & 不算。
+# 前面的空白只从那一串空白的开头吃起：写成开头没锚住的 \s*，一长串空格里每个位置都要往后扫一遍，按长度的平方变慢
+_SPLIT = re.compile(r"(?:(?<!\s)\s+)?(?:&&|;|(?<![<>&0-9])&(?![&0-9>]))\s*")
 _CD = re.compile(r'^(?:cd|chdir|pushd)(?:\s+/d)?\s+"?([^"]+?)"?\s*$', re.IGNORECASE)
 _SET = re.compile(r"^set\s+", re.IGNORECASE)
 
@@ -290,7 +291,7 @@ def recognize(command: str, cwd: str):
         elif not _SET.match(part.strip()):
             return None
     last = parts[-1].strip() if parts else ""
-    last = re.sub(r"\s+\d?>\s*&?\s*\S+\s*$", "", last)     # 去掉末尾 2>&1 / >log 这类重定向
+    last = re.sub(r"(?<!\s)\s+\d?>\s*(?:&\s*)?\S+\s*$", "", last)     # 去掉末尾 2>&1 / >log 这类重定向
     for name, rx in _TEST_RES:
         if rx.match(last):
             return (name, where) if _runs_tests(name, last) else None
@@ -316,11 +317,12 @@ def nothing_ran(name: str, output: str) -> str:
         return ALL_SKIPPED if re.search(r"\b\d+ skipped\b", text) else "输出里没有通过的用例数，没法确认真的跑了用例"
     if name in ("npm", "pnpm", "yarn", "node"):
         # jest / vitest：「Tests: 3 passed, 3 total」「Tests  3 skipped (3)」；mocha：「0 passing」；node --test：「tests 0」
-        counts = re.findall(r"^\s*Tests:?\s+(.*\d.*)$", text, re.M) + re.findall(
-            r"^\s*(\d+ (?:passing|failing))\b", text, re.M)
+        # 行首的空白写 [^\S\n]*，不写 \s*：\s 会跨行，一长串空行里每一行都要往后扫到头，按长度的平方变慢
+        counts = re.findall(r"^[^\S\n]*Tests:?\s+(?=\S)(.*\d.*)$", text, re.M) + re.findall(
+            r"^[^\S\n]*(\d+ (?:passing|failing))\b", text, re.M)
         if any(re.search(r"\b[1-9]\d* (?:passed|failed|passing|failing)\b", c) for c in counts):
             return ""
-        if re.search(r"No tests? (?:files? )?found|^\s*(?:#|ℹ) tests 0\s*$|^\s*0 passing\b", text, re.M | re.I):
+        if re.search(r"No tests? (?:files? )?found|^[^\S\n]*(?:#|ℹ) tests 0\s*$|^[^\S\n]*0 passing\b", text, re.M | re.I):
             return NO_TESTS
         return ALL_SKIPPED if any("skipped" in c or "todo" in c for c in counts) else ""
     if name == "maven":

@@ -67,12 +67,12 @@ def _public(resolved) -> bool:
 def _yarn(found, text):
     for block in re.split(r"\n(?=\S)", text):
         head, _, body = block.partition("\n")
-        version = re.search(r'^\s+"?version"?:?\s+"?([^"\s]+)"?', body, re.M)
-        came = (re.search(r'^\s+resolved\s+"([^"]+)"', body, re.M) or [0, ""])[1]
+        version = re.search(r'^[^\S\n]+"?version"?:?\s+"?([^"\s]+)"?', body, re.M)
+        came = (re.search(r'^[^\S\n]+resolved\s+"([^"]+)"', body, re.M) or [0, ""])[1]
         if not version or head.startswith("#") or not _public(came):
             continue
         came = came or unquote((re.search(r"__archiveUrl=([^\"&\s]+)", body) or [0, ""])[1])
-        spec = re.search(r'^\s+resolution:\s+"([^"]+)"', body, re.M)                # yarn 2 以后，别名解开的在这里
+        spec = re.search(r'^[^\S\n]+resolution:\s+"([^"]+)"', body, re.M)                # yarn 2 以后，别名解开的在这里
         first = (spec[1] if spec else head.split(",")[0]).strip().strip('":')
         if re.search(r"@(?:workspace|portal|link|file|patch|git)[:+]", first):
             continue
@@ -93,13 +93,13 @@ def _pnpm(found, text):
 
 def _bun(found, text):
     """带尾逗号的 JSON：每一条是 "放在哪": ["名字@版本", …]。"""
-    section = re.search(r'^\s*"packages":\s*\{\n(.*)', text, re.M | re.S)
-    for name, version, came in re.findall(r'^\s*"[^"\n]+":\s*\["(@?[^@"\n]+)@(\d[^"\n]*)"(?:,\s*"([^"\n]*)")?', section[1] if section else "", re.M):
+    section = re.search(r'^[^\S\n]*"packages":\s*\{\n(.*)', text, re.M | re.S)
+    for name, version, came in re.findall(r'^[^\S\n]*"[^"\n]+":\s*\["(@?[^@"\n]+)@(\d[^"\n]*)"(?:,\s*"([^"\n]*)")?', section[1] if section else "", re.M):
         found.add("npm", name, version, came)
 
 
 def _requirements(found, text):
-    private = any(_private(u) for u in re.findall(r"^\s*(?:-i|--index-url|--extra-index-url)[\s=]+(\S+)", text, re.M))
+    private = any(_private(u) for u in re.findall(r"^[^\S\n]*(?:-i|--index-url|--extra-index-url)[\s=]+(\S+)", text, re.M))
     for line in re.sub(r"\\\n", " ", text).splitlines():
         line = re.split(r"\s#|^#", line)[0].strip()
         if m := re.match(r"(?:-r|-c|--requirement|--constraint)[\s=]*(\S+)", line):
@@ -235,8 +235,8 @@ WITHOUT_LOCK = {"package.json": ("package-lock.json", "npm-shrinkwrap.json", "ya
                 "build.gradle": ("gradle.lockfile",), "build.gradle.kts": ("gradle.lockfile",), "setup.py": ("requirements.txt", "poetry.lock", "uv.lock", "pdm.lock", "pipfile.lock"),
                 "setup.cfg": ("requirements.txt", "poetry.lock", "uv.lock", "pdm.lock", "pipfile.lock"), "environment.yml": (), "environment.yaml": ()}
 # 里面写了这些才算真有依赖：每个 pyproject.toml 都说一句「没有锁文件」就没人看了
-_HAS_DEPS = {"pyproject.toml": r"^\s*dependencies\s*=\s*\[\s*[\"'\n]|^\[tool\.poetry\.(?:group\.[\w.-]+\.)?dependencies\]|^\[project\.optional-dependencies\]|^\[dependency-groups\]",
-             "setup.py": r"\binstall_requires\s*=", "setup.cfg": r"^install_requires\s*=", "environment.yml": r"^dependencies:", "environment.yaml": r"^dependencies:", "build.gradle": r"^\s*dependencies\s*\{", "build.gradle.kts": r"^\s*dependencies\s*\{"}
+_HAS_DEPS = {"pyproject.toml": r"^[^\S\n]*dependencies\s*=\s*\[\s*[\"'\n]|^\[tool\.poetry\.(?:group\.[\w.-]+\.)?dependencies\]|^\[project\.optional-dependencies\]|^\[dependency-groups\]",
+             "setup.py": r"\binstall_requires\s*=", "setup.cfg": r"^install_requires\s*=", "environment.yml": r"^dependencies:", "environment.yaml": r"^dependencies:", "build.gradle": r"^[^\S\n]*dependencies\s*\{", "build.gradle.kts": r"^[^\S\n]*dependencies\s*\{"}          # 行首的空白不写 \s*：\s 跨行，一长串空行是平方
 _WORKSPACE = {"package.json": ("package.json", "pnpm-workspace.yaml"), "cargo.toml": ("cargo.toml",), "pyproject.toml": ("pyproject.toml",)}          # Gradle 不算：它的锁文件每个子项目各一份
 
 
@@ -286,7 +286,7 @@ def _members(path) -> tuple[list, list]:
             had = json.loads(text).get("workspaces") or []
             had = had.get("packages") or [] if isinstance(had, dict) else had
         elif name == "pnpm-workspace.yaml":
-            had = re.findall(r"^\s+-\s*['\"]?([^'\"\n#]+)", (re.search(r"^packages:[^\n]*\n((?:[ \t]+.*\n?|\n)*)", text, re.M) or [0, ""])[1], re.M)
+            had = re.findall(r"^[^\S\n]+-\s*['\"]?([^'\"\n#]+)", (re.search(r"^packages:[^\n]*\n((?:[ \t]+.*\n?|\n)*)", text, re.M) or [0, ""])[1], re.M)
         else:
             data = tomllib.loads(text)
             data = data.get("workspace") if name == "cargo.toml" else ((data.get("tool") or {}).get("uv") or {}).get("workspace")

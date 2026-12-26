@@ -4,7 +4,11 @@
 """
 import html as _html
 import re
+import time
 
+import pytest
+
+from src.ui import markdown_render as mr
 from src.ui.markdown_render import _protect_literal_asterisks as protect
 from src.ui.web_markdown import to_html as render
 
@@ -157,3 +161,35 @@ def test_table_right_under_a_line_of_text_is_a_table():
 def test_the_code_comes_out_exactly_as_written():
     """R4 附带：代码里本来写着 &lt;div&gt; 的不能还原成 <div>（「复制」拿的就是页面上这段字）。"""
     assert plain(render("```html\n&lt;div&gt; <p>a & b</p>\n```\n")) == "&lt;div&gt; <p>a & b</p>"
+
+
+# ── 一长串反引号、方括号不卡住（re 跑的时候整个程序都停着），结果和以前那几条正则一样 ──
+
+# 行内代码以前是这一条（照 Python-Markdown 的 BACKTICK_RE 写的），在一长串反引号上按长度的三次方回溯，现在不用正则找
+_OLD_INLINE_CODE = re.compile(r"(?<!\\)(`+)(.+?)(?<!`)\1(?!`)")
+
+
+@pytest.mark.parametrize("text", [
+    "`a` 和 ``b`c`` 和 ```d```", "``a`", "```a``", "`a``b`", "\\`a` `b`", "\\``a`` b`", "`a\nb` `c`", "``` `` ` x ` `` ```", "a ` b", "`` `", "`a` `` ``",
+    "```\n```", "`````", "`a`b`c`", "**`src/x.py`** 和 `p, *rest = xs`", "` `` ``` ```` ``` `` `", "\\\\`a`", "``\\`` `"])
+def test_inline_code_is_found_where_the_old_regex_found_it(text):
+    assert mr._inline_code_spans(text) == [(m.start(), m.end()) for m in _OLD_INLINE_CODE.finditer(text)]
+
+
+@pytest.mark.parametrize("text, want", [
+    ("[本地](http://localhost:3000) 和 http://localhost:3000", "[本地](http://localhost:3000) 和 [http://localhost:3000](http://localhost:3000)"),
+    ("- [ ] 待办 http://localhost:8000/x", "- [ ] 待办 [http://localhost:8000/x](http://localhost:8000/x)"),          # [ ] 不是链接，后面的照常加
+    ("[x] [y](http://127.0.0.1:1/) [z", "[x] [y](http://127.0.0.1:1/) [z"),
+    ("[没写完 http://localhost:1 [a](b)", "[没写完 http://localhost:1 [a](b)"),                                         # 第一个 [ 到第一个 ] 再跟 (…)：整段算一个链接，和以前一样
+    ("[a](http://localhost:9000", "[a]([http://localhost:9000](http://localhost:9000)")])                             # 没有 ) 就不是链接
+def test_links_already_written_are_left_alone_as_before(text, want):
+    assert mr._linkify_localhost(text) == want
+
+
+def test_a_long_run_of_backticks_or_brackets_does_not_freeze_the_render():
+    """量得出来又卡不死的规模：这一行 1500 个反引号，以前切一次行内代码要十秒（渲染一遍切三次）；十万段各一个 [，以前找一遍已有的链接要十几秒。"""
+    ticks, brackets = "看 " + "`" * 1500 + " 这里", "[\n\n" * 100_000
+    start = time.monotonic()
+    assert mr._split_code(ticks) == [ticks] and protect(ticks) == ticks
+    assert mr._linkify_localhost(brackets) == brackets
+    assert time.monotonic() - start < 3

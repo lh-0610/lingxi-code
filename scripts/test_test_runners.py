@@ -4,7 +4,9 @@
 "仍有未验证事项"收尾。可执行文件一律打桩（shutil.which / subprocess.run），不依赖本机装了什么。
 """
 import json
+import os
 import subprocess
+import time
 
 import pytest
 
@@ -167,3 +169,33 @@ def test_a_test_command_run_through_run_command_counts(project_dir):
     assert v["tests_passed"] is True and v["evidence"][-1]["checker"] == "maven"
     tools._record_command_test_result("npm install", str(project_dir), 0, "", 0.0)
     assert v["evidence"][-1]["checker"] == "maven", "不是测试命令就不记"
+
+
+# ── 输出、命令里一长串空行空格不卡住；怎么认的没变 ──
+
+@pytest.mark.parametrize("out, want", [
+    ("\n\n\n   Tests:       3 passed, 3 total\n", ""), ("PASS a.test.js\n\n \n\t Tests  1 failed | 2 passed (3)\n", ""), ("\n\n   2 passing\n   1 failing\n", ""),
+    ("\u3000Tests: 2 passed\n", ""),                                                  # 行首是全角空格也认
+    ("\n\n  0 passing (2ms)\n", tr.NO_TESTS), ("x\n\n\n# tests 0   \n\n", tr.NO_TESTS), ("\n \nℹ tests 0\n", tr.NO_TESTS),
+    ("Tests:\n\n   3 skipped, 3 total\n", tr.ALL_SKIPPED),                             # 个数在后面几行也认
+    ("\n\n Tests  3 skipped (3)\n", tr.ALL_SKIPPED), ("Tests:   \t  1 todo, 1 total\n", tr.ALL_SKIPPED), ("Tests:      \n", ""), ("\n\n\n", "")])
+def test_blank_lines_and_indents_around_the_counts_change_nothing(out, want):
+    assert tr.nothing_ran("npm", out) == want
+
+
+@pytest.mark.parametrize("command, want", [
+    ("pytest -q   2>&1", ("pytest", "C:/p")), ("pytest -q >   log.txt", ("pytest", "C:/p")), ("pytest -q 2> &1", ("pytest", "C:/p")), ("npm test   2>   &1", ("node", "C:/p")),
+    ("pytest -q > a > b", ("pytest", "C:/p")), ("pytest -q >a>b", ("pytest", "C:/p")), ("pytest  -k 'a > b'", ("pytest", "C:/p")), ("pytest -q ;  ", ("pytest", "C:/p")),
+    ("set A=1 &pytest -q  >log", ("pytest", "C:/p")), ("cd sub   &&   pytest", ("pytest", os.path.normpath("C:/p/sub"))),
+    ("cd a ;cd b; pytest -x 2>&1   ", ("pytest", os.path.normpath("C:/p/a/b"))), ("cd sub &&\tpytest\t-q\t>\tlog", ("pytest", os.path.normpath("C:/p/sub"))),
+    ("pytest -q 2>&1 | tee x", None)])
+def test_spaces_around_separators_and_redirections_change_nothing(command, want):
+    assert tr.recognize(command, "C:/p") == want
+
+
+def test_a_long_run_of_blanks_does_not_freeze_reading_the_output():
+    """两万个空行、两万个空格，以前各要四五秒（行首的 \\s* 跨行、开头没锚住的 \\s+ 每个位置扫一遍），re 跑的时候整个程序都停着。"""
+    start = time.monotonic()
+    assert tr.nothing_ran("npm", "\n" * 20_000 + "x") == "" and tr.nothing_ran("npm", "\n" * 20_000 + " Tests: 1 passed") == ""
+    assert tr.recognize("pytest -q" + " " * 20_000 + "x", "C:/p") == ("pytest", "C:/p")
+    assert time.monotonic() - start < 3

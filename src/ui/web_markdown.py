@@ -59,7 +59,7 @@ def _web_link(m) -> str:
     from ..browser import security
     href, inner = m.group(1), m.group(2)
     raw = _html.unescape(href)
-    text = _html.unescape(re.sub(r"<[^>]+>", "", inner)).strip()
+    text = _html.unescape(re.sub(r"<[^<>]+>", "", inner)).strip()
     bare = raw.split("://", 1)[-1]
     if text in (raw, raw.rstrip("/"), bare, bare.rstrip("/")) and "<code" not in inner:
         inner = _html.escape(_mr.short_url(href))

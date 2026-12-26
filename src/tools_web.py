@@ -301,7 +301,8 @@ def _fetch_text(url: str, max_chars: int = 8000) -> tuple[bool, str]:
     except ImportError:
         # beautifulsoup4 未安装，用正则处理
         cleaned = re.sub(r"<(script|style|head)[^>]*>.*?</\1>", "", text, flags=re.S | re.I)
-        cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+        # 后一半只为了快：后面再没有 > 的 <，连同剩下的一次拿走、原样放回。不然一长串 < 每个都要往后找到头，按长度的平方变慢
+        cleaned = re.sub(r"<[^>]+>|(<[^>]*\Z)", lambda m: m[1] or " ", cleaned)
         result = _html.unescape(cleaned)
 
     # 收敛连续空白和空行
@@ -374,7 +375,7 @@ _SEARCH_DEPTHS = ("basic", "advanced")
 _SEARCH_MAX_RESULTS = 10
 # Tavily 每条结果的 content 是它按问题挑出的 2~3 段原文，用 "[...]" 隔开（basic、advanced 都是）。
 # 按段收：每段留开头一截，段间用 … 隔开——整条硬截会把后面几段相关内容一起砍掉。
-_CHUNK_SEPARATOR = re.compile(r"\s*\[(?:\.\.\.|…)\]\s*")
+_CHUNK_SEPARATOR = re.compile(r"(?:(?<!\s)\s+)?\[(?:\.\.\.|…)\]\s*")         # 前面的空白只从那一串的开头吃起：开头没锚住的 \s* 碰上一长串空格是平方
 _CHUNK_MAX = 350
 _SNIPPET_NOISE = (
     re.compile(r"\[(?:编辑|編輯|edit)\]", re.I),             # [编辑]

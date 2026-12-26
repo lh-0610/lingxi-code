@@ -272,7 +272,7 @@ def dynamic_cells(data: bytes) -> dict:
             if part not in zf.namelist():
                 continue
             for m in re.finditer(r"<c\b([^>]*)>\s*<f\b([^>]*)>", zf.read(part).decode("utf-8")):
-                cell, formula = (dict(re.findall(r'(\w+)="([^"]*)"', attrs)) for attrs in m.groups())
+                cell, formula = (dict(re.findall(r'(?<!\w)(\w+)="([^"]*)"', attrs)) for attrs in m.groups())
                 if cell.get("cm") and formula.get("t") == "array":
                     out.setdefault(name, {})[cell.get("r")] = formula.get("ref", cell.get("r"))
     return out

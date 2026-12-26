@@ -80,7 +80,7 @@ def _parts(data: bytes) -> dict:
 
 def _family(name: str) -> str:
     """chart1.xml、chart2.xml 是一家的：读写以后编号会重排，只比个数。"""
-    return re.sub(r"\d+(?=\.\w+$)", "", name)
+    return re.sub(r"(?<!\d)\d+(?=\.\w+$)", "", name)
 
 
 def _tally(items) -> dict:

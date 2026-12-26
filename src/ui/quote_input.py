@@ -16,7 +16,7 @@ class QuoteInputMixin:
     # ── 右键 / 选中浮条：引用到输入框 ──
     def context_menu_quote(self, text, reply=""):
         """「引用到输入框」：加一张引用卡，光标留在输入框里接着打字。同一段再加一次：带了新的回复就换上，不然什么都不变。"""
-        new = Quote(clean_quote(text), re.sub(r"\s*[\r\n]\s*", " ", reply).strip())
+        new = Quote(clean_quote(text), re.sub(r"(?<!\s)\s*[\r\n]\s*", " ", reply).strip())
         if not new.text:
             return
         at = next((i for i, q in enumerate(self._pending_quotes) if q.text == new.text), None)

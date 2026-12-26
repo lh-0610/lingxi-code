@@ -314,7 +314,7 @@ def update_plan(plan: str, explanation: str = "", new_task: bool = False) -> str
     sess = _session_mod.current_session()
     # 历史压缩摘要曾被模型续接进 plan 参数；摘要不是计划的一部分，硬截断防污染。
     clean_plan = re.split(
-        r"\s*\[(?:历史摘要|之前已有摘要|新增对话)\]\s*:?",
+        r"(?<!\s)\s*\[(?:历史摘要|之前已有摘要|新增对话)\]\s*:?",          # (?<!\s)：只从一串空白的开头配，不然一长串空格是平方
         plan or "",
         maxsplit=1,
     )[0]

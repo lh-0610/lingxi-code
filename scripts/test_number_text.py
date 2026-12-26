@@ -8,6 +8,18 @@ from src import number_text as T
 NOON = dt.datetime(2026, 12, 26, 15, 7, 9)
 
 
+@pytest.mark.parametrize("fmt, parts", [
+    ('0;[Red]-0;"a;b"\\;', ["0", "[Red]-0", '"a;b"\\;']), ("[a;b]0;0", ["[a;b]0", "0"]),
+    ("0;[Red;0", ["0", "[Red", "0"]), ('[x]0;[y;"[;";[z;0', ["[x]0", "[y", '"[;"', "[z", "0"])])          # 没有 ] 收尾的 [ 只是一个字，后面的分号照常分段
+def test_sections_split_the_way_they_always_did(fmt, parts):
+    assert T.sections(fmt) == parts
+
+
+def test_a_bracket_that_never_closes_is_plain_text():
+    assert T._tokens('[Red]0"[" [x') == [("tag", "Red"), ("code", "0"), ("text", "["), ("text", " "), ("text", "["), ("text", "x")]
+    assert T._tokens("[$¥-804]0[[") == [("text", "¥"), ("tag", "$-804"), ("code", "0"), ("text", "["), ("text", "[")]
+
+
 @pytest.mark.parametrize("value, fmt, text", [
     (1234.5, "General", "1234.5"), (0.1 + 0.2, "General", "0.3"), (1 / 3, "General", "0.333333333"), (1e-7, "General", "0.0000001"), (5.0, "General", "5"),
     (2.675, "0.00", "2.68"), (1.005, "0.00", "1.01"), (99.995, "0.00", "100.00"), (-0.004, "0.00", "0.00"), (-1234.5, "#,##0.00", "-1,234.50"), (1234567.891, "#,##0", "1,234,568"),

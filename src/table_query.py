@@ -258,16 +258,32 @@ def _about(book) -> list:
 
 # ── 查 ────────────────────────────────────────────────
 
-_TOKEN = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|/\*.*?(?:\*/|\Z)|/|[^'"`\[/-]+|.""", re.S)
+# 一句查询切成一段一段：引号里的、方括号里的、注释各是一段。方括号要有 ] 收尾才算；后面再没有 ] 的那个 [ 连同剩下的整截进第 1 组，
+# 交给不认方括号的 _LOOSE 接着切。那以后的 [ 都配不上，让每个都往后找一遍 ] 的话，一长串 [ 就按长度的平方变慢
+_PIECES = r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|--[^\n]*|/\*.*?(?:\*/|\Z)|/|[^'"`\[/-]+"""
+_TOKEN = re.compile(_PIECES + r"|\[[^\]]*\]|(\[.*)|.", re.S)
+_LOOSE = re.compile(_PIECES + r"|.", re.S)
 
 
-_STARTS = re.compile(r"(?:\s|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*(?:select|with|values)\b", re.I | re.S)
+def _tokens(sql) -> list:
+    out = []
+    for m in _TOKEN.finditer(sql):
+        if m[1] is None:
+            out.append(m[0])
+        else:
+            out += _LOOSE.findall(m[1])
+    return out
+
+
+# *+：开头的空白和注释吃了就不退。会退的话，每段注释都可以改成「到后面某一个 */ 才结束」，开头几十段注释、后面又不是 SELECT，
+# 试法按 2 的几十次方涨（30 段 /**/ 要一分多钟）；也不会再把「/* */ 别的 */ select」这种认成 SELECT 开头
+_STARTS = re.compile(r"(?:\s|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*+(?:select|with|values)\b", re.I | re.S)
 ONLY = "只能查（SELECT），不能改数据、建表，也碰不到别的文件。要改表格用 edit_excel"
 
 
 def _real_division(sql) -> str:
     """每个除号前面乘上 1.0：整数除整数也带小数。乘和除一样紧、从左往右算，所以不改变先后。引号、注释里的不动。"""
-    return "".join(" * 1.0 / " if t == "/" else t for t in _TOKEN.findall(sql))
+    return "".join(" * 1.0 / " if t == "/" else t for t in _tokens(sql))
 
 
 _BAD_DATE = re.compile(r"'(\d{4})([-/])(\d{1,2})(?:\2(\d{1,2}))?(?=[ '%])")
@@ -275,7 +291,7 @@ _BAD_DATE = re.compile(r"'(\d{4})([-/])(\d{1,2})(?:\2(\d{1,2}))?(?=[ '%])")
 
 def _bad_date(sql):
     """条件里的日期没写成 2026-01-05（只到月的 2026-01）：按字比会比错。返回 (写的, 该写成)。"""
-    for t in _TOKEN.findall(sql):
+    for t in _tokens(sql):
         if m := _BAD_DATE.match(t):
             want = f"{m[1]}-{int(m[3]):02d}" + (f"-{int(m[4]):02d}" if m[4] else "")
             if not t.startswith(f"'{want}"):
@@ -286,7 +302,7 @@ def _bad_date(sql):
 def _named_in_single_quotes(sql, columns, read) -> list:
     """写成 '金额' 的列名：那是一段文字，不是列，SUM('金额') 给 0。查询又没真的用到这一列，多半是写错了。"""
     names = {c.name.casefold(): c.name for c in columns}
-    said = [t[1:-1].replace("''", "'").casefold() for t in _TOKEN.findall(sql) if t[:1] == "'" and len(t) > 2]
+    said = [t[1:-1].replace("''", "'").casefold() for t in _tokens(sql) if t[:1] == "'" and len(t) > 2]
     return [names[s] for s in dict.fromkeys(said) if s in names and names[s] not in read]
 
 

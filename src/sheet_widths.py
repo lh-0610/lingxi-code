@@ -141,7 +141,8 @@ def number_width(value: float, fmt: str) -> int:
         return fixed
     if re.search("general|^@$", body, re.I):
         return fixed + _general(value)
-    if re.search(r"[ymdhse]|a{3}", body, re.I) and not re.search(r"[#?]|0(?!\.?0*s?$)|[eE][+-]", re.sub(r"s\.0+", "s", body, flags=re.I)):
+    # 0 只看第一个：它后面是「.000s」这种的话，再往后的 0 也都是；一个一个看，一长串 0 是平方
+    if re.search(r"[ymdhse]|a{3}", body, re.I) and not re.search(r"[#?]|^[^0]*0(?!\.?0*s?$)|[eE][+-]", re.sub(r"s\.0+", "s", body, flags=re.I)):
         # 负的、太大的不是日期，加多宽都是 ####
         return fixed + _date_width(value, body) if 0 <= value < _LAST_DATE else 0
     value = abs(value) * 100 ** body.count("%")
@@ -252,7 +253,7 @@ def _measure(zf) -> dict:
             xml = re.sub(rf"(</?){prefix.group(1)}:", r"\1", xml)
         block = re.search(r"<cols>(.*?)</cols>", xml, re.S)
         base = re.search(r'<sheetFormatPr\b[^>]*\bdefaultColWidth="([\d.]+)"', xml)
-        spans = [dict(re.findall(r'(\w+)="([^"]*)"', col))
+        spans = [dict(re.findall(r'(?<!\w)(\w+)="([^"]*)"', col))
                  for col in re.findall(r"<col\b([^>]*)/?>", block.group(1) if block else "")]
         columns = {}
         for col, need in sorted(_needed(xml, styles).items()):

@@ -297,10 +297,12 @@ def _listdir(d):
 
 
 # 输出里的"文件:行号"：tsc 的 a.ts(12,5)、go / cargo / javac 的 a.go:12:5、Maven 的 /D:/x/A.java:[12,5]、
-# Kotlin 的 file:///D:/x/A.kt:12:5、dotnet 的 D:\x\A.cs(12,5)
+# Kotlin 的 file:///D:/x/A.kt:12:5、dotnet 的 D:\x\A.cs(12,5)。
+# 路径只从一段的开头配——盘符、file:/// 之后，或者前面那个字不是路径里能有的：从半中间起配得上的，从开头起也配得上。
+# 不这样的话，一长串没有空格的字（压成一行的代码、一大段 base64）里每个位置都要往后扫一遍，按长度的平方变慢
 _LOC_RE = re.compile(
     r"(?:file:///|(?<![A-Za-z])/(?=[A-Za-z]:))?"
-    r"(?P<path>(?:[A-Za-z]:)?[^\s:()\[\]\"'<>|]+?\.(?:ts|tsx|mts|cts|vue|js|jsx|mjs|cjs|go|rs|java|kt|kts|"
+    r"(?P<path>(?:[A-Za-z]:|(?<![^\s:()\[\]\"'<>|])|(?<=file:///))[^\s:()\[\]\"'<>|]+?\.(?:ts|tsx|mts|cts|vue|js|jsx|mjs|cjs|go|rs|java|kt|kts|"
     r"groovy|scala|cs))(?:\((?P<l1>\d+),\d+\)|:\[?(?P<l2>\d+))")
 _ERROR_RE = re.compile(r"\berror\b|^\s*e:\s|\[ERROR\]", re.IGNORECASE)
 

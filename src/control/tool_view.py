@@ -61,7 +61,7 @@ def script_language(command: str) -> str:
         return ""
     exe = re.split(r"[\\/]", first[0].strip('"'))[-1].lower()
     exe = exe[:-4] if exe.endswith(".exe") else exe
-    exe = re.sub(r"\d+(\.\d+)*$", "", exe) if exe.startswith("python") else exe
+    exe = re.sub(r"(?<!\d)(?<!\d\.)\d+(\.\d+)*$", "", exe) if exe.startswith("python") else exe
     return _SCRIPT_LANGS.get(exe, "")
 
 

@@ -147,7 +147,7 @@ class _Look:
                 if why := next((why for c in codes if (why := _code(c))), "") or (HIDDEN if re.search(r"(?:\b(?:ba|z)?sh|\bsource|\s\.)\s+<\(\s*(?:curl|wget)\b", text) else ""):
                     return why
             self.own |= {n.lower() for n in re.findall(r"^[ \t]*(?:function[ \t]+)?([\w-]+)[ \t]*\(\)|^[ \t]*function[ \t]+([\w-]+)", text, re.M | re.I) for n in n if n}
-            if lang == "ps1" and strict and re.search(r"(?:^|[;{(|\n])\s*[&.]\s*[($]", text):     # & $g commit
+            if lang == "ps1" and strict and re.search(r"(?:^|[;{(|\n])[^\S\n]*[&.]\s*[($]", text):     # & $g commit
                 return HIDDEN
             for inner in re.findall(r"\$\(([^()]*)\)", text) + (re.findall(r"`([^`]*)`", text) if lang == "sh" else []):          # 双引号里的 $( )
                 if why := self.line(inner, "", cwd, lang, depth + 1, strict):
@@ -667,7 +667,7 @@ def _gh_reads(args) -> bool:
 # ── Python / JS ──
 
 _STARTS = re.compile(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w+|spawn\w+|startfile)|\bpexpect\b|\bPopen\b|child_process|\bexec(?:File)?(?:Sync)?\s*\(|\bspawn(?:Sync)?\s*\(|\bexeca\b|\bshelljs\b|"
-                     r"\bplumbum\b|^\s*[!%]|\bget_ipython\b|\bsystem\s*\(|\bshell_exec\b|\bDeno\.Command\b", re.M)
+                     r"\bplumbum\b|^[^\S\n]*[!%]|\bget_ipython\b|\bsystem\s*\(|\bshell_exec\b|\bDeno\.Command\b", re.M)
 _CODE_GIT = re.compile(r"\bgit(?:\.exe)?(?:\s+-\S+(?:\s+[^\s-]\S*)?)*?\s+(?:add|stage|commit|push|merge|rebase|switch|checkout|restore|reset|revert|cherry-pick|am|stash|"
                        r"tag|pull|clean|rm|mv|update-ref|worktree|branch\s+-\w)\b", re.I)
 _CODE_OUT = re.compile(r"\b(?:npm|pnpm|yarn|cargo|poetry|uv|twine|docker|podman|gem|mvn)(?:\.\w+)?(?:\s+-\S+)*\s+(?:image\s+)?(?:publish|push|deploy|upload)\b|"
@@ -676,7 +676,7 @@ _CODE_OUT = re.compile(r"\b(?:npm|pnpm|yarn|cargo|poetry|uv|twine|docker|podman|
 
 def _code(source) -> str:
     """起了子进程的脚本里明写着 git commit、["npm", "publish"] 的。没起子进程的只是提到，不算。"""
-    source = re.sub(r"^\s*(?:#(?!!)|//).*$", "", source, flags=re.M)
+    source = re.sub(r"^[^\S\n]*(?:#(?!!)|//).*$", "", source, flags=re.M)          # 行首的空白不跨行（\s 跨行，一长串空行是平方）
     if not _STARTS.search(source):
         return ""
     flat = re.sub(r"[^\w./:-]+", " ", source)

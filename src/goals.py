@@ -77,7 +77,7 @@ def check(goal, history):
 
 # 时间、耗时（「p95 = 180ms」这种等号后面的是指标，留着）、内存地址、编号、临时文件夹、端口、进程号
 _NOISE = re.compile(r"(?:\d{4}-\d\d-\d\d[T ]?)?(?<!\d)\d\d?:\d\d:\d\d(?:[.,]\d+)?Z?|(?<![\w.])(?<![=<>])(?<![=<>] )\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|毫秒|秒)(?![A-Za-z0-9_])|0x[0-9a-f]+|"
-                    r"\b(?=[0-9a-f-]*\d)[0-9a-f]{8}[0-9a-f-]*\b|\bpytest-\d+|[\\/]tmp\w*|(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+|\bpid\W{1,3}\d+", re.I)
+                    r"\b(?=[0-9a-f]{8})(?=[0-9a-f-]*\d)[0-9a-f]{8}[0-9a-f-]*\b|\bpytest-\d+|[\\/]tmp\w*|(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+|\bpid\W{1,3}\d+", re.I)
 
 
 def _shape(text) -> str:

@@ -238,7 +238,7 @@ def _fill(data: bytes, book, results) -> tuple:
                         return m.group(0)
                     kind, text = got
                     count += 1
-                    attrs = re.sub(r'\s+t="[^"]*"', "", attrs) + ("" if kind == "n" else f' t="{kind}"')
+                    attrs = re.sub(r'(?<!\s)\s+t="[^"]*"', "", attrs) + ("" if kind == "n" else f' t="{kind}"')
                     return f"<c{attrs}>{formula}<v>{escape(_ILLEGAL.sub('', text))}</v></c>"
                 body = _FORMULA_CELL.sub(put, body.decode("utf-8")).encode("utf-8")
             made.writestr(info, body)

@@ -580,7 +580,8 @@ def _frozen(view, op):
         pane.topLeftCell = str(corner)
 
 
-_NAMED = re.compile(r"(?:'(?:[^']|'')*'|[^'!,]+)!")
+# 表名只从它的开头配：引号的前面不是两个引号（隔两个开始，结果一样），没引号的前面不是表名里的字。不然一长串引号、一长串字是平方
+_NAMED = re.compile(r"(?:(?<!'')'(?:[^']|'')*'|(?<![^'!,])[^'!,]+)!")
 
 
 def _others(wb, ws, op):

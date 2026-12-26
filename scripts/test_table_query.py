@@ -191,6 +191,23 @@ def test_nothing_but_reading(sales, tmp_path, sql):
             ask(sales, sql=sql)
 
 
+def test_many_comments_in_front_do_not_freeze_the_check():
+    """开头 27 段注释、后面又不是 SELECT：以前每段注释都可以改成「到后面某一个 */ 才结束」，试法按 2 的 27 次方涨，要十来秒；再多几段就是几小时。"""
+    start = time.monotonic()
+    assert not tq._STARTS.match("/**/" * 27 + "update t set a = 1") and tq._STARTS.match("/**/ " * 27 + "\n-- x\n select 1")
+    assert not tq._STARTS.match("/* a */ update t set a = '*/ select '"), "注释到第一个 */ 就结束，后面是什么就是什么"
+    assert time.monotonic() - start < 3
+
+
+@pytest.mark.parametrize("sql, pieces", [
+    ("select [单 价]/2, a/b from t -- 除/以\n", ["select ", "[单 价]", "/", "2, a", "/", "b from t ", "-- 除/以", "\n"]),
+    ("select [a[b/c] / 2", ["select ", "[a[b/c]", " ", "/", " 2"]),                          # 方括号里的名字到第一个 ] 为止，里面的 / 不是除号
+    ("select [a/b, 'c/d' /* e/f */ from [t", ["select ", "[", "a", "/", "b, ", "'c/d'", " ", "/* e/f */", " from ", "[", "t"]),      # 没有 ] 收尾的 [ 只是一个字
+])
+def test_a_query_is_cut_the_way_it_always_was(sql, pieces):
+    assert tq._tokens(sql) == pieces and "".join(tq._tokens(sql)) == sql
+
+
 def test_a_comment_in_front_is_fine(sales):
     assert cells(ask(sales, sql="-- 数一数\n/* 全部 */ SELECT count(*) from 销售;")) == [["3"]] and cells(ask(sales, sql="with a as (select 1 b) select b from a")) == [["1"]]
 

@@ -7,6 +7,7 @@
 
 依赖窗口提供：self.bridge / self.chat_area / self._msg_buffers
 """
+import bisect
 import os
 import re
 from contextlib import contextmanager
@@ -24,7 +25,38 @@ _BOLD_CLOSE = "\x01E\x02"
 # 后半段代码被当成正文——单个 * 被转义成 \*、路径被改写成链接原文、被插空行
 _FENCE_OPEN_LINE = re.compile(
     r"(`{3,}|~{3,})[ ]*(?:\{[^\n]*\}|\.?[\w#.+-]*[ ]*(?:hl_lines=(\"|').*?\2[ ]*)?)")
-_INLINE_CODE = re.compile(r"(?<!\\)(`+)(.+?)(?<!`)\1(?!`)")
+_TICKS = re.compile(r"`+")
+
+
+def _inline_code_spans(text: str) -> list:
+    r"""[(开头, 结尾)]，每一对是一段行内代码：一串反引号，配同一行后面头一串**一样长**的（那一串两边不再挨着反引号），中间至少一个字。
+    开头那串可以只用它前面的几个（先试整串，再一个一个少下去，多出来的算内容）；前面紧挨着反斜杠的，从第二个反引号算起。
+
+    和 Python-Markdown 的 BACKTICK_RE 一个结果。以前就是那条正则 `(?<!\\)(`+)(.+?)(?<!`)\1(?!`)`，碰上一长串反引号按长度的三次方
+    回溯（一行 1200 个要 5 秒，一次渲染跑三遍，re 跑的时候整个程序都停着）。现在先把每串反引号找出来再配，是线性的。"""
+    runs = [(m.start(), m.end() - m.start()) for m in _TICKS.finditer(text)]
+    if len(runs) < 2:
+        return []
+    lines, where, line, nl = [], {}, 0, text.find("\n")
+    for i, (start, n) in enumerate(runs):
+        while nl != -1 and nl < start:
+            line, nl = line + 1, text.find("\n", nl + 1)
+        lines.append(line)
+        where.setdefault((line, n), []).append(i)          # 这一行里这么长的串都是第几个
+    spans, pos = [], 0
+    for i, (start, n) in enumerate(runs):
+        if start < pos:
+            continue                                       # 已经在上一段里了
+        if start and text[start - 1] == "\\":
+            start, n = start + 1, n - 1
+        for size in range(n, 0, -1):
+            same = where.get((lines[i], size), ())
+            at = bisect.bisect_right(same, i)
+            if at < len(same):
+                pos = runs[same[at]][0] + size
+                spans.append((start, pos))
+                break
+    return spans
 
 
 def _split_fences(text: str) -> list:
@@ -60,10 +92,10 @@ def _split_code(text: str) -> list:
             out += [chunk, ""]
             continue
         pos = 0
-        for m in _INLINE_CODE.finditer(chunk):
-            out[-1] += chunk[pos:m.start()]
-            out += [m.group(0), ""]
-            pos = m.end()
+        for start, end in _inline_code_spans(chunk):
+            out[-1] += chunk[pos:start]
+            out += [chunk[start:end], ""]
+            pos = end
         out[-1] += chunk[pos:]
     return out
 
@@ -91,7 +123,9 @@ _LINK_TAIL = re.compile(r"^(?P<path>.+?):(?P<line>\d+)$")
 _LOCALHOST_URL = re.compile(
     r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:/[A-Za-z0-9_./\-?=&%#]*)?",
     re.IGNORECASE)
-_MD_LINK = re.compile(r"\[[^\]]*\]\([^)]*\)")
+# 已经写成链接的 [文字](地址)，第 1 组。后一半只为了快：配不成链接的「[ … ]」和后面再没有 ] 或 ) 的那一截整段跳过去、原样留着
+# （里面那些 [ 本来也配不上）。不这样的话一长串 [ 每个都要往后找一遍 ]，按长度的平方变慢
+_MD_LINK = re.compile(r"(\[[^\]]*\]\([^)]*\))|\[[^\]]*(?:\]|\Z)(?:\([^)]*\Z)?")
 
 
 # 行内代码里整段是一个网址时也变成链接（2026-12-03：模型把 `xpert.bytedance.com` 写成行内代码，
@@ -147,6 +181,8 @@ def _linkify_localhost(md_text: str) -> str:
             stash = []
 
             def _st(m):
+                if not m.group(1):
+                    return m.group(0)
                 stash.append(m.group(0))
                 return f"\x01L{len(stash) - 1}\x02"
 
@@ -192,7 +228,7 @@ def _autolink_bare_urls(html: str) -> str:
         return html
     depth = dict.fromkeys(_NO_LINK_TAGS, 0)
     out = []
-    for part in re.split(r"(<[^>]+>)", html):
+    for part in re.split(r"(<[^<>]+>)", html):          # 标签里不会再有 <（正文和属性里的都转义过）；写成 [^>]+ 的话一长串 < 是平方
         if part.startswith("<"):
             m = re.match(r"<(/?)([a-zA-Z]+)", part)
             if m and m.group(2).lower() in depth:
@@ -410,13 +446,12 @@ def _protect_literal_asterisks(md_text):
     """
     chunks = _split_fences(md_text)
     for i in range(0, len(chunks), 2):      # 奇数位是代码块，原样不动
-        codes = []
-
-        def _stash(m):
-            codes.append(m.group(0))
-            return f"\x01C{len(codes) - 1}\x02"
-
-        seg = _INLINE_CODE.sub(_stash, chunks[i])
+        codes, kept, pos = [], [], 0
+        for start, end in _inline_code_spans(chunks[i]):
+            kept.append(f"{chunks[i][pos:start]}\x01C{len(codes)}\x02")
+            codes.append(chunks[i][start:end])
+            pos = end
+        seg = "".join(kept) + chunks[i][pos:]
         seg = _BOLD.sub(lambda m: f"{_BOLD_OPEN}{m.group(1)}{_BOLD_CLOSE}", seg)
         seg = seg.replace("*", r"\*").replace(_BOLD_OPEN, "**").replace(_BOLD_CLOSE, "**")
         chunks[i] = _CODE_MARK.sub(lambda m: codes[int(m.group(1))], seg)

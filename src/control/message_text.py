@@ -44,7 +44,7 @@ def waiting_phase(text: str) -> tuple[str, bool]:
     后两种说明 chunk 已经在来了，只是还没有正文。
     """
     label = strip_leading_emoji((text or "").strip())
-    label = re.sub(r"(\.\.\.|…)?\s*(\(\d+s\))?$", "", label).strip() or _WAITING_LABEL
+    label = re.sub(r"(\.\.\.|…)?(?<!\s)\s*(\(\d+s\))?$", "", label).strip() or _WAITING_LABEL
     return label, label == _WAITING_LABEL
 
 

@@ -6,6 +6,7 @@
 - 用户改了主意：挑出来的那条带上它要换掉哪一条，点了「记住」旧的就没了。
 - 挑出来的列在 设置 → 记忆；点了「记住」才进系统提示。
 """
+import bisect
 import json
 import re
 import threading
@@ -39,9 +40,38 @@ _ASK = """下面是用户对编程助手说的话。找出**以后别的对话�
 def own_words(text) -> str:
     """去掉引用的、贴的代码和围起来的资料。"""
     text = re.sub(r"(```|~~~).*?(?:\1|\Z)", " ", text, flags=re.S)
-    text = re.sub(r"<([\w-]+)[^>]*>.*?</\1>", " ", text, flags=re.S)
+    text = _drop_tagged(text)
     text = re.sub(r"^[ \t]*<[\w-]+[^>\n]*>[ \t]*$.*", " ", text, flags=re.S | re.M)          # 单独占一行又没闭合的，后面都当是贴的；Promise<void> 不是
     return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith(">")).strip()
+
+
+def _drop_tagged(text) -> str:
+    r"""<名字 …> … </名字> 整段换成一个空格，和 `re.sub(r"<([\w-]+)[^>]*>.*?</\1>", " ", text, flags=re.S)` 一个结果。
+
+    那条正则每碰到一个没有结尾的 <名字（没围起来就贴进来的 List<String>、<br>）都要往后找到文末，一长串 <a 也是：按长度的平方变慢，
+    re 跑的时候整个程序都停着。这里先把每个 </名字> 在哪记下来，开头只查后面有没有它。"""
+    closes = {}
+    for m in re.finditer(r"</([\w-]+)>", text):
+        closes.setdefault(m[1], []).append(m.start())
+    if not closes:
+        return text
+    sizes = sorted({len(name) for name in closes}, reverse=True)
+    out, pos, shut = [], 0, -1
+    for m in re.finditer(r"<([\w-]+)", text):
+        if m.start() < pos:
+            continue                                     # 在上一段里面
+        if shut < m.end():
+            shut = text.find(">", m.end())               # 开头这个标签到哪为止
+            if shut < 0:
+                break
+        for size in sizes:                               # 名字先按整个找，再按它开头的一截找（正则里名字会回溯变短：<span>…</s> 也算一对）
+            ends = closes.get(m[1][:size], ()) if size <= len(m[1]) else ()
+            at = bisect.bisect_right(ends, shut)
+            if at < len(ends):
+                out += [text[pos:m.start()], " "]
+                pos = ends[at] + size + 3
+                break
+    return "".join(out) + text[pos:]
 
 
 def worth_asking(text) -> bool:
@@ -56,9 +86,10 @@ def read_reply(text, known, numbered=0) -> list:
     """模型回的 → [(一句话, 是不是只跟项目有关, 换掉第几条——从 0 数，没有是 None)]。看不懂就是没有。
 
     known：不要的（一字不差才算）；numbered：给它看的「已经记着的」有几条。"""
-    m = re.search(r"\[.*\]", text or "", re.S)
+    text = text or ""
+    start, end = text.find("["), text.rfind("]")         # 第一个 [ 到最后一个 ]。写成正则 \[.*\]，一长串 [ 每个都要往后找一遍 ]，是平方
     try:
-        rows = json.loads(m[0]) if m else []
+        rows = json.loads(text[start:end + 1]) if 0 <= start < end else []
     except ValueError:
         return []
     got, had = [], {_bare(k) for k in known}

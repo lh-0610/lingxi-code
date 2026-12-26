@@ -66,7 +66,7 @@ def replay_plan_change(plan, name, args, result):
     if not any(k in result for k in ("计划已更新", "已开启新任务", "已把第", "计划已清空")):
         return None
     if name == "update_plan":
-        text = re.split(r"\s*\[(?:历史摘要|之前已有摘要|新增对话)\]\s*:?",
+        text = re.split(r"(?<!\s)\s*\[(?:历史摘要|之前已有摘要|新增对话)\]\s*:?",
                         str(args.get("plan") or ""), maxsplit=1)[0]
         return state.parse_plan(text)
     from ..tools_plan import _auto_advance_plan, _normalize_step_status

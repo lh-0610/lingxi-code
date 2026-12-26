@@ -156,7 +156,7 @@ def _extract_imports_py(abs_path: str, file_module: str = "") -> list[str]:
         except Exception:
             return []
         modules = []
-        for m in re.finditer(r'^\s*(?:import|from)\s+([\w.]+)', source, re.MULTILINE):
+        for m in re.finditer(r'^[^\S\n]*(?:import|from)\s+([\w.]+)', source, re.MULTILINE):
             modules.append(m.group(1))
         return modules
 

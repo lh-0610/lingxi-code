@@ -1,4 +1,6 @@
 """从锁文件里读依赖（src/dep_files.py）：每种格式一小份。"""
+import time
+
 import pytest
 
 from src import dep_files as D
@@ -274,3 +276,38 @@ def test_which_came_from_a_private_place(tmp_path, name, text):
 def test_an_index_of_our_own_marks_the_whole_file(tmp_path):
     (tmp_path / "requirements.txt").write_text("--extra-index-url https://pypi.corp.example/simple\npay==1\n", encoding="utf-8")
     assert D.read(str(tmp_path / "requirements.txt")).inner == {"pay"}
+
+
+# ── 文件里一长串空行不卡住；夹着空行、换了缩进，读出来的没变 ──
+
+@pytest.mark.parametrize("name, text, want, inner", [
+    ("yarn.lock", 'a@^1:\n\n  \n\tversion "1.0.0"\n\n\n  resolved "https://registry.yarnpkg.com/a"\n\n"b@npm:^2":\n\n  version: 2.0.0\n   \n  resolution: "b@npm:2.0.0"\n',
+     {("npm", "a", "1.0.0"), ("npm", "b", "2.0.0")}, set()),
+    ("bun.lock", '{\n\n\n  \n   "packages":   {\n\n\n    "a": ["a@1.0.0", ""],\n\n  \n\t"@s/b": ["@s/b@2.0.0", "https://npm.corp.example/b.tgz"],\n  }\n}\n',
+     {("npm", "a", "1.0.0"), ("npm", "@s/b", "2.0.0")}, {"@s/b"}),
+    ("requirements.txt", "\n\n   \n  -i https://pypi.org/simple\n\n\na==1.0\n", {("PyPI", "a", "1.0")}, set()),
+    ("requirements.txt", "\n\n\u3000--index-url https://pypi.corp.example/simple\n\npay==1\n", {("PyPI", "pay", "1")}, {"pay"}),          # 全角空格缩进的也认
+    ("requirements.txt", "\n\n\t--extra-index-url=https://pypi.corp.example/simple\n\npay==1\n", {("PyPI", "pay", "1")}, {"pay"}),
+])
+def test_blank_lines_and_indents_change_nothing(tmp_path, name, text, want, inner):
+    (tmp_path / name).write_text(text, encoding="utf-8")
+    one = D.read(str(tmp_path / name))
+    assert (one.bad, {tuple(d) for d in one.deps}, one.inner) == ("", want, inner)
+
+
+def test_blank_lines_in_a_workspace_list_change_nothing(tmp_path):
+    (tmp_path / "pnpm-workspace.yaml").write_text("packages:\n\n  - 'apps/*'\n\n\n   \n  - \"packages/*\"\n\t- tools  # 注释\n\n  - '!**/test/**'\nother:\n  - no\n", encoding="utf-8")
+    assert D._members(str(tmp_path / "pnpm-workspace.yaml")) == (["apps/*", "packages/*", "tools"], ["**/test/**"])
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "build.gradle").write_text("plugins {}\n\n\n   \n\tdependencies   {\n}\n", encoding="utf-8")
+    assert "/app/build.gradle" in left(tmp_path), "前面空着几行、缩进着的 dependencies { 也算有依赖"
+
+
+def test_a_long_run_of_blank_lines_does_not_freeze_the_reading(tmp_path):
+    """一段里六万个空行，以前要八九秒（行首的 \\s+ 跨行，每一行都往后扫到头），re 跑的时候整个程序都停着。"""
+    (tmp_path / "yarn.lock").write_text('a@^1:\n' + "\n" * 60_000 + '  version "1.0.0"\n', encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("\n" * 60_000 + "a==1.0\n", encoding="utf-8")
+    start = time.monotonic()
+    assert {tuple(d) for d in D.read(str(tmp_path / "yarn.lock")).deps} == {("npm", "a", "1.0.0")}
+    assert {tuple(d) for d in D.read(str(tmp_path / "requirements.txt")).deps} == {("PyPI", "a", "1.0")}
+    assert time.monotonic() - start < 3

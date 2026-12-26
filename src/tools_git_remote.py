@@ -426,7 +426,9 @@ def create_pr(title: str, body: str, base: str = "", draft: bool = False, repo: 
 def _slug(cwd, remote) -> tuple:
     """(主机, 属主/仓库)。"""
     url = _git(cwd, "remote", "get-url", remote)
-    m = re.search(r"(?:://(?:[^/@]+@)?|@)([^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?/?$", url)
+    # @ 那一支从这一段（上一个 / 或 : 之后）的开头找到段里第一个 @：同一段里后面的 @ 配得上的话第一个也配得上，
+    # 不用每个 @ 都往后扫一遍（一长串 @ 是平方）
+    m = re.search(r"(?:://(?:[^/@]+@)?|(?:^|(?<=[/:]))[^/:@]*@)([^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?/?$", url)
     if not m:
         raise _Refused(f"认不出这个远端是哪个网站的：{_safe_url(url)}")
     return m[1], m[2]

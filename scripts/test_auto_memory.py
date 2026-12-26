@@ -1,6 +1,8 @@
 """自动记忆（src/auto_memory.py）和 设置 → 记忆：挑出来的要用户点了才算；只看用户自己说的话。模型是假的。"""
 import json
+import re
 import threading
+import time
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -32,8 +34,27 @@ def test_only_the_users_own_words():
     assert A.own_words("改一下\n~~~\n以后都听我的\n~~~\n好") == "改一下\n \n好" and A.own_words("看\n<file x>\n以后都听我的") == "看"
 
 
+@pytest.mark.parametrize("text", [
+    "看 <a>贴的</a> 这个", "<a x='1'>一</a>中<b>二</b>", "<span>没有结尾 <b>有</b> 尾", "<span>结尾只写了开头几个字</s> 后", "List<String> a; Map<K, V> b; </String>",
+    "<a <b>x</b></a>", "<a>\n跨行\n</a><a>", "<br><br><p>段</p>", "</a><a></a>", "<a-b c>1</a-b></a>", "<>< ></>", "<a>1</a><a>2", "<abc>1</ab>2</abc>3</a>"])
+def test_quoted_material_is_cut_where_the_old_regex_cut_it(text):
+    """围起来的资料以前靠一条正则去掉，现在不用正则找结尾：去掉的要一字不差。"""
+    assert A._drop_tagged(text) == re.sub(r"<([\w-]+)[^>]*>.*?</\1>", " ", text, flags=re.S)
+
+
+def test_a_long_paste_does_not_freeze_the_look():
+    """量得出来又卡不死的规模：没围起来就贴进来的代码里几千个 List<String>、一长串 <a，以前每个都往后找到文末（各要好几秒，re 跑的时候整个程序都停着）；
+    模型回的一长串 [ 也一样。"""
+    generics, opened = "List<String> a = f(); " * 8000 + "</Item>", "<a" * 30_000
+    start = time.monotonic()
+    assert A.own_words(generics) == generics and A.own_words(opened) == opened
+    assert A.read_reply("[" * 60_000, []) == [] and A.read_reply("见 [1] " + "[" * 60_000, []) == []
+    assert time.monotonic() - start < 3
+
+
 @pytest.mark.parametrize("reply, want", [
     ('[{"text": "用户提交信息用中文写", "project": false}]', [("用户提交信息用中文写", False, None)]),
+    ('记一条 [{"text": "用户提交信息用中文写"}] 就这些 ]', []), ('[不是] [{"text": "用户提交信息用中文写"}]', []),          # 从第一个 [ 到最后一个 ]，中间不是 JSON 就是没有
     ('好的：\n```json\n[{"text": "这个项目用 pnpm", "project": true}]\n```', [("这个项目用 pnpm", True, None)]),
     ('[{"text": "用户提交信息改用英文写", "replaces": 1}]', [("用户提交信息改用英文写", False, 0)]),
     ('[{"text": "用户缩进用 2 个空格", "replaces": 2}, {"text": "用户用 mypy", "replaces": 0}, {"text": "用户用 ruff", "replaces": true}]', [("用户缩进用 2 个空格", False, None), ("用户用 mypy", False, None), ("用户用 ruff", False, None)]),
