@@ -121,7 +121,8 @@ def test_the_page_is_told_when_something_was_found(talk, monkeypatch):
     A.after_run(Ui, sess, True)
     started[0].join(10)
     assert len(told) == 2 and "有 2 条" in told[0] and told[1] == "memories"
-    assert not ms.suggest(ms.suggestions()[0]["text"]), "等着点头的，不再放一条一样的"
+    one = ms.suggestions()[0]
+    assert not ms.suggest(one["text"], one["scope"]), "等着点头的，不再放一条一样的"
 
 
 def test_what_was_turned_down_does_not_push_out_what_is_kept(talk):
