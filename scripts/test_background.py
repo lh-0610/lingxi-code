@@ -637,14 +637,30 @@ class TestWaitForOutputAfterReview:
     def _start(self, code, **how):
         return _bg_id_from(run_command.func(f'"{sys.executable}" -u -c "{code}"', background=True, **how))
 
-    def test_the_command_ended_but_something_it_started_keeps_the_pipe(self, bg_env):
+    def test_the_command_ended_but_something_it_started_keeps_the_pipe(self, bg_env, monkeypatch):
         """主进程退了、它起的程序还占着输出管道：「输出读完」永远等不到。以前等满超时，还说「命令还在跑」。"""
         child = "import time; time.sleep(40)"
         bg_id = self._start(f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', '{child}']); print('main done', flush=True)")
         assert _wait_until_snap(bg_id, lambda s: s["running"] is False)
+        from src import tools_exec
+        monkeypatch.setattr(tools_exec, "_BG_WAIT_QUIET_S", 2)
         start = time.monotonic()
         out = read_background_output.func(bg_id, wait_for="never-printed", timeout=60)
-        assert "命令已经结束，输出里没有「never-printed」" in out and "还在跑" not in out and time.monotonic() - start < 15
+        assert "命令自己已经退出，它起的程序还开着输出，可 2 秒没有新输出了" in out and "还在跑" not in out and time.monotonic() - start < 15
+
+    def test_a_service_started_by_a_shell_that_left_is_still_waited_for(self, bg_env, monkeypatch, tmp_path):
+        """外壳起了服务就退（start /b、nohup … &），服务过几秒才往同一条管道写「起好了」：上一轮改成外壳一退 1.5 秒就回
+        「命令已经结束」，这种命令上 wait_for 就废了。还有新输出就接着等。"""
+        from src import tools_exec
+        monkeypatch.setattr(tools_exec, "_BG_WAIT_QUIET_S", 3)
+        service, launcher = tmp_path / "service.py", tmp_path / "launcher.py"
+        service.write_text("import time\nfor i in range(5):\n    print('loading', i, flush=True)\n    time.sleep(1)\nprint('SERVER READY', flush=True)\ntime.sleep(40)\n", encoding="utf-8")
+        launcher.write_text(f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-u', {str(service)!r}])\nprint('launcher done', flush=True)\n", encoding="utf-8")
+        bg_id = _bg_id_from(run_command.func(f'"{sys.executable}" -u "{launcher}"', background=True))
+        assert _wait_until_snap(bg_id, lambda s: s["running"] is False)
+        start = time.monotonic()
+        out = read_background_output.func(bg_id, wait_for="server ready", timeout=40)
+        assert "等到了「server ready」" in out and 2 < time.monotonic() - start < 25
 
     def test_words_pushed_out_of_the_buffer_are_not_waited_for_blindly(self, bg_env):
         """要找的字出过、又被后面几千行挤出了缓冲：说清楚，别劝模型接着等。"""

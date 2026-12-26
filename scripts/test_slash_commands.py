@@ -443,6 +443,34 @@ def test_context_says_what_fills_the_conversation(w, monkeypatch):
     assert "系统提示" in said and "工具说明" in said and "你说的" in said and w.entry.toPlainText() == "" and w.sent == [] and list(state.chat_history) == before
 
 
+def test_doctor_asked_twice_checks_once_and_a_stuck_one_is_given_up(w, monkeypatch):
+    """连点两次只查一次；查了一分钟还没回来的不再等，重新查，它迟到的结果不要了。"""
+    import threading
+    from src import doctor
+    go, calls = threading.Event(), []
+
+    def slow(project=None):
+        calls.append(len(calls) + 1)
+        mine = calls[-1]
+        go.wait(20)
+        return f"环境自检：第 {mine} 次的结果。"
+    monkeypatch.setattr(doctor, "report", slow)
+    _enter(w, "/doctor")
+    spin(lambda: calls == [1], what="开始查")
+    _enter(w, "/doctor")
+    post(w, t="runCommand", name="doctor")
+    assert calls == [1] and not [n for n in _notices(w) if "环境自检" in n]
+    w._doctoring -= 61                                   # 过了一分钟还没回来
+    _enter(w, "/doctor")
+    spin(lambda: calls == [1, 2], what="重新查")
+    go.set()
+    spin(lambda: any("第 2 次的结果" in n for n in _notices(w)), what="第二次的结果")
+    assert not any("第 1 次的结果" in n for n in _notices(w)) and len([n for n in _notices(w) if "环境自检" in n]) == 1
+    monkeypatch.setattr(doctor, "report", lambda project=None: "环境自检：第 3 次的结果。")
+    _enter(w, "/doctor")
+    spin(lambda: any("第 3 次的结果" in n for n in _notices(w)), what="查完以后可以再查")
+
+
 @pytest.mark.parametrize("name,mode", [("plan", "plan"), ("act", "act")])
 def test_plan_and_act_switch_the_mode(w, name, mode):
     sess = session.get_active()

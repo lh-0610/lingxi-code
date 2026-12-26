@@ -3,8 +3,9 @@
 底栏那行「上下文 12K/200K」只有一个总数。对话长了想知道是谁占的——系统提示、工具说明、读过的文件、贴的图——好决定要不要
 /compact、要不要开新对话，就打 /context。
 
-数字是估的（`streaming._estimate_tokens`，和决定什么时候回收用的是同一把尺），按**完整的对话记录**算：真正发出去时，较早的
-大工具结果可能已经折成一行，实际会小一些。服务商报的真实数字在底栏。只读，不动对话。
+数字是估的（`streaming._estimate_tokens`，和决定什么时候回收用的是同一把尺），按**现在真正要发给模型的那一份**算：压缩过的，
+前面那段已经换成摘要；以前折过的大工具结果还折着（`_as_sent`，和发送前走的是同样几步）。按完整的对话记录算的话，压缩完
+还是原来那么大，接着劝人「快满了，打 /compact」。服务商报的真实数字在底栏。只读，不动对话。
 """
 from __future__ import annotations
 
@@ -37,12 +38,27 @@ def _called(history) -> dict:
     return out
 
 
+def _as_sent(history) -> tuple:
+    """(现在真正要发的那一份, 是不是压缩过, 折着几条工具结果, 涨过多少会再折一批——只算消息；算不出是 0)。"""
+    from .. import state, streaming
+    try:
+        budget = streaming._current_history_budget()
+        covered = streaming._summary_in_use(history, budget)
+        unfolded = streaming._with_summary(history, covered) if covered else list(history)
+        folded = list(getattr(state, "evicted_tool_results", None) or [])
+        sent = streaming._trim_tool_results(unfolded, folded, high=float("inf"), low=0)[0] if folded else unfolded
+        return list(sent), bool(covered), len(folded), int(streaming._trim_watermarks(budget)[0])
+    except Exception:                                    # 算不出来就按完整的记录给，总比报错强
+        return list(history), False, 0, 0
+
+
 def breakdown(sess) -> dict:
     """各部分估了多少 token。parts：[(叫什么, token, 几条)]，从大到小；biggest：[(哪个工具结果, token)]。"""
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
     from .. import streaming
-    history = list(getattr(sess, "chat_history", None) or [])
+    whole = list(getattr(sess, "chat_history", None) or [])
+    history, compacted, folded, line = _as_sent(whole)
     est = lambda msgs: streaming._estimate_tokens(msgs)                                                                    # noqa: E731
     lead = history[:1] if history and isinstance(history[0], SystemMessage) else []
     rest = history[len(lead):]
@@ -52,7 +68,7 @@ def breakdown(sess) -> dict:
     known = {id(m) for m in mine}
     other = [m for m in rest if id(m) not in known and not isinstance(m, (AIMessage, ToolMessage))]
     pictures = sum(_images(m) for m in rest)
-    names = _called(history)
+    names = _called(whole)
     each = sorted(((est([m]) - 1000 * _images(m), names.get(getattr(m, "tool_call_id", ""), "工具结果")) for m in results), reverse=True)
     tools = streaming._tools_overhead_tokens()
     try:
@@ -64,7 +80,9 @@ def breakdown(sess) -> dict:
              ("工具结果", sum(t for t, _name in each), len(results)), ("图片", 1000 * pictures, pictures),
              ("摘要和内部提示", est(other) - 1000 * sum(_images(m) for m in other), len(other))]
     parts = [(what, max(0, int(n)), many) for what, n, many in parts]
-    return {"total": sum(n for _what, n, _many in parts), "window": context_window_of(sess), "line": streaming._context_trim_tokens(),
+    total = sum(n for _what, n, _many in parts)
+    return {"total": total, "window": context_window_of(sess), "line": line + tools if line else 0, "compacted": compacted, "folded": folded,
+            "record": tools + est(whole) if compacted or folded else total,      # 完整的对话记录有多大（没压、没折过时就是 total）
             "parts": [p for p in sorted(parts, key=lambda p: -p[1]) if p[1] or p[2]], "biggest": [(name, n) for n, name in each[:BIGGEST] if n > 0]}
 
 
@@ -72,12 +90,15 @@ def text(sess) -> str:
     """给用户看的那一段。"""
     b = breakdown(sess)
     total, window = b["total"], b["window"]
-    head = f"上下文（估算）：约 {_short(total)}"
+    head = f"上下文（估算）：现在发给模型的约 {_short(total)}"
     if window:
         head += f"，是模型窗口 {_short_window(window)} 的 {max(1, round(total * 100 / window)) if total else 0}%"
     if b["line"]:
-        head += f"；涨过 {_short_window(b['line'])} 会自动把较早的大工具结果折成一行"
+        head += f"；涨过约 {_short(b['line'])} 会自动把较早的大工具结果折成一行"
     lines = [head + "。"]
+    if b["compacted"] or b["folded"]:
+        done = [w for w in ("前面那段已经换成了摘要" if b["compacted"] else "", f"{b['folded']} 条较早的大工具结果折成了一行" if b["folded"] else "") if w]
+        lines.append(f"（完整的对话记录约 {_short(b['record'])}：{'，'.join(done)}，所以发出去的小得多。界面上的记录没有变。）")
     width = max((len(what) for what, _n, _many in b["parts"]), default=0)
     for what, n, many in b["parts"]:
         lines.append(f"  {what}{'　' * (width - len(what))}　{_short(n):>7}" + (f"（{many} {'张' if what == '图片' else '条'}）" if many else ""))
@@ -85,8 +106,8 @@ def text(sess) -> str:
             lines.append("    最大的：" + "；".join(f"{name} {_short(n)}" for name, n in b["biggest"]))
     most = b["parts"][0][0] if b["parts"] else ""
     if window and total > window * 0.8:
-        lines.append("快满了：打 /compact 把早先的对话换成摘要，或者开一个新对话。")
-    elif total and most == "工具结果" and b["parts"][0][1] > total / 2:
+        lines.append("快满了：已经压缩过一次，开一个新对话更好。" if b["compacted"] else "快满了：打 /compact 把早先的对话换成摘要，或者开一个新对话。")
+    elif total and most == "工具结果" and b["parts"][0][1] > total / 2 and not b["compacted"]:
         lines.append("占得最多的是工具结果（读过的文件、命令输出）。对话还要接着做很久的话，可以 /compact。")
-    lines.append("按完整的对话记录估的；真正发出去时较早的大工具结果可能已经折过，实际会小一些。服务商报的数字在底栏。")
+    lines.append("数字是估的，按现在真正要发的那一份算。服务商报的真实数字在底栏。")
     return "\n".join(lines)

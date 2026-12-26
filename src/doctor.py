@@ -54,6 +54,7 @@ def _version(program, *args) -> tuple:
     不用 subprocess.run 的 timeout：到时间它只结束自己起的那个，再等输出管道关上——程序是个 .cmd 外壳、里面那层卡着时，
     管道一直开着，说好的 10 秒就成了一直等。这里到时间把整棵进程树结束掉，结束不掉也不等了。"""
     from .background import _kill_proc_tree
+    from .win_job import Group
     path = shutil.which(program)
     if not path:
         return "", ""
@@ -61,17 +62,23 @@ def _version(program, *args) -> tuple:
         proc = subprocess.Popen([path, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     except OSError:
         return path, ""
+    group = Group(proc)                  # 它起的程序也在里面：外壳先退了、里面那层还占着管道时，照父子关系找不到它
     try:
         out, _ = proc.communicate(timeout=VERSION_TIMEOUT_S)
     except subprocess.TimeoutExpired:
+        ended = proc.poll()                              # 外壳自己已经好好退了、只是里面那层还占着管道：读到的版本号照样算数
+        group.end()
         _kill_proc_tree(proc)
         try:
-            proc.communicate(timeout=2)
+            out, _ = proc.communicate(timeout=2)
         except (subprocess.TimeoutExpired, OSError, ValueError):
-            pass
-        return path, ""
+            return path, ""
+        if ended != 0:
+            return path, ""
     except OSError:
         return path, ""
+    finally:
+        group.close()
     lines = (out or b"").decode("utf-8", "replace").strip().splitlines()
     return path, (lines[0].strip()[:80] if proc.returncode == 0 and lines else "")
 
@@ -112,7 +119,15 @@ _LOCAL_PROGRAMS = {"claude-code": ("claude", "本机的 Claude Code 命令行"),
 def _models() -> list:
     from . import models, state
     ready, rest = models.partition_models()
-    here = shutil.which
+    def here(program):
+        if program == "ollama":                          # 地址指到别的机器上的：本机不用装
+            from urllib.parse import urlparse
+
+            from . import config
+            host = (urlparse(str(getattr(config, "OLLAMA_BASE_URL", "") or "")).hostname or "localhost").lower()
+            if host not in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+                return "remote"
+        return shutil.which(program)
     # 「没有配置问题」对 Claude Code / Ollama 永远成立（它们不要密钥）：程序都没装的不能算能用
     ready = [i for i in ready if models.MODEL_LIST[i][1] not in _LOCAL_PROGRAMS or here(_LOCAL_PROGRAMS[models.MODEL_LIST[i][1]][0])]
     known = 0 <= state.current_model_index < len(models.MODEL_LIST)

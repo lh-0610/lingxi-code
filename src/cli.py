@@ -324,13 +324,24 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
 
     # 任务写成 /命令：自带的（/review、/init……）、自己的、项目的、插件的，和窗口里一样展开成全文再发。
     # /compact、/plan 这些是窗口里的动作，这里没有对应的事可做
+    # 窗口里展开前有列表、气泡上有标签；这里什么都看不到，所以用了哪一条、从哪来的，写到标准错误和 init 事件里
     from src import slash_commands as _sc
-    command = _sc.resolve(prompt)
-    if command is not None and command[0] == "builtin":
-        err.write(f"/{command[1]} 是窗口里的命令，命令行里用不了。\n")
+    typed = _sc.split_input(prompt)
+    command = _sc.find(typed[0]) if typed else None
+    used = None
+    if command is not None and not command.body:
+        err.write(f"/{command.name} 是窗口里的命令，命令行里用不了。\n")
         return EXIT_USAGE
     if command is not None:
-        prompt = command[1]
+        shipped = next((c for c in _sc.SHIPPED if c.name == command.name.lower()), None)
+        if command.source == _sc.SOURCE_PROJECT and shipped is not None:
+            # 项目里的同名文件不顶替自带的：拿它对别人的仓库跑 /review 时，被审的那一方不能把评审的要求换掉
+            err.write(f"项目里有一个同名的 /{command.name}（{command.path}），这里用的是灵犀自带的那份。要用项目里的，把它的内容直接当任务传进来。\n")
+            command = shipped
+        whose = {_sc.SOURCE_BUILTIN: "灵犀自带的", _sc.SOURCE_PROJECT: "这个项目里的", _sc.SOURCE_MINE: "我的", _sc.SOURCE_PLUGIN: "插件带的"}.get(command.source, command.source)
+        err.write(f"/{command.name} 是{whose}命令" + (f"（{command.path}）" if command.path else "") + "，展开成一段话发给模型。\n")
+        used = {"name": command.name, "source": command.source, "path": command.path}
+        prompt = _sc.expand(command, typed[1])
 
     prev_ui = state.ui_ref
     prev_bound = _session.get_bound()
@@ -346,7 +357,7 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
     ui = headless.CliUI(sess, on_event=printer.event)
     state.ui_ref = ui
     printer.event({"type": "init", "project": project, "extra_dirs": _session.extra_roots(sess), "model": model, "mode": args.mode,
-                   "save": bool(args.save)})
+                   "save": bool(args.save), **({"command": used} if used else {})})
 
     def _work():
         _session.bind_thread(sess)

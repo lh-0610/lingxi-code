@@ -240,3 +240,42 @@ def test_installed_mcp_has_an_http_client_we_can_import():
     """防回归：照锁定版本装的 mcp 里，_connect_http 认得的两个名字至少有一个在。"""
     import mcp.client.streamable_http as http
     assert hasattr(http, "streamable_http_client") or hasattr(http, "streamablehttp_client")
+
+
+# ── 只审修复的那一轮（2026-12-27）真跑出来的 ──
+
+def test_the_address_in_the_log_has_no_key_either(caplog):
+    """上一轮只遮了记报错的两句；「正在连接 … → 网址」每次连接都写进日志（留 30 天），密钥原样在里面。真走一遍连接。"""
+    import asyncio
+    import http.server
+    import logging
+    import threading
+
+    import pytest
+
+    from src import mcp_client
+    pytest.importorskip("mcp")
+
+    class Refuse(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.end_headers()
+        do_POST = do_GET
+
+        def log_message(self, *a):
+            pass
+    server = http.server.HTTPServer(("127.0.0.1", 0), Refuse)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    secret = "sk-THIS-MUST-NOT-APPEAR-1234567890"
+    try:
+        with caplog.at_level(logging.DEBUG):
+            for transport in ("sse", "streamable_http", "auto"):
+                url = f"http://127.0.0.1:{server.server_address[1]}/mcp?api_key={secret}#frag-{secret}"
+                asyncio.run(asyncio.wait_for(mcp_client._server_loop(f"带密钥-{transport}", {"transport": transport, "url": url}, stop=asyncio.Event()), 30))
+    finally:
+        server.shutdown()
+    said = "\n".join(r.getMessage() for r in caplog.records)
+    assert "正在连接 server" in said and f"127.0.0.1:{server.server_address[1]}/mcp?…" in said
+    ours = "\n".join(r.getMessage() for r in caplog.records if r.name in ("agent", "lingxi"))
+    assert secret not in ours and all(secret not in str(v) for v in mcp_client._server_errors.values())
+    assert logging.getLogger("httpx2").level >= logging.WARNING and logging.getLogger("httpx").level >= logging.WARNING, "库自己的 INFO 里有完整网址，压掉"

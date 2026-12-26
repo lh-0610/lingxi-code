@@ -104,12 +104,13 @@ def _command_exists(command: str, env: dict) -> bool:
 # 配置读取
 # ═══════════════════════════════════════════════════════
 
-_URL = re.compile(r"(https?://)(?:[^\s/@'\"]+@)?([^\s?#'\"]+)(\?[^\s'\"#]*)?", re.I)
+_URL = re.compile(r"((?:https?|wss?)://)(?:[^\s/@'\"]+@)?([^\s?#'\"]+)([?#][^\s'\"]*)?", re.I)
 
 
 def no_url_secrets(text) -> str:
-    """报错里的网址去掉「?」后面的参数和「用户:密码@」：密钥常写在那里（…/sse?api_key=…），而这句话会进日志、回给模型、显示在 /doctor 里。"""
-    return _URL.sub(lambda m: m[1] + m[2] + ("?…" if m[3] else ""), str(text))
+    """网址去掉「?」「#」后面的和「用户:密码@」：密钥常写在那里（…/sse?api_key=…），而这句话会进日志（留 30 天）、回给模型、显示在 /doctor 里。
+    写在路径里的令牌认不出来，遮不了。"""
+    return _URL.sub(lambda m: m[1] + m[2] + (m[3][0] + "…" if m[3] else ""), str(text))
 
 
 def _from_plugins() -> dict:
@@ -172,19 +173,19 @@ async def _connect_http(stack, url, transport):
                 read_stream, write_stream = result
             actual = "streamable_http"
             if transport == "auto":
-                logger.info(f"[MCP] Auto 检测: {url} → Streamable HTTP")
+                logger.info(f"[MCP] Auto 检测: {no_url_secrets(url)} → Streamable HTTP")
             return read_stream, write_stream, actual
         except Exception as e:
             if transport != "auto":
                 raise
             # auto 模式下 streamable HTTP 失败，回退 SSE
-            logger.info(f"[MCP] Streamable HTTP 失败（{e}），回退 SSE ...")
+            logger.info(f"[MCP] Streamable HTTP 失败（{no_url_secrets(e)}），回退 SSE ...")
 
     # SSE（显式指定 或 auto 回退）
     from mcp.client.sse import sse_client
     read_stream, write_stream = await stack.enter_async_context(sse_client(url))
     if transport == "auto":
-        logger.info(f"[MCP] Auto 检测: {url} → SSE")
+        logger.info(f"[MCP] Auto 检测: {no_url_secrets(url)} → SSE")
     return read_stream, write_stream, "sse"
 
 
@@ -262,7 +263,7 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             _server_ready_events.get(name) and _server_ready_events[name].set()
             return
 
-        logger.info(f"[MCP] 正在连接 server（{transport}）: {name} → {url}")
+        logger.info(f"[MCP] 正在连接 server（{transport}）: {name} → {no_url_secrets(url)}")
 
         stack = contextlib.AsyncExitStack()
         try:
@@ -333,7 +334,7 @@ async def _server_loop(name: str, cfg: dict, stop=None):
     from mcp import StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    logger.info(f"[MCP] 正在启动 server（stdio）: {name} ({command} {' '.join(args)})")
+    logger.info(f"[MCP] 正在启动 server（stdio）: {name} ({command}，{len(args)} 个参数)")      # 参数不进日志：--api-key 这类就写在那里
 
     stack = contextlib.AsyncExitStack()
     try:

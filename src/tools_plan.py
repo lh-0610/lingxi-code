@@ -69,7 +69,7 @@ def forget(query: str) -> str:
 
 CHATS_MOST, CHATS_EACH, CHATS_ONE = 8, 3, 12            # 最多列几次对话；每次给几段；只看一次对话时给几段
 CHATS_SCAN, CHATS_BUDGET_S = 400, 8.0                   # 最多翻最近多少次对话、翻多久：带截图的会话文件有十几 MB 一个
-CHATS_TERMS = 8                                         # 一次最多认几个词
+CHATS_TERMS = 20                                        # 一次最多认几个词
 
 
 def _said_in(data) -> list:
@@ -144,7 +144,9 @@ def search_chats(query: str = "", session_id: str = "", max_chars: int = 6000) -
         return f"「{(entry.get('title') or '没有标题')[:60]}」 {str(entry.get('updated') or '')[:10]} · 编号 {entry['id']}"
 
     terms = _terms(q)
-    shown = "、".join(f"「{t[:30]}」" for t in terms)
+    shown = "、".join(f"「{t[:30]}」" for t in terms[:8]) + (f"等 {len(terms)} 个词" if len(terms) > 8 else "")
+    if len(set(w.casefold() for w in q.split())) > len(terms):
+        shown += f"（词太多，只找了前 {CHATS_TERMS} 个）"
     if sid:
         entry = next((e for e in entries if e["id"] == sid), None)
         if entry is None:

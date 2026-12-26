@@ -11,7 +11,9 @@ def sess(monkeypatch):
     s = session.Session()
     monkeypatch.setattr(streaming, "_tools_overhead_tokens", lambda: 12_000)
     monkeypatch.setattr(streaming, "_bound_tools", lambda: [object()] * 90)
-    monkeypatch.setattr(streaming, "_context_trim_tokens", lambda: 200_000)
+    monkeypatch.setattr(streaming, "_current_history_budget", lambda: 180_000)
+    monkeypatch.setattr(streaming, "_trim_watermarks", lambda budget: (188_000, 94_000))
+    session.set_active(s)
     monkeypatch.setattr(context_view, "context_window_of", lambda sess: 400_000)
     return s
 
@@ -31,7 +33,7 @@ def test_each_part_is_counted_once_and_the_parts_add_up(sess):
         AIMessage(content="做完了" * 100)]
     b = context_view.breakdown(sess)
     parts = {what.split("（")[0]: (n, many) for what, n, many in b["parts"]}
-    assert b["total"] == sum(n for n, _many in parts.values()) and b["window"] == 400_000 and b["line"] == 200_000
+    assert b["total"] == sum(n for n, _many in parts.values()) and b["window"] == 400_000 and b["line"] == 200_000 and b["record"] == b["total"]
     assert parts["工具说明"] == (12_000, 0) and parts["系统提示"] == (streaming._estimate_tokens(sess.chat_history[:1]), 0)
     assert parts["工具结果"] == (streaming._estimate_tokens([m for m in sess.chat_history if isinstance(m, ToolMessage)]), 2)
     assert parts["图片"] == (1000, 1) and parts["你说的"][1] == 2 and parts["摘要和内部提示"][1] == 2 and parts["灵犀说的"][1] == 3
@@ -45,19 +47,19 @@ def test_the_words_shown(sess):
                          AIMessage(content="好了")]
     said = context_view.text(sess)
     first, *rest = said.splitlines()
-    assert first.startswith("上下文（估算）：约 ") and "是模型窗口 400K 的" in first and "涨过 200K 会自动" in first
+    assert first.startswith("上下文（估算）：现在发给模型的约 ") and "是模型窗口 400K 的" in first and "涨过约 200.0K 会自动" in first
     assert rest[0].lstrip().startswith("工具结果") and "（1 条）" in rest[0] and "最大的：读取文件 a.py" in rest[1]
-    assert "占得最多的是工具结果" in said and "服务商报的数字在底栏" in rest[-1]
+    assert "占得最多的是工具结果" in said and "服务商报的真实数字在底栏" in rest[-1] and "完整的对话记录" not in said
     sess.chat_history.append(ToolMessage(content="y" * 1_200_000, tool_call_id="c9"))
     assert "快满了：打 /compact" in context_view.text(sess)
 
 
 def test_an_empty_conversation_and_an_unknown_window(sess, monkeypatch):
     monkeypatch.setattr(context_view, "context_window_of", lambda sess: 0)
-    monkeypatch.setattr(streaming, "_context_trim_tokens", lambda: 0)
+    monkeypatch.setattr(streaming, "_trim_watermarks", lambda budget: 1 / 0)
     sess.chat_history = []
     said = context_view.text(sess)
-    assert said.splitlines()[0] == "上下文（估算）：约 12.0K。" and "工具说明（90 个工具）" in said and "快满了" not in said and "你说的" not in said
+    assert said.splitlines()[0] == "上下文（估算）：现在发给模型的约 12.0K。" and "工具说明（90 个工具）" in said and "快满了" not in said and "你说的" not in said
 
 
 def test_it_does_not_touch_the_conversation(sess):
@@ -75,3 +77,61 @@ def test_many_messages_are_counted_quickly(sess):
     start = time.monotonic()
     b = context_view.breakdown(sess)
     assert time.monotonic() - start < 3 and dict((w.split("（")[0], many) for w, _n, many in b["parts"])["工具结果"] == 1500
+
+
+# ── 只审修复的那一轮（2026-12-27）真跑出来的 ──
+
+def _long(turns):
+    out = [SystemMessage(content="s" * 2000)]
+    for i in range(turns):
+        out += [HumanMessage(content=f"看第 {i} 个文件"), _call("read_file", f"c{i}", path=f"f{i}.py"), ToolMessage(content="代码 " * 4000, tool_call_id=f"c{i}"), AIMessage(content="看过了。")]
+    return out
+
+
+def test_after_a_compaction_it_counts_what_is_really_sent(monkeypatch):
+    """压缩不改对话记录，摘要是发送时才换上去的：按完整记录算的话，压完还是那么大，接着劝「快满了，打 /compact」。"""
+    monkeypatch.setattr(streaming, "_tools_overhead_tokens", lambda: 12_000)
+    monkeypatch.setattr(streaming, "_bound_tools", lambda: [object()] * 90)
+    monkeypatch.setattr(streaming, "_current_history_budget", lambda: 180_000)
+    monkeypatch.setattr(context_view, "context_window_of", lambda sess: 200_000)
+    s = session.Session()
+    session.set_active(s)
+    s.chat_history = _long(60)
+    before = context_view.breakdown(s)
+    assert before["total"] > 200_000 and "快满了：打 /compact" in context_view.text(s)
+    s.compaction = {"summary": "之前读了 50 多个文件，都没问题。", "covered_upto": len(s.chat_history) - 20, "forced_upto": True}
+    after = context_view.breakdown(s)
+    assert after["compacted"] and after["total"] < before["total"] / 4 and abs(after["record"] - before["total"]) < 50      # 各部分分开取整，差几个 token
+    said = context_view.text(s)
+    assert "快满了" not in said and "前面那段已经换成了摘要" in said and f"完整的对话记录约 {context_view._short(after['record'])}" in said
+    assert dict((w.split("（")[0], many) for w, _n, many in after["parts"])["工具结果"] == 5, "只算还要发的那几条"
+
+
+def test_folded_tool_results_count_as_folded(monkeypatch):
+    monkeypatch.setattr(streaming, "_tools_overhead_tokens", lambda: 12_000)
+    monkeypatch.setattr(streaming, "_bound_tools", lambda: [object()] * 90)
+    monkeypatch.setattr(streaming, "_current_history_budget", lambda: 180_000)
+    monkeypatch.setattr(context_view, "context_window_of", lambda sess: 200_000)
+    s = session.Session()
+    session.set_active(s)
+    s.chat_history = _long(30)
+    whole = context_view.breakdown(s)["total"]
+    s.evicted_tool_results = [f"c{i}" for i in range(20)]
+    b = context_view.breakdown(s)
+    assert b["folded"] == 20 and not b["compacted"] and b["total"] < whole * 0.6 and abs(b["record"] - whole) < 50
+    assert "20 条较早的大工具结果折成了一行" in context_view.text(s)
+
+
+def test_the_trim_line_is_the_real_one_for_this_model(monkeypatch):
+    """窗口小的模型到不了设置里那条 20 万的线，早就开始折了：说的得是这个模型真正的那条。"""
+    monkeypatch.setattr(streaming, "_tools_overhead_tokens", lambda: 12_000)
+    monkeypatch.setattr(streaming, "_bound_tools", lambda: [object()] * 90)
+    monkeypatch.setattr(streaming, "_current_history_budget", lambda: 37_000)
+    monkeypatch.setattr(streaming, "_context_trim_tokens", lambda: 200_000)
+    monkeypatch.setattr(context_view, "context_window_of", lambda sess: 65_536)
+    s = session.Session()
+    session.set_active(s)
+    s.chat_history = [SystemMessage(content="s"), HumanMessage(content="你好")]
+    b = context_view.breakdown(s)
+    assert b["line"] == 37_000 + 12_000 and "涨过约 49.0K 会自动" in context_view.text(s) and "200" not in context_view.text(s).splitlines()[0].split("；")[1]
+

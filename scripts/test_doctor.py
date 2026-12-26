@@ -166,3 +166,35 @@ def test_a_model_that_needs_a_local_program_is_not_ready_without_it(workspace, m
     part = doctor._models()
     assert part[0].level == doctor.OK and part[1].what == "3 个模型能直接用" and part[1].note == ""
 
+
+# ── 只审修复的那一轮（2026-12-27）真跑出来的 ──
+
+@pytest.mark.parametrize("text, want", [
+    ("wss://u:p@host.example/ws?token=abc", "wss://host.example/ws?…"), ("http://h/a#access_token=abc", "http://h/a#…"),
+    ("连 http://[::1]:8080/sse?k=v 失败", "连 http://[::1]:8080/sse?… 失败"), ("https://h", "https://h"), ("没有网址 a?b=c", "没有网址 a?b=c")])
+def test_other_shapes_of_addresses(text, want):
+    assert mcp_client.no_url_secrets(text) == want
+
+
+def test_ollama_on_another_machine_needs_no_local_program(workspace, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(models, "MODEL_LIST", [("本地", "ollama", "q", None)])
+    monkeypatch.setattr(models, "get_model_config_issues", lambda index=None: [])
+    monkeypatch.setattr(state, "current_model_index", 0)
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    monkeypatch.setattr(config, "OLLAMA_BASE_URL", "http://192.168.1.20:11434", raising=False)
+    assert doctor._models()[0].level == doctor.OK
+    monkeypatch.setattr(config, "OLLAMA_BASE_URL", "http://127.0.0.1:11434", raising=False)
+    assert doctor._models()[0].level == doctor.BAD
+
+
+def test_the_version_is_kept_when_only_the_wrapper_left(workspace, monkeypatch, tmp_path):  # noqa: F811
+    """外壳答完版本号就退了，它起的程序还占着输出管道：读到的版本号照样算数，别报成「没答上来」。"""
+    import sys
+    inner = tmp_path / "inner.py"
+    inner.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    shell = tmp_path / "git.cmd"
+    shell.write_text(f'@echo git version 9.9.9\r\n@start /b "" "{sys.executable}" "{inner}"\r\n', encoding="gbk")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: str(shell) if name == "git" else None)
+    monkeypatch.setattr(doctor, "VERSION_TIMEOUT_S", 3)
+    assert doctor._version("git", "--version") == (str(shell), "git version 9.9.9")
+

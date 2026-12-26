@@ -170,3 +170,28 @@ def test_recent_means_talked_in_recently(chats, monkeypatch):
     monkeypatch.setattr(tools_plan, "CHATS_SCAN", 1)
     assert "「登录怎么做」" in search_chats.func("JWT")
 
+
+def test_a_session_file_is_closed_before_it_is_parsed(chats, isolated_memory, monkeypatch):
+    """十几兆的会话解析要好一会儿：这段时间还开着文件的话，那个会话自己保存（改名换上去）就会失败。"""
+    import json
+    import os
+    path = isolated_memory / f"{chats['old'].current_session_id}.json"
+    real, moved = json.loads, []
+
+    def parse(text, *a, **k):
+        if not moved:                                    # 解析的时候试着把文件换掉：还开着的话 Windows 上换不了
+            copy = str(path) + ".copy"
+            with open(path, "rb") as src, open(copy, "wb") as dst:
+                dst.write(src.read())
+            os.replace(copy, path)
+            moved.append(True)
+        return real(text, *a, **k)
+    monkeypatch.setattr(memory.json, "loads", parse)
+    assert memory.read_session_file(str(path))["title"] == "登录怎么做" and moved == [True]
+
+
+def test_too_many_words_is_said(chats):
+    words = " ".join(f"词{i}" for i in range(30)) + " JWT"
+    out = search_chats.func(words)
+    assert "词太多，只找了前 20 个" in out
+

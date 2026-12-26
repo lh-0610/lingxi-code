@@ -426,7 +426,7 @@ run_command.description += (
 
 
 BG_WAIT_DEFAULT_S, BG_WAIT_MAX_S, _BG_WAIT_POLL_S = 30, 600, 0.2
-_BG_WAIT_DRAIN_S = 1.5           # 命令结束以后，再等这么久让剩下的输出读进来
+_BG_WAIT_QUIET_S = 10            # 命令自己退了、它起的程序还开着输出：这么久没有新输出才不等了
 
 
 def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
@@ -437,7 +437,7 @@ def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
     except (TypeError, ValueError):
         limit = BG_WAIT_DEFAULT_S
     flat = lambda s: s.replace("\r\n", "\n").casefold()                                                                # noqa: E731
-    needle, shown, seen, start, ended = flat(want), want[:80], None, time.monotonic(), None
+    needle, shown, seen, start, fresh = flat(want), want[:80], None, time.monotonic(), time.monotonic()
     while True:
         snap = _bg.get_snapshot(bg_id, owner_id=owner_id)
         if snap is None:
@@ -445,20 +445,24 @@ def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
         partial = snap["output_partial"] or ""
         mark = (snap["output_total_chars"], len(partial))
         if mark != seen:                                 # 有新输出才重新找：缓冲可能有几十万字
-            seen = mark
+            seen, fresh = mark, time.monotonic()
             if needle in flat("".join(snap["output_tail"]) + partial):
                 return snap, f"（等到了「{shown}」，等了 {int(time.monotonic() - start)} 秒）"
         # 输出太多、前面的被挤出缓冲了：要找的字可能出过又被挤掉，别劝模型接着等
         lost = "前面的输出已经被挤出缓冲，它可能出过又被挤掉了，看下面留着的部分判断" if snap["output_truncated"] else ""
         if snap["running"] is False:
-            # 它起的别的程序还占着输出管道时「输出读完」永远等不到：命令自己退了，再等一小会儿就回
-            ended = ended or time.monotonic()
-            if snap["output_complete"] or time.monotonic() - ended >= _BG_WAIT_DRAIN_S:
+            if snap["output_complete"]:
                 return snap, f"（命令已经结束，输出里没有「{shown}」" + (f"；{lost}" if lost else "") + "）"
+            # 命令自己退了，可它起的程序还开着输出（start /b、nohup … & 起的服务就是这样，「服务起好了」那句要过几秒才来）：
+            # 还有新输出就接着等；一直没动静的（留下的守护进程只是占着管道）等一阵就回，不等满超时
+            if time.monotonic() - fresh >= _BG_WAIT_QUIET_S:
+                return snap, (f"（命令自己已经退出，它起的程序还开着输出，可 {_BG_WAIT_QUIET_S} 秒没有新输出了，里面没有「{shown}」"
+                              + (f"；{lost}" if lost else "") + "）")
         if getattr(state, "stop_flag", False):
             return snap, "（用户按了停止，没有接着等）"
         if time.monotonic() - start >= limit:
-            return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，命令还在跑。" + (f"{lost}" if lost else "要接着等就再调一次") + "）"
+            still = "命令自己已经退出，它起的程序还在往这里写" if snap["running"] is False else "命令还在跑"
+            return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，{still}。" + (f"{lost}" if lost else "要接着等就再调一次") + "）"
         time.sleep(_BG_WAIT_POLL_S)
 
 

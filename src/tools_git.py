@@ -795,53 +795,102 @@ def _rev_problem(rev) -> str:
 
 
 def _git_capture(cmd, cwd, most_bytes: int, seconds: float) -> tuple:
-    """跑一条只读的 git，输出读够 most_bytes 就不读了。返回 (输出的字节, 是不是全部, 退出码；被截断或超时是 None, 错误输出的文字, 超时了没有)。
+    """跑一条只读的 git，输出读够 most_bytes 就不读了。返回 (输出的字节, 是不是全部, 退出码；没读全或超时是 None, 错误输出的文字, 超时了没有)。
 
     不用 subprocess.run：它把输出全读进内存再截（一个提交里有个 300 MB 的文本文件，内存就涨到一个多 G）；超时以后还要等
-    输出管道关上，git 起的别的程序占着管道，说好的 15 秒就守不住。这里读够了、到时间了都把整棵进程树结束掉，不等。"""
+    输出管道关上，git 起的别的程序占着管道，说好的 15 秒就守不住。这里读够了、到时间了都把它和它起的全部结束掉，不等。
+    两条管道各用一条线程读：错误输出要一直读到底（不读的话写满了 git 就卡在写上），只留开头一段。"""
     import threading
+    import time
 
     from .background import _kill_proc_tree
+    from .win_job import Group
     # 不许它为了补缺的对象去连远端（部分克隆的仓库里，一个不存在的 hash 就会带起 remote.*.uploadpack 配的程序）
     env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
     proc = win_rights.popen(cmd, cwd=cwd, env=win_rights.git_env(env, cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    late, said = [], []
-    timer = threading.Timer(seconds, lambda: (late.append(True), _kill_proc_tree(proc)))
-    errors = threading.Thread(target=lambda: said.append(proc.stderr.read(20000)), daemon=True)
-    timer.start()
-    errors.start()
-    try:
-        raw = proc.stdout.read(most_bytes + 1)
-        whole = len(raw) <= most_bytes
-        code = None
-        if whole and not late:
-            try:
-                code = proc.wait(max(0.1, seconds))
-            except subprocess.TimeoutExpired:
-                late.append(True)
-    except OSError:
-        raw, whole, code = b"", False, None
-    finally:
-        timer.cancel()
-        _kill_proc_tree(proc)
-        errors.join(2)
+    group = Group(proc)                  # 它起的别的程序也在里面：它自己先退了、别的还占着管道时，照父子关系找不到它们
+    got = {"out": b"", "more": False, "err": b""}
+
+    def read_out():
+        try:
+            data = proc.stdout.read(most_bytes + 1)
+            got["out"], got["more"] = data[:most_bytes], len(data) > most_bytes
+        except (OSError, ValueError):
+            pass
+
+    def read_err():
+        try:
+            while chunk := proc.stderr.read(65536):
+                if len(got["err"]) < 20000:
+                    got["err"] += chunk
+        except (OSError, ValueError):
+            pass
+
+    readers = [threading.Thread(target=work, daemon=True) for work in (read_out, read_err)]
+    for reader in readers:
+        reader.start()
+    deadline = time.monotonic() + seconds
+    readers[0].join(seconds)
+    late, code = readers[0].is_alive(), None
+    if not late and not got["more"]:
+        try:
+            code = proc.wait(max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            late = True
+    group.end()
+    _kill_proc_tree(proc)
+    group.close()
+    for reader in readers:
+        reader.join(2)
+    if not any(reader.is_alive() for reader in readers):          # 还有线程卡在读上时不关：关会等那把读的锁，一起卡住
         for pipe in (proc.stdout, proc.stderr):
             try:
                 pipe.close()
             except OSError:
                 pass
-    text = (said[0] if said else b"") or b""
-    return raw[:most_bytes], whole, (None if late else code), text.decode("utf-8", "replace"), bool(late)
+    whole = not got["more"] and not late
+    return got["out"], whole, (code if whole else None), got["err"][:20000].decode("utf-8", "replace"), late
 
 
-def _shown_text(raw: bytes) -> str:
-    """git 给的字节 → 文字：UTF-8 不行就按 GBK（老的中文文件），再不行换掉认不出的。"""
+def _shown_text(raw: bytes, cut: bool = False) -> str:
+    """git 给的字节 → 文字：UTF-8 不行就按 GBK（老的中文文件），再不行换掉认不出的。cut：没读全，末尾可能断在半个字上——
+    先去掉那半个字再认，不然 GBK 的文件整篇都认不出来。"""
     for how in ("utf-8", "gbk"):
-        try:
-            return raw.decode(how)
-        except UnicodeDecodeError:
-            pass
+        for drop in range(4 if cut else 1):
+            try:
+                return raw[:len(raw) - drop].decode(how)
+            except UnicodeDecodeError:
+                pass
     return raw.decode("utf-8", "replace")
+
+
+_PARTIAL_CLONE = "这个仓库是部分克隆的（克隆时带了 --filter），要看的内容还没取到本机。这个工具不会自己联网去取；要看就用 run_command 跑 git show / git diff，会先问用户。"
+
+
+def _not_fetched(stderr: str) -> bool:
+    low = stderr.lower()
+    return "lazy fetching disabled" in low or "promisor" in low
+
+
+def _rev_hash(cwd, rev) -> tuple:
+    """一个版本 → (它的 hash；认不出是空串, git 报的错)。交给 show / diff 的一律是 hash：原样把模型写的字交过去，`../x`、`a.py`
+    这种会被 git 当成路径——看到的成了工作区里没提交的改动，路径在仓库外时还会变成拿两个文件直接比（--no-index），读到项目外面。"""
+    import re
+    raw, _whole, code, stderr, _late = _git_capture([*_GIT, "rev-parse", "--verify", "--end-of-options", rev], cwd, 200, 10)
+    found = raw.decode("ascii", "replace").strip()
+    return (found if code == 0 and re.fullmatch(r"[0-9a-f]{40,64}", found) else ""), stderr
+
+
+def _blob_path(cwd, given, resolved) -> str:
+    """「版本:文件」里那个文件相对项目根怎么写。能照模型写的字就照它的：按磁盘上现在的名字改写的话，只改过大小写的文件
+    （以前叫 Docs/Guide.md）在老版本里就找不到了。"""
+    import posixpath
+    plain = posixpath.normpath(given.replace("\\", "/")) if given else "."
+    if given and not os.path.isabs(given) and not plain.startswith("..") and \
+            os.path.normcase(os.path.realpath(os.path.join(cwd, plain))) == os.path.normcase(os.path.realpath(resolved)):
+        return "" if plain == "." else plain
+    where = os.path.relpath(os.path.realpath(resolved), os.path.realpath(cwd)).replace(os.sep, "/")
+    return "" if where == "." else where
 
 
 @tool(parse_docstring=True)
@@ -859,10 +908,11 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
             return "git 未安装或不在 PATH 中，无法查看提交。"
         rev = rev.strip() if isinstance(rev, str) else rev
         # 「版本:文件」：冒号后面是项目里的一个路径（可以有空格），和别的工具一样从项目根算、不许出项目——
-        # 原样交给 git 的话它从仓库根算：项目是仓库的子目录时读到的是别处的同名文件，只读的子 Agent 也能借它读到项目外面
-        version, colon, inside = rev.partition(":") if isinstance(rev, str) else (rev, "", "")
+        # 原样交给 git 的话它从仓库根算：项目是仓库的子目录时读到的是别处的同名文件，只读的子 Agent 也能借它读到项目外面。
+        # 「:/说明里的字」是按提交说明找提交，不是这种写法；「:文件」是暂存区里的那份
+        version, colon, inside = rev.partition(":") if isinstance(rev, str) and not rev.startswith(":/") else (rev, "", "")
         blob = bool(colon) and ".." not in version
-        if why := _rev_problem(version if blob else rev):
+        if why := (_rev_problem(version) if blob and version else "" if blob else _rev_problem(rev)):
             return "失败：" + why
         if blob and path:
             return "失败：rev 写成「版本:文件」时已经点名了文件，path 留空。"
@@ -871,17 +921,41 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
         if not cwd:
             return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
         ranged = ".." in rev and not blob
+        gone = f"找不到「{rev}」这个版本。先用 git_log 看有哪些提交。"
+
+        def known(one) -> str:
+            found, stderr = _rev_hash(cwd, one)
+            if not found and "not a git repository" in stderr.lower():
+                raise LookupError("当前项目不是 git 仓库。")
+            return found
+
         # 不跑仓库配置里的外部程序（diff 驱动、textconv、验签名的 gpg、子模块里的 diff 驱动）：这个工具不问就执行
         quiet = ["-c", "log.showSignature=false"]
         plain = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short"]
-        if blob:
-            where = os.path.relpath(os.path.realpath(resolved), os.path.realpath(cwd)).replace(os.sep, "/")
-            cmd = [*_GIT, *quiet, "show", *plain, "--end-of-options", f"{version}:./{'' if where == '.' else where}"]
-        elif ranged:
-            cmd = [*_GIT, *quiet, "diff", "--relative", "--stat", "--patch", *plain, "--end-of-options", rev]
-        else:
-            cmd = [*_GIT, *quiet, "show", "--relative", "--stat", "--patch", *plain, "--date=short", "--format=%h %an %ad%n%s%n%b", "--end-of-options", rev]
-        # 后面总跟一个 --：rev 就只能是版本。不跟的话 `sub/../a.py`、`..` 会被当成路径，看的就成了工作区里没提交的改动
+        try:
+            if blob:
+                at = (known(version + "^{commit}") or known(version)) if version else ""
+                if version and not at:
+                    return gone
+                cmd = [*_GIT, *quiet, "show", *plain, "--end-of-options", f"{at}:./{_blob_path(cwd, path, resolved)}"]
+            elif ranged:
+                left, dots, right = rev.partition("...") if "..." in rev else rev.partition("..")
+                ends = [known((one or "HEAD") + "^{commit}") for one in (left, right)]
+                if not all(ends):
+                    return gone
+                if dots == "...":                        # 从分叉的地方算起：自己找出那个分叉点，交给 diff 的还是两个 hash
+                    raw, _whole, code, _err, _late = _git_capture([*_GIT, "merge-base", *ends], cwd, 200, 10)
+                    ends[0] = raw.decode("ascii", "replace").strip() if code == 0 else ""
+                    if not ends[0]:
+                        return f"「{left or 'HEAD'}」和「{right or 'HEAD'}」没有共同的祖先，算不出分叉的地方。两头直接比写成 {left}..{right}。"
+                cmd = [*_GIT, *quiet, "diff", "--relative", "--stat", "--patch", *plain, "--end-of-options", *ends]
+            else:
+                at = known(rev)
+                if not at:
+                    return gone
+                cmd = [*_GIT, *quiet, "show", "--relative", "--stat", "--patch", *plain, "--date=short", "--format=%h %an %ad%n%s%n%b", "--end-of-options", at]
+        except LookupError as e:
+            return str(e)
         cmd.append("--")
         if path and not blob:
             cmd.append(os.path.realpath(resolved) if seen_from(cwd) else path)
@@ -892,28 +966,40 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
         raw, whole, code, stderr, late = _git_capture(cmd, cwd, limit * 4, _SHOW_TIMEOUT_S)
         if late and not raw:
             return f"git 执行超时（{_SHOW_TIMEOUT_S}s），范围可能太大，用 path 限定一下。"
+        if _not_fetched(stderr) and (code not in (0, None) or not raw):
+            return _PARTIAL_CLONE
         if code not in (0, None):
             low = stderr.lower()
             if "not a git repository" in low:
                 return "当前项目不是 git 仓库。"
-            if any(w in low for w in ("unknown revision", "bad revision", "ambiguous argument", "invalid object name", "bad object", "does not exist in", "exists on disk, but not in",
-                                      "not a valid object name", "could not get object info")):
-                return f"找不到「{rev}」这个版本（或者那个版本里没有这个文件）。先用 git_log 看有哪些提交。"
+            missing = any(w in low for w in ("unknown revision", "bad revision", "ambiguous argument", "invalid object name", "bad object", "not a valid object name",
+                                             "could not get object info", "does not exist in", "exists on disk, but not in"))
+            if blob and missing:
+                # 版本是认得的，那就是文件的事。那个版本的目录里有它、内容却拿不出来：部分克隆里没取到本机，不是「没有这个文件」
+                where = cmd[cmd.index("--end-of-options") + 1].partition(":")[2]
+                listed, _whole, listing, _err, _late = _git_capture([*_GIT, "ls-tree", "--end-of-options", at, "--", where], cwd, 2000, 10) if at else (b"", True, 1, "", False)
+                if listing == 0 and listed.strip():
+                    return _PARTIAL_CLONE
+                return f"「{version or '暂存区'}」那个版本里没有「{path}」这个文件（路径从项目根算）。"
+            if missing:
+                return gone
             return f"git 执行出错: {stderr.strip()[:2000] or '未知错误'}"
         if blob and b"\0" in raw[:8192]:
             return f"「{rev}」是二进制文件，不显示内容。"
-        output = _shown_text(raw) if blob else raw.decode("utf-8", "replace")
+        output = _shown_text(raw, cut=not whole) if blob else raw.decode("utf-8", "replace")
+        # 项目只是仓库里的一个子目录时只看得到这个目录里的：别把「这里没动」说成「没有差别」
+        beyond = "" if blob or "diff --git " in output or not (_git_text(cwd, ["rev-parse", "--show-prefix"]) or "").strip() else "（只看这个项目目录里的，仓库别处的改动不算）"
         if not output.strip():
             scope = f"「{path}」" if path and not blob else ""
-            # 项目只是仓库里的一个子目录时只看得到这个目录里的：别把「这里没动」说成「没有差别」
-            part = "" if blob or not (_git_text(cwd, ["rev-parse", "--show-prefix"]) or "").strip() else "（只看这个项目目录里的，仓库别处的改动不算）"
-            return (f"这两个版本之间{scope}没有差别{part}。" if ranged else "这个文件在那个版本里是空的。" if blob else
-                    f"这个提交没有动{scope}{part}。" if scope or part else "这个提交没有改动内容。")
-        if len(output) > limit or not whole:
+            return (f"这两个版本之间{scope}没有差别{beyond}。" if ranged else "这个文件在那个版本里是空的。" if blob else
+                    f"这个提交没有动{scope}{beyond}。" if scope or beyond else "这个提交没有改动内容。")
+        if len(output) > limit or (not whole and not late):
             how = "把 max_chars 调大" if blob else "用 path 限定到一个文件，或者把 max_chars 调大"
             output = output[:limit] + f"\n\n... [太长，只给了前 {limit} 字。{how}（最多 {_SHOW_MAX_CHARS}）]"
         elif late:                                       # 到时间被结束的：读到的只是前面一截，不能当成全部
             output = output.rstrip("\n") + f"\n\n... [{_SHOW_TIMEOUT_S} 秒到了，后面的没读完。用 path 限定一下再看]"
+        elif beyond:                                     # 只有提交的标题，改动都在项目目录外面
+            output = output.rstrip("\n") + f"\n\n{beyond}"
         return seen_from(cwd) + output
     except FileNotFoundError:
         return "git 未安装或不在 PATH 中，无法查看提交。"

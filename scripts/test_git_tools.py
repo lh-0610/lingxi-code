@@ -1084,7 +1084,7 @@ class TestGitShow:
     def test_a_file_as_it_was(self, history):
         assert git_show.func("main~1:a.py").strip() == "x = 1" and git_show.func("HEAD:说明.md").strip() == "第二版"
         assert "path 留空" in git_show.func("HEAD:a.py", path="a.py")
-        assert "找不到" in git_show.func("main:没有这个.py")
+        assert "那个版本里没有「没有这个.py」这个文件" in git_show.func("main:没有这个.py")
 
     def test_long_output_is_cut_and_says_so(self, history):
         (history / "big.txt").write_text("\n".join(f"第 {i} 行" for i in range(5000)), encoding="utf-8")
@@ -1180,14 +1180,20 @@ class TestGitShowAfterReview:
         from src import tools_git
         seen, real = [], tools_git.win_rights.popen
         monkeypatch.setattr(tools_git.win_rights, "popen", lambda cmd, **k: seen.append((list(cmd), dict(k.get("env") or {}))) or real(cmd, **k))
-        for rev, path in (("HEAD", ""), ("main..HEAD", ""), ("HEAD:a.py", ""), ("HEAD", "a.py")):
+        head, main = _git(history, "rev-parse", "HEAD"), _git(history, "rev-parse", "main")
+        for rev, path in (("HEAD", ""), ("main..HEAD", ""), ("HEAD:a.py", ""), ("HEAD", "a.py"), ("main...HEAD", "")):
             git_show.func(rev, path=path)
-        assert len(seen) == 4
-        for (cmd, env), (rev, path) in zip(seen, (("HEAD", ""), ("main..HEAD", ""), ("HEAD:./a.py", ""), ("HEAD", "a.py"))):
+        assert all(env.get("GIT_NO_LAZY_FETCH") == "1" and env.get("GIT_TERMINAL_PROMPT") == "0" for _cmd, env in seen), "问版本号的那几条也不许去连远端"
+        last = [cmd for cmd, _env in seen if "log.showSignature=false" in cmd]
+        assert len(last) == 5 and len(seen) > 5
+        # 交给 show / diff 的一律是 hash，后面总跟一个 --：模型写的字到不了能被当成路径的位置
+        for cmd, (revs, path) in zip(last, (([head], ""), ([main, head], ""), ([f"{head}:./a.py"], ""), ([head], "a.py"), ([main, head], ""))):
             at = cmd.index("--end-of-options")
-            assert cmd[at + 1] == rev and cmd[at + 2] == "--" and cmd[at + 3:] == ([path] if path else []), cmd
+            assert cmd[at + 1:at + 1 + len(revs)] == revs and cmd[at + 1 + len(revs)] == "--" and cmd[at + 2 + len(revs):] == ([path] if path else []), cmd
             assert cmd[cmd.index("log.showSignature=false") - 1] == "-c" and {"--no-ext-diff", "--no-textconv", "--submodule=short"} <= set(cmd[:at])
-            assert env.get("GIT_NO_LAZY_FETCH") == "1" and env.get("GIT_TERMINAL_PROMPT") == "0"
+        for cmd, _env in seen:
+            if "rev-parse" in cmd and "--verify" in cmd:
+                assert cmd[cmd.index("--verify") + 1] == "--end-of-options", cmd
 
     def test_output_is_read_only_as_far_as_needed_and_the_program_is_ended(self, tmp_path):
         """提交里有个几百兆的文本文件时不能全读进内存再截：读够了就把那棵进程树结束掉。"""
@@ -1223,9 +1229,135 @@ class TestGitShowAfterReview:
     def test_output_cut_short_by_the_time_limit_says_so(self, history, monkeypatch):
         """到时间被结束时读到的只是前面一截：要说出来，不能当成全部。"""
         from src import tools_git
-        monkeypatch.setattr(tools_git, "_git_capture", lambda cmd, cwd, most, seconds: (b"abc1234 t 2026-12-27\nfirst part only\n", True, None, "", True))
+        real = tools_git._git_capture
+
+        def slow(partial):
+            return lambda cmd, cwd, most, seconds: real(cmd, cwd, most, seconds) if "rev-parse" in cmd else (partial, False, None, "", True)
+        monkeypatch.setattr(tools_git, "_git_capture", slow(b"abc1234 t 2026-12-27\nfirst part only\ndiff --git a/a.py b/a.py\n"))
         out = git_show.func("HEAD")
         assert "first part only" in out and "15 秒到了，后面的没读完" in out
-        monkeypatch.setattr(tools_git, "_git_capture", lambda cmd, cwd, most, seconds: (b"", True, None, "", True))
+        monkeypatch.setattr(tools_git, "_git_capture", slow(b""))
         assert git_show.func("HEAD") == "git 执行超时（15s），范围可能太大，用 path 限定一下。"
+
+
+class TestGitShowAfterSecondReview:
+    """只审修复的那一轮（2026-12-27）真跑出来的：有四条是上一轮修复自己带出来的。"""
+
+    def test_a_path_outside_the_repository_is_not_compared_as_a_file(self, tmp_path, monkeypatch):
+        """rev 后面总跟的 `--`：rev 是仓库外的路径时，git 改成拿两个文件直接比（--no-index），把 `--` 当成另一个文件名——
+        项目里正好有个叫 `--` 的文件，就读到项目外面了。现在交过去的是 hash，写成路径的认不出来。"""
+        from src import session as _session, state
+        proj, away = tmp_path / "proj", tmp_path / "elsewhere"
+        proj.mkdir()
+        away.mkdir()
+        (away / "big.txt").write_text("".join(f"TOP-SECRET line {i}: password{i}=hunter{i}\n" for i in range(400)), encoding="utf-8")
+        (proj / "--").write_text("x\n", encoding="utf-8")
+        (proj / "a.py").write_text("x = 1\n", encoding="utf-8")
+        _git(proj, "init", "-q", "-b", "main")
+        _git(proj, "config", "user.email", "t@example.com")
+        _git(proj, "config", "user.name", "测试")
+        _git(proj, "add", "-A")
+        _git(proj, "commit", "-q", "-m", "c1")
+        monkeypatch.setattr(state, "current_project", str(proj))
+        _session.get_active().project = str(proj)
+        for rev in ("../elsewhere/big.txt", str(away / "big.txt").replace("\\", "/"), "../elsewhere/big.txt..HEAD", "HEAD..../elsewhere/big.txt"):
+            out = git_show.func(rev, max_chars=1000)
+            assert "TOP-SECRET" not in out and "hunter" not in out and ("找不到" in out or out.startswith("失败：")), (rev, out[:200])
+
+    def test_a_flood_of_error_output_does_not_block(self, tmp_path):
+        """错误输出只读一次 2 万字就不读了的话，写满管道 git 就卡在写上，一直卡到 15 秒。"""
+        import sys
+        import time
+
+        from src import tools_git
+        code = "import sys\nsys.stderr.write('warning: bad attribute\\n' * 20000)\nsys.stderr.flush()\nsys.stdout.write('real output')"
+        start = time.monotonic()
+        raw, whole, exit_code, err, late = tools_git._git_capture([sys.executable, "-c", code], str(tmp_path), 10_000, 30)
+        assert (raw, whole, exit_code, late) == (b"real output", True, 0, False) and time.monotonic() - start < 10
+        assert err.startswith("warning: bad attribute") and len(err) <= 20000
+
+    def test_enough_was_read_so_the_program_is_ended_even_if_it_would_not_stop_by_itself(self, tmp_path):
+        """读够了就结束它：这个替身管道关了也不退（上一轮的替身管道一关自己就退了，证明不了是我们结束的）。"""
+        import sys
+        import time
+
+        from src import tools_git
+        from src.win_job import alive
+        note = tmp_path / "pid.txt"
+        code = (f"import os, sys, time\nopen({str(note)!r}, 'w').write(str(os.getpid()))\n"
+                "try:\n    while True: sys.stdout.write('x' * 65536)\nexcept Exception: pass\ntime.sleep(120)")
+        raw, whole, exit_code, _err, late = tools_git._git_capture([sys.executable, "-c", code], str(tmp_path), 50_000, 30)
+        assert len(raw) == 50_000 and not whole and exit_code is None and not late
+        time.sleep(0.5)
+        assert not alive(int(note.read_text()))
+
+    def test_what_it_started_is_ended_too_when_it_left_first(self, tmp_path):
+        """它自己先退了、它起的程序还占着输出管道：照父子关系找不到那个程序了，也要结束掉，不能一直等。"""
+        import sys
+        import time
+
+        from src import tools_git
+        from src.win_job import alive
+        note = tmp_path / "pid.txt"
+        child = f"import os, time; open({str(note)!r}, 'w').write(str(os.getpid())); time.sleep(120)"
+        code = f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {child!r}])\ntime.sleep(1.5)\nprint('parent done')"
+        start = time.monotonic()
+        raw, whole, exit_code, _err, late = tools_git._git_capture([sys.executable, "-c", code], str(tmp_path), 1000, 4.0)
+        assert late and not whole and exit_code is None and time.monotonic() - start < 12
+        time.sleep(0.5)
+        assert not alive(int(note.read_text()))
+
+    def test_part_of_the_output_and_then_the_time_is_up(self, tmp_path):
+        import sys
+
+        from src import tools_git
+        code = "import sys, time\nsys.stdout.write('first part'); sys.stdout.flush(); time.sleep(60)"
+        raw, whole, exit_code, _err, late = tools_git._git_capture([sys.executable, "-c", code], str(tmp_path), 1000, 2.0)
+        assert raw == b"" or raw == b"first part"            # 还卡在读上的那一下拿不到已经来的字；要紧的是不能说成全部
+        assert late and not whole and exit_code is None
+
+    def test_a_big_old_chinese_file_cut_in_the_middle_of_a_character(self, history):
+        """GBK 的文件比读的上限大、截断点落在半个汉字上：以前整篇认不出来，全是 �。"""
+        for lead in ("", "x"):
+            (history / "old.txt").write_bytes((lead + "这是一个老的中文说明文件，没有用 UTF-8。\r\n" * 2000).encode("gbk"))
+            _git(history, "add", "-A")
+            _git(history, "commit", "-q", "-m", f"老文件{lead}")
+            out = git_show.func("HEAD:old.txt", max_chars=1000)
+            assert "这是一个老的中文说明文件" in out and "\ufffd" not in out and "只给了前 1000 字" in out, lead
+
+    def test_other_ways_to_name_a_version_still_work(self, history):
+        assert "加上 b" in git_show.func(":/加上")                          # 按提交说明找
+        assert "b.py" in git_show.func("HEAD^{tree}") and "+y = 3" in git_show.func("feature")
+        (history / "a.py").write_text("x = 5  # 暂存了\n", encoding="utf-8")
+        _git(history, "add", "a.py")
+        assert git_show.func(":a.py").strip() == "x = 5  # 暂存了"           # 暂存区里的那份
+        assert "没有「没有.py」这个文件" in git_show.func("HEAD:没有.py") and "找不到「没有这个版本:a.py」" in git_show.func("没有这个版本:a.py")
+        assert git_show.func("main...main") == "这两个版本之间没有差别。" and "+y = 3" in git_show.func("main...")
+
+    def test_a_file_that_only_changed_its_case_is_found_under_its_old_name(self, history):
+        (history / "Docs").mkdir()
+        (history / "Docs" / "Guide.md").write_text("old name\n", encoding="utf-8")
+        _git(history, "add", "-A")
+        _git(history, "commit", "-q", "-m", "docs")
+        _git(history, "mv", "Docs", "docs-tmp")
+        _git(history, "mv", "docs-tmp", "docs")
+        _git(history, "mv", "docs/Guide.md", "docs/guide.md")
+        _git(history, "commit", "-q", "-m", "只改了大小写")
+        assert git_show.func("HEAD~1:Docs/Guide.md").strip() == "old name" and git_show.func("HEAD:docs/guide.md").strip() == "old name"
+
+    def test_a_partial_clone_says_what_it_is(self, history, tmp_path, monkeypatch):
+        """部分克隆（--filter=blob:none）里要看的内容没取到本机，这个工具又不许自己联网：说清楚，别说成「没有这个文件」。"""
+        from src import session as _session, state
+        _git(history, "config", "uploadpack.allowfilter", "true")
+        clone = tmp_path / "clone"
+        done = subprocess.run(["git", "-c", "protocol.file.allow=always", "clone", "-q", "--filter=blob:none", "--no-checkout", history.as_uri(), str(clone)],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+        if done.returncode != 0 or "promisor" not in _git(clone, "config", "--list"):
+            pytest.skip("这台机器上的 git 造不出部分克隆")
+        monkeypatch.setattr(state, "current_project", str(clone))
+        _session.get_active().project = str(clone)
+        for rev in ("HEAD", "HEAD~1..HEAD", "HEAD~1:a.py"):
+            out = git_show.func(rev)
+            assert "部分克隆" in out and "run_command" in out and "没有「a.py」这个文件" not in out, (rev, out[:200])
+        assert "加上 b" in git_log.func("")                                  # 提交本身在，历史照样看得了
 
