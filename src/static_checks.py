@@ -360,7 +360,7 @@ def run(checker: Checker, target: str, changed, root: str, timeout: int = _PROJE
     env = dict(os.environ, CI="true")
     try:
         r = win_rights.run(checker.argv, cwd=checker.cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=win_rights.env_for(env, checker.cwd))
     except subprocess.TimeoutExpired:
         return Result("timeout", note=f"{checker.name} 超过 {timeout} 秒没跑完", duration_ms=int((time.time() - t0) * 1000))
     except Exception as e:

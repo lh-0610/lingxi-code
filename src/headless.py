@@ -279,10 +279,11 @@ class CliUI:
         self.denials.append(record)
         self.emit({"type": "permission_denied", **record})
         note = f"（{detail}）" if detail else ""
+        how = "把要跑的命令写出来，请他以管理员身份打开终端自己跑" if what == _KIND_WHAT["admin"] else "用户可以换 --mode 重新运行"
         return False, (
             f"这是无界面运行（命令行 main.py -p），没有人能确认这一步。{_pm.label(mode)}下{what}要先问用户{note}，"
             "已自动拒绝。不要重试同样的操作：换一个不需要确认的做法；做不到就在最终回复里写明需要用户做什么"
-            "（用户可以换 --mode 重新运行）。")
+            f"（{how}）。")
 
     def note_denial(self, what: str, target: str, mode: str) -> None:
         """外部程序（Claude Code CLI）自己拒绝的操作：和这里拒绝的记在一起，结果的 denied 里看得到。"""

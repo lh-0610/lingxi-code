@@ -16,6 +16,8 @@ import hashlib
 import os
 import subprocess
 
+from . import win_rights
+
 # 锚点里最多记多少个文件的指纹。超出的部分在 errors 里如实说明"没记全"。
 MAX_FINGERPRINTS = 200
 # 超过这个大小的文件只记大小、不哈希：锚点刷新在工具边界上，不能被一个大文件拖慢。
@@ -26,7 +28,7 @@ _GIT_TIMEOUT = 5
 def _git(root, *args):
     """在 root 下跑一条 git 命令，返回 (输出, 错误)。任何失败都给错误原因，不抛。"""
     try:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+        done = win_rights.git(["git", *args], cwd=root, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=_GIT_TIMEOUT,
                               stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"})
     except FileNotFoundError:

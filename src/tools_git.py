@@ -98,7 +98,7 @@ def _doc_text_diff(rel: str, old, new) -> str:
 def _git_bytes(cwd: str, spec: str):
     """git show 一个版本的原始字节（如 HEAD:./a.xlsx、:./a.xlsx）；没有这个版本返回 None。"""
     try:
-        r = subprocess.run([*_GIT, "show", spec], cwd=cwd, capture_output=True, timeout=10,
+        r = win_rights.git([*_GIT, "show", spec], cwd=cwd, capture_output=True, timeout=10,
                            stdin=subprocess.DEVNULL)
     except Exception:
         return None
@@ -241,7 +241,7 @@ def _uncovered_changes(cwd):
     由调用方保留义务——核对不了就是不知道，不知道不放行。
     """
     def _names(cmd):
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+        done = win_rights.git(cmd, cwd=cwd, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=10,
                               stdin=subprocess.DEVNULL)
         if done.returncode != 0:
@@ -556,7 +556,7 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
                 path = os.path.realpath(resolved)     # 相对路径是从项目根算的，到附加目录里跑要给完整的
             cmd.extend(["--", path])
 
-        result = subprocess.run(
+        result = win_rights.git(
             cmd, cwd=cwd,
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -708,7 +708,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
         if path:
             cmd.extend(["--", os.path.realpath(resolved) if seen_from(cwd) else path])
 
-        result = subprocess.run(
+        result = win_rights.git(
             cmd, cwd=cwd,
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -741,7 +741,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
 def _is_inside_git_repo(cwd: str) -> bool:
     """检测 cwd 是否在 git 仓库内。"""
     try:
-        r = subprocess.run(
+        r = win_rights.git(
             [*_GIT, "rev-parse", "--is-inside-work-tree"],
             cwd=cwd, capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=5,
@@ -771,7 +771,7 @@ def _norm_rel(path: str) -> str:
 
 def _git_text(cwd: str, args: list[str], timeout: float = 5) -> str | None:
     try:
-        r = subprocess.run([*_GIT, *args], cwd=cwd, capture_output=True, text=True,
+        r = win_rights.git([*_GIT, *args], cwd=cwd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout,
                            stdin=subprocess.DEVNULL)
     except Exception:
@@ -1051,7 +1051,7 @@ def build_git_write_confirmation(name: str, args: dict | None = None) -> str:
         staged = ""
         if cwd and _git_available() and _is_inside_git_repo(cwd):
             try:
-                result = subprocess.run(
+                result = win_rights.git(
                     [*_GIT, "diff", "--cached", "--name-status"],
                     cwd=cwd, capture_output=True, text=True,
                     encoding="utf-8", errors="replace", timeout=10,
@@ -1157,7 +1157,7 @@ def _git_status(cwd: str, max_chars: int) -> str:
         if not _is_inside_git_repo(cwd):
             return "当前项目不是 git 仓库。" if not seen_from(cwd) else "不是 git 仓库。"
 
-        result = subprocess.run(
+        result = win_rights.git(
             [*_GIT, "status", "--short", "--branch"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -1231,7 +1231,7 @@ def git_stage(paths: list[str]) -> str:
             return err
 
         cmd = [*_GIT, "--literal-pathspecs", "add", "--"] + rel_paths
-        result = subprocess.run(
+        result = win_rights.git(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
             stdin=subprocess.DEVNULL,
@@ -1241,7 +1241,7 @@ def git_stage(paths: list[str]) -> str:
             return f"git add 执行出错: {stderr or '未知错误'}"
 
         # 获取暂存区摘要
-        cached = subprocess.run(
+        cached = win_rights.git(
             [*_GIT, "diff", "--cached", "--name-status"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -1283,7 +1283,7 @@ def git_unstage(paths: list[str]) -> str:
 
         # 优先用 git restore --staged（Git 2.23+），不支持则降级到 git reset --
         cmd = [*_GIT, "--literal-pathspecs", "restore", "--staged", "--"] + rel_paths
-        result = subprocess.run(
+        result = win_rights.git(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
             stdin=subprocess.DEVNULL,
@@ -1291,7 +1291,7 @@ def git_unstage(paths: list[str]) -> str:
         if result.returncode != 0:
             # 降级
             cmd = [*_GIT, "--literal-pathspecs", "reset", "--"] + rel_paths
-            result = subprocess.run(
+            result = win_rights.git(
                 cmd, cwd=cwd, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=30,
                 stdin=subprocess.DEVNULL,
@@ -1301,7 +1301,7 @@ def git_unstage(paths: list[str]) -> str:
                 return f"git unstage 执行出错: {stderr or '未知错误'}"
 
         # 获取暂存区摘要
-        cached = subprocess.run(
+        cached = win_rights.git(
             [*_GIT, "diff", "--cached", "--name-status"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -1347,7 +1347,7 @@ def git_commit(message: str, repo: str = "") -> str:
             return "失败：提交信息不能为空，且去掉空白后长度需 >= 3 个字符。"
 
         # 检查暂存区是否为空
-        diff_cached = subprocess.run(
+        diff_cached = win_rights.git(
             [*_GIT, "diff", "--cached", "--quiet"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -1359,7 +1359,7 @@ def git_commit(message: str, repo: str = "") -> str:
 
         # 检查工作区未暂存改动 / 未跟踪文件（仅提示，不阻止）
         warnings = []
-        status_result = subprocess.run(
+        status_result = win_rights.git(
             [*_GIT, "status", "--short"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -1385,7 +1385,7 @@ def git_commit(message: str, repo: str = "") -> str:
                                 "\n".join(f"  · {f}" for f in untracked_files[:20]))
 
         # 获取暂存文件列表（给提交后的摘要用）
-        staged_names = subprocess.run(
+        staged_names = win_rights.git(
             [*_GIT, "diff", "--cached", "--name-only"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -1395,8 +1395,8 @@ def git_commit(message: str, repo: str = "") -> str:
 
         # 执行提交
         cmd = [*_GIT, "commit", "-m", message.strip()]
-        result = win_rights.run(                         # 会跑项目里的钩子
-            cmd, cwd=cwd, env=win_rights.git_env(dict(os.environ), cwd), capture_output=True, text=True,
+        result = win_rights.git(
+            cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
             stdin=subprocess.DEVNULL,
         )
@@ -1412,7 +1412,7 @@ def git_commit(message: str, repo: str = "") -> str:
             return f"提交失败: {msg}"
 
         # 解析 commit hash
-        hash_result = subprocess.run(
+        hash_result = win_rights.git(
             [*_GIT, "rev-parse", "--short", "HEAD"],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=5,

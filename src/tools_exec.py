@@ -12,6 +12,7 @@ from langchain_core.tools import tool
 
 from .tools_common import _no_ui_refusal
 from . import tools_check as _check
+from . import config as _cfg
 from . import win_rights
 from .permission_modes import KIND_ADMIN
 from . import state
@@ -101,7 +102,7 @@ def run_command(command: str, timeout: int | None = None, background: bool = Fal
         background: True 时转后台运行（dev server、watch 等长服务），立即返回 bg_id，用 read_background_output / stop_background_command 管理。不能和 stdin 一起用。
         stdin: 交给命令标准输入的文本。
         interactive: 和 background 一起用：之后要用 send_input 给它打字时写 True。
-        admin: 命令平时不带管理员权限跑。确实要管理员的（装软件、改系统设置、写系统目录）才写 True，每次都会问用户。
+        admin: 命令平时不带管理员权限跑。确实要管理员的（装软件、改系统设置、写系统目录）才写 True，每次都会问用户，只能在前台跑。
     """
     from .workspace_changes import track_workspace_changes
     from . import hooks as _hooks
@@ -188,11 +189,13 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
         is_sub = False
     ui = None if is_sub else getattr(state, "ui_ref", None)
     if admin:
+        if background:                   # 卡上说的是「只管这一次」：留在后台还能接着往里打字，就不是一次了
+            return "没有执行：用管理员权限的命令只能在前台跑一次，不能和 background 一起用。"
         if not win_rights.elevated():
             return "没有执行：灵犀自己就没有管理员权限，给不了。把要跑的命令写给用户，请他以管理员身份打开终端自己跑。"
         if ui is None:                   # 没有人当面同意：子 Agent、放开了确认的无界面运行都不给
             return "没有执行：要管理员权限的命令得用户当面同意，这里没有人能点。" + ("写进报告，交给主 Agent。" if is_sub else "")
-        admin = win_rights.dropping()    # 设置里关了「去掉管理员权限」：本来就带着，照普通命令问
+        admin = _cfg.COMMANDS_DROP_ADMIN                 # 设置里关了「去掉管理员权限」：本来就带着，照普通命令问
     if ui is None and not is_sub:
         refusal = _no_ui_refusal("执行命令")
         if refusal:
@@ -235,7 +238,7 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
             stdin=subprocess.PIPE if stdin or interactive else subprocess.DEVNULL,
             cwd=run_cwd,
             bufsize=0,
-            env=_command_env() if admin else win_rights.git_env(_command_env(), run_cwd, _project_cwd()),
+            env=_command_env() if admin else win_rights.env_for(_command_env(), run_cwd, _project_cwd()),
         )
     except Exception as e:
         return f"启动失败: {e}" + ("" if admin else win_rights.denied_note(str(e)))
@@ -254,7 +257,6 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
             f"用 read_background_output('{bg_id}') 看输出，"
             f"stop_background_command('{bg_id}') 停止。"
             + (f"\n用 send_input('{bg_id}', …) 给它输入。" if interactive else "")
-            + ("\n（用管理员权限跑的。）" if admin else "")
         )
 
     output_chunks: list[str] = []
@@ -363,6 +365,7 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
         output = _mask_secrets(output)
     except Exception as _mask_err:
         logger.warning(f"命令输出打码失败（按原文继续）: {_mask_err}")
+    rights = "\n（这条是用管理员权限跑的。）" if admin else win_rights.denied_note(output) if proc.returncode else ""
     if not output:
         output = "(无输出)"
     if len(output) > RUN_COMMAND_MAX_OUTPUT_CHARS:
@@ -398,7 +401,6 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
     with contextlib.suppress(Exception):
         _check._record_command_test_result(command, run_cwd, proc.returncode, output, start)
 
-    rights = "\n（这条是用管理员权限跑的。）" if admin else win_rights.denied_note(output) if proc.returncode else ""
     return f"退出码: {proc.returncode}\n{output}{leftover}{rights}"
 
 

@@ -5,12 +5,14 @@ import stat
 import subprocess
 from contextlib import contextmanager
 
+from . import win_rights
+
 
 def _paths(root):
     from .tools_common import _SEARCH_IGNORE_DIRS
 
     try:
-        result = subprocess.run(
+        result = win_rights.git(
             ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
             cwd=root, capture_output=True, timeout=10,
             stdin=subprocess.DEVNULL,

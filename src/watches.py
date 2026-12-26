@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 
+from . import win_rights
+
 COMMIT, FILES = KINDS = ("commit", "files")
 MOST, BRANCHES = 5000, 60                # 一个文件夹里最多看这么多；分支最多各记这么多个
 _HALF = re.compile(r"^~\$|^\.|\.(?:tmp|temp|part|partial|crdownload|download|swp|lock)$", re.I)          # 还没写完的、临时的
@@ -142,7 +144,7 @@ def news(when, seen, before, now, project=None) -> tuple[dict | None, str, bool]
 def _ahead(project, old, new) -> bool:
     """新的是不是从旧的往前走的：reset 到远端拿到的是新提交，reset 到以前的是退回去。"""
     try:
-        return subprocess.run(["git", "merge-base", "--is-ancestor", old, new], cwd=project, stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode == 0
+        return win_rights.git(["git", "merge-base", "--is-ancestor", old, new], cwd=project, stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 

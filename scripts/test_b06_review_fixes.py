@@ -9,7 +9,7 @@ import subprocess
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from src import config, memory, result_view, run_records, session, tools, verification
+from src import config, memory, result_view, run_records, session, tools, verification, win_rights
 from src.agent_result import AgentResult
 
 
@@ -146,7 +146,7 @@ class TestCheckerFatalExit:
         monkeypatch.setattr(config, "CHECK_COMMAND", "")
         monkeypatch.setattr(config, "TYPE_CHECK_AFTER_EDIT", True)
         (tmp_path / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
-        real_run = subprocess.run
+        real_run = win_rights.run
 
         def _mypy_fatal(cmd, *a, **k):
             if isinstance(cmd, list) and any("mypy" in str(c) for c in cmd):
@@ -154,7 +154,7 @@ class TestCheckerFatalExit:
                     cmd, 2, stdout="broken.py:1: error: invalid syntax  [syntax]\n", stderr="")
             return real_run(cmd, *a, **k)
 
-        monkeypatch.setattr(subprocess, "run", _mypy_fatal)
+        monkeypatch.setattr(win_rights, "run", _mypy_fatal)
         tools.check_code.func("broken.py")
 
         by_checker = {r["checker"]: r for r in tool_session.verification["evidence"]}
@@ -171,7 +171,7 @@ class TestCheckerFatalExit:
         monkeypatch.setattr(config, "CHECK_COMMAND", "")
         monkeypatch.setattr(config, "TYPE_CHECK_AFTER_EDIT", True)
         (tmp_path / "ok.py").write_text("x = 1\n", encoding="utf-8")
-        real_run = subprocess.run
+        real_run = win_rights.run
 
         def _mypy_low_signal(cmd, *a, **k):
             if isinstance(cmd, list) and any("mypy" in str(c) for c in cmd):
@@ -179,7 +179,7 @@ class TestCheckerFatalExit:
                     cmd, 1, stdout="ok.py:1: error: x  [attr-defined]\n", stderr="")
             return real_run(cmd, *a, **k)
 
-        monkeypatch.setattr(subprocess, "run", _mypy_low_signal)
+        monkeypatch.setattr(win_rights, "run", _mypy_low_signal)
         tools.check_code.func("ok.py")
 
         mypy = {r["checker"]: r for r in tool_session.verification["evidence"]}.get("mypy")

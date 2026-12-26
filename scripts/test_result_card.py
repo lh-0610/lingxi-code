@@ -16,7 +16,7 @@ import sys
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from src import config, memory, result_view, run_records, session, tools, verification
+from src import config, memory, result_view, run_records, session, tools, verification, win_rights
 from src.agent_result import AgentResult
 from test_shell_view import post, spin, ui, window  # noqa: F401 - 夹具
 
@@ -189,7 +189,7 @@ class TestEvidenceFromRealExecution:
         """ruff 过了、mypy 超时是很常见的组合；合成一条记录就说不出来。"""
         monkeypatch.setattr(config, "CHECK_COMMAND", "")
         (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
-        real_run = subprocess.run
+        real_run = win_rights.run
 
         def _mypy_times_out(cmd, *a, **k):
             if isinstance(cmd, list) and any("mypy" in str(c) for c in cmd):
@@ -197,7 +197,7 @@ class TestEvidenceFromRealExecution:
             return real_run(cmd, *a, **k)
 
         monkeypatch.setattr(config, "TYPE_CHECK_AFTER_EDIT", True)
-        monkeypatch.setattr(subprocess, "run", _mypy_times_out)
+        monkeypatch.setattr(win_rights, "run", _mypy_times_out)
         tools.check_code.func("a.py")
 
         checkers = {r["checker"]: r for r in tool_session.verification["evidence"]}

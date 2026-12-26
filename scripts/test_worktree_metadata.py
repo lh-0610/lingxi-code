@@ -198,7 +198,7 @@ def test_invalid_metadata_fails_closed_and_allows_explicit_discard(repo, damage)
 
 def test_create_pins_the_resolved_sha_even_if_head_moves(repo, monkeypatch):
     base = git(repo, "rev-parse", "HEAD")
-    original_run = subprocess.run
+    original_run = wt.win_rights.run
 
     def run(command, *args, **kwargs):
         if command[:3] == ["git", "worktree", "add"]:
@@ -207,7 +207,7 @@ def test_create_pins_the_resolved_sha_even_if_head_moves(repo, monkeypatch):
             assert command[-1] == base
         return original_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(wt.subprocess, "run", run)
+    monkeypatch.setattr(wt.win_rights, "run", run)
     _, path = create(repo)
     assert git(path, "rev-parse", "HEAD") == base
     assert wt._WORKTREES["child"]["base_sha"] == base
@@ -216,14 +216,14 @@ def test_create_pins_the_resolved_sha_even_if_head_moves(repo, monkeypatch):
 
 def test_changed_files_git_failure_is_not_empty(repo, monkeypatch):
     _, path = create(repo)
-    original_run = subprocess.run
+    original_run = wt.win_rights.run
 
     def run(command, *args, **kwargs):
         if command[:3] == ["git", "add", "-A"]:
             raise subprocess.CalledProcessError(1, command, stderr=b"index write failed")
         return original_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(wt.subprocess, "run", run)
+    monkeypatch.setattr(wt.win_rights, "run", run)
     with pytest.raises(subprocess.CalledProcessError):
         wt.changed_files(str(path))
     assert path.is_dir()

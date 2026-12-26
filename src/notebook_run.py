@@ -354,7 +354,7 @@ def _execute(python, todo, cwd, seconds) -> tuple:
         env = {**_command_env(), "MPLBACKEND": "Agg", "PYTHONUTF8": "1"}
         end, why = time.monotonic() + seconds, ""
         with open(errors, "wb") as err:
-            proc = win_rights.popen([python, "-X", "utf8", runner, given, report], cwd=cwd, env=win_rights.git_env(env, cwd), stdin=subprocess.DEVNULL, stdout=err, stderr=err)
+            proc = win_rights.popen([python, "-X", "utf8", runner, given, report], cwd=cwd, env=win_rights.env_for(env, cwd), stdin=subprocess.DEVNULL, stdout=err, stderr=err)
             while True:
                 try:
                     proc.wait(.3)

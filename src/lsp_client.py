@@ -38,7 +38,7 @@ from urllib.parse import unquote, urlparse
 from .paths import logger
 
 # 配置项用的时候从 config 读（设置改完热更新即生效），没有则用默认
-from . import config
+from . import config, win_rights
 
 # ── 语言注册表 ────────────────────────────────────────────────────────────────
 # 语言组 → 候选服务器命令（取 PATH 上第一个可用的）+ 裸命令的默认 stdio 参数。
@@ -254,7 +254,7 @@ class _LspServer:
             resolved = shutil.which(argv[0]) if argv else None
             if resolved:
                 argv[0] = resolved
-            self._proc = subprocess.Popen(
+            self._proc = win_rights.popen(
                 argv,
                 cwd=self.root,
                 stdin=subprocess.PIPE,

@@ -15,6 +15,8 @@ import tempfile
 import threading
 import functools
 
+from . import win_rights
+
 logger = logging.getLogger(__name__)
 
 # 运行期活跃 worktree 注册表：session_id → 路径、分支及持久化的基点/目标身份
@@ -51,7 +53,7 @@ def has_uncommitted_changes(project_path: str) -> bool:
     if not project_path or not os.path.isdir(project_path):
         return False
     try:
-        result = subprocess.run(
+        result = win_rights.git(
             ["git", "status", "--porcelain"],
             cwd=project_path, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -63,7 +65,7 @@ def has_uncommitted_changes(project_path: str) -> bool:
 
 
 def _git_output(path: str, *args: str) -> str:
-    result = subprocess.run(
+    result = win_rights.git(
         ["git", *args], cwd=path, capture_output=True, text=True,
         encoding="utf-8", errors="strict", check=True, timeout=30,
         stdin=subprocess.DEVNULL,
@@ -143,7 +145,7 @@ def _temporary_index(path: str):
         env = os.environ.copy()
         env["GIT_INDEX_FILE"] = temp_index
         if not os.path.exists(temp_index):
-            subprocess.run(
+            win_rights.git(
                 ["git", "read-tree", "HEAD"], cwd=path, env=env,
                 capture_output=True, check=True, timeout=30,
                 stdin=subprocess.DEVNULL,
@@ -153,12 +155,12 @@ def _temporary_index(path: str):
 
 def _worktree_changes(wt_path: str, base: str, *, include_patch: bool = False):
     with _temporary_index(wt_path) as env:
-        subprocess.run(
+        win_rights.git(
             ["git", "add", "-A"], cwd=wt_path, env=env,
             capture_output=True, check=True, timeout=30,
             stdin=subprocess.DEVNULL,
         )
-        result = subprocess.run(
+        result = win_rights.git(
             ["git", "diff", "--cached", "--no-renames", "--name-only", "-z", base, "--"],
             cwd=wt_path, env=env, capture_output=True, check=True, timeout=30,
             stdin=subprocess.DEVNULL,
@@ -166,7 +168,7 @@ def _worktree_changes(wt_path: str, base: str, *, include_patch: bool = False):
         files = [os.fsdecode(p) for p in result.stdout.split(b"\0") if p]
         patch = b""
         if include_patch and files:
-            patch = subprocess.run(
+            patch = win_rights.git(
                 ["git", "diff", "--cached", "--no-renames", "--binary", base, "--"],
                 cwd=wt_path, env=env, capture_output=True, check=True, timeout=30,
                 stdin=subprocess.DEVNULL,
@@ -189,7 +191,7 @@ def changed_files(wt_path: str) -> list[str]:
 def _branch_for_worktree(project_path: str, wt_path: str) -> str | None:
     """读取 worktree 当前分支名。"""
     try:
-        result = subprocess.run(
+        result = win_rights.git(
             ["git", "branch", "--show-current"],
             cwd=wt_path, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -202,7 +204,7 @@ def _branch_for_worktree(project_path: str, wt_path: str) -> str | None:
         return branch
 
     try:
-        result = subprocess.run(
+        result = win_rights.git(
             ["git", "worktree", "list", "--porcelain"],
             cwd=project_path, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -225,7 +227,7 @@ def is_git_repo(path) -> bool:
     if not os.path.isdir(path):
         return False
     try:
-        r = subprocess.run(
+        r = win_rights.git(
             ["git", "rev-parse", "--show-toplevel"],
             cwd=path, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -248,7 +250,7 @@ def _ensure_worktree_excluded(project_path: str) -> None:
     """
     line = ".lingxi-worktrees/"
     try:
-        r = subprocess.run(
+        r = win_rights.git(
             ["git", "rev-parse", "--git-path", "info/exclude"],
             cwd=project_path, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
@@ -367,7 +369,7 @@ def create(session, project_path: str, session_id: str = None) -> str | None:
             return wt_path
 
         base = _git_output(project_path, "rev-parse", "--verify", "HEAD^{commit}")
-        subprocess.run(
+        win_rights.git(
             ["git", "worktree", "add", "-b", branch, wt_path, base],
             cwd=project_path, capture_output=True, text=True,
             encoding="utf-8", errors="replace",
@@ -465,13 +467,13 @@ def _remove_worktree(wt_path: str, branch: str | None) -> None:
     common = _common_dir(wt_path)
     if _admin_dir(wt_path) == common:
         raise ValueError("拒绝删除非 linked worktree 的项目目录")
-    subprocess.run(
+    win_rights.git(
         ["git", "--git-dir", common, "worktree", "remove", "--force", wt_path],
         capture_output=True, check=True, timeout=30,
         stdin=subprocess.DEVNULL,
     )
     if branch and branch.startswith("lingxi/"):
-        subprocess.run(
+        win_rights.git(
             ["git", "--git-dir", common, "branch", "-D", branch],
             capture_output=True, timeout=10,
             stdin=subprocess.DEVNULL,
@@ -491,7 +493,7 @@ def _apply_changes_to_project(wt_path: str, project_path: str | None) -> tuple[b
         snapshots = _snapshot_project_files(project_path, changed)
 
         with _temporary_index(project_path) as git_env:
-            check = subprocess.run(
+            check = win_rights.git(
                 ["git", "apply", "--check", "--3way", "--binary"],
                 cwd=project_path, input=patch, capture_output=True,
                 env=git_env, timeout=30,
@@ -503,7 +505,7 @@ def _apply_changes_to_project(wt_path: str, project_path: str | None) -> tuple[b
                     f"\n{stderr.strip() or '请检查主项目是否有冲突或未提交改动。'}"
                 )
 
-            apply = subprocess.run(
+            apply = win_rights.git(
                 ["git", "apply", "--3way", "--binary"],
                 cwd=project_path, input=patch, capture_output=True,
                 env=git_env, timeout=30,

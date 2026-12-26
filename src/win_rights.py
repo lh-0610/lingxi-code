@@ -1,12 +1,12 @@
 """模型跑的命令不带管理员权限（Windows）。
 
 有的电脑关了 UAC，或者用户「以管理员身份运行」了灵犀：这时灵犀起的每个程序都是管理员，模型写错一条命令，系统目录、系统服务、
-整个注册表都改得了。所以跑命令、跑测试、检查代码、笔记本、git 的写操作（会跑项目里的钩子）都去掉管理员权限再起：和用户平常
-双击打开的程序一样，自己的文件照样能动，系统的动不了。命令里自己写「以管理员身份运行」（RunAs）、经 WMI 绕、建最高权限的计划任务，
-都拿不回来（2026-12-26 实测）。灵犀自己没带管理员权限时，这里什么都不做。
+整个注册表都改得了。所以会跑模型写的、项目里的代码的——命令、测试、检查、笔记本、git（会跑钩子和仓库配置里的程序）、钩子、语言服务器、
+Claude Code——都去掉管理员权限再起：和用户平常双击打开的程序一样，自己的文件照样能动，系统的动不了。命令里自己写「以管理员身份运行」
+（RunAs）、经 WMI 绕、建最高权限的计划任务，都拿不回来（2026-12-26 在关了 UAC 的电脑上实测）。灵犀自己没带管理员权限时，这里什么都不做。
 
-**这不是沙箱**：用户自己的文件照样删得到，那部分靠确认卡。真要管理员的（装软件、改系统设置），run_command 写 admin=True，
-每次都弹卡，什么模式都问（permission_modes.KIND_ADMIN）。
+**拦的是写错，不是存心，也不是沙箱**：用户自己的文件照样删得到（那部分靠确认卡），灵犀自己的程序和设置也是用户的文件，改了它们，下次就是
+灵犀在跑。真要管理员的（装软件、改系统设置），run_command 写 admin=True，每次都弹卡，什么模式都问（permission_modes.KIND_ADMIN）。
 
 起进程用的还是 subprocess 自己的代码，只把最后那一下 CreateProcess 换成「用这个令牌起」：管道、引号、哪些句柄传下去、不弹窗都照旧。
 令牌做不出来就照原样起、记一笔：命令跑不了比多带权限更碍事。
@@ -14,10 +14,12 @@
 from __future__ import annotations
 
 import ctypes
+import getpass
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import types
 from ctypes import wintypes as w
@@ -50,34 +52,59 @@ def run(*args, **kw) -> subprocess.CompletedProcess:
     return (_run if dropping() else subprocess.run)(*args, **kw)
 
 
-def git_env(env: dict, *folders) -> dict:
-    """归「管理员组」的仓库，git 只让管理员用（dubious ownership）。灵犀自己（管理员）本来就用得了的这几个，写明信任；别的不管。"""
-    if not dropping():
-        return env
-    roots = {_repo(f): None for f in folders if f}
-    roots = [r for r in roots if r and any(_owner(p) == ADMINS for p in (r, os.path.join(r, ".git")))]
-    if not roots:
+def git(cmd, **kw) -> subprocess.CompletedProcess:
+    """灵犀自己在项目里跑的 git，同 subprocess.run。它会照仓库的配置跑别的程序（钩子、过滤器、fsmonitor），那些模型的命令都改得了。"""
+    kw["env"] = git_env(kw.get("env"), kw.get("cwd"))
+    return run(cmd, **kw)
+
+
+def env_for(env: dict | None, *folders) -> dict | None:
+    """跑命令、跑测试的环境变量：git 认归管理员组的仓库，pytest 换个进得去的临时文件夹。没什么要加的原样还回去（None 就是 None：照原样继承）。"""
+    env = git_env(env, *folders)
+    if not dropping() or "PYTEST_DEBUG_TEMPROOT" in (os.environ if env is None else env):
         return env
     try:
-        n = max(0, int(env.get("GIT_CONFIG_COUNT") or 0))
+        kept = os.path.join(tempfile.gettempdir(), f"pytest-of-{getpass.getuser()}")
+        if _owner(kept) != ADMINS:
+            return env
+        # 以前带着管理员权限跑测试时建的：只给管理员，去掉以后进不去，用 tmp_path 的测试会全部失败
+        ours = os.path.join(tempfile.gettempdir(), "lingxi_pytest")
+        os.makedirs(ours, exist_ok=True)
+    except (OSError, KeyError, ImportError):                 # 认不出用户名、建不了：照旧
+        return env
+    return {**(_as_it_is() if env is None else env), "PYTEST_DEBUG_TEMPROOT": ours}
+
+
+def git_env(env: dict | None, *folders) -> dict | None:
+    """归「管理员组」的仓库，git 只让管理员用（dubious ownership）。灵犀自己（管理员）本来就用得了的这几个——所在的仓库、它的子模块和
+    别的 worktree——写明信任，别的不管。没什么要加的原样还回去。"""
+    if not dropping():
+        return env
+    roots = {at: None for f in folders if f and (repo := _repo(f)) for at in _family(repo)}
+    roots = [r for r in roots if any(_owner(p) == ADMINS for p in (r, os.path.join(r, ".git"), _git_dir(r)))]
+    base = os.environ if env is None else env
+    try:
+        n = max(0, int(base.get("GIT_CONFIG_COUNT") or 0))
     except ValueError:
         return env
-    out = {**env, "GIT_CONFIG_COUNT": str(n + len(roots))}
+    if not roots:
+        return env
+    out = {**(_as_it_is() if env is None else env), "GIT_CONFIG_COUNT": str(n + len(roots))}
     for i, r in enumerate(roots, n):
         out |= {f"GIT_CONFIG_KEY_{i}": "safe.directory", f"GIT_CONFIG_VALUE_{i}": r.replace("\\", "/")}
     return out
 
 
-# 命令没做成、像是缺管理员权限时打的字（中英文系统）。740：程序自己写明了要管理员
-_DENIED = re.compile(r"拒绝访问|需要提升|Access is denied|Permission denied|requires elevation|\bEACCES\b|\bEPERM\b|WinError (?:5|740)\b", re.I)
+# 命令没做成、像是缺管理员权限时打的字（中英文系统）。740：程序自己写明了要管理员；1314：建符号链接这类要特权的
+_DENIED = re.compile(r"拒绝访问|访问被拒绝|需要提升|没有足够的权限|所需的特权|Access (?:to .{1,300} )?is denied|required privilege|requires elevation|\bEACCES\b|\bEPERM\b|"
+                     r"WinError (?:5|740|1314)\b|Permission denied(?! *\(| to\b)", re.I)
 
 
-def denied_note(output: str) -> str:
-    """命令没成、输出里有「拒绝访问」这类话时，给模型补一句。只说可能，不说死：文件正被占着也是这句话。"""
+def denied_note(output: str, how="确实是要改系统的东西、装软件，再用 admin=True 重跑，会先问用户") -> str:
+    """没做成、输出里有「拒绝访问」这类话时，给模型补一句。只说可能，不说死：文件正被占着也是这句话。output 给没截过的。"""
     if not dropping() or not _DENIED.search(output):
         return ""
-    return ("\n（命令是去掉管理员权限跑的，里面有「拒绝访问」。文件正被占着、只读也会这样，先看清是哪个；"
-            "确实是要改系统的东西、装软件，再用 admin=True 重跑，会先问用户。）")
+    return f"\n（这是去掉管理员权限跑的，里面有「拒绝访问」这类话。文件正被占着、只读也会这样，先看清是哪个；{how}。）"
 
 
 def _repo(folder) -> str:
@@ -89,6 +116,38 @@ def _repo(folder) -> str:
             return ""
         at = up
     return at
+
+
+def _first_line(path) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.readline(4000).strip()
+    except OSError:
+        return ""
+
+
+def _git_dir(root) -> str:
+    """这个仓库的 .git 真正在哪：worktree 和子模块的 .git 是一个文件，里面写着地方。"""
+    at = os.path.join(root, ".git")
+    said = _first_line(at).removeprefix("gitdir:").strip() if os.path.isfile(at) else ""
+    return os.path.normpath(os.path.join(root, said)) if said else at
+
+
+def _family(root) -> list:
+    """root 自己、主仓库和各个 worktree、第一层子模块。"""
+    own = _git_dir(root)
+    common = os.path.normpath(os.path.join(own, _first_line(os.path.join(own, "commondir")) or "."))
+    found = [root, *([os.path.dirname(common)] if os.path.basename(common) == ".git" else [])]
+    try:
+        found += [os.path.dirname(at) for n in os.listdir(os.path.join(common, "worktrees")) if (at := _first_line(os.path.join(common, "worktrees", n, "gitdir")))]
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(root, ".gitmodules"), encoding="utf-8", errors="replace") as f:
+            found += [os.path.join(root, m[1].strip()) for m in re.finditer(r"^\s*path\s*=\s*(.+)$", f.read(200_000), re.M)]
+    except OSError:
+        pass
+    return [os.path.realpath(f) for f in found if os.path.exists(os.path.join(f, ".git"))][:60]
 
 
 if sys.platform == "win32":
@@ -111,7 +170,7 @@ if sys.platform == "win32":
         _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
 
     for _f, _args, _back in (
-            (_k.GetCurrentProcess, [], w.HANDLE), (_k.LocalFree, [P], P), (_k.CloseHandle, [w.HANDLE], w.BOOL),
+            (_k.GetEnvironmentStringsW, [], P), (_k.FreeEnvironmentStringsW, [P], w.BOOL), (_k.GetCurrentProcess, [], w.HANDLE), (_k.LocalFree, [P], P), (_k.CloseHandle, [w.HANDLE], w.BOOL),
             (_k.InitializeProcThreadAttributeList, [P, w.DWORD, w.DWORD, ctypes.POINTER(ctypes.c_size_t)], w.BOOL), (_k.DeleteProcThreadAttributeList, [P], None),
             (_k.UpdateProcThreadAttribute, [P, w.DWORD, ctypes.c_size_t, P, ctypes.c_size_t, P, P], w.BOOL),
             (_a.OpenProcessToken, [w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)], w.BOOL),
@@ -209,6 +268,35 @@ if sys.platform == "win32":
         finally:
             _k.LocalFree(held)
 
+    def _as_it_is() -> dict:
+        """现在的环境变量，名字的大小写照原样。os.environ 里全是大写，交给 sh 写的钩子，$http_proxy 就空了。"""
+        block, out = _k.GetEnvironmentStringsW(), {}
+        try:
+            at = block
+            while one := ctypes.wstring_at(at):
+                at += (len(one.encode("utf-16-le", "surrogatepass")) + 2)
+                name, _eq, value = one[1:].partition("=")
+                out[one[0] + name] = value
+        finally:
+            _k.FreeEnvironmentStringsW(block)
+        return out
+
+    def _no_nul(*texts):
+        if any(t is not None and "\0" in t for t in texts):
+            raise ValueError("embedded null character")                  # 不拦的话从这里截断，跑的就不是确认卡上那条了
+
+    def _block(env):
+        """环境变量 → 交给系统的那一整块。规矩同标准库：名字不分大小写，重复的留最后一个。"""
+        kept = {}
+        for k, v in env.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                raise TypeError("environment can only contain strings")
+            _no_nul(k, v)
+            if not k or "=" in k[1:]:
+                raise ValueError("illegal environment variable name")
+            kept[k.upper()] = f"{k}={v}\0"
+        return ctypes.create_unicode_buffer("".join(kept[k] for k in sorted(kept)) + "\0")
+
     class _Api:
         """subprocess 用的那份 _winapi，只有起进程不一样。"""
 
@@ -217,11 +305,12 @@ if sys.platform == "win32":
 
         @staticmethod
         def CreateProcess(program, line, _process, _thread, inherit, flags, env, cwd, given):
+            _no_nul(program, line, cwd)
             start, got = _Startup(cb=ctypes.sizeof(_Startup), flags=given.dwFlags, show=given.wShowWindow), _Process()
             for ours, theirs in (("stdin", given.hStdInput), ("stdout", given.hStdOutput), ("stderr", given.hStdError)):
                 setattr(start, ours, None if theirs is None else int(theirs))
             handles = [int(h) for h in (given.lpAttributeList or {}).get("handle_list") or ()]
-            block = None if env is None else ctypes.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())) + "\0")
+            block = None if env is None else _block(env)
             if handles:                              # 只传这几个：不写明的话，同时在起的别的进程的管道也会漏过去，那边就等不到结尾
                 size, listed = ctypes.c_size_t(), (w.HANDLE * len(handles))(*handles)
                 _k.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
@@ -249,4 +338,4 @@ if sys.platform == "win32":
 
     _run = _with(subprocess.run, Popen=_Popen)
 else:
-    _elevated, _token, _owner, _Popen, _run = lambda: False, lambda: None, lambda path: "", subprocess.Popen, subprocess.run
+    _elevated, _token, _owner, _as_it_is, _Popen, _run = lambda: False, lambda: None, lambda path: "", lambda: dict(os.environ), subprocess.Popen, subprocess.run

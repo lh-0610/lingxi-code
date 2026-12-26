@@ -43,7 +43,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import paths
+from . import paths, win_rights
 
 logger = logging.getLogger("lingxi")
 
@@ -909,8 +909,8 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
             from . import plugins
             call, shell, more = plugins.hook_call(hook, cwd)
             env.update(more)
-        proc = subprocess.Popen(
-            call, shell=shell, cwd=cwd or None, env=env,
+        proc = win_rights.popen(
+            call, shell=shell, cwd=cwd or None, env=win_rights.env_for(env, cwd),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, ValueError) as e:                   # ValueError：命令里有空字符这类交不出去的

@@ -205,6 +205,9 @@ class _TestsStopped(Exception):
 _TEST_STOP_POLL_S = 0.2   # 跑测试时多久看一次停止标志
 
 
+_NEEDS_ADMIN = "确实要管理员才跑得过的测试（建符号链接、改系统的东西），用 run_command 加 admin=True 单独跑那几条，会先问用户"
+
+
 def _run_test_process(argv, *, cwd, env, timeout):
     """跑测试进程，等同 subprocess.run(capture_output=True)，另外两件事：
 
@@ -217,7 +220,7 @@ def _run_test_process(argv, *, cwd, env, timeout):
     import threading
     proc = win_rights.popen(
         argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-        text=True, encoding="utf-8", errors="replace", env=win_rights.git_env(env, cwd),
+        text=True, encoding="utf-8", errors="replace", env=win_rights.env_for(env, cwd),
     )
     bg_id = _register_test_process(argv, proc, cwd)
     out: list[str] = []
@@ -408,6 +411,8 @@ def run_tests(path: str = "", k: str = "", timeout: int = 300) -> str:
     # ── 输出截断防爆 ──
     if len(summary) > 6000:
         summary = summary[:6000] + "\n... [输出已截断，超过 6000 字]"
+    if result.returncode:
+        summary += win_rights.denied_note(stdout + stderr, _NEEDS_ADMIN)
 
     # ── 标记验证状态：测试已执行 ──
     # pytest 退出码 5 = "没收集到任何用例"。它既不是通过也不是失败：一个测试都没跑，
@@ -492,6 +497,8 @@ def _run_other_tests(runner, timeout: int, filtered: bool = False) -> str:
     summary = _tr.summarize(runner.name, output, result.returncode, time.time() - t0, not_run)
     if len(summary) > 6000:
         summary = summary[:6000] + "\n... [输出已截断，超过 6000 字]"
+    if result.returncode:
+        summary += win_rights.denied_note(output, _NEEDS_ADMIN)
     passed = result.returncode == 0
     no_tests = not_run == _tr.NO_TESTS and not filtered
     _record_run_evidence(kind="tests", checker=runner.name, argv=runner.argv, cwd=runner.cwd,
@@ -669,7 +676,7 @@ def _run_type_check(full_path: str, cwd):
                 "summary": summary}
 
     try:
-        r = win_rights.run(cmd, cwd=cwd, capture_output=True, text=True,
+        r = win_rights.run(cmd, cwd=cwd, env=win_rights.env_for(None, cwd), capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=90,
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
@@ -741,7 +748,7 @@ def _run_check_subprocess(cmd, cwd, use_shell, checker):
 
     try:
         r = win_rights.run(
-            cmd, cwd=cwd, shell=use_shell, capture_output=True,
+            cmd, cwd=cwd, env=win_rights.env_for(None, cwd), shell=use_shell, capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=60,
             stdin=subprocess.DEVNULL,
         )

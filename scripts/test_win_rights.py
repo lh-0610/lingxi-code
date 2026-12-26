@@ -88,6 +88,20 @@ def test_pipes_do_not_leak_into_programs_started_at_the_same_time(tmp_path):
             p.wait()
 
 
+@real
+def test_what_subprocess_refuses_is_refused(tmp_path):
+    """不拦空字符的话会从那里截断：跑的就不是确认卡上那条了。"""
+    for bad in (dict(args="echo 1\0 && echo 2", shell=True), dict(args=["cmd", "/c", "exit"], cwd="a\0b"), dict(args="exit", shell=True, env={"A": "1\0B=2"}),
+                dict(args="exit", shell=True, env={"A=B": "1"}), dict(args="exit", shell=True, env={"": "1"}), dict(args="exit", shell=True, env={"A": 1})):
+        args = bad.pop("args")
+        for how in (wr.run, subprocess.run):
+            with pytest.raises((ValueError, TypeError, OSError)):
+                how(args, **bad, **QUIET)
+    env = {**os.environ, "Abc_X": "先", "ABC_x": "后", "SystemRoot": os.environ["SystemRoot"]}
+    show = [sys.executable, "-c", "import os; print(os.environ['ABC_X'].encode())"]
+    assert wr.run(show, env=env, **QUIET).stdout == subprocess.run(show, env=env, **QUIET).stdout
+
+
 def test_no_window_flashes(monkeypatch):
     """窗口程序起控制台程序会闪黑框：win_subprocess 补的那一下对它也管用。"""
     from src import win_subprocess
@@ -134,15 +148,55 @@ def repo(tmp_path, monkeypatch):
     return top
 
 
-def test_only_this_repository_is_trusted(repo, tmp_path):
+def test_only_this_repository_is_trusted(repo, tmp_path, monkeypatch):
     where = os.path.realpath(repo).replace("\\", "/")
+    monkeypatch.setenv("LX_Test_Case", "x")
+    whole = wr.git_env(None, repo)
+    assert "GIT_CONFIG_VALUE_0" in whole and whole["PATH" if "PATH" in whole else "Path"] == os.environ["PATH"] and len(whole) >= len(os.environ), "要加的时候，原来那些一个不少"
     got = wr.git_env({"A": "1"}, repo / "src", repo, "", None)
     assert got == {"A": "1", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": where}
     more = wr.git_env({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "a.b"}, repo)
     assert (more["GIT_CONFIG_COUNT"], more["GIT_CONFIG_KEY_2"], more["GIT_CONFIG_KEY_0"]) == ("3", "safe.directory", "a.b"), "你自己设的接着算"
-    assert wr.git_env({"GIT_CONFIG_COUNT": "乱写"}, repo) == {"GIT_CONFIG_COUNT": "乱写"} and wr.git_env({}, tmp_path) == {}
+    assert wr.git_env({"GIT_CONFIG_COUNT": "乱写"}, repo) == {"GIT_CONFIG_COUNT": "乱写"} and wr.git_env({}, tmp_path) == {} and wr.git_env(None, tmp_path) is None
     out = subprocess.run(["git", "config", "--get-all", "safe.directory"], cwd=repo, env={**os.environ, **got}, text=True, encoding="utf-8", **QUIET).stdout
     assert out.splitlines()[-1] == where
+
+
+def test_its_worktrees_and_submodules_too(repo, tmp_path, monkeypatch):
+    go = lambda *a, at=repo: subprocess.run(["git", "-c", "protocol.file.allow=always", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=at, check=True, **QUIET)  # noqa: E731
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    go("init", "-q", ".", at=lib)
+    go("commit", "-qm", "x", "--allow-empty", at=lib)
+    go("submodule", "add", "-q", str(lib), "带的 库")
+    go("commit", "-qm", "x")
+    go("worktree", "add", "-q", str(tmp_path / "另一份"))
+    monkeypatch.setattr(wr, "_owner", lambda path: wr.ADMINS)
+    trusted = lambda at: {os.path.basename(v) for k, v in wr.git_env({}, at).items() if k.startswith("GIT_CONFIG_VALUE")}  # noqa: E731
+    assert trusted(repo) == {"仓库", "另一份", "带的 库"} and {"仓库", "另一份"} <= trusted(tmp_path / "另一份") and trusted(repo / "带的 库") == {"带的 库"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows")
+def test_hooks_see_names_as_they_were_written(tmp_path):
+    """git 的钩子是 sh 写的，分大小写：$http_proxy 变成 HTTP_PROXY 就空了。"""
+    code = ("import os, sys; sys.path.insert(0, os.getcwd())\nfrom src import win_rights as w\nprint(sorted(k for k in w._as_it_is() if k.lower() == 'lx_mixed'), w._as_it_is()['Lx_Mixed'], len(w._as_it_is()) >= len(os.environ))\n"
+            "assert w.git_env(None, os.getcwd()) is None or w.dropping()")
+    env = {**os.environ, "Lx_Mixed": "一 =2", "LINGXI_DATA_DIR": str(tmp_path), "LINGXI_LOG_DIR": str(tmp_path), "LINGXI_CONFIG_PATH": str(tmp_path / "c.json"), "PYTHONUTF8": "1"}
+    out = subprocess.run([sys.executable, "-c", code], env=env, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), text=True, encoding="utf-8", **QUIET)
+    assert out.stdout.strip() == "['Lx_Mixed'] 一 =2 True", out.stderr
+
+
+def test_old_pytest_folders_of_the_administrators(monkeypatch, tmp_path):
+    """以前带着管理员权限跑测试留下的临时文件夹，去掉以后进不去：换一个。"""
+    monkeypatch.setattr(wr.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(wr, "dropping", lambda: True)
+    monkeypatch.setattr(wr, "_owner", lambda path: wr.ADMINS if "pytest-of-" in path else "")
+    monkeypatch.delenv("PYTEST_DEBUG_TEMPROOT", raising=False)
+    got = wr.env_for({"A": "1"})
+    assert got["A"] == "1" and os.path.isdir(got["PYTEST_DEBUG_TEMPROOT"]) and wr.env_for(None)["PYTEST_DEBUG_TEMPROOT"] == got["PYTEST_DEBUG_TEMPROOT"]
+    assert wr.env_for({"PYTEST_DEBUG_TEMPROOT": "你自己的"}) == {"PYTEST_DEBUG_TEMPROOT": "你自己的"}
+    monkeypatch.setattr(wr, "_owner", lambda path: "S-1-5-21-1")
+    assert wr.env_for({}) == {} and wr.env_for(None) is None
 
 
 def test_your_own_repository_needs_nothing(repo, monkeypatch):
@@ -228,6 +282,21 @@ def test_lingxi_has_none_to_give(ui, monkeypatch):
     assert "给不了" in run("echo 1", admin=True) and ui.asked == []
 
 
+def test_one_yes_is_for_one_run(ui, monkeypatch):
+    """留在后台的还能接着往里打字，那就不是「只管这一次」了。"""
+    monkeypatch.setattr(wr, "elevated", lambda: True)
+    for more in ({}, {"interactive": True}):
+        assert "只能在前台" in run("cmd", admin=True, background=True, **more)
+    assert ui.asked == []
+
+
+def test_it_asks_even_when_the_rights_could_not_be_dropped(ui, monkeypatch):
+    monkeypatch.setattr(wr, "elevated", lambda: True)
+    monkeypatch.setattr(wr, "_made", False)
+    run("echo 1", admin=True)
+    assert ui.asked == [("echo 1", pm.KIND_ADMIN)]
+
+
 def test_switched_off_in_settings_it_is_an_ordinary_command(ui, monkeypatch):
     monkeypatch.setattr(wr, "elevated", lambda: True)
     monkeypatch.setattr(config, "COMMANDS_DROP_ADMIN", False)
@@ -236,6 +305,8 @@ def test_switched_off_in_settings_it_is_an_ordinary_command(ui, monkeypatch):
 
 
 @pytest.mark.parametrize("said, hint", [("拒绝访问。", True), ("请求的操作需要提升。", True), ("Error: EPERM: operation not permitted", True), ("PermissionError: [WinError 5]", True),
+                                        ("对路径“C:\\x”的访问被拒绝。", True), ("Access to the path 'C:\\x' is denied.", True), ("你没有足够的权限执行此操作。", True), ("[WinError 1314] 客户端没有所需的特权", True),
+                                        ("bash: x: Permission denied", True), ("git@github.com: Permission denied (publickey).", False), ("remote: Permission to a/b.git denied to c.", False), ("ERROR: Permission denied to a/b", False),
                                         ("SyntaxError", False), ("WinError 50", False), ("", False)])
 def test_the_hint_about_rights(monkeypatch, said, hint):
     monkeypatch.setattr(wr, "dropping", lambda: True)
@@ -247,6 +318,9 @@ def test_the_hint_about_rights(monkeypatch, said, hint):
 @real
 def test_the_hint_only_comes_with_a_failure(ui):
     assert "admin=True" in run("echo 拒绝访问 & exit 1") and "admin=True" not in run("echo 拒绝访问 & exit 0")
+    long = 'python -c "print(\'x\' * 80_000); print(\'拒绝访问\'); raise SystemExit(1)"'
+    out = run(long)
+    assert "已截断" in out and "admin=True" in out, "最后才说的，截断以后也认得出"
 
 
 @real
@@ -261,6 +335,9 @@ def test_tests_checks_notebooks_and_git_hooks_too(ui, monkeypatch):
     [cell], why = notebook_run._execute(sys.executable, [{"cell": 1, "source": f"import subprocess; print(subprocess.run({WHO!r}, capture_output=True).stdout.decode('gbk', 'replace'))"}], root, 60)
     assert not why and wr.USER_LEVEL in json.dumps(cell)
     assert wr.USER_LEVEL in tools_git_remote._run(WHO, root, 30)[1]
+    assert wr.USER_LEVEL in wr.git(WHO, cwd=root, **QUIET).stdout.decode("gbk", "replace")
+    from src import hooks
+    assert wr.USER_LEVEL in hooks.run_hook(hooks.Hook("Stop", LEVEL), cwd=root).output
     subprocess.run("git init -q . && git config user.name t && git config user.email t@t && echo a> a.txt && git add -A", shell=True, cwd=root, check=True, **QUIET)
     with open(os.path.join(root, ".git", "hooks", "pre-commit"), "w", newline="\n") as f:
         f.write("#!/bin/sh\n" + " ".join(p.replace("\\", "/") if i == 0 else "/" + p if p.startswith("/") else p for i, p in enumerate(WHO)) + " > level.txt\n")
@@ -294,5 +371,9 @@ def test_where_nobody_watches_it_is_refused(monkeypatch):
     sess.unattended = {"access": "run", "denied": [], "wrote": set()}
     pm.apply(sess, "auto")
     allowed, said = unattended.command(sess, pm.check_command(sess, "net stop x", kind=pm.KIND_ADMIN), "net stop x", pm.KIND_ADMIN)
+    monkeypatch.setattr(headless.CliUI, "emit", lambda self, event: None)
+    page = headless.CliUI.__new__(headless.CliUI)
+    page.denials = []
+    assert "以管理员身份打开终端" in page._deny(headless.what_command("x", pm.KIND_ADMIN), "x", "bypass")[1] and "--mode" in page._deny("改文件", "x", "manual")[1]
     assert not allowed and "用管理员权限跑命令" in said and "用管理员权限跑命令" == headless.what_command("x", pm.KIND_ADMIN)
     assert cards._run_dir(pm.KIND_ADMIN) == cards._run_dir(pm.KIND_COMMAND)

@@ -13,7 +13,7 @@ import time
 
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
-from . import state
+from . import state, win_rights
 from .paths import logger
 from . import config
 # 两个名字现在由 agent_loop 的统一收尾调用；这里保留导入是因为既有测试按模块属性
@@ -207,8 +207,8 @@ def claude_code_loop(ui) -> AgentResult:
         from .tools_common import _project_cwd
         run_cwd = _project_cwd() or None
 
-        proc = subprocess.Popen(
-            cmd,
+        proc = win_rights.popen(
+            cmd, env=win_rights.env_for(None, run_cwd),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
