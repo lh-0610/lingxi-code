@@ -168,7 +168,7 @@ class TestRagMode:
         """RAG 模式不注入长期记忆——严格'只依据检索资料回答'（记忆会破坏接地/来源标注）。"""
         from src import state, roles, memory_store
         monkeypatch.setattr(memory_store, "render_memories_for_prompt",
-                            lambda max_chars=0: "# 关于用户的长期记忆\nSECRET_MEM_MARKER")
+                            lambda **_k: "# 关于用户的长期记忆\nSECRET_MEM_MARKER")
         state.rag_mode = True
         try:
             assert "SECRET_MEM_MARKER" not in roles.get_system_prompt()

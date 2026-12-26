@@ -1,6 +1,8 @@
 """长期记忆存储（跨会话持久化）。
 
 - 独立于 memory.py（那个管会话历史，这个管长期记忆）
+- scope：GLOBAL 是所有项目，别的是一个项目的路径（scope_of），只在那个项目里用
+- suggested：聊天里自动挑出来、等用户点头的（auto_memory.py），点了才进 memories；declined：点过「不用」的，不再提
 - 使用 threading.RLock 串行化所有读写（参考 memory.py 模式）
 - 存储文件：chat_memory/long_term_memory.json
 - 文件不存在/损坏时静默返回空，不崩主流程
@@ -18,6 +20,8 @@ from .limits import MEMORY_FACT_MAX_LENGTH
 # 串行化 chat_memory/long_term_memory.json 的读-改-写。
 # 用 RLock 是因为同一线程内可能嵌套调用。
 _LOCK = threading.RLock()
+GLOBAL = "global"
+DECLINED_MAX, SUGGESTED_MAX = 200, 30
 
 # 存储文件路径(按当前用户上下文动态解析)→ paths.long_term_memory_file()
 
@@ -90,6 +94,11 @@ def _save(data: dict):
             raise MemoryStoreError(getattr(e, "strerror", None) or str(e)) from e
 
 
+def scope_of(project) -> str:
+    """只跟这个项目有关的记在哪；没有项目就是全局。"""
+    return os.path.normcase(os.path.normpath(project)) if project else GLOBAL
+
+
 def _normalize_text(text: str) -> str:
     """规范化文本用于去重比较。"""
     return text.strip().lower()
@@ -119,7 +128,7 @@ def add_memory(text: str, scope: str = "global") -> dict:
 
         # 去重检查
         for mem in data["memories"]:
-            if _normalize_text(mem.get("text", "")) == normalized:
+            if _normalize_text(mem.get("text", "")) == normalized and mem.get("scope") in (scope, GLOBAL):
                 logger.info(f"记忆已存在，跳过: {text}")
                 return None
 
@@ -136,6 +145,65 @@ def add_memory(text: str, scope: str = "global") -> dict:
         _save(data)
     logger.info(f"添加长期记忆: {text}")
     return new_mem
+
+
+def everything(project=None) -> list[str]:
+    """记着的、等着点头的、点过「不用」的，都算：挑新的时候别再挑出来。读不了抛 MemoryStoreError。"""
+    data, mine = _load(), (GLOBAL, scope_of(project))
+    return [m.get("text", "") for part in ("memories", "suggested") for m in data.get(part) or [] if m.get("scope") in mine] + list(data.get("declined") or [])
+
+
+def suggest(text, scope=GLOBAL) -> bool:
+    """放进等用户点头的那一堆。返回放没放进去。"""
+    text = text.strip()[:MEMORY_FACT_MAX_LENGTH]
+    with _LOCK:
+        data = _load()
+        waiting = data.setdefault("suggested", [])
+        if not text or any(_normalize_text(m.get("text", "")) == _normalize_text(text) for m in [*data["memories"], *waiting]):
+            return False
+        waiting.append({"id": uuid.uuid4().hex[:8], "text": text, "created": datetime.now().isoformat(), "scope": scope})
+        del waiting[:-SUGGESTED_MAX]
+        _save(data)
+        return True
+
+
+def suggestions() -> list:
+    """等用户点头的，新的在前。读不了抛 MemoryStoreError。"""
+    return list(reversed(_load().get("suggested") or []))
+
+
+def all_kept() -> list:
+    """记住了的，不分全局还是哪个项目。读不了抛 MemoryStoreError。"""
+    return [m for m in _load()["memories"] if isinstance(m, dict) and m.get("id") and m.get("text")]
+
+
+def settle(mem_id, keep) -> bool:
+    """用户点了：记住 / 不用。返回还有没有这一条。"""
+    with _LOCK:
+        data = _load()
+        one = next((m for m in data.get("suggested") or [] if m.get("id") == mem_id), None)
+        if one is None:
+            return False
+        data["suggested"] = [m for m in data["suggested"] if m is not one]
+        if keep:
+            data["memories"].append({**one, "created": datetime.now().isoformat()})
+        else:
+            data["declined"] = [*(data.get("declined") or []), one["text"]][-DECLINED_MAX:]
+        _save(data)
+        return True
+
+
+def rewrite(mem_id, text) -> bool:
+    """改一条的字。返回还有没有这一条。"""
+    text = text.strip()[:MEMORY_FACT_MAX_LENGTH]
+    with _LOCK:
+        data = _load()
+        one = next((m for m in data["memories"] if m.get("id") == mem_id), None)
+        if one is None or not text:
+            return False
+        one["text"] = text
+        _save(data)
+        return True
 
 
 def list_memories(scope: str = "global") -> list:
@@ -199,17 +267,18 @@ def search_memories(query: str, scope: str = "global") -> list:
     return results
 
 
-def render_memories_for_prompt(scope: str = "global", max_chars: int = 4000) -> str:
+def render_memories_for_prompt(scope: str = "global", max_chars: int = 4000, project=None) -> str:
     """渲染记忆为 system prompt 注入文本。
     
     Args:
         scope: 记忆范围，默认 "global"
+        project: 现在的项目：只跟它有关的那些也带上
         max_chars: 最大字符数，超出时保留最近的
     
     Returns:
         渲染后的文本，无记忆时返回空字符串
     """
-    memories = list_memories(scope)
+    memories = list_memories(scope) + (list_memories(scope_of(project)) if project else [])
     if not memories:
         return ""
     
@@ -224,7 +293,7 @@ def render_memories_for_prompt(scope: str = "global", max_chars: int = 4000) -> 
         text = mem.get("text", "").strip()
         if not text:
             continue
-        line = f"- {text}"
+        line = f"- {text}" + ("（只管这个项目）" if mem.get("scope") != GLOBAL else "")
         if total_chars + len(line) + 1 > max_chars:
             break
         lines.append(line)

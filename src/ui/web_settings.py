@@ -11,7 +11,7 @@ import os
 import threading
 from datetime import date
 
-from .. import __version__, hooks, paths, projects, schedules, usage_stats
+from .. import __version__, hooks, memory_store, paths, projects, schedules, usage_stats
 from .. import slash_commands as sc
 from ..control import edit_forms as ef
 from ..control import form_view as fv
@@ -198,6 +198,42 @@ class SettingsWindow(Form):
 
     def _do_deleteHook(self, key):
         self._delete("hooks", key, hooks.delete_hook)
+
+    def _memory(self, work, *args):
+        """改一下长期记忆，再重列。"""
+        try:
+            work(*args)
+        except memory_store.MemoryStoreError as e:
+            dialogs.critical(self._w, "没改成", f"长期记忆的文件读写不了：{e}")
+        self._relist("memories")
+
+    def _do_newMemory(self, _key):
+        text, ok = dialogs.get_text(self._w, "记一条", "一句话写清一件事", placeholder="提交信息用中文写", ok_text="记住", multiline=True, rows=3)
+        if ok and text.strip():
+            self._memory(memory_store.add_memory, " ".join(text.split()))
+
+    def _do_editMemory(self, key):
+        waiting, mem_id = self.sheet.thing("memories", key) or (True, "")
+        old = "" if waiting else next((m["text"] for m in memory_store.all_kept() if m["id"] == mem_id), "")
+        if not old:
+            return
+        text, ok = dialogs.get_text(self._w, "改这一条", "一句话写清一件事", old, ok_text="保存", multiline=True, rows=3)
+        if ok and text.strip() and text != old:
+            self._memory(memory_store.rewrite, mem_id, " ".join(text.split()))
+
+    def _do_deleteMemory(self, key):
+        waiting, mem_id = self.sheet.thing("memories", key) or (True, "")
+        text = "" if waiting else next((m["text"] for m in memory_store.all_kept() if m["id"] == mem_id), "")
+        if text and self._sure("memories", text):
+            self._memory(memory_store.delete_memory, mem_id)
+
+    def _do_keepMemory(self, key, keep=True):
+        waiting, mem_id = self.sheet.thing("memories", key) or (False, "")
+        if waiting:
+            self._memory(memory_store.settle, mem_id, keep)
+
+    def _do_dropMemory(self, key):
+        self._do_keepMemory(key, False)
 
     def _do_newSchedule(self, _key):
         self._host.edit_schedule(project=self.sheet.project)

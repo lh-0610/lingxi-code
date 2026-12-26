@@ -460,6 +460,11 @@ def _post_run_notify(ui, result, clean_text):
         pass
 
     _start_title_thread(ui, _title_sess, early=False)
+    try:
+        from . import auto_memory
+        auto_memory.after_run(ui, _title_sess, result.status in ("completed", "unverified") and not state.stop_flag)
+    except Exception as e:
+        logger.debug(f"没去看有什么值得记的: {e}")
 
 
 # 一轮开头起的标题线程（按会话对象记）：收尾那次先等它结束再决定要不要生成，

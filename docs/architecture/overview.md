@@ -130,6 +130,7 @@ src/                     # 主代码
   notify.py              # 统一通知入口（分级/节流/环形历史 → telegram_push）；notify_long 发完整分段
   telegram_push.py       # Telegram Bot API 推送（push/push_long 分段/push_confirm inline 按钮/answer_callback/edit_message_text）
   telegram_poll.py       # Telegram 遥控：后台长轮询 getUpdates → from.id 白名单 → 交给窗口 / 处理 inline 按钮回调
+  auto_memory.py         # 聊完一轮，从用户的话里挑值得长期记的，等用户点头
   memory_store.py        # 长期记忆持久化（原子写 + RLock；remember/forget 存取，注入 system prompt）
   memory.py              # 会话历史 JSON 持久化（RLock 串行化所有读写）+ _build_ai_message + move_sessions_to_no_project（同步磁盘 + 内存锚点）
   file_history.py        # 文件改动的安全撤销底层（B11a）：写前逐文件备份 + 归属记录 + 预检/执行；edit/write/append 接入

@@ -17,17 +17,19 @@ from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agen
 
 
 @tool(parse_docstring=True)
-def remember(fact: str) -> str:
+def remember(fact: str, project_only: bool = False) -> str:
     """存一条关于用户的长期记忆（身份背景、偏好习惯、项目约定、对你做法的纠正）。
 
     Args:
         fact: 一句话写清一个事实，如「用户用 pytest 做测试」。
+        project_only: 只跟现在这个项目有关的写 true，别的项目里不会看到。
     """
-    from .memory_store import MemoryStoreError, add_memory
+    from . import session
+    from .memory_store import GLOBAL, MemoryStoreError, add_memory, scope_of
     if not fact.strip():
         return "没有记：fact 是空的"
     try:
-        result = add_memory(fact)
+        result = add_memory(fact, scope_of(session.current_project()) if project_only else GLOBAL)
     except MemoryStoreError as e:
         return f"没记住：长期记忆文件读写失败（{e}），稍后再试"
     if result:
@@ -42,10 +44,12 @@ def forget(query: str) -> str:
     Args:
         query: 关键词，删除包含它的记忆。
     """
-    from .memory_store import MemoryStoreError, search_memories, delete_memory
+    from . import session
+    from .memory_store import MemoryStoreError, scope_of, search_memories, delete_memory
     deleted, failed = [], ""
     try:
-        matches = search_memories(query)
+        project = session.current_project()
+        matches = search_memories(query) + (search_memories(query, scope_of(project)) if project else [])
         if not matches:
             return f"未找到包含 '{query}' 的记忆"
         for mem in matches:

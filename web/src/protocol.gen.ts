@@ -646,7 +646,7 @@ export interface FieldPatch {
 }
 
 export interface SetButton {
-  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "openMyHooks" | "openProjectHooks" | "rowOn" | "rowOff" | "newSchedule" | "editSchedule" | "deleteSchedule" | "runSchedule" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage";
+  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "openMyHooks" | "openProjectHooks" | "rowOn" | "rowOff" | "newMemory" | "editMemory" | "deleteMemory" | "keepMemory" | "dropMemory" | "newSchedule" | "editSchedule" | "deleteSchedule" | "runSchedule" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage";
   text: string;
   tip: string;
   enabled: boolean;
@@ -672,7 +672,7 @@ export interface SetGroup {
 }
 
 export interface SetList {
-  name: "models" | "rules" | "commands" | "hooks" | "folders" | "schedules";
+  name: "models" | "rules" | "commands" | "hooks" | "folders" | "schedules" | "memories";
   errors: string[];
   empty: string;
   groups: SetGroup[];
@@ -736,7 +736,7 @@ export interface SetPage {
 }
 
 export interface SetLink {
-  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "openMyHooks" | "openProjectHooks" | "rowOn" | "rowOff" | "newSchedule" | "editSchedule" | "deleteSchedule" | "runSchedule" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage";
+  what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "openMyHooks" | "openProjectHooks" | "rowOn" | "rowOff" | "newMemory" | "editMemory" | "deleteMemory" | "keepMemory" | "dropMemory" | "newSchedule" | "editSchedule" | "deleteSchedule" | "runSchedule" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage";
   text: string;
   icon: string;
   tip: string;
@@ -1031,4 +1031,4 @@ export type OuterEvent =
   | { t: "debug" }
   | { t: "formSave"; id: string; values: Record<string, string | boolean> }
   | { t: "formReveal"; id: string; key: string }
-  | { t: "settingsDo"; id: string; what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "openMyHooks" | "openProjectHooks" | "rowOn" | "rowOff" | "newSchedule" | "editSchedule" | "deleteSchedule" | "runSchedule" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage"; key?: string };
+  | { t: "settingsDo"; id: string; what: "addModel" | "editModel" | "deleteModel" | "revoke" | "newCommand" | "editCommand" | "deleteCommand" | "openMyCommands" | "openProjectCommands" | "newHook" | "editHook" | "deleteHook" | "openMyHooks" | "openProjectHooks" | "rowOn" | "rowOff" | "newMemory" | "editMemory" | "deleteMemory" | "keepMemory" | "dropMemory" | "newSchedule" | "editSchedule" | "deleteSchedule" | "runSchedule" | "browse" | "roles" | "logs" | "config" | "about" | "addFolder" | "dropFolder" | "usage"; key?: string };

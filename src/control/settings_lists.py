@@ -5,7 +5,7 @@
 import os
 import time
 
-from .. import hooks, permission_rules, projects, schedules
+from .. import hooks, memory_store, permission_rules, projects, schedules
 from .. import slash_commands as sc
 from .settings_form import model_name
 
@@ -14,6 +14,7 @@ EMPTY = {"rules": "（还没有记住任何权限——在确认卡上点「允�
          "hooks": "（还没有钩子——点「新建钩子」，或直接写配置文件）",
          "models": "（还没有自定义模型，点下面的按钮添加）",
          "folders": "（还没有附加目录）",
+         "memories": "（还没有记住什么）",
          "schedules": "（还没有定时任务——点「新建定时任务」）"}
 ACCESS_WORDS = {schedules.READ: "只读", schedules.EDIT: "可以改文件", schedules.RUN: "可以改文件、跑命令"}
 NO_PROJECT = "现在没有打开项目"
@@ -122,6 +123,20 @@ def model_parts(cm) -> list:
     return parts + [("", word) for key, word in (("supports_vision", "视觉"), ("supports_thinking", "思考")) if cm.get(key)]
 
 
+# ── 长期记忆 ──
+
+def memory_groups(row_key) -> list:
+    """[(小标题, [行])]：等点头的在前。row_key 收 (是不是等点头的, 编号)。"""
+    names = {memory_store.scope_of(p["path"]): p.get("name") or os.path.basename(p["path"]) for p in projects.list_projects()}
+
+    def row(m, waiting):
+        scope = m.get("scope") or memory_store.GLOBAL
+        return _row(row_key((waiting, m["id"])), m["text"], "", [_button("keepMemory", "记住"), _button("dropMemory", "不用", "以后也不再提")] if waiting else [
+            _button("editMemory", "改"), _button("deleteMemory", "删除")], where="所有项目" if scope == memory_store.GLOBAL else names.get(scope) or os.path.basename(scope), whereTip="" if scope == memory_store.GLOBAL else scope)
+    kept = sorted(memory_store.all_kept(), key=lambda m: m.get("created", ""), reverse=True)
+    return [("从聊天里挑出来的，点「记住」才算数", [row(m, True) for m in memory_store.suggestions()]), ("记住了的", [row(m, False) for m in kept])]
+
+
 # ── 定时任务 ──
 
 def schedule_last(task) -> tuple[str, bool]:
@@ -153,6 +168,8 @@ def delete_words(name, thing) -> dict:
         return {"title": f"删除 /{thing.name}？", "text": "命令文件会被删掉，不能恢复。", "detail": thing.path}
     if name == "hooks":
         return {"title": f"删除钩子「{thing.label}」？", "text": "会从配置文件里删掉这一项。", "detail": thing.run}
+    if name == "memories":
+        return {"title": "删掉这一条？", "text": thing, "informative": "以后的对话里灵犀就看不到它了。"}
     if name == "schedules":
         return {"title": f"删除定时任务「{thing['name']}」？", "text": "以后到点不再跑。以前跑出来的会话都留着。"}
     return {"title": "删除自定义模型？", "text": f"确认删除「{model_name(thing)}」？", "informative": "这一项会从设置移除，保存后模型菜单里也就没有了。"}
@@ -201,6 +218,11 @@ def view(name, row_key, *, project=None, models=()) -> dict:
             groups.append((title, rows))
     elif name == "folders":
         groups = [("", folder_rows(project, row_key))]
+    elif name == "memories":
+        try:
+            groups = memory_groups(row_key)
+        except memory_store.MemoryStoreError as e:
+            errors = [f"长期记忆现在读不出来：{e}"]
     elif name == "schedules":
         try:
             groups = [("", schedule_rows(row_key))]
@@ -211,4 +233,4 @@ def view(name, row_key, *, project=None, models=()) -> dict:
         groups = [("", [_row(row_key(m), model_name(m[1]), " · ".join(f"{head}: {word}" if head else word for head, word in model_parts(m[1])),
                              [_button("editModel", "编辑"), _button("deleteModel", "删除")]) for m in models])]
     groups = [{"title": title, "rows": rows} for title, rows in groups if rows]
-    return {"name": name, "errors": errors, "empty": "" if groups or name == "schedules" and errors else EMPTY[name], "groups": groups}
+    return {"name": name, "errors": errors, "empty": "" if groups or errors and name in ("schedules", "memories") else EMPTY[name], "groups": groups}

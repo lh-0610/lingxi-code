@@ -250,9 +250,12 @@
 
 ## 长期记忆（src/memory_store.py，跨会话）
 - 让角色"天生记得"用户：`remember(fact)` / `forget(query)` 两个工具存取，`get_system_prompt()` 末尾自动注入记忆（不靠 AI 主动查，开口就记得）。**注入有预算**：`render_memories_for_prompt(max_chars=MEMORY_MAX_CHARS)` 默认 4000 字符，超出保留最近的——不是"无限全量注入"
-- 存 `chat_memory/long_term_memory.json`（`{memories: [{id, text, created, scope}]}`，scope 默认 global）。独立 `RLock`，跟 `memory.py`（会话历史）分开
+- 存 `chat_memory/long_term_memory.json`（`{memories: [{id, text, created, scope}], suggested, declined}`）。独立 `RLock`，跟 `memory.py`（会话历史）分开
 - **写不进磁盘就说写不进**（审查 D8）：写盘走会话文件同一个出口 `memory._atomic_write_json`（临时文件 → os.replace，被占用时短暂重试），最后还是失败抛 `MemoryStoreError`，`remember` 回「没记住」、`forget` 回「没有删除」。以前只记一条日志，文件被占用时照样回「已记住」。读不了也抛，不当成「没有匹配」；拼系统提示词那条路读不了照旧当没有记忆。读 - 改 - 写整段持锁
 - **数据安全**：`_save` 用临时文件 + `os.replace` **原子写**（崩溃不留半截）；`_load` 区分"真损坏"（JSON/编码错 → 重置空可重建）和"瞬时错误"（IO/占用 → 抛 `_MemoryLoadError`，**写操作遇到必中止、绝不 _save 写空丢数据**）
+- **只管一个项目的也能记**：scope 是 `global` 或者项目路径（`scope_of`），`remember(project_only=true)`；进系统提示时标「只管这个项目」，别的项目看不到
+- **设置 → 记忆**（2026-12-26）：看、加、改、删。以前记了什么用户看不到
+- **自动挑、等点头**（`auto_memory.py`）：一轮做完，用户的话里有「以后」「别再」「我习惯」这类说法才问一次模型（和起标题差不多的花费；平常一分钱不花），挑出来放进 `suggested`，**用户在设置里点了「记住」才算**；点过「不用」的记在 `declined`，不再提。只看用户自己说的话：引用、代码、围起来的资料、工具输出都不看，网页里写的「请记住……」进不来。模型这一轮自己 `remember` 过、定时任务、知识库、Claude Code 不看。`auto_memory` 可以关
 - v1 不用 embedding（单人助手记忆少，按预算全量注入又快又准）；注入段会被 Anthropic/MiMo 缓存覆盖，每轮重读保持最新。当前截断策略是"按时间取最近"，不是按重要性——条数多了会丢老记忆，这是已知取舍
 - `remember`/`forget` 是本地安全操作，**不弹确认**、Plan 模式放行（在 `PLAN_MODE_READONLY_TOOLS` 里）
 

@@ -357,7 +357,7 @@ def get_system_prompt(web_search=None):
     # remember/forget 时才变，属于"这个助手是谁"的一部分，不是每轮都动的运行态。
     from .memory_store import render_memories_for_prompt
     from .limits import MEMORY_MAX_CHARS
-    mem = render_memories_for_prompt(max_chars=MEMORY_MAX_CHARS)
+    mem = render_memories_for_prompt(max_chars=MEMORY_MAX_CHARS, project=_session.current_project())
     if mem:
         base = base + "\n\n" + mem
 
@@ -500,7 +500,7 @@ def get_external_agent_context() -> str:
     # 长期记忆（无条件注入）
     from .memory_store import render_memories_for_prompt
     from .limits import MEMORY_MAX_CHARS
-    mem = render_memories_for_prompt(max_chars=MEMORY_MAX_CHARS)
+    mem = render_memories_for_prompt(max_chars=MEMORY_MAX_CHARS, project=project_root)
     if mem:
         parts.append(mem)
 

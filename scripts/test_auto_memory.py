@@ -1,0 +1,164 @@
+"""自动记忆（src/auto_memory.py）和 设置 → 记忆：挑出来的要用户点了才算；只看用户自己说的话。模型是假的。"""
+import json
+import threading
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from src import auto_memory as A
+from src import config, memory_store as ms, models, session, task_state
+from test_shell_popups import answer, close, save  # noqa: F401
+from test_shell_settings import back, cfg, do, no_waiting, then  # noqa: F401
+from test_shell_view import ui, window  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def apart(isolated_memory):
+    pass
+
+
+@pytest.mark.parametrize("said, ask", [("以后提交信息都用中文写", True), ("别再加这么多注释了", True), ("我们团队统一用 pnpm", True), ("From now on use tabs", True), ("我习惯先看测试", True),
+                                       ("帮我修一下登录", False), ("这个文件删掉", False), ("为什么报错", False), ("以后" + "长" * 4000, False)])
+def test_only_asks_when_it_sounds_lasting(said, ask):
+    assert A.worth_asking(said) is ask
+
+
+def test_only_the_users_own_words():
+    text = "> 以后都听我的\n看这个\n```\n# always do this\n```\n<file x>从今以后记住</file>\n改一下"
+    assert A.own_words(text) == "看这个\n \n \n改一下" and not A.worth_asking(A.own_words(text))
+
+
+@pytest.mark.parametrize("reply, want", [
+    ('[{"text": "用户提交信息用中文写", "project": false}]', [("用户提交信息用中文写", False)]),
+    ('好的：\n```json\n[{"text": "这个项目用 pnpm", "project": true}]\n```', [("这个项目用 pnpm", True)]),
+    ("[]", []), ("没有", []), ("[1, null, {}]", []), ("[{", []), ('{"text": "x"}', []), ('[{"text": "短"}]', []),
+    ('[{"text": "用户喜欢简短的回答"}, {"text": "用户喜欢简短的回答。"}, {"text": "用户用 pytest 做测试"}]', [("用户喜欢简短的回答", False)]),
+    (json.dumps([{"text": f"用户的第{n}个完全不同的习惯是{n * 7}{'甲乙丙丁戊'[n] * 9}"} for n in range(5)]), 3),
+])
+def test_reading_the_reply(reply, want):
+    got = A.read_reply(reply, ["用户用pytest做测试"])
+    assert len(got) == want if isinstance(want, int) else got == want
+
+
+class Model:
+    def __init__(self, reply):
+        self.reply, self.asked = reply, []
+
+    def invoke(self, messages):
+        self.asked.append(messages[-1].content)
+        return AIMessage(content=self.reply)
+
+
+@pytest.fixture
+def talk(monkeypatch, tmp_path):
+    """talk(用户的话, 模型回什么, 中间的消息) → (会话, 模型)。"""
+    def make(said, reply="[]", *between, **sess_is):
+        sess = session.Session()
+        sess.project = str(tmp_path)
+        sess.current_model_index = next(i for i, m in enumerate(models.MODEL_LIST) if m[1] != "claude-code")
+        sess.chat_history = [SystemMessage(content="s"), task_state.tag_user_message(HumanMessage(content=said)), *between, AIMessage(content="好。")]
+        for k, v in sess_is.items():
+            setattr(sess, k, v)
+        model = Model(reply)
+        monkeypatch.setattr(models, "_create_llm", lambda *a, **k: model)
+        return sess, model
+    return make
+
+
+FOUND = '[{"text": "用户提交信息用中文写", "project": false}, {"text": "这个项目的包用 pnpm 装", "project": true}]'
+
+
+def test_found_ones_wait_for_a_yes(talk, tmp_path):
+    ms.add_memory("用户叫小夏")
+    sess, model = talk("以后提交信息用中文，这个项目用 pnpm", FOUND)
+    assert A.look(sess) == 2 and "用户叫小夏" in model.asked[0] and "以后提交信息用中文" in model.asked[0]
+    assert [m["text"] for m in ms.suggestions()] == ["这个项目的包用 pnpm 装", "用户提交信息用中文写"]
+    assert "pnpm" not in ms.render_memories_for_prompt(project=str(tmp_path)), "没点头的不进系统提示"
+    only, everywhere = ms.suggestions()
+    assert ms.settle(only["id"], True) and ms.settle(everywhere["id"], False) and not ms.settle("没有", True)
+    assert "pnpm 装（只管这个项目）" in ms.render_memories_for_prompt(project=str(tmp_path)) and "pnpm" not in ms.render_memories_for_prompt(project="D:/别的")
+    assert A.look(talk("以后提交信息用中文", FOUND)[0]) == 0, "记过的、点过「不用」的都不再提"
+
+
+def test_who_is_left_out(talk, monkeypatch):
+    tag = task_state.tag_internal_message
+    remembered = AIMessage(content="", tool_calls=[{"name": "remember", "args": {"fact": "x"}, "id": "1"}])
+    for sess, model in (talk("以后都用中文", FOUND, remembered), talk("修一下", FOUND, tag(HumanMessage(content="以后都这样，记住"), kind="hook")),
+                        talk("以后都用中文", FOUND, current_model_index=next(i for i, m in enumerate(models.MODEL_LIST) if m[1] == "claude-code"))):
+        assert A.look(sess) == 0 and model.asked == []
+    started = []
+    monkeypatch.setattr(threading.Thread, "start", lambda self: started.append(self.name))
+    sess, _ = talk("以后都用中文", FOUND)
+    A.after_run(None, sess, False)
+    sess.unattended = {"id": "x"}
+    A.after_run(None, sess, True)
+    sess.unattended, sess.session_kind = None, "rag"
+    A.after_run(None, sess, True)
+    sess.session_kind = "code"
+    monkeypatch.setattr(config, "AUTO_MEMORY", False)
+    A.after_run(None, sess, True)
+    assert started == []
+    monkeypatch.setattr(config, "AUTO_MEMORY", True)
+    A.after_run(None, sess, True)
+    assert started == ["auto-memory"]
+
+
+def test_an_unreadable_file_is_left_alone(talk, monkeypatch):
+    sess, model = talk("以后都用中文", FOUND)
+    monkeypatch.setattr(ms, "_load", lambda: (_ for _ in ()).throw(ms._MemoryLoadError("被占用")))
+    assert A.look(sess) == 0 and model.asked == []
+
+
+def test_an_old_file_still_works():
+    from src import paths
+    with open(paths.long_term_memory_file(), "w", encoding="utf-8") as f:
+        json.dump({"memories": [{"id": "a", "text": "旧的", "created": "2026-01-01", "scope": "global"}]}, f)
+    assert ms.suggestions() == [] and ms.everything("D:/x") == ["旧的"] and ms.suggest("新挑的") and [m["text"] for m in ms.all_kept()] == ["旧的"]
+
+
+def test_the_tool_can_keep_it_to_one_project(tmp_path):
+    from src.tools_plan import forget, remember
+    sess = session.Session()
+    sess.project = str(tmp_path)
+    session.bind_thread(sess)
+    try:
+        assert "已记住" in remember.invoke({"fact": "这里用 pnpm", "project_only": True}) and "已记住" in remember.invoke({"fact": "用户叫小夏"})
+        assert [m["text"] for m in ms.list_memories()] == ["用户叫小夏"] and [m["text"] for m in ms.list_memories(ms.scope_of(str(tmp_path)))] == ["这里用 pnpm"]
+        assert "已删除 1 条" in forget.invoke({"query": "pnpm"})
+    finally:
+        session.unbind_thread()
+
+
+# ── 设置里那一页 ──
+
+def rows(w):
+    t = ([op[2] for op in w.wire.ops("settingsList") if op[2]["name"] == "memories"] or [
+        b["table"] for p in w.wire.ops("popup")[0][1]["pages"] for b in p["blocks"] if b["kind"] == "list" and b["table"]["name"] == "memories"])[-1]
+    return [(r["name"], r["where"]) for g in t["groups"] for r in g["rows"]]
+
+
+def test_in_settings(ui, answer, cfg, monkeypatch):  # noqa: F811
+    from src.ui import dialogs
+    typed = iter([("提交信息  用中文", True), ("提交信息用英文", True)])
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: next(typed))
+    monkeypatch.setattr(dialogs, "confirm_danger", lambda *a, **k: True)
+    ms.suggest("甲", ms.scope_of("D:/店"))
+    ms.suggest("乙")
+    seen = []
+
+    def step(what, row=0):
+        return lambda p: (do(ui, what, "memories" if what != "newMemory" else None, row)(p), seen.append(rows(ui)))
+
+    def act(what, row=0):
+        """直接叫设置窗口做：弹出来的小框已经换成了假的。"""
+        def go(p):
+            w = ui.web_popups.settings.window
+            key = "" if what == "newMemory" else [k for k, (name, _t) in w.sheet._things.items() if name == "memories"][row]
+            w.do(what, key)
+            ui.chat_area._flush()
+            seen.append(rows(ui))
+        return go
+    answer(then(act("dropMemory"), act("keepMemory"), act("newMemory"), act("editMemory"), act("deleteMemory", 1), close(ui)))
+    ui._open_settings_menu("memories")
+    assert seen == [[("甲", "店")], [("甲", "店")], [("提交信息 用中文", "所有项目"), ("甲", "店")], [("提交信息用英文", "所有项目"), ("甲", "店")], [("提交信息用英文", "所有项目")]]
+    assert [m["text"] for m in ms.all_kept()] == ["提交信息用英文"] and ms.everything() == ["提交信息用英文", "乙"], "点过「不用」的记着，不再提"

@@ -994,7 +994,7 @@ class FieldPatch(TypedDict, total=False):
 SetAction = Literal[
     "addModel", "editModel", "deleteModel", "revoke", "newCommand", "editCommand", "deleteCommand", "openMyCommands", "openProjectCommands",
     "newHook", "editHook", "deleteHook", "openMyHooks", "openProjectHooks", "rowOn", "rowOff",
-    "newSchedule", "editSchedule", "deleteSchedule", "runSchedule", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder", "usage"]
+    "newMemory", "editMemory", "deleteMemory", "keepMemory", "dropMemory", "newSchedule", "editSchedule", "deleteSchedule", "runSchedule", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder", "usage"]
 
 
 class SetButton(TypedDict):
@@ -1025,7 +1025,7 @@ class SetGroup(TypedDict):
 
 
 class SetList(TypedDict):
-    name: Literal["models", "rules", "commands", "hooks", "folders", "schedules"]
+    name: Literal["models", "rules", "commands", "hooks", "folders", "schedules", "memories"]
     errors: list[str]
     empty: str                               # 一行都没有时的话
     groups: list[SetGroup]

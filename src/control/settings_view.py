@@ -46,6 +46,8 @@ class SettingsSheet:
             return [table, {"kind": "buttons", "buttons": [_button("addModel", "+ 添加自定义模型")]}, {"kind": "note", "text": sf.MODEL_TIP}]
         if block.name == "rules":
             return [table]
+        if block.name == "memories":
+            return [{"kind": "buttons", "buttons": [_button("newMemory", "＋ 记一条")]}, table]
         if block.name == "schedules":
             return [{"kind": "buttons", "buttons": [_button("newSchedule", "＋ 新建定时任务")]}, table]
         if block.name == "commands":

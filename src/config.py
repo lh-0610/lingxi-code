@@ -286,6 +286,8 @@ RAG_MIN_SCORE: float = _cfg_num(_rag_cfg, "min_score", 0.0, cast=float)  # cosin
 DESKTOP_NOTIFY_CONFIRM: bool = _cfg_bool(_config, "desktop_notify_confirm", True)
 DESKTOP_NOTIFY_DONE: bool = _cfg_bool(_config, "desktop_notify_done", True)
 DESKTOP_NOTIFY_CONTENT: bool = _cfg_bool(_config, "desktop_notify_content", False)
+# 聊天里出现「以后都…」「别再…」这类长期偏好时，挑出来列在 设置 → 记忆 里等用户点头（auto_memory.py）；不会自己记
+AUTO_MEMORY: bool = _cfg_bool(_config, "auto_memory", True)
 RAG_RERANK: bool = _cfg_bool(_rag_cfg, "rerank", False)           # 是否两阶段重排（DashScope gte-rerank，付费）
 RAG_RERANK_MODEL: str = _rag_cfg.get("rerank_model", "gte-rerank-v2")
 RAG_RERANK_TOP_N: int = _cfg_num(_rag_cfg, "rerank_top_n", 20)    # 重排前向量粗召回的候选数
