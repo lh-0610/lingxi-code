@@ -41,13 +41,13 @@ def _called(history) -> dict:
 def _as_sent(sess, history) -> dict:
     """现在真正要发的那一份，和算它时顺带知道的几样：
     sent 要发的消息；compacted 是不是压缩过；folded 还在发的里面折着几条工具结果；line 涨过多少会再折一批（只算消息，算不出是 0）；
-    more 现在就发的话还会再折几条；tools / count 工具说明占多少、有几个工具。
+    more 现在就发的话还会再折几条；could 不设「攒够一批再折」那道槛的话折得动几条；tools / count 工具说明占多少、有几个工具。
 
     发送那几步读的是「这条线程现在绑着的会话」的摘要、折过的名单、模型和工具表：先把线程绑到 sess 上再算，算完放回去——
     不然前台是另一个会话时，算出来的是那一个的。工具说明也在这里面算：知识库会话只带一个工具，和普通会话差两万多。"""
     from .. import session as _session
     from .. import state, streaming
-    out = {"sent": list(history), "compacted": False, "folded": 0, "line": 0, "more": 0, "tools": 0, "count": 0}
+    out = {"sent": list(history), "compacted": False, "folded": 0, "line": 0, "more": 0, "could": 0, "tools": 0, "count": 0}
     before = _session.get_bound()
     _session.bind_thread(sess)
     try:
@@ -65,7 +65,9 @@ def _as_sent(sess, history) -> dict:
         high, low = streaming._trim_watermarks(budget)
         # 过了线不等于折得动：占地方的是用户贴的字、最近几条结果时一条都折不了。拿一份副本照发送时的办法试一遍，折得动才说会折
         more = streaming._trim_tool_results(unfolded, list(folded), high=high, low=low, hard_limit=budget)[1]
-        out.update(sent=list(sent), compacted=bool(covered), folded=len(folded), line=int(high), more=int(more))
+        # 一条没折也分两种：真没有能折的；有，可折出来的不到两条水位线间距的一半，发送时先攒着（hard_limit=0 就是不设这道槛）
+        could = more or streaming._trim_tool_results(unfolded, list(folded), high=high, low=low, hard_limit=0)[1]
+        out.update(sent=list(sent), compacted=bool(covered), folded=len(folded), line=int(high), more=int(more), could=int(could))
     except Exception:                                    # 算不出来就按完整的记录给，总比报错强
         pass
     finally:
@@ -98,7 +100,7 @@ def breakdown(sess) -> dict:
              ("摘要和内部提示", est(other) - 1000 * sum(_images(m) for m in other), len(other))]
     parts = [(what, max(0, int(n)), many) for what, n, many in parts]
     total = sum(n for _what, n, _many in parts)
-    return {"total": total, "window": context_window_of(sess), "line": line + tools if line else 0, "more": seen["more"], "compacted": compacted, "folded": folded,
+    return {"total": total, "window": context_window_of(sess), "line": line + tools if line else 0, "more": seen["more"], "could": seen["could"], "compacted": compacted, "folded": folded,
             "record": tools + est(whole) if compacted or folded else total,      # 完整的对话记录有多大（没压、没折过时就是 total）
             "parts": [p for p in sorted(parts, key=lambda p: -p[1]) if p[1] or p[2]], "biggest": [(name, n) for n, name in each[:BIGGEST] if n > 0]}
 
@@ -112,6 +114,8 @@ def text(sess) -> str:
         head += f"，是模型窗口 {_short_window(window)} 的 {max(1, round(total * 100 / window)) if total else 0}%"
     if b["line"] and total > b["line"] and b["more"]:    # 已经过线了：这个数不会原样发出去，下一次发送前就会再折
         head += f"；已经超过约 {_short(b['line'])} 的回收线，下一次发送前会再把 {b['more']} 条较早的大工具结果折成一行"
+    elif b["line"] and total > b["line"] and b["could"]:   # 有能折的，只是太少：折不动多少还要重建一次缓存，发送时先攒着
+        head += f"；已经超过约 {_short(b['line'])} 的回收线，能折的较早的大工具结果只有 {b['could']} 条，攒多一些才折，这一次先不折"
     elif b["line"] and total > b["line"]:                # 过了线，可没有折得动的（占地方的是你说的话、最近几条结果）：别说会折
         head += f"；已经超过约 {_short(b['line'])} 的回收线，可是没有能再折的较早的大工具结果了"
     elif b["line"]:

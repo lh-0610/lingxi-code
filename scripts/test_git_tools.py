@@ -1639,6 +1639,12 @@ def no_network(monkeypatch):
         except TypeError:
             return False
         text = (text.decode("utf-8", "replace") if isinstance(text, bytes) else text).replace("/", "\\")
+        if not text.startswith("\\\\?\\"):                   # 系统打开之前会把 .. 折掉：\\.\C:\..\UNC\主机\共享 开的是 \\.\UNC\主机\共享
+            try:
+                import nt
+                text = nt._getfullpathname(text)
+            except (OSError, ValueError):
+                pass
         return text.startswith("\\\\") and text[2:4] not in ("?\\", ".\\") or text[4:8].upper() == "UNC\\"
 
     def guard(owner, name, answer):
@@ -1669,7 +1675,11 @@ class TestPathsOnAnotherHost:
     def test_the_git_tools_refuse_it_without_touching_it(self, history, no_network):
         for tool, args in ((git_show, {"rev": "HEAD://127.0.0.1/lingxi-test-nosuch/x.py"}), (git_show, {"rev": "HEAD", "path": "\\\\127.0.0.1\\lingxi-test-nosuch\\x.py"}),
                            (git_show, {"rev": "HEAD", "path": "\\\\?\\UNC\\127.0.0.1\\lingxi-test-nosuch\\x.py"}), (git_log, {"path": "//127.0.0.1/lingxi-test-nosuch/x.py"}),
-                           (git_diff, {"path": "//127.0.0.1/lingxi-test-nosuch/x.py"}), (git_diff, {"path": "//127.0.0.1/lingxi-test-nosuch/中文 A/x.py"})):
+                           (git_diff, {"path": "//127.0.0.1/lingxi-test-nosuch/x.py"}), (git_diff, {"path": "//127.0.0.1/lingxi-test-nosuch/中文 A/x.py"}),
+                           # 设备路径里往上走一层再进 UNC：系统打开时折成 \\\\.\\UNC\\主机\\共享
+                           (git_diff, {"path": "\\\\.\\C:\\..\\UNC\\127.0.0.1\\lingxi-test-nosuch\\x.py"}), (git_diff, {"path": "//./C:/../UNC/127.0.0.1/lingxi-test-nosuch/x.py"}),
+                           (git_log, {"path": "\\\\.\\C:\\..\\UNC\\127.0.0.1\\lingxi-test-nosuch\\中文 A\\x.py"}),
+                           (git_show, {"rev": "HEAD", "path": "\\\\.\\C:\\..\\GLOBALROOT\\Device\\Mup\\127.0.0.1\\lingxi-test-nosuch\\中文 A\\x.py"})):
             no_network.clear()
             out = tool.func(**args)
             assert "超出项目范围" in out, (args, out[:200])
@@ -1688,12 +1698,118 @@ class TestPathsOnAnotherHost:
     def test_what_counts_as_another_host(self, tmp_path):
         from src.tools_common import _path_inside, _reaches_elsewhere
         here = str(tmp_path)
-        for path in ("\\\\srv\\share\\a.py", "//srv/share/a.py", "\\\\?\\UNC\\srv\\share\\a.py", "\\\\.\\UNC\\srv\\share\\a.py", "\\\\?\\GLOBALROOT\\Device\\Mup\\srv\\share\\a.py", "\\\\.\\pipe\\x"):
+        for path in ("\\\\srv\\share\\a.py", "//srv/share/a.py", "\\\\?\\UNC\\srv\\share\\a.py", "\\\\.\\UNC\\srv\\share\\a.py", "\\\\?\\GLOBALROOT\\Device\\Mup\\srv\\share\\a.py", "\\\\.\\pipe\\x",
+                     "\\\\.\\C:\\..\\UNC\\srv\\share\\a.py", "//./C:/../UNC/srv/share/a.py", "\\\\.\\C:\\a\\..\\..\\GLOBALROOT\\Device\\Mup\\srv\\share\\a.py"):
             assert _reaches_elsewhere(path, here), path
-        for path in (here, os.path.join(here, "a.py"), "a.py", "C:\\x\\a.py", "\\\\?\\C:\\x\\a.py", "\\\\?\\Volume{1b3b1146-4076-11e1-84aa-806e6f6e6963}\\x", ""):
+        for path in (here, os.path.join(here, "a.py"), "a.py", "C:\\x\\a.py", "\\\\?\\C:\\x\\a.py", "\\\\?\\Volume{1b3b1146-4076-11e1-84aa-806e6f6e6963}\\x", "",
+                     "\\\\.\\C:\\x\\..\\y", "\\\\.\\D:\\..\\C:\\Windows"):
             assert not _reaches_elsewhere(path, here), path
         # 项目自己就在那个共享上的不算；别的共享、别的主机算
         assert not _reaches_elsewhere("\\\\srv\\share\\proj\\a.py", "\\\\SRV\\Share\\proj") and not _reaches_elsewhere("//srv/share/proj/a.py", "Z:\\proj", "\\\\srv\\share\\proj")
         assert _reaches_elsewhere("\\\\srv\\other\\a.py", "\\\\srv\\share\\proj") and _reaches_elsewhere("\\\\evil\\share\\proj\\a.py", "\\\\srv\\share\\proj")
         assert _path_inside(os.path.join(here, "sub", "a.py"), here) and not _path_inside(os.path.join(here, "..", "x"), here)
 
+
+    def test_without_git_it_is_not_touched_either(self, history, no_network, monkeypatch):
+        """PATH 里没有 git 时 git_diff 走另一条路（按写前备份比），那条路在看路径在不在项目里之前就去问它实际在哪了。"""
+        from src import session as _session
+        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
+        _session.get_verification()["dirty_files"] = ["a.py"]
+        out = git_diff.func(path="//127.0.0.1/lingxi-test-nosuch/x.py")
+        assert "没有记录到文件改动" in out and not no_network, (out[:200], no_network[:3])
+
+    def test_a_project_opened_by_another_spelling_of_its_share(self, monkeypatch, no_network):
+        """项目用一种写法打开（\\\\dfs\\ns\\proj），系统解析成另一台（\\\\srv\\share\\proj）：root_of 手里的根是解析后的，照打开时的写法
+        写的路径也得认作自己人。上一轮只拿解析后的根去比，这种项目里的文件全成了项目外。"""
+        from src import tools_common
+        real = os.path.realpath
+        monkeypatch.setattr(os.path, "realpath", lambda p, **k: "\\\\srv\\share" + str(p)[len("\\\\dfs\\ns"):] if str(p).casefold().startswith("\\\\dfs\\ns") else
+                            str(p) if str(p).startswith("\\\\") else real(p, **k))
+        monkeypatch.setattr(tools_common, "_own_places", lambda: ["\\\\dfs\\ns\\proj", "\\\\srv\\share\\proj"])
+        assert tools_common._path_inside("\\\\dfs\\ns\\proj\\src\\a.py", "\\\\srv\\share\\proj")
+        assert tools_common._path_inside("//DFS/NS/proj/a.py", "\\\\srv\\share\\proj") and tools_common._path_inside("\\\\srv\\share\\proj\\a.py", "\\\\srv\\share\\proj")
+        assert not tools_common._path_inside("\\\\dfs\\ns\\other\\a.py", "\\\\srv\\share\\proj"), "同一个共享上、项目外面的"
+        assert not tools_common._path_inside("\\\\evil\\ns\\proj\\a.py", "\\\\srv\\share\\proj") and not no_network
+        monkeypatch.setattr(tools_common, "_own_places", lambda: [])          # 不知道项目是照哪种写法打开的：认不出
+        assert not tools_common._path_inside("\\\\dfs\\ns\\proj\\src\\a.py", "\\\\srv\\share\\proj")
+
+    def test_the_places_that_are_ours(self, history, tmp_path_factory, monkeypatch):
+        from src import session as _session, tools_common
+        extra = str(tmp_path_factory.mktemp("extra"))
+        monkeypatch.setattr(_session, "extra_roots", lambda sess=None: [extra])
+        places = tools_common._own_places()
+        assert str(history) in places and os.path.realpath(str(history)) in places and extra in places
+
+    def test_a_folder_on_a_share_that_is_ours_is_still_a_folder(self, history, monkeypatch):
+        """附加目录在共享上、模型照工具结果里的写法把目录写成 UNC：git_diff 要认出它是目录（封顶 8000 字、按文件记看过），不当成单个文件。"""
+        from src import tools_common, tools_git
+        from src.limits import GIT_DIFF_OVERVIEW_MAX_CHARS
+        ours = "\\\\srv\\share\\extra"
+        real_isdir = os.path.isdir
+        monkeypatch.setattr(os.path, "isdir", lambda p: True if str(p).replace("/", "\\").casefold().startswith(ours) else real_isdir(p))
+        monkeypatch.setattr(tools_common, "_own_places", lambda: [str(history), ours])
+        assert tools_git._diff_char_limit(ours, 30000) == (GIT_DIFF_OVERVIEW_MAX_CHARS, False)
+        assert tools_git._diff_char_limit("//srv/share/extra/lib", 30000) == (GIT_DIFF_OVERVIEW_MAX_CHARS, False)
+        assert tools_git._diff_char_limit("\\\\srv\\other\\extra", 30000) == (30000, True), "别的共享：不去看它是不是目录"
+
+
+# ── 第五轮评审（只审第四轮的修复，2026-12-27）真跑出来的 ──
+
+@pytest.fixture
+def untracked_outside(nested):
+    """项目外有一个没跟踪的文件，项目里也有一个。"""
+    (nested.parent / "secret" / "notes.txt").write_text("UNTRACKED-SECRET\n", encoding="utf-8")
+    (nested / "new.py").write_text("NEW_IN_PROJECT = 1\n", encoding="utf-8")
+    return nested
+
+
+class TestGitPathsAreLiteral:
+    """交给 git 的路径照字面认（_GIT 里的 --literal-pathspecs）。最重的一条比这几轮都早：path 写成 `:(top)别处`，git 从仓库根算。"""
+
+    @pytest.mark.parametrize("path", [":(top)secret", ":/secret", ":(top)", ":(top)secret/notes.txt", ":(literal)../secret", ":(icase)../SECRET", ":!src", ":^src"])
+    def test_git_diff_does_not_read_untracked_files_outside_the_project(self, untracked_outside, path):
+        """没跟踪的文件是照 ls-files 列的名字去读的：`:(top)secret` 列出 ../secret/notes.txt，整份读了出来。只读子 Agent 的
+        read_file 读不到项目外，这样就读得到。"""
+        out = git_diff.func(path=path, max_chars=30000)
+        assert "UNTRACKED-SECRET" not in out and "TOP-SECRET" not in out and "notes.txt" not in out, out[:300]
+
+    def test_the_project_s_own_untracked_files_are_still_shown(self, untracked_outside):
+        out = git_diff.func(max_chars=30000)
+        assert "NEW_IN_PROJECT" in out and "UNTRACKED-SECRET" not in out and "notes.txt" not in out
+        assert "NEW_IN_PROJECT" in git_diff.func(path="new.py") and "NEW_IN_PROJECT" in git_diff.func(path=".", max_chars=30000)
+
+    def test_names_that_climb_out_are_never_read(self, untracked_outside, monkeypatch):
+        """就算 git 列出了往上走的名字（这道防线和上面那道各管各的），也不照着去读。"""
+        from src import tools_git
+        monkeypatch.setattr(tools_git, "_git_text", lambda cwd, args, timeout=5: "../secret/notes.txt\nnew.py\n" if "--others" in args else "")
+        text, shown, files = tools_git._untracked_as_diff(str(untracked_outside), "", 30000)
+        assert "UNTRACKED-SECRET" not in text and "NEW_IN_PROJECT" in text and all("secret" not in f for f in [*shown, *files])
+
+    def test_git_show_and_git_log_tell_nothing_about_paths_outside(self, nested):
+        """同一个提交，问项目外的两个路径（一个那次动过，一个根本没有）：回的一样，问不出来。git_log 列改动的文件也只列项目里的。"""
+        touched, absent = git_show.func("HEAD", path=":(top)secret/outside.txt"), git_show.func("HEAD", path=":(top)secret/没有这个.txt")
+        assert "TOP-SECRET" not in touched and touched.replace("outside.txt", "X") == absent.replace("没有这个.txt", "X")
+        log = git_log.func()
+        assert "只动了项目外面" in log and "src/a.py" in log and "outside.txt" not in log and "secret/" not in log
+        assert "outside.txt" not in git_log.func(path=":(top)secret")
+
+    @pytest.mark.parametrize("tool, args", [(git_diff, {"path": "*.py"}), (git_log, {"path": "src/*.py"}), (git_show, {"rev": "HEAD", "path": "?.py"}),
+                                            (git_show, {"rev": "HEAD:src/*.py"}), (git_diff, {"path": ":(glob)../secret/*"})])
+    def test_a_wildcard_is_refused_instead_of_matching_nothing(self, nested, tool, args):
+        """照字面认以后通配符一个都配不上，回「没有改动」模型会当真：直说不认。"""
+        assert "不认通配符" in tool.func(**args)
+
+    def test_the_prefix_of_a_long_path_is_not_a_wildcard(self, history):
+        assert "不认通配符" not in git_log.func(path="\\\\?\\" + str(history / "a.py")) and "不认通配符" not in git_show.func("HEAD", path="//?/" + str(history / "a.py"))
+
+    def test_outside_a_repository_it_says_so(self, project_dir):
+        (project_dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+        for rev in (":a.py", ":", "HEAD:a.py", "HEAD", "HEAD~1..HEAD"):
+            assert git_show.func(rev) == "当前项目不是 git 仓库。", rev
+
+    def test_a_dangling_origin_head_is_a_missing_version(self, history):
+        """origin/HEAD 指着一个不存在的分支时问 origin：git 多说一句 warning，可这就是「找不到」，不是仓库坏了。"""
+        there = history / ".git" / "refs" / "remotes" / "origin"
+        there.mkdir(parents=True)
+        (there / "HEAD").write_text("ref: refs/remotes/origin/main\n", encoding="utf-8")
+        assert git_show.func("origin").startswith("找不到") and "+x = 2" in git_show.func("main")

@@ -177,7 +177,7 @@ def _spaced(full: str) -> str:
     """有的模型（qwen）写路径时爱在中文和英文之间加个空格：「拼PDF」写成「拼 PDF」。路上哪个文件夹没有、去掉这种空格正好有，就是它。
     只认文件夹，不认最后那个文件：新建「报告 V2.docx」不能变成盖掉「报告V2.docx」。"""
     folder, name = os.path.split(full)
-    if not _EDGE.search(folder) or _reaches_elsewhere(full, _project_cwd()) or os.path.isdir(folder):
+    if not _EDGE.search(folder) or _elsewhere(full) or os.path.isdir(folder):
         return full
     parts = os.path.normpath(folder).split(os.sep)
     here = parts[0] + os.sep
@@ -204,11 +204,39 @@ def _reaches_elsewhere(path: str, *roots: str) -> bool:
 
     这种路径不能拿去问系统「它实际在哪」：系统一去连那台主机，就带着登录凭据去认证，对方不通还要等网络超时——模型写一个
     路径就能让这台电脑去连别人的机器。它们本来也不会在项目里。"""
-    text = path.replace("/", "\\")
+    if os.name != "nt" or not path:
+        return False
+    # 先照系统打开文件时的办法把 .. 折掉再看（只是字符串运算，不碰磁盘和网络）：`\\.\C:\..\UNC\主机\共享` 打开的是
+    # `\\.\UNC\主机\共享`。不能用 os.path.abspath：它自己先折一遍，折法和系统不一样（留着 C:），判的就不是系统真去开的那个
+    try:
+        from nt import _getfullpathname
+        text = _getfullpathname(path)
+    except ImportError:
+        text = os.path.abspath(path)
+    except (OSError, ValueError):
+        return True                                      # 系统都认不出的写法：不拿去试
+    text = text.replace("/", "\\")
     if text[:4] in ("\\\\?\\", "\\\\.\\") and text[4:8].upper() != "UNC\\":
         return not (len(text) > 6 and text[4].isalpha() and text[5:7] == ":\\" or text[4:11].casefold() == "volume{")     # 本机的盘：盘符、没有盘符的卷
     share = _share(text)
     return bool(share) and all(share != _share(root) for root in roots)
+
+
+def _own_places() -> list:
+    """项目和附加目录各在哪儿，照打开时的写法和解析以后的写法都算上：它们所在的共享是自己的地方，不是「别的主机」。
+    只拿 realpath 以后的去比不够——项目用一种写法打开（\\\\dfs\\ns\\proj）、系统解析成另一台（\\\\srv\\share\\proj）时，
+    按打开时的写法写的路径就认不出是自己人，整个项目成了项目外。"""
+    try:
+        return [p for p in (_project_cwd(), _session.current_project() or "", *project_roots()) if isinstance(p, str) and p]
+    except Exception:
+        return []
+
+
+def _elsewhere(path: str, *more: str) -> bool:
+    """path 指到别的主机上去了（见 _reaches_elsewhere）：要去碰一个模型写的路径（看它在不在、是不是目录、实际在哪）之前先问这一句。"""
+    if not path or not path.replace("/", "\\").startswith("\\\\"):
+        return False                                     # 平常的本机路径：不用去数项目有哪些地方
+    return _reaches_elsewhere(path, *more, *_own_places())
 
 
 def _path_inside(path: str, root: str) -> bool:
@@ -217,7 +245,7 @@ def _path_inside(path: str, root: str) -> bool:
     try:
         root_abs = os.path.abspath(root)
         root_real = os.path.normcase(os.path.realpath(root_abs))
-        if _reaches_elsewhere(os.path.abspath(path), root_abs, root_real):       # 先看 root（项目自己的地方），path 指到别处的就不去碰
+        if _elsewhere(os.path.abspath(path), root_abs, root_real):       # 先看 root（项目自己的地方），path 指到别处的就不去碰
             return False
         path_real = os.path.normcase(os.path.realpath(os.path.abspath(path)))
         return os.path.commonpath([path_real, root_real]) == root_real

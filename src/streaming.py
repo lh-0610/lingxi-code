@@ -573,7 +573,9 @@ def _text_tokens(text: str) -> float:
     return cjk * _CJK_TOKENS_PER_CHAR + (len(text) - cjk) * _OTHER_TOKENS_PER_CHAR
 
 
-_TOOLS_OVERHEAD = {"key": None, "tokens": 0}
+# 工具名的组合 → 这份工具表占多少 token。几个会话的工具表可以不一样（知识库会话只带查资料的、只读子 Agent 带得少），各记各的：
+# 只记最后算的那一份的话，两个会话同时在跑时一个刚更新、另一个接着读，读到的是别人的数，来回切还每次重算
+_TOOLS_OVERHEAD: dict = {}
 
 
 def _bound_tools() -> list:
@@ -597,10 +599,14 @@ def _tools_overhead_tokens() -> int:
         from langchain_core.utils.function_calling import convert_to_openai_tool
         tools = _bound_tools()
         key = tuple(sorted(t.name for t in tools))
-        if key != _TOOLS_OVERHEAD["key"]:
+        tokens = _TOOLS_OVERHEAD.get(key)
+        if tokens is None:
             schema = json.dumps([convert_to_openai_tool(t) for t in tools], ensure_ascii=False)
-            _TOOLS_OVERHEAD.update(key=key, tokens=int(_text_tokens(schema)))
-        return _TOOLS_OVERHEAD["tokens"]
+            tokens = int(_text_tokens(schema))
+            if len(_TOOLS_OVERHEAD) >= 16:               # MCP 工具增减会让组合变多：不让它一直涨
+                _TOOLS_OVERHEAD.clear()
+            _TOOLS_OVERHEAD[key] = tokens
+        return tokens
     except Exception:
         return 0
 

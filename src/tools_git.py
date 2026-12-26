@@ -10,7 +10,7 @@ from langchain_core.tools import tool
 
 from . import win_rights
 from .limits import GIT_DIFF_OVERVIEW_MAX_CHARS
-from .tools_common import _project_cwd, _reaches_elsewhere, _resolve_path, _shown_path, confined, seen_from, work_root
+from .tools_common import _elsewhere, _project_cwd, _resolve_path, _shown_path, confined, seen_from, work_root
 from .verification import covers as _v_covers
 from .verification import mark_diff_reviewed as _v_mark_diff_reviewed
 from .verification import record_diff_files as _v_record_diff_files
@@ -20,7 +20,23 @@ from .verification import record_diff_side as _v_record_diff_side
 # 本模块调 git 一律用它开头。git 默认 core.quotepath=true：中文文件名在 ls-files / diff / status 里是
 # 带引号的八进制转义串（"\\350\\257\\264..."），拿去 open() 读不到——新建的中文文件 git_diff 一直「读取失败」，
 # 任务只能按没验证收尾；给模型看的 status 也是一串转义
-_GIT = ("git", "-c", "core.quotepath=false")
+# --literal-pathspecs：路径照字面认。不带的话 `:(top)别处`、`:/别处`、`:(glob)../别处/*` 这类写法是从仓库根算的——项目是仓库的
+# 子目录时，git_diff(path=":(top)secret") 就把项目外没跟踪的文件整份读出来了（confined 只看它当文件名时在不在项目里）
+_GIT_PLAIN = ("git", "-c", "core.quotepath=false")
+_GIT = (*_GIT_PLAIN, "--literal-pathspecs")
+# 默认就带、不靠每个调用的地方记得加：漏加的后果是悄悄读到项目外。个别命令不认这个选项（check-ignore 直接报错退出），
+# 那是响的，它们用 _GIT_PLAIN，并且只拿程序自己记的路径去问
+
+
+_NOT_A_PATH = "失败：path 要写一个文件或目录的路径，不认通配符（* ?）。要看一个目录里的就写那个目录。"
+
+
+def _has_wildcard(path) -> bool:
+    """path 里写了通配符。交给 git 的路径是照字面认的（见 _GIT），照收的话一个都配不上、回的是「没有改动」，模型会当真。"""
+    if not isinstance(path, str):
+        return False
+    rest = path[4:] if path[:4] in ("\\\\?\\", "//?/") else path          # 超长路径的前缀 \\?\ 里那个问号不算
+    return "*" in rest or "?" in rest
 
 
 def _mark_reviewed(root):
@@ -142,7 +158,7 @@ def _changed_outside_project(resolved: str) -> bool:
         outside, located = v.get("outside_files") or [], v.get("dirty_abs") or {}
         if not outside:
             return False
-        if _reaches_elsewhere(resolved, _project_cwd()):
+        if _elsewhere(resolved):
             # 指到别的主机上的：只按写法比，不去问系统它实际在哪——那要去连那台主机，而这个路径是模型写的
             plain = os.path.normcase(os.path.abspath(resolved))
             return any(os.path.normcase(os.path.abspath(located.get(f) or f)) == plain for f in outside)
@@ -220,8 +236,12 @@ def _changed_this_turn(within: str) -> list:
     v = _session.get_verification()
     located = dict(v.get("dirty_abs") or {})
     targets = [(rel, located.get(rel) or _resolve_path(rel)) for rel in v.get("dirty_files") or []]
-    if not within:
+    if not within or not targets:
         return targets
+    if _elsewhere(within):                               # 指到别的主机上的：只按写法比，不去问系统它实际在哪
+        plain = lambda p: os.path.normcase(os.path.abspath(p))                                                           # noqa: E731
+        want = plain(within)
+        return [(rel, p) for rel, p in targets if plain(p) == want or plain(p).startswith(want.rstrip(os.sep) + os.sep)]
     want = os.path.realpath(within)
     return [(rel, p) for rel, p in targets if os.path.realpath(p) == want or os.path.realpath(p).startswith(want.rstrip(os.sep) + os.sep)]
 
@@ -238,7 +258,7 @@ def _ignored(cwd: str, full_paths) -> set:
     if not names:
         return set()
     try:
-        done = win_rights.git([*_GIT, "check-ignore", "-z", "--stdin"], cwd=cwd, input="\0".join(names).encode("utf-8"), capture_output=True, timeout=10)
+        done = win_rights.git([*_GIT_PLAIN, "check-ignore", "-z", "--stdin"], cwd=cwd, input="\0".join(names).encode("utf-8"), capture_output=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return set()
     return {names[n] for n in done.stdout.decode("utf-8", "replace").split("\0") if n in names} if done.returncode == 0 else set()
@@ -313,7 +333,8 @@ def _untracked_as_diff(cwd, path, max_chars):
     返回 (文本, 已整份给出的文件, 范围内全部新文件)。被 .gitignore 忽略的不算。
     """
     listing = _git_text(cwd, ["ls-files", "--others", "--exclude-standard", "--", path or "."])
-    files = [f for f in (listing or "").splitlines() if f.strip()]
+    # 往上走出去的名字（../别处/x）不要：下面要照着名字去读文件，读的得是 cwd 里面的
+    files = [f for f in (listing or "").splitlines() if f.strip() and not os.path.isabs(f) and ".." not in f.split("/")]
     parts, shown = [], []
     for rel in files[:_NEW_FILES_MAX]:
         head = f"diff --git a/{rel} b/{rel}\nnew file (git 还没跟踪)\n--- /dev/null\n+++ b/{rel}"
@@ -400,7 +421,7 @@ def _diff_char_limit(path: str, max_chars) -> tuple[int, bool]:
     except (TypeError, ValueError):
         limit = GIT_DIFF_OVERVIEW_MAX_CHARS
     full = _resolve_path(path) if path else ""
-    single = bool(path) and (_reaches_elsewhere(full, _project_cwd()) or not os.path.isdir(full))          # 指到别的主机上的不去碰，反正看不了
+    single = bool(path) and (_elsewhere(full) or not os.path.isdir(full))          # 指到别的主机上的不去碰，反正看不了
     return (limit if single else min(limit, GIT_DIFF_OVERVIEW_MAX_CHARS)), single
 
 
@@ -551,6 +572,8 @@ def git_diff(path: str = "", staged: bool = False, max_chars: int = 8000) -> str
         staged: True 时看已暂存的改动。
         max_chars: 最多返回多少字。
     """
+    if _has_wildcard(path):
+        return _NOT_A_PATH
     path = _shown_path(path)
     _full, root = confined(path)
     text = _git_diff(path, staged, max_chars)
@@ -742,6 +765,8 @@ def git_log(path: str = "", limit: int = 15) -> str:
         import shutil as _shutil
         if not _shutil.which("git"):
             return "git 未安装或不在 PATH 中，无法查看 log。"
+        if _has_wildcard(path):
+            return _NOT_A_PATH
 
         path = _shown_path(path)
         resolved, cwd = confined(path)
@@ -752,7 +777,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
             "-n", str(limit),
             "--date=short",
             "--pretty=format:%h %ad %s",
-            "--stat",
+            "--stat", "--relative",              # 项目是仓库的子目录时，只列这个目录里改了哪些文件，名字从项目根写
         ]
 
         if path:
@@ -877,7 +902,7 @@ _SHOW_GIT = (*_GIT, "-c", "log.showSignature=false", "-c", "core.fsmonitor=false
 # 文件夹叫 blog for mom、this repo only has docs 的时候，配置坏了也成了「找不到这个版本」
 _NO_SUCH_REV = ("fatal: needed a single revision", "fatal: ambiguous argument '", "fatal: bad revision '", "fatal: not a valid object name", "fatal: invalid object name",
                 "fatal: path '", "fatal: no such ref", "fatal: log for '", "fatal: no upstream configured for branch", "fatal: no such branch",
-                "fatal: head does not point to a branch", "fatal: upstream branch '")
+                "fatal: head does not point to a branch", "fatal: upstream branch '", "warning: ignoring dangling symref")
 _HASH = r"[0-9a-f]{40,64}"
 _PATH_MAX_CHARS = 1000
 
@@ -927,17 +952,22 @@ def _entry(cwd, at, spelling, seconds) -> tuple:
     路径照字面找（ls-tree / ls-files，不认通配符）。交给 rev-parse 的话，名字里的 .. 会被它拆成一个范围去认——[...slug] 这种文件就看不了。
     只认「回来的名字和要找的一字不差」的那一条：写了往上走的路径（../）它也照找，那就出了项目。"""
     import re
-    if not spelling:                                     # 项目根自己。暂存区里没有「目录」这种东西
-        found = _rev_hash(cwd, f"{at}:./", seconds) if at else ""
-        return (found, "tree") if found else ("", "")
+    import time
+    deadline = time.monotonic() + seconds
+    if not spelling:                                     # 项目根自己。暂存区里没有「目录」这种东西（`:./` 认不出；不是仓库的话它会说）
+        found = _rev_hash(cwd, f"{at}:./", seconds)
+        return (found, "tree") if found and at else ("", "")
     if os.path.isabs(spelling) or ".." in spelling.replace("\\", "/").split("/"):
         return "", ""
-    cmd = [*_SHOW_GIT, "ls-tree", "-z", at, "--", "./" + spelling] if at else [*_SHOW_GIT, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", "./" + spelling]
+    cmd = [*_SHOW_GIT, "ls-tree", "-z", at, "--", "./" + spelling] if at else [*_SHOW_GIT, "ls-files", "--stage", "-z", "--", "./" + spelling]
     raw, whole, code, err, late = _git_capture(cmd, cwd, 200000, seconds)
     if late:
         raise _took_too_long("在那个版本里找这个文件用了太久")
     if whole and code != 0:                              # 那个版本的目录读不出来：部分克隆里没取到，或者对象坏了
-        raise _ShowFailed(_PARTIAL_CLONE if _is_partial_clone(cwd, seconds) else f"git 执行出错: {err.strip()[:2000] or '未知错误'}")
+        if "not a git repository" in err.lower():
+            raise _ShowFailed("当前项目不是 git 仓库。")
+        partial = _is_partial_clone(cwd, max(0.5, deadline - time.monotonic()))
+        raise _ShowFailed(_PARTIAL_CLONE if partial else f"git 执行出错: {err.strip()[:2000] or '未知错误'}")
     for record in raw.decode("utf-8", "replace").split("\0"):
         meta, tab, name = record.partition("\t")
         fields = meta.split(" ")
@@ -1017,6 +1047,8 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
             return "失败：「版本:文件」只能看一个版本里的一个文件。要比一个文件的两个版本，rev 写范围（如 HEAD~2..HEAD），文件写在 path 里。"
         if len(inside if blob else path or "") > _PATH_MAX_CHARS:
             return f"失败：路径太长（超过 {_PATH_MAX_CHARS} 字）。"
+        if _has_wildcard(inside if blob else path):
+            return _NOT_A_PATH.replace("path 要写", "这里要写")
         path = _shown_path(inside if blob else path)
         resolved, cwd = confined(path)
         if not cwd:
@@ -1615,7 +1647,7 @@ def git_stage(paths: list[str]) -> str:
         if err:
             return err
 
-        cmd = [*_GIT, "--literal-pathspecs", "add", "--"] + rel_paths
+        cmd = [*_GIT, "add", "--"] + rel_paths
         result = win_rights.git(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
@@ -1667,7 +1699,7 @@ def git_unstage(paths: list[str]) -> str:
             return err
 
         # 优先用 git restore --staged（Git 2.23+），不支持则降级到 git reset --
-        cmd = [*_GIT, "--literal-pathspecs", "restore", "--staged", "--"] + rel_paths
+        cmd = [*_GIT, "restore", "--staged", "--"] + rel_paths
         result = win_rights.git(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
@@ -1675,7 +1707,7 @@ def git_unstage(paths: list[str]) -> str:
         )
         if result.returncode != 0:
             # 降级
-            cmd = [*_GIT, "--literal-pathspecs", "reset", "--"] + rel_paths
+            cmd = [*_GIT, "reset", "--"] + rel_paths
             result = win_rights.git(
                 cmd, cwd=cwd, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=30,

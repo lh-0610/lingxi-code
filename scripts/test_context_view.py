@@ -230,3 +230,22 @@ def test_the_tools_counted_are_those_of_the_conversation_it_was_given(monkeypatc
     assert tools_line(other)[1] > tools_line(front)[1] * 3
     assert session.get_active() is front and session.get_bound() is None
 
+
+# ── 第五轮评审（2026-12-27）──
+
+def test_too_few_to_fold_this_time_is_not_nothing_to_fold(monkeypatch):
+    """回收线设得比历史预算低、过了线没到预算、能折的不到两条水位线间距的一半：发送时先攒着不折。这不是「没有能折的」。"""
+    _setup(monkeypatch, window=1_000_000, budget=300_000)
+    monkeypatch.setattr(streaming, "_context_trim_tokens", lambda: 100_000)
+    s = session.Session()
+    session.set_active(s)
+    s.chat_history = [SystemMessage(content="s"), HumanMessage(content="贴进来的日志 " * 10_000)]
+    for i in range(8):                                   # 最近 6 条不折，能折的是最早的 2 条
+        s.chat_history += [_call("read_file", f"c{i}", path=f"f{i}.py"), ToolMessage(content="代码 " * 4000, tool_call_id=f"c{i}")]
+    high, low = streaming._trim_watermarks(300_000)
+    assert streaming._trim_tool_results(list(s.chat_history), [], high=high, low=low, hard_limit=300_000)[1] == 0, "发送时这一次不折"
+    b = context_view.breakdown(s)
+    first = context_view.text(s).splitlines()[0]
+    assert b["total"] > b["line"] > 0 and b["more"] == 0 and b["could"] == 2
+    assert "能折的较早的大工具结果只有 2 条" in first and "这一次先不折" in first and "没有能再折的" not in first and "下一次发送前" not in first
+    assert not s.evicted_tool_results

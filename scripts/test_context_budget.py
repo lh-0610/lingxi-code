@@ -184,3 +184,28 @@ def test_tool_overhead_follows_the_bound_tools(monkeypatch):
     sess = session.current_session()
     monkeypatch.setattr(sess, "rag_mode", True)
     assert 0 < streaming._tools_overhead_tokens() < full / 5
+
+
+def test_tool_definition_tokens_are_kept_per_tool_set(monkeypatch):
+    """两个会话的工具表不一样（知识库会话只带查资料的工具）：各记各的。以前只记最后算的那一份，两个会话同时在跑时
+    一个刚更新、另一个接着读，读到的是别人的数；来回切还每次重算（把 91 个工具的定义转一遍）。"""
+    from src import session, streaming
+    real, counted = streaming._text_tokens, []
+    monkeypatch.setattr(streaming, "_text_tokens", lambda text: counted.append(len(text)) or real(text))
+    streaming._TOOLS_OVERHEAD.clear()
+    rag, plain = session.Session(), session.Session()
+    rag.rag_mode = True
+
+    def of(sess):
+        before = session.get_bound()
+        session.bind_thread(sess)
+        try:
+            return streaming._tools_overhead_tokens()
+        finally:
+            session.restore_bound(before)
+
+    got = [of(rag), of(plain), of(rag), of(plain), of(rag)]
+    assert got[0] == got[2] == got[4] and got[1] == got[3] and got[1] > got[0] * 3 > 0
+    assert len(counted) == 2, "来回切不重算"
+    streaming._TOOLS_OVERHEAD.clear()
+
