@@ -3,7 +3,7 @@
 - **每次都问**：换分支、推送、开 PR 走和 git_commit 同一张确认卡（streaming._execute_tool，不能「记住」）。卡上写清楚推到哪里、
   带哪几个提交，是不是直接推到主分支，提交里有没有像密钥的东西。
 - **不强推**：没有这个参数。远端有别人的新提交时推不上去，说清楚，让模型先合并。
-- **推的就是卡上写的那些**：确认的时候又有了新提交、换了分支、改了远端地址，不推，重来（`_shown`）。
+- **推的就是卡上写的那些**：确认的时候又有了新提交、换了分支、改了远端地址，不推，重来（`_cards`）；卡没画出来的，点了允许也不做——用户没看过要发的是什么。
 - **停下来就真的停**：git 自己还会起别的进程（`Git\\cmd\\git.exe` 只是个外壳），整棵树一起结束；停下以后去远端看一眼到底推上去没有。
 - **评审只发评论**：不替用户点「同意」「要求修改」。发出去的就是卡上那几条；对不上改动里的行的，GitHub 会整份拒收，挪进总评里。
 - GitHub 的事经 `gh`（用户自己登录过的）；没有就给一个网页地址，用户点开自己建。评论是别人写的，围起来当资料。
@@ -30,8 +30,7 @@ from .tools_git import _GIT, _git_available, _git_text, _is_inside_git_repo
 PUSH_S, GH_S, SWITCH_S = 180, 60, 600
 DIFF_CHARS, REVIEW_MAX = 40_000, 40
 HISTORY_BYTES = 40 * 1024 * 1024          # 找密钥时最多看这么多
-_review = {}                     # 哪个仓库的确认卡上写的评审：{目录: _make_review 的结果}
-_shown = {}                      # 哪个仓库的确认卡上写的是什么：{目录: (分支, 远端, 地址…, 提交)}
+_cards = {}                      # 确认卡上写的是什么：{(会话, 工具, 哪个仓库): git_push 是 (分支, 远端, 地址…, 提交)，review_pr 是 _make_review 的结果；没画出来的是 _Refused}
 _lock = threading.Lock()
 
 # 一眼就能认出来的密钥和不该提交的文件。只提醒，不拦
@@ -55,12 +54,13 @@ def _run(cmd, cwd, seconds, text=None, *, stops=True) -> tuple:
     from .background import _kill_proc_tree
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"}
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE if text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE if text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    text = text.encode("utf-8", "replace") if text is not None else None
     end = time.monotonic() + seconds
     while True:
         try:
             out, err = proc.communicate(text, timeout=.5)
-            return proc.returncode, out or "", err or ""
+            return proc.returncode, _text(out), _text(err)
         except subprocess.TimeoutExpired:
             text = None                                  # 已经交给它了，再等时不能重给
             if stops and state.stop_flag or time.monotonic() > end:
@@ -71,6 +71,20 @@ def _run(cmd, cwd, seconds, text=None, *, stops=True) -> tuple:
                     proc.stdout.close()
                     proc.stderr.close()
                 raise _Cut("已停止" if stops and state.stop_flag else f"等了 {seconds} 秒没有结果，停下了（网络不通，或者在等登录）") from None
+
+
+def _text(raw) -> str:
+    """单独一个回车留着：Python 按文本读会把它也当成换行，改动里的行号就全错位了。"""
+    return (raw or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def _unquote(name) -> str:
+    """git 给带中文、引号、制表符的路径加上双引号、写成 "src/\\347\\273\\237.py"。"""
+    if len(name) < 2 or not name.startswith('"') or not name.endswith('"'):
+        return name
+    plain = {"n": b"\n", "t": b"\t", "r": b"\r", "a": b"\a", "b": b"\b", "f": b"\f", "v": b"\v"}
+    return b"".join(bytes([int(m[1], 8) & 255]) if m[1] else plain.get(m[2], m[2].encode()) if m[2] else m[0].encode()
+                    for m in re.finditer(r"\\([0-7]{3})|\\(.)|[^\\]+", name[1:-1])).decode("utf-8", "replace")
 
 
 def _git(cwd, *args) -> str:
@@ -157,9 +171,9 @@ def _worries(cwd, base) -> list:
         if _PRIVATE_FILES.search(one):
             found[one] = "一般不该提交的文件"
     text, whole = _history(cwd, span)
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if line.startswith("+++ "):
-            name = line[4:].strip().strip('"').removeprefix("b/")
+            name = _unquote(line[4:].strip()).removeprefix("b/")
         elif line.startswith(("+", " +")) and (_SECRETS.search(line) or mask(line) != line):
             found[name] = "里面像是有密钥"
     return [f"{file}：{why}" for file, why in found.items()] + ([] if whole and names is not None else ["提交太多，没查完里面有没有密钥"])
@@ -188,19 +202,48 @@ def _history(cwd, span) -> tuple:
 def confirmation(name: str, args: dict) -> str:
     """弹给用户看的话。查不出来就把原因写上，工具自己会再拒绝一次。"""
     args = args or {}
+    key = _card_key(name, args.get("repo"))
+    with _lock:
+        _cards[key] = _Refused("出错了")
     try:
         cwd = _repo(str(args.get("repo") or ""))
         where = f"仓库：{cwd}（附加目录）\n\n" if seen_from(cwd) else ""
-        return where + {"git_switch": _switch_card, "git_push": _push_card, "create_pr": _pr_card, "review_pr": _review_card}[name](cwd, args)
+        text, made = {"git_switch": _switch_card, "git_push": _push_card, "create_pr": _pr_card, "review_pr": _review_card}[name](cwd, args)
     except _Refused as e:
+        with _lock:
+            _cards[key] = e
         return f"将执行 Git 操作：{name}\n\n做不了：{e}"
+    with _lock:
+        _cards[key] = made
+    return where + text
 
 
-def _switch_card(cwd, args) -> str:
+def _card_key(name, repo) -> tuple:
+    from . import session
+    return id(session.current_session()), name, str(repo or "").strip()
+
+
+def _agreed(name, repo):
+    """刚才那张卡上写的；没弹过卡、卡上没什么要对的是 None。"""
+    with _lock:
+        made = _cards.pop(_card_key(name, repo), None)
+    if isinstance(made, _Refused):
+        raise _Refused(f"{made}\n（确认卡上只有这句，用户没看到要做的是什么，所以没做。原因没了就再调一次）")
+    return made
+
+
+def _named(text) -> str:
+    """意见里提到的 @名字：GitHub 会通知到真有的那个人。反引号里的不算。"""
+    bare = re.sub(r"(`{3,}|~{3,}).*?(?:\1|\Z)|`[^`\n]*`", " ", text, flags=re.S)
+    who = list(dict.fromkeys(re.findall(r"(?<![\w.+/@-])@([A-Za-z0-9][A-Za-z0-9-]{0,38}(?:/[\w.-]+)?)(?![\w@])", bare)))
+    return f"⚠️ 里面有 {'、'.join('@' + w for w in who[:20])}{'……' if len(who) > 20 else ''}：真有这个人（或团队）的话会通知到他。不是在叫人的，让它写进反引号里。\n" if who else ""
+
+
+def _switch_card(cwd, args) -> tuple:
     name, now = str(args.get("branch") or ""), _branch(cwd) or _git(cwd, "rev-parse", "--short", "HEAD")
     if args.get("create"):
-        return f"将执行 Git 写操作：新建分支\n\n{now} → {name}（从 {args.get('start') or '现在的位置'} 分出来，建好就切过去）\n\n没提交的改动会跟着过去。是否允许？"
-    return f"将执行 Git 写操作：切换分支\n\n{now} → {name}\n\n项目里的文件会换成那个分支的样子；有冲突的没提交改动、会被盖掉的没进 git 的文件，git 会拒绝，不会丢。是否允许？"
+        return f"将执行 Git 写操作：新建分支\n\n{now} → {name}（从 {args.get('start') or '现在的位置'} 分出来，建好就切过去）\n\n没提交的改动会跟着过去。是否允许？", None
+    return f"将执行 Git 写操作：切换分支\n\n{now} → {name}\n\n项目里的文件会换成那个分支的样子；有冲突的没提交改动、会被盖掉的没进 git 的文件，git 会拒绝，不会丢。是否允许？", None
 
 
 def _going(cwd) -> tuple:
@@ -212,11 +255,9 @@ def _going(cwd) -> tuple:
     return (branch, remote, *_git(cwd, "remote", "get-url", "--push", "--all", remote).splitlines(), _git(cwd, "rev-parse", "HEAD"))
 
 
-def _push_card(cwd, args) -> str:
+def _push_card(cwd, args) -> tuple:
     branch, remote, *urls, _head = going = _going(cwd)
     base = _base(cwd, remote, branch)
-    with _lock:
-        _shown[cwd] = going
     commits = _outgoing(cwd, base)
     warn = []
     if branch == _main_branch(cwd, remote):
@@ -227,30 +268,30 @@ def _push_card(cwd, args) -> str:
         lines.append("⚠️ 注意：\n" + "\n".join(f"- {w}" for w in warn) + "\n")
     lines.append(f"{len(commits)}{' 个以上' if len(commits) == 200 else ' 个'}提交：\n" + "\n".join(commits[:30]) + ("\n……" if len(commits) > 30 else "") if commits else "没有新的提交")
     lines.append("\n推上去别人就看得到，收不回来。不强推。是否允许？")
-    return "\n".join(lines)
+    return "\n".join(lines), going
 
 
-def _pr_card(cwd, args) -> str:
+def _pr_card(cwd, args) -> tuple:
     branch = _branch(cwd)
     remote = _remote(cwd, branch)
     body = str(args.get("body") or "").strip()
     return (f"将在 GitHub 上开{'草稿 ' if args.get('draft') else ' '}PR（{_safe_url(_git(cwd, 'remote', 'get-url', remote))}）\n\n{branch} → {args.get('base') or _main_branch(cwd, remote) or '主分支'}\n\n"
-            f"标题：{args.get('title') or '（空）'}\n\n{body or '（没写说明）'}\n\n会通知到仓库里的人。是否允许？")
+            f"标题：{args.get('title') or '（空）'}\n\n{body or '（没写说明）'}\n\n{_named(body)}会通知到仓库里的人。是否允许？"), None
 
 
-def _review_card(cwd, args) -> str:
+def _review_card(cwd, args) -> tuple:
     made = _make_review(cwd, args)
-    with _lock:
-        _review[cwd] = made
     number, head, pr, payload, astray = made
     lines = [f"将在 GitHub 的 PR 上写评审意见\n\n#{number} {pr['title']}（{pr['url']}，到 {head[:8]}）\n"]
     if payload["body"]:
         lines.append(f"总评：\n{payload['body']}\n")
     lines += [f"{c['path']}:{c['line']}\n{c['body']}\n" for c in payload["comments"]]
     if astray:
-        lines.append(f"⚠️ 有 {astray} 条说的那一行不在这次改动里，GitHub 不让写在行上，放进了总评。\n")
+        lines.append(f"⚠️ 有 {astray} 条{pr['why']}，放进了总评。\n")
+    if who := _named("\n".join([payload["body"], *(c["body"] for c in payload["comments"])])):
+        lines.append(who)
     lines.append(f"一共 {len(payload['comments'])} 条写在代码行上。只是评论，不点「同意」也不点「要求修改」。会通知到相关的人。是否允许？")
-    return "\n".join(lines)
+    return "\n".join(lines), made
 
 
 # ── 工具 ──────────────────────────────────────────────
@@ -279,6 +320,7 @@ def git_switch(branch: str, create: bool = False, start: str = "", repo: str = "
 
 
 def _switch(branch, create, start, repo) -> str:
+    _agreed("git_switch", repo)
     cwd, branch, start = _repo(repo), branch.strip(), start.strip()
     if not branch or not _git(cwd, "check-ref-format", "--branch", branch):
         raise _Refused(f"分支名不对：{branch!r}")
@@ -324,10 +366,8 @@ def git_push(repo: str = "") -> str:
 
 
 def _push(repo) -> str:
-    cwd = _repo(repo)
+    seen, cwd = _agreed("git_push", repo), _repo(repo)
     branch, remote, *urls, head = going = _going(cwd)
-    with _lock:
-        seen = _shown.pop(cwd, None)
     if seen is not None and seen != going:
         raise _Refused("确认的时候又有了新的提交，或者换了分支、远端，和确认卡上写的不一样了，没有推。再调一次")
     commits = _outgoing(cwd, _base(cwd, remote, branch))
@@ -392,6 +432,7 @@ def _slug(cwd, remote) -> tuple:
 
 
 def _create_pr(title, body, base, draft, repo) -> str:
+    _agreed("create_pr", repo)
     cwd = _repo(repo)
     branch = _branch(cwd)
     if not title.strip():
@@ -457,11 +498,11 @@ def _which(cwd, number) -> tuple:
 def _files(text) -> dict:
     """PR 的改动 → {新文件的路径: [(新文件里的行号，删掉的是 None, 这一行)]}。"""
     files, now, at = {}, None, 0
-    for line in text.splitlines():
+    for line in text.split("\n"):                        # splitlines 遇到换页符、U+2028 也断，行号就错位了
         if line.startswith("diff --git "):
             now = None
         elif now is None and line.startswith("+++ "):
-            name = line[4:].split("\t")[0].strip('"')
+            name = _unquote(line[4:].split("\t")[0])
             now = files.setdefault(name.removeprefix("b/"), []) if name != "/dev/null" else None
         elif now is not None and (m := re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)", line)):
             at = int(m[1])
@@ -528,7 +569,13 @@ def _make_review(cwd, args) -> tuple:
     pr = json.loads(_gh(cwd, "pr", "view", str(number), *where, "--json", "headRefOid,title,url,state"))
     if pr.get("state") != "OPEN":
         raise _Refused(f"#{number} {_STATES.get(pr.get('state'), '已关闭')}，不用再评了")
-    files = _files(_gh(cwd, "pr", "diff", str(number), *where)) if given else {}
+    why, files = "说的那一行不在这次改动里，GitHub 不让写在行上", {}
+    try:
+        files = _files(_gh(cwd, "pr", "diff", str(number), *where)) if given else {}
+    except _Refused as e:
+        if "406" not in str(e) and "too_large" not in str(e):
+            raise
+        why = "没法写在行上：这个 PR 改得太多，GitHub 给不出改动"
     lines = {p: {n for n, _row in rows if n} for p, rows in files.items()}
     on, astray = [], []
     for c in given:
@@ -543,19 +590,17 @@ def _make_review(cwd, args) -> tuple:
         else:
             astray.append(f"- `{path}{f':{line}' if line else ''}`：{text}")
     body = "\n\n".join(x for x in (summary, "\n".join(astray)) if x)
-    return number, pr["headRefOid"], {**pr, "host": host, "slug": slug}, {"commit_id": pr["headRefOid"], "event": "COMMENT", "body": body, "comments": on}, len(astray)
+    return number, pr["headRefOid"], {**pr, "host": host, "slug": slug, "why": why}, {"commit_id": pr["headRefOid"], "event": "COMMENT", "body": body, "comments": on}, len(astray)
 
 
 def _review_pr(args) -> str:
-    cwd = _repo(args["repo"])
-    with _lock:
-        shown = _review.pop(cwd, None)
+    shown, cwd = _agreed("review_pr", args["repo"]), _repo(args["repo"])
     now = _make_review(cwd, args)
     if shown is not None and now[3] != shown[3]:             # 发出去的就是卡上那份
         raise _Refused("确认的时候这个 PR 又有新提交了，行号可能对不上。重新看一遍改动再写")
     number, _head, pr, payload, astray = now
     got = json.loads(_gh(cwd, "api", "--hostname", pr["host"], "-X", "POST", f"repos/{pr['slug']}/pulls/{number}/reviews", "--input", "-", text=json.dumps(payload, ensure_ascii=False)))
-    return f"写上去了：{got.get('html_url') or pr['url']}\n{len(payload['comments'])} 条写在代码行上" + (f"，{astray} 条不在改动的行里，放进了总评" if astray else "")
+    return f"写上去了：{got.get('html_url') or pr['url']}\n{len(payload['comments'])} 条写在代码行上" + (f"，{astray} 条{pr['why']}，放进了总评" if astray else "")
 
 
 def _read_pr(number, repo) -> str:

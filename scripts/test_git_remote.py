@@ -56,7 +56,7 @@ def repo(ready, workspace, tmp_path, monkeypatch):  # noqa: F811
     shutil.copytree(ready / "near", workspace, dirs_exist_ok=True)
     config = workspace / ".git" / "config"
     config.write_text(config.read_text(encoding="utf-8").replace("../far", far.as_posix()), encoding="utf-8")
-    R._shown.clear()
+    R._cards.clear()
     return workspace
 
 
@@ -528,7 +528,7 @@ def test_writing_a_review(hub):
     assert command[command.index("-X") + 1] == "POST" and "repos/me/thing/pulls/7/reviews" in command
     assert (sent["event"], sent["commit_id"]) == ("COMMENT", "a" * 40)
     assert sent["comments"] == [{"path": "src/a.py", "line": 11, "side": "RIGHT", "body": "这里会空"}] and "两处要紧" in sent["body"] and "没改过它" in sent["body"]
-    assert "pullrequestreview-1" in out and "1 条写在代码行上，2 条不在" in out
+    assert "pullrequestreview-1" in out and "1 条写在代码行上，2 条说的那一行不在" in out
 
 
 def test_a_review_is_what_the_card_said(hub):
@@ -537,6 +537,67 @@ def test_a_review_is_what_the_card_said(hub):
     R.confirmation("review_pr", review(("src/a.py", 11, "x")))
     reviewed(answers, sha="b" * 40)
     assert "又有新提交" in R.review_pr.invoke(review(("src/a.py", 11, "x"))) and not [t for _a, t in calls if t]
+
+
+def test_what_was_never_shown_is_not_sent(hub, monkeypatch):
+    """画卡的时候 gh 连不上，用户只看到「做不了」；点了允许，这时又连上了。"""
+    _repo, calls, answers = hub
+    reviewed(answers)
+    works = R._gh
+    monkeypatch.setattr(R, "_gh", lambda *a, **k: (_ for _ in ()).throw(R._Refused("gh 报错：connection reset")))
+    args = review(("src/a.py", 11, "x"))
+    assert "做不了" in R.confirmation("review_pr", args)
+    monkeypatch.setattr(R, "_gh", works)
+    assert "没看到要做的是什么" in R.review_pr.invoke(args) and not [t for _a, t in calls if t]
+    R.confirmation("review_pr", args)
+    assert "写上去了" in R.review_pr.invoke(args), "再来一次就好了"
+
+
+def test_a_push_whose_card_failed_is_not_pushed(repo, monkeypatch):
+    commit(repo, "b.py")
+    works = R._worries
+    monkeypatch.setattr(R, "_worries", lambda *a: (_ for _ in ()).throw(R._Refused("读不了")))
+    before = far(repo, "rev-parse", "main")
+    assert "做不了" in R.confirmation("git_push", {}) and "没看到要做的是什么" in push() and far(repo, "rev-parse", "main") == before
+    monkeypatch.setattr(R, "_worries", works)
+    card("git_push", {})
+    assert "已推送" in push()
+
+
+def test_lines_land_where_they_should(hub, tmp_path):
+    """真的 git 给的改动：中文路径写成一串八进制，里面夹着换页符、单独的回车、U+2028。"""
+    place = tmp_path / "真的"
+    (place / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(place)], check=True, stdin=subprocess.DEVNULL)
+    names = ["src/统计 数据.py", "src/tab\there.py"] if os.name != "nt" else ["src/统计 数据.py"]
+    for n in names:
+        (place / n).write_bytes("一\x0c二\u2028三\r四\x85\n第二行\n第三行\n".encode())
+    git(place, "add", ".")
+    raw = subprocess.run(["git", "diff", "--cached"], cwd=place, capture_output=True, check=True, stdin=subprocess.DEVNULL).stdout
+    assert b"\\347" in raw
+    files = R._files(R._text(raw))
+    assert set(files) == set(names) and all([n for n, _row in rows if n] == [1, 2, 3] and rows[-1][1] == "+第三行" for rows in files.values())
+    assert R._unquote('"a\\"b\\\\c\\td"') == 'a"b\\c\td' and R._unquote("a.py") == "a.py"
+    code, out, _err = R._run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read() + b'|a\\rb\\r\\nc')"], str(place), 20, "进\n去")
+    assert (code, out) == (0, "进\n去|a\rb\nc")
+
+
+def test_names_that_will_be_notified_are_on_the_card(hub):
+    _repo, _calls, answers = hub
+    reviewed(answers)
+    said = R.confirmation("review_pr", review(("src/a.py", 11, "这里 @property 会炸，见 `@staticmethod`\n```\n@app.route\n```\n@torvalds 看看，a@b.com 不算"), summary="@me/core 请看"))
+    assert "⚠️ 里面有 @me/core、@property、@torvalds：" in said
+    assert "真有这个人" not in R.confirmation("review_pr", review(("src/a.py", 11, "用 `@property`")))
+
+
+def test_a_change_too_big_for_github_still_gets_a_comment(hub, monkeypatch):
+    _repo, calls, answers = hub
+    reviewed(answers)
+    works = R._gh
+    monkeypatch.setattr(R, "_gh", lambda cwd, *a, **k: (_ for _ in ()).throw(R._Refused("gh 报错：HTTP 406: too_large")) if a[:2] == ("pr", "diff") else works(cwd, *a, **k))
+    args = review(("src/a.py", 11, "这里会空"), summary="总的说")
+    assert "改得太多" in R.confirmation("review_pr", args) and "改得太多" in R.review_pr.invoke(args)
+    assert "这里会空" in json.loads([t for _a, t in calls if t][0])["body"]
 
 
 @pytest.mark.parametrize("args, said", [(review(), "一条意见都没有"), ({"number": 7, "comments": [{"path": "a", "line": 1, "text": " "}]}, "comments 要写成"),
