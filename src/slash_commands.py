@@ -53,12 +53,21 @@ def _review(agent, what, ask) -> str:
 看的是一个 PR 的话（上面写了 PR 号或地址）：用 read_pr（diff 写 true）看改动。我挑完说要写上去，再用 review_pr 一次写到对应的行上。"""
 
 
+_SECOND = """让另一个模型对下面这件事给个独立的意见。
+要看的：$ARGUMENTS
+（上面空着：就是你刚才给的方案，或者刚做完的改动。）
+
+用 explore 派「第二意见」去（agent 写「第二意见」，thoroughness 用 thorough）。它看不到我们的对话，问题里写全：要解决什么、有哪些限制、你的结论和理由、改动在哪些文件。不要替自己说好话，也不要暗示它该同意。
+
+它回来以后：分歧的地方自己打开代码核实，谁对就听谁的，不要两边各取一半。最后告诉我：哪里两边一致，哪里不一样、你核实下来谁对，结论要不要改。"""
+
 SHIPPED = (
     Command("review", "派一个没参与的子 Agent 审查改动，核实后列出真问题", SOURCE_BUILTIN,
             _review("审查代码", "审查一段改动，找会真正出错的地方。", "在哪个文件第几行、什么情况下出错、怎么改")),
     Command("security-review", "派子 Agent 查改动里的安全漏洞", SOURCE_BUILTIN,
             _review("查安全", "查一段改动里的安全漏洞。", "在哪个文件第几行、外面的人怎么利用、能造成什么、怎么修")
             + "\n改动里动了依赖（锁文件、requirements、package.json 这些），你自己再用 check_dependencies 核对一遍已知漏洞，一起写进结果。"),
+    Command("second-opinion", "让另一个模型独立看一遍，核实分歧", SOURCE_BUILTIN, _SECOND),
 )
 
 

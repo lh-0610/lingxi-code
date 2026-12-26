@@ -73,6 +73,13 @@ def _last_report(child) -> str:
     return ""
 
 
+def _cheaper() -> int | None:
+    """用户在设置里给「查代码」单独选的模型；没选、已经没有了、还没配好的，跟主 Agent 用一个。"""
+    from . import config, models
+    i = models.resolve_model_ref(config.EXPLORE_MODEL_ID, exclude_types=("claude-code",))
+    return i if i >= 0 and not models.get_model_config_issues(i) else None
+
+
 @tool(parse_docstring=True)
 def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str:
     """派一个只读子代理去弄清代码库里的一个问题（「X 怎么工作」「Y 在哪处理」「改 Z 影响哪些地方」），它在自己的上下文里搜、读，只交回带 `路径:行号` 的报告。
@@ -102,13 +109,19 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
             who = agent_defs.find(agent)
         except ValueError as e:
             return str(e)
-        tools, model = who.allowed(EXPLORE_TOOL_NAMES), agent_defs.model_index(who)
+        tools = who.allowed(EXPLORE_TOOL_NAMES)
+        try:
+            model = agent_defs.model_index(who)
+        except ValueError as e:
+            return str(e)
         if not tools:
             return f"「{who.name}」的定义里没有一个只读的工具，不能用 explore 派；要它改文件就用 spawn_agents。"
         from .models import MODEL_LIST
         if model is not None and MODEL_LIST[model][1] == "claude-code":
             return f"「{who.name}」指定的模型是 Claude Code：它用自己的一套工具，管不住「只读」，不能用 explore 派。换一个，或者不写 agent。"
 
+    if model is None:
+        model = _cheaper()
     child = _session.Session()
     child.is_subagent = True
     child.agent_mode = "act"

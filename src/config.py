@@ -63,6 +63,9 @@ CLAUDE_CODE_MODEL = _config.get("claude_code_model", "")
 # 再在 config.json 设为 true。注：Plan 模式恒为 --permission-mode plan（只读），不受此开关影响。
 CLAUDE_CODE_SKIP_PERMISSIONS: bool = bool(_config.get("claude_code_skip_permissions", False))
 VISION_MODEL_ID   = _config.get("vision_model_id", "")
+# 派出去查代码的只读子 Agent（explore）用哪个模型，空 = 和主 Agent 一样；/second-opinion 找哪个模型来挑刺，空 = 没选
+EXPLORE_MODEL_ID  = str(_config.get("explore_model_id", "") or "")
+SECOND_MODEL_ID   = str(_config.get("second_model_id", "") or "")
 # 启动默认选中的模型（按 model_id 匹配；找不到退回列表第一个）
 # 用 `or` 而非 .get 默认值：键存在但为空串（设置页空着保存过）时也回退，
 # 否则会落到 MODEL_LIST[0] = Claude Code，表现为"默认模型莫名变成 claude"

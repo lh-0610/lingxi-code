@@ -34,6 +34,8 @@
 - 做法接在系统提示最后：explore 在 `system_prompt_override` 里，spawn 的在 `Session.agent_prompt`（streaming 每轮重渲染，只写进历史第一条会丢）。
 - 测试 `test_agent_defs.py`。两个自带的没让真模型跑过，审得好不好没有数据。
 
+**换个模型干活**（设置 → 模型 → 分工，2026-12-26）：`explore_model_id` 是派 `explore` 时默认用的模型（空 = 和主 Agent 一样；它只读代码写报告，用便宜的快模型省钱），定义文件里点了名的还是用点名的。`second_model_id` 给自带的「第二意见」用：定义里写 `model: second`，没选就**直接说没选**，不能悄悄换成主 Agent 自己来——那就不是第二意见了；项目带来的定义写 `second` 不认。`/second-opinion` 把问题、限制、结论写全派过去，分歧的地方主 Agent 自己打开代码核实。没做按难度自动选模型：选错一次的代价（做坏了重来）比省下的多，也没有数据说得准
+
 ## 代码模式与代码地图（src/tools_code.py + repo_map.py）
 - DeepSeek 一轮只调 1.2~1.6 个工具、批量工具给了也不用，这两样不靠它自觉
 - `repo_map.build_task_map`：大项目（≥30 个源码文件，任何语言）里每条新消息开跑前，按任务里的词（IDF 加权，中文切 2~4 字）和引用图挑最多 12 个文件，列出类 / 函数和行号，放在系统提示词末尾（`session.task_map`）。最高分 <15（任务词在代码里对不上）时改给项目概览：压缩过的三层目录树 + PageRank 挑的核心文件；消息短于 6 字什么都不给

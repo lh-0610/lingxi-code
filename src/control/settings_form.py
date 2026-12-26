@@ -27,13 +27,13 @@ from .form_view import Refused
 class Item:
     """config.json 里的一项。key 带点的是嵌套的。"""
     key: str
-    kind: str                    # text / secret / number / bool / pick / lines / folder / vision
+    kind: str                    # text / secret / number / bool / pick / lines / folder / model（从模型列表里选一个，hint 是不选时显示的字）
     label: str
     hint: str = ""               # 框里的提示字
     default: object = ""
     options: tuple = ()          # pick：(显示的字, 值)，第一个是默认
     height: int = 70             # lines：框至少多高
-    note: str = ""               # 紧跟在框下面的说明（vision）
+    note: str = ""               # 紧跟在框下面的说明（model）
 
 
 @dataclass(frozen=True)
@@ -114,8 +114,12 @@ PAGES = (
         Title("默认模型"),
         Item("default_model_id", "text", "默认模型（打开时先选上次用的模型，没有才用它）——可填模型 ID 或显示名", "mimo-v2.5-pro", "mimo-v2.5-pro"),
         Title("图片识别模型"),
-        Item("vision_model_id", "vision", "选一个能看图的模型（如 MiMo Omni / Claude / Gemini）",
+        Item("vision_model_id", "model", "选一个能看图的模型（如 MiMo Omni / Claude / Gemini）", "（不启用图片识别）",
              note="发图片时，若当前对话模型 ≠ 此模型，会先用它把图识别成文字再交给当前模型。选「不启用」= 非视觉模型不能直接收图。"),
+        Title("分工"),
+        Item("explore_model_id", "model", "派出去查代码的子 Agent 用哪个模型", "（和主 Agent 一样）",
+             note="它只读代码、写报告，用便宜的快模型能省不少；报告质量不够时再换回来。"),
+        Item("second_model_id", "model", "「第二意见」找哪个模型（对话里打 /second-opinion）", "（还没选）", note="最好和平时用的不是一家：两边看漏的地方不一样。"),
         Title("自定义模型（OpenAI / Anthropic / Responses 兼容）"),
         Part("models"),
     )),
@@ -352,18 +356,18 @@ def split_lines(text) -> list:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-def vision_options() -> list:
-    """图片识别模型能选哪些：[(显示的字, 值)]。值存显示名不存 model_id：两个模型可能共用一个 id，显示名唯一。
-    Claude Code 是命令行模式，当不了图片识别模型（选了发图会崩）。"""
+def model_options(empty) -> list:
+    """能选哪些模型：[(显示的字, 值)]，第一个是不选。值存显示名不存 model_id：两个模型可能共用一个 id，显示名唯一。
+    Claude Code 是命令行模式，图片识别、派出去查东西都用不了它。"""
     from ..models import MODEL_LIST
-    return [("（不启用图片识别）", "")] + [(name, name) for name, mtype, model_id, _ in MODEL_LIST if model_id and mtype != "claude-code"]
+    return [(empty, "")] + [(name, name) for name, mtype, model_id, _ in MODEL_LIST if model_id and mtype != "claude-code"]
 
 
-def vision_of(config) -> str:
-    """现在选的是哪个。配置里可能是显示名，也可能是 model_id（旧配置 / 手改的），换算成显示名；那个模型已经没了就是不启用。"""
+def model_of(config, key) -> str:
+    """现在选的是哪个。配置里可能是显示名，也可能是 model_id（旧配置 / 手改的），换算成显示名；那个模型已经没了就是没选。"""
     from ..models import MODEL_LIST, resolve_model_ref
-    current = str(config.get("vision_model_id", "") or "")
-    offered = {value for _text, value in vision_options()}
+    current = str(config.get(key, "") or "")
+    offered = {value for _text, value in model_options("")}
     if current and current not in offered:
         at = resolve_model_ref(current, exclude_types=("claude-code",))
         current = MODEL_LIST[at][0] if at >= 0 else ""

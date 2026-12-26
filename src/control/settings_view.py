@@ -67,8 +67,8 @@ class SettingsSheet:
         c, key, label = self.config, item.key, item.label
         if item.kind == "bool":
             return fv.tick(key, label, sf.bool_of(c, key, item.default))
-        if item.kind == "vision":
-            return fv.pick(key, label, sf.vision_of(c), sf.vision_options(), note=item.note)
+        if item.kind == "model":
+            return fv.pick(key, label, sf.model_of(c, key), sf.model_options(item.hint), note=item.note)
         if item.kind == "pick":
             now, offered = sf.raw_of(c, key, None), [value for _text, value in item.options]
             return fv.pick(key, label, now if now in offered else offered[0], item.options)

@@ -40,9 +40,9 @@ def project(runtime, monkeypatch):
 
 def test_the_bundled_ones_are_read_only():
     got = {d.name: d for d in A.all_defs() if d.source == A.BUILTIN}
-    assert set(got) == {"审查代码", "查安全"}
+    assert set(got) == {"审查代码", "查安全", "第二意见"}
     for d in got.values():
-        assert d.tools == EXPLORE_TOOL_NAMES and d.allowed(EXPLORE_TOOL_NAMES) == EXPLORE_TOOL_NAMES and 300 < len(d.body) < 2500 and "时用" in d.about and not d.model
+        assert d.tools == EXPLORE_TOOL_NAMES and d.allowed(EXPLORE_TOOL_NAMES) == EXPLORE_TOOL_NAMES and 300 < len(d.body) < 2500 and "时用" in d.about and d.model in ("", A.SECOND)
     root = os.path.join(os.path.dirname(__file__), "..")
     assert "('agents', 'agents')" in open(os.path.join(root, "lingxi.spec"), encoding="utf-8").read(), "打包要带上"
 

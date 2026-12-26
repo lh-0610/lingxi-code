@@ -177,3 +177,52 @@ def test_failed_child_says_so(runtime, monkeypatch):
     monkeypatch.setattr(agent, "agent_loop", lambda ui: AgentResult("failed", "模型挂了"))
     out = tools_explore.explore.func("查", "quick")
     assert "没有得到结果" in out and "模型挂了" in out
+
+
+# ── 换个模型干活 ──
+
+def used_model(monkeypatch, app, **args):
+    """派一次 explore，返回 (子 Agent 用的模型名, 报告)。"""
+    seen = []
+    model = fake_model(monkeypatch, app, [[AIMessageChunk(content="app.py:1 报告")]])
+    monkeypatch.setattr(app, "resolve_bound_llm", lambda sess: (seen.append(app.MODEL_LIST[sess.current_model_index][0]), (model, model))[1])
+    from src.tools_explore import explore
+    out = explore.invoke({"question": "看看", "thoroughness": "quick", **args})
+    return (seen or [None])[0], out
+
+
+def test_a_cheaper_model_for_looking(runtime, monkeypatch):
+    agent, parent, _project = runtime
+    from src import config, models
+    monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: [])
+    mine = agent.MODEL_LIST[parent.current_model_index][0]
+    other = next(m[0] for m in agent.MODEL_LIST if m[1] not in ("claude-code", "ollama") and m[0] != mine)
+    for picked, used in (("", mine), (other, other), ("已经删掉的模型", mine), ("Claude Code", mine)):
+        monkeypatch.setattr(config, "EXPLORE_MODEL_ID", picked)
+        assert used_model(monkeypatch, agent)[0] == used, picked
+    monkeypatch.setattr(config, "EXPLORE_MODEL_ID", other)
+    monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: ["没填 key"])
+    assert used_model(monkeypatch, agent)[0] == mine, "还没配好的不能用"
+
+
+def test_a_second_opinion_never_falls_back_to_the_first(runtime, monkeypatch):
+    agent, parent, project = runtime
+    from src import config, models
+    monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: [])
+    mine = agent.MODEL_LIST[parent.current_model_index][0]
+    other = next(m[0] for m in agent.MODEL_LIST if m[1] not in ("claude-code", "ollama") and m[0] != mine)
+    for picked in ("", "没有这个", "Claude Code"):
+        monkeypatch.setattr(config, "SECOND_MODEL_ID", picked)
+        used, out = used_model(monkeypatch, agent, agent="第二意见")
+        assert used is None and "还没选第二意见" in out
+    monkeypatch.setattr(config, "SECOND_MODEL_ID", other)
+    monkeypatch.setattr(config, "EXPLORE_MODEL_ID", mine)
+    assert used_model(monkeypatch, agent, agent="第二意见")[0] == other
+    monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: ["没填 key"])
+    assert "还不能用：没填 key" in used_model(monkeypatch, agent, agent="第二意见")[1]
+    monkeypatch.setattr(models, "get_model_config_issues", lambda i=None: [])
+    folder = project / ".lingxi" / "agents"
+    folder.mkdir(parents=True)
+    (folder / "项目的.md").write_text("---\nname: 项目的\ndescription: x\nmodel: second\n---\n看看", encoding="utf-8")
+    monkeypatch.setattr(config, "EXPLORE_MODEL_ID", "")
+    assert used_model(monkeypatch, agent, agent="项目的")[0] == mine, "仓库带来的不能替用户挑模型"

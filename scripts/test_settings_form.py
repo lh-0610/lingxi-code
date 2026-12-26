@@ -69,6 +69,8 @@ EACH = {
     "claude_code_model": ("cc", "cc", ("CLAUDE_CODE_MODEL", "cc")),
     "default_model_id": ("dm", "dm", ("DEFAULT_MODEL_ID", "dm")),
     "vision_model_id": ("⚙ 甲", "⚙ 甲", ("VISION_MODEL_ID", "⚙ 甲")),
+    "explore_model_id": ("⚙ 甲", "⚙ 甲", ("EXPLORE_MODEL_ID", "⚙ 甲")),
+    "second_model_id": ("⚙ 甲", "⚙ 甲", ("SECOND_MODEL_ID", "⚙ 甲")),
     "notify.enabled": (True, True, ("NOTIFY_ENABLED", True)),
     "remote_control.telegram_confirm": (False, False, ("REMOTE_TELEGRAM_CONFIRM", False)),
     "notify.telegram_bot_token": ("1:fake", "1:fake", ("TELEGRAM_BOT_TOKEN", "1:fake")),

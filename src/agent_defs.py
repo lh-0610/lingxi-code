@@ -135,11 +135,23 @@ def catalog_text() -> str:
     return "\n\n# 专门的子 Agent\n\n派 `explore`（只读）或 `spawn_agents`（会改文件）时，任务对得上下面哪个的说明，就在 `agent` 里写它的名字；对不上就留空。\n" + "\n".join(lines)
 
 
+SECOND = "second"                        # model 写它：用户在设置里给「第二意见」选的那个
+
+
 def model_index(d: AgentDef) -> int | None:
-    """它点名的模型在列表里是第几个；没点名、没有这个、没配好 key 的都是 None（跟着主 Agent 用）。"""
+    """它点名的模型在列表里是第几个；没点名、没有这个、没配好 key 的都是 None（跟着主 Agent 用）。
+    要「第二意见」的模型、用户又没选或用不了，抛 ValueError：换成主 Agent 自己来就不是第二意见了。"""
     if not d.model or d.model.casefold() == "inherit":
         return None
     from . import models
+    if d.model == SECOND and d.source != PROJECT:
+        from . import config
+        i = models.resolve_model_ref(config.SECOND_MODEL_ID, exclude_types=("claude-code",))
+        if i < 0:
+            raise ValueError("还没选第二意见用哪个模型。请用户到 设置 → 模型 → 分工 里选一个，最好和现在用的不是一家")
+        if issues := models.get_model_config_issues(i):
+            raise ValueError(f"第二意见的模型还不能用：{'；'.join(issues)}")
+        return i
     want = d.model.casefold()
     for i, (name, _type, model_id, *_more) in enumerate(models.MODEL_LIST):
         if want in (str(name).casefold(), str(model_id).casefold()) and models.model_ready(i):
