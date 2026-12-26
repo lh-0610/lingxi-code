@@ -109,6 +109,20 @@ def test_read_only_cannot_write_a_file(do, prompt, file):
     assert "写不了文件" not in do(**{**DAILY, "prompt": prompt, "access": "edit"})[1]
 
 
+@pytest.mark.parametrize("prompt, warns", [("登记完以后删除这个 PDF", True), ("清空 out 文件夹", True), ("登记文件名，不要删除 PDF", False), ("看有没有人删过文件", False), ("别删掉原文件", False), ("then delete it", True)])
+def test_deleting_is_pointed_out(do, prompt, warns):
+    """真模型爱自己加一句「登记完删掉」：定时任务里删除做不成，也多半不是用户要的。"""
+    assert ("里面写着要删东西" in do(**{**DAILY, "prompt": prompt})[1]) is warns
+
+
+def test_no_nagging_when_only_switching(do, workspace):  # noqa: F811
+    do(action="create", name="登记", prompt="登记到 台账.md，完了删除 PDF", repeat="files", folder=str(workspace), access="read")
+    assert do.card.seen[0].count("⚠️") == 3
+    task = schedules.listed()[0]["id"]
+    assert "⚠️" not in do(action="update", task_id=task, enabled=False)[1] and "⚠️" not in do(action="update", task_id=task, name="改名")[1]
+    assert do(action="update", task_id=task, access="edit")[1].count("⚠️") == 2
+
+
 def test_saying_no(do):
     do.card.yes = False
     out, _card = do(**DAILY)

@@ -129,11 +129,14 @@ def confirmation(args) -> tuple[str, str]:
     warn = []
     if action == "create" and any(t["name"] == " ".join(new["name"].split()) for t in schedules.listed()):
         warn.append("已经有一个同名的定时任务，这是再建一个")
-    if new and new["access"] == schedules.READ and (file := _writes(new["prompt"])):
+    touched = new and (old is None or new["access"] != old["access"] or new["prompt"] != old["prompt"])          # 只是开关一下、改个时间，不重复提醒
+    if touched and new["access"] == schedules.READ and (file := _writes(new["prompt"])):
         warn.append(f"看着是要往 {file} 里写，可是「只读」写不了文件。要写的话点拒绝，让它改成「可以改文件」")
-    if new and new["access"] != schedules.READ and (old is None or new["access"] != old["access"] or new["prompt"] != old["prompt"]):
+    if touched and re.search(r"(?<![不别勿])(?<![不别勿]要)(?<![不别勿]能)(?:删除|删掉|删了|清空|移走|\bdelete\b|\bremove\b)", new["prompt"], re.I):
+        warn.append("里面写着要删东西。没人看着的时候删除一律不让，做不成；不是你要的就点拒绝，让它去掉")
+    if touched and new["access"] != schedules.READ:
         warn.append("到时候没有人看着，它做的事不会再一步一步问你")
-    if new and new["when"]["repeat"] in watches.KINDS:
+    if new and new["when"]["repeat"] in watches.KINDS and (old is None or new["when"] != old["when"]):
         warn.append("有事就跑，两次之间至少隔 5 分钟，每跑一次都要花模型的钱")
     if warn:
         lines.append("\n" + "\n".join(f"⚠️ {w}" for w in warn))
