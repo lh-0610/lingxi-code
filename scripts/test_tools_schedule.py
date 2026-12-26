@@ -23,7 +23,7 @@ class Card:
         if pm.check_command(session.current_session(), text, kind=kind, tool=tool).allowed:
             return True, ""
         self.seen.append(text)
-        assert kind == pm.KIND_SCHEDULE
+        assert kind == pm.KIND_SCHEDULE and text, "空白的卡不能拿去问人"
         if self.meanwhile:
             self.meanwhile()
         return self.yes, "" if self.yes else "先不要"
@@ -133,6 +133,23 @@ def test_what_is_changed_is_on_the_card(do):
     assert "和现在的一样" in out and card == ""
 
 
+def test_changing_only_the_time_or_the_pattern(do, workspace):  # noqa: F811
+    do(action="create", name="月报", prompt="写", repeat="monthly", day="15", at="08:00")
+    (month,) = schedules.listed()
+    do(action="update", task_id=month["id"], at="10:00")
+    assert schedules.get(month["id"])["when"] == {"repeat": "monthly", "at": "10:00", "day": 15}
+    do(action="create", name="收发票", prompt="登记", repeat="files", folder=str(workspace))
+    files = schedules.listed()[1]["id"]
+    do(action="update", task_id=files, match="*.pdf")
+    assert schedules.get(files)["when"] == {"repeat": "files", "folder": str(workspace), "match": "*.pdf"}
+    do(action="create", name="一次", prompt="看", repeat="once", day="2026-12-30", at="08:00")
+    once = schedules.listed()[2]["id"]
+    do(action="update", task_id=once, at="10:00")
+    assert schedules.get(once)["when"] == {"repeat": "once", "at": "10:00", "date": "2026-12-30"}
+    out, card = do(action="update", task_id=month["id"], repeat="files")
+    assert "folder 没写" in out and card == "", "换了一种，原来的那几项不能混进来"
+
+
 def test_switching_off_and_deleting(do):
     do(**{**DAILY, "repeat": "once", "day": "2026-12-25", "at": "14:00"})
     task = schedules.listed()[0]["id"]
@@ -161,6 +178,8 @@ def test_changed_in_settings_while_it_was_asked(do):
 def test_not_without_a_card(workspace, apart):  # noqa: F811
     """绕过确认卡直接叫它：不做。"""
     assert "没有做" in T.schedule_task.invoke(DAILY) and schedules.listed() == []
+    assert T.confirmation(DAILY)[0] and T.confirmation({**DAILY, "at": "写错了"})[1]
+    assert "没有做" in T.schedule_task.invoke(DAILY) and schedules.listed() == [], "后来那张没画出来，不能拿前一张顶"
 
 
 def test_a_second_one_of_the_same_name(do):
