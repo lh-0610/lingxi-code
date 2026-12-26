@@ -10,7 +10,7 @@ from langchain_core.tools import tool
 
 from . import win_rights
 from .limits import GIT_DIFF_OVERVIEW_MAX_CHARS
-from .tools_common import _elsewhere, _project_cwd, _resolve_path, _shown_path, confined, seen_from, work_root
+from .tools_common import _elsewhere, _path_inside, _project_cwd, _resolve_path, _shown_path, confined, seen_from, work_root
 from .verification import covers as _v_covers
 from .verification import mark_diff_reviewed as _v_mark_diff_reviewed
 from .verification import record_diff_files as _v_record_diff_files
@@ -20,23 +20,50 @@ from .verification import record_diff_side as _v_record_diff_side
 # 本模块调 git 一律用它开头。git 默认 core.quotepath=true：中文文件名在 ls-files / diff / status 里是
 # 带引号的八进制转义串（"\\350\\257\\264..."），拿去 open() 读不到——新建的中文文件 git_diff 一直「读取失败」，
 # 任务只能按没验证收尾；给模型看的 status 也是一串转义
-# --literal-pathspecs：路径照字面认。不带的话 `:(top)别处`、`:/别处`、`:(glob)../别处/*` 这类写法是从仓库根算的——项目是仓库的
-# 子目录时，git_diff(path=":(top)secret") 就把项目外没跟踪的文件整份读出来了（confined 只看它当文件名时在不在项目里）
-_GIT_PLAIN = ("git", "-c", "core.quotepath=false")
-_GIT = (*_GIT_PLAIN, "--literal-pathspecs")
-# 默认就带、不靠每个调用的地方记得加：漏加的后果是悄悄读到项目外。个别命令不认这个选项（check-ignore 直接报错退出），
-# 那是响的，它们用 _GIT_PLAIN，并且只拿程序自己记的路径去问
+_GIT = ("git", "-c", "core.quotepath=false")
+# 只看不改的那几条用：不顺手刷新暂存区（.git/index）。刷新要拿 index.lock，会和用户自己正在跑的 git 抢；项目是仓库的子目录时，
+# 那还是只读工具在项目外面的一次写。管得住 git status；git diff 发现「时间变了、内容没变」的文件时自己还是会刷新
+# （diff.autoRefreshIndex，关掉的话这种文件会被当成有改动，所以不关）
+_GIT_LOOK = (*_GIT, "--no-optional-locks")
 
 
-_NOT_A_PATH = "失败：path 要写一个文件或目录的路径，不认通配符（* ?）。要看一个目录里的就写那个目录。"
+def _lit(path: str) -> str:
+    """交给 git 的路径照字面认：前面加 `:(literal)`。不加的话 `:(top)别处`、`:/别处`、`:(glob)../别处/*` 这类写法是从仓库根
+    算的——项目是仓库的子目录时，git_diff(path=":(top)secret") 就把项目外没跟踪的文件整份读出来了（confined 只看它当文件名时
+    在不在项目里）。
+
+    **不能图省事给整条命令加 --literal-pathspecs**：git 会把它写成环境变量 GIT_LITERAL_PATHSPECS=1 传给它起的所有程序，
+    提交、推送、切分支时跑的钩子里按通配符做的检查（`git diff --cached --name-only -- '*.py'`）一个文件都配不上，
+    悄悄就不查了（这样做过一版，第六轮评审查出来的）。"""
+    return ":(literal)" + path
+
+
+_NOT_A_PATH = "失败：path 要写一个文件或目录的路径，不认通配符（* ?）和 `:(…)`、`:!…` 这类写法。要看一个目录里的就写那个目录。"
 
 
 def _has_wildcard(path) -> bool:
-    """path 里写了通配符。交给 git 的路径是照字面认的（见 _GIT），照收的话一个都配不上、回的是「没有改动」，模型会当真。"""
+    """path 里写了通配符，或者是 git 的 `:(top)…`、`:!排除` 这类写法。交给 git 的路径是照字面认的（见 _lit），照收的话一个都
+    配不上、回的是「没有改动」，模型会当真。（Windows 上文件名不会以冒号开头，也不会有 * ?。）"""
     if not isinstance(path, str):
         return False
     rest = path[4:] if path[:4] in ("\\\\?\\", "//?/") else path          # 超长路径的前缀 \\?\ 里那个问号不算
-    return "*" in rest or "?" in rest
+    return "*" in rest or "?" in rest or rest.lstrip().startswith(":")
+
+
+def _stays_inside(cwd: str):
+    """给一个判断：cwd 里的这个相对名字（git 列出来的），实际还在不在 cwd 里。往上走的（../x）不在；项目里的目录联接、符号链接
+    可以指到外面，照着名字去读就读到外面了——点名那个路径会被拒绝，可从项目根一扫就顺着走出去了。按目录记着，不每个文件都问系统。"""
+    seen = {}
+
+    def inside(rel: str) -> bool:
+        if os.path.isabs(rel) or ".." in rel.split("/"):
+            return False
+        folder = os.path.dirname(rel)
+        if folder not in seen:
+            seen[folder] = not folder or _path_inside(os.path.join(cwd, folder), cwd)
+        full = os.path.join(cwd, rel)
+        return seen[folder] and (not os.path.islink(full) or _path_inside(full, cwd))
+    return inside
 
 
 def _mark_reviewed(root):
@@ -258,7 +285,7 @@ def _ignored(cwd: str, full_paths) -> set:
     if not names:
         return set()
     try:
-        done = win_rights.git([*_GIT_PLAIN, "check-ignore", "-z", "--stdin"], cwd=cwd, input="\0".join(names).encode("utf-8"), capture_output=True, timeout=10)
+        done = win_rights.git([*_GIT, "check-ignore", "-z", "--stdin"], cwd=cwd, input="\0".join(names).encode("utf-8"), capture_output=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return set()
     return {names[n] for n in done.stdout.decode("utf-8", "replace").split("\0") if n in names} if done.returncode == 0 else set()
@@ -308,9 +335,10 @@ def _uncovered_changes(cwd):
         return [line for line in (done.stdout or "").splitlines() if line.strip()]
 
     try:
-        staged_files = _names([*_GIT, "diff", "--cached", "--name-only", "--relative"])
+        staged_files = _names([*_GIT_LOOK, "diff", "--cached", "--name-only", "--relative"])
         # --exclude-standard 尊重 .gitignore：构建产物、缓存不该被当成"未审阅的改动"
-        untracked = _names([*_GIT, "ls-files", "--others", "--exclude-standard"])
+        inside = _stays_inside(cwd)
+        untracked = [f for f in _names([*_GIT_LOOK, "ls-files", "--others", "--exclude-standard"]) if inside(f)]
     except subprocess.TimeoutExpired:
         return [], [], "核对超时（10s）"
     except Exception as e:
@@ -332,9 +360,10 @@ def _untracked_as_diff(cwd, path, max_chars):
 
     返回 (文本, 已整份给出的文件, 范围内全部新文件)。被 .gitignore 忽略的不算。
     """
-    listing = _git_text(cwd, ["ls-files", "--others", "--exclude-standard", "--", path or "."])
-    # 往上走出去的名字（../别处/x）不要：下面要照着名字去读文件，读的得是 cwd 里面的
-    files = [f for f in (listing or "").splitlines() if f.strip() and not os.path.isabs(f) and ".." not in f.split("/")]
+    listing = _git_text(cwd, ["ls-files", "--others", "--exclude-standard", "--", _lit(path or ".")])
+    # 往上走出去的名字（../别处/x）、顺着目录联接走到外面的不要：下面要照着名字去读文件，读的得是 cwd 里面的
+    inside = _stays_inside(cwd)
+    files = [f for f in (listing or "").splitlines() if f.strip() and inside(f)]
     parts, shown = [], []
     for rel in files[:_NEW_FILES_MAX]:
         head = f"diff --git a/{rel} b/{rel}\nnew file (git 还没跟踪)\n--- /dev/null\n+++ b/{rel}"
@@ -487,23 +516,23 @@ def _changed_in_dir(cwd: str, rel_scope: str) -> list[str] | None:
     未暂存 + 已暂存 + 未跟踪**全都算**，调用方看的是不是暂存区都一样：判"目录看全了没有"
     时，只数暂存区就会把没暂存的改动当成不存在，逐个看完暂存文件即可替整个目录背书。
     """
-    scope = ["--", rel_scope] if rel_scope else []
-    files = []
+    scope = ["--", _lit(rel_scope)] if rel_scope else []
+    files, inside = [], _stays_inside(cwd)
     for args in (["diff", "--name-only", "--relative", *scope],
                  ["diff", "--cached", "--name-only", "--relative", *scope],
-                 ["ls-files", "--others", "--exclude-standard", "--", rel_scope or "."]):
+                 ["ls-files", "--others", "--exclude-standard", "--", _lit(rel_scope or ".")]):
         out = _git_text(cwd, args)
         if out is None:
             return None
-        files += [ln for ln in out.splitlines() if ln.strip()]
+        files += [ln for ln in out.splitlines() if ln.strip() and (args[0] != "ls-files" or inside(ln))]
     return files
 
 
 def _unstaged_leftovers(cwd: str, path: str) -> bool:
     """暂存区之外还有没有改动（未暂存 + 未跟踪）。枚举不出来按"有"算——不知道就不放行。"""
-    scope = ["--", path] if path else []
+    scope = ["--", _lit(path)] if path else []
     for args in (["diff", "--name-only", "--relative", *scope],
-                 ["ls-files", "--others", "--exclude-standard", "--", path or "."]):
+                 ["ls-files", "--others", "--exclude-standard", "--", _lit(path or ".")]):
         out = _git_text(cwd, args)
         if out is None or out.strip():
             return True
@@ -520,7 +549,7 @@ def _other_side_changes(cwd: str, path: str, staged: bool) -> set[str] | None:
     if not staged:
         args.append("--cached")
     if path:
-        args.extend(["--", path])
+        args.extend(["--", _lit(path)])
     out = _git_text(cwd, args)
     if out is None:
         return None
@@ -604,7 +633,7 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
         # 只打开 backend/），默认输出给的是 backend/src/a.py，按项目根拼就成了
         # backend/backend/src/a.py——审阅记录指向不存在的路径，按文件记和目录反判全失效。
         # 顺带把范围也收到项目内，与 _untracked_as_diff（ls-files 本来就相对 cwd）一致。
-        cmd = [*_GIT, "diff", "--relative"]
+        cmd = [*_GIT_LOOK, "diff", "--relative"]
 
         if staged:
             cmd.append("--staged")
@@ -617,7 +646,7 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
                 return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
             if seen_from(cwd):
                 path = os.path.realpath(resolved)     # 相对路径是从项目根算的，到附加目录里跑要给完整的
-            cmd.extend(["--", path])
+            cmd.extend(["--", _lit(path)])
 
         result = win_rights.git(
             cmd, cwd=cwd,
@@ -773,7 +802,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
         if not cwd:
             return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
         cmd = [
-            *_GIT, "log",
+            *_GIT_LOOK, "log",
             "-n", str(limit),
             "--date=short",
             "--pretty=format:%h %ad %s",
@@ -781,7 +810,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
         ]
 
         if path:
-            cmd.extend(["--", os.path.realpath(resolved) if seen_from(cwd) else path])
+            cmd.extend(["--", _lit(os.path.realpath(resolved) if seen_from(cwd) else path)])
 
         result = win_rights.git(
             cmd, cwd=cwd,
@@ -803,6 +832,9 @@ def git_log(path: str = "", limit: int = 15) -> str:
 
         if len(output) > 8000:
             output = output[:8000] + "\n\n... [输出已截断，可减小 limit 或用 path 限定查看]"
+        if not path and (_git_text(cwd, ["rev-parse", "--show-prefix"]) or "").strip():
+            # 项目只是仓库里的一个子目录：只有标题、下面没列文件的提交不是空提交，它动的是仓库别处
+            output = output.rstrip("\n") + "\n\n（改动的文件只列这个项目目录里的；只有标题的提交动的是仓库别处）"
         return seen_from(cwd) + output
 
     except FileNotFoundError:
@@ -838,6 +870,8 @@ def _git_capture(cmd, cwd, most_bytes: int, seconds: float) -> tuple:
     from .win_job import Group
     # 不许它为了补缺的对象去连远端（部分克隆的仓库里，一个不存在的 hash 就会带起 remote.*.uploadpack 配的程序）
     env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+    for name in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+        env.pop(name, None)                              # 环境里设了这些的话，ls-tree 直接报「不支持」；路径怎么认由 _lit 定
     # 它起的别的程序也在这个组里：它自己先退了、别的还占着管道时，照父子关系找不到它们
     proc, group = Group.start(win_rights.popen, cmd, cwd=cwd, env=win_rights.git_env(env, cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     got = {"out": b"", "more": False, "err": b""}
@@ -897,7 +931,7 @@ def _shown_text(raw: bytes, cut: bool = False) -> str:
 
 _PARTIAL_CLONE = "这个仓库是部分克隆的（克隆时带了 --filter），要看的内容还没取到本机。这个工具不会自己联网去取；要看就用 run_command 跑 git show / git diff，会先问用户。"
 # git_show 起的每一条 git 都带着：不验签名（gpg）、不问 fsmonitor（看暂存区的那份文件时会去起它配的程序）
-_SHOW_GIT = (*_GIT, "-c", "log.showSignature=false", "-c", "core.fsmonitor=false")
+_SHOW_GIT = (*_GIT_LOOK, "-c", "log.showSignature=false", "-c", "core.fsmonitor=false")
 # rev-parse 说「认不出这个版本」的那几句，按一行的开头认（小写）。不按「里面有没有这个词」认：别的报错里带着完整路径，
 # 文件夹叫 blog for mom、this repo only has docs 的时候，配置坏了也成了「找不到这个版本」
 _NO_SUCH_REV = ("fatal: needed a single revision", "fatal: ambiguous argument '", "fatal: bad revision '", "fatal: not a valid object name", "fatal: invalid object name",
@@ -959,7 +993,7 @@ def _entry(cwd, at, spelling, seconds) -> tuple:
         return (found, "tree") if found and at else ("", "")
     if os.path.isabs(spelling) or ".." in spelling.replace("\\", "/").split("/"):
         return "", ""
-    cmd = [*_SHOW_GIT, "ls-tree", "-z", at, "--", "./" + spelling] if at else [*_SHOW_GIT, "ls-files", "--stage", "-z", "--", "./" + spelling]
+    cmd = [*_SHOW_GIT, "ls-tree", "-z", at, "--", _lit("./" + spelling)] if at else [*_SHOW_GIT, "ls-files", "--stage", "-z", "--", _lit("./" + spelling)]
     raw, whole, code, err, late = _git_capture(cmd, cwd, 200000, seconds)
     if late:
         raise _took_too_long("在那个版本里找这个文件用了太久")
@@ -1000,7 +1034,7 @@ def _rev_hash(cwd, rev, seconds=10.0) -> str:
     # 最后一句照样是「Needed a single revision」，只看它的话仓库坏了也成了「没有这个版本」
     said = [line.strip() for line in stderr.splitlines() if line.strip() and not line.lstrip().lower().startswith("hint:")]
     if any(not line.lower().startswith(_NO_SUCH_REV) for line in said):
-        raise _ShowFailed(f"git 执行出错: {stderr.strip()[:2000]}")
+        raise _ShowFailed("git 执行出错: " + "\n".join(said)[:2000])        # hint: 那几行不带：短 hash 撞了几个对象时，那是一张候选对象的单子
     return ""
 
 
@@ -1027,6 +1061,7 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
         path: 限定文件或目录。
         max_chars: 最多返回多少字。
     """
+    import re
     import time
     try:
         import shutil as _shutil
@@ -1070,7 +1105,9 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
                 kind, said = _kind(cwd, obj, left())
                 if not kind and any(line.lstrip().lower().startswith("error:") for line in said.splitlines()):
                     raise _ShowFailed(f"git 执行出错: {said[:2000]}")       # 对象在，可是坏了（文件是空的、解不开）：不是「没有这个版本」
-                if not kind:                             # 写了一个完整的 hash，仓库里没有这个对象
+                # 写了一个完整的 hash、仓库里没有这个对象；或者写的就是一串 hash、认出来的不是提交——后一种也只说「找不到」：
+                # 猜一个文件的内容、自己算出对象的 hash 来问，答「是一个文件」就等于告诉它仓库里（项目外也算）有这份内容
+                if not kind or (kind != "commit" and re.fullmatch(r"[0-9a-fA-F]{4,64}", one)):
                     raise _ShowFailed(gone)
                 if kind != "commit":
                     what = {"tree": "一个目录", "blob": "一个文件的内容"}.get(kind, "别的东西")
@@ -1111,7 +1148,7 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
             cmd = [*_SHOW_GIT, "show", "--relative", "--stat", "--patch", *plain, "--date=short", "--format=%h %an %ad%n%s%n%b", "--end-of-options", at]
         cmd.append("--")
         if path and not blob:
-            cmd.append(os.path.realpath(resolved) if seen_from(cwd) else path)
+            cmd.append(_lit(os.path.realpath(resolved) if seen_from(cwd) else path))
         try:
             limit = max(1000, min(int(max_chars), _SHOW_MAX_CHARS))
         except (TypeError, ValueError):
@@ -1187,7 +1224,7 @@ def _norm_rel(path: str) -> str:
 
 def _git_text(cwd: str, args: list[str], timeout: float = 5) -> str | None:
     try:
-        r = win_rights.git([*_GIT, *args], cwd=cwd, capture_output=True, text=True,
+        r = win_rights.git([*_GIT_LOOK, *args], cwd=cwd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout,
                            stdin=subprocess.DEVNULL)
     except Exception:
@@ -1530,7 +1567,7 @@ def _validate_git_paths(paths, root: str) -> tuple[list[str] | None, str]:
             return None, f"失败：路径无效（非空字符串）：{p!r}"
         p_clean = _shown_path(p.strip())
         # 拒绝通配符 / shell 危险字符。[ ] 是合法文件名（Next.js 的 [id].tsx），不拦：
-        # git 那边用 --literal-pathspecs，不会当通配展开
+        # git 那边路径是照字面认的（_lit），不会当通配展开
         if "*" in p_clean or "?" in p_clean:
             return None, f"失败：不允许通配符 '{p_clean}'（只允许具体路径）。"
         if any(c in p_clean for c in ("&", "|", ";", "$", "`", "\n", "\r")):
@@ -1575,7 +1612,8 @@ def _git_status(cwd: str, max_chars: int) -> str:
             return "当前项目不是 git 仓库。" if not seen_from(cwd) else "不是 git 仓库。"
 
         result = win_rights.git(
-            [*_GIT, "status", "--short", "--branch"],
+            # `-- .`：项目是仓库的子目录时只列这个目录里的。不带的话整个仓库的都列出来——项目外改过的、暂存的、没跟踪的文件名
+            [*_GIT_LOOK, "status", "--short", "--branch", "--", "."],
             cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
             stdin=subprocess.DEVNULL,
@@ -1647,7 +1685,7 @@ def git_stage(paths: list[str]) -> str:
         if err:
             return err
 
-        cmd = [*_GIT, "add", "--"] + rel_paths
+        cmd = [*_GIT, "add", "--"] + [_lit(p) for p in rel_paths]
         result = win_rights.git(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
@@ -1699,7 +1737,7 @@ def git_unstage(paths: list[str]) -> str:
             return err
 
         # 优先用 git restore --staged（Git 2.23+），不支持则降级到 git reset --
-        cmd = [*_GIT, "restore", "--staged", "--"] + rel_paths
+        cmd = [*_GIT, "restore", "--staged", "--"] + [_lit(p) for p in rel_paths]
         result = win_rights.git(
             cmd, cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
@@ -1707,7 +1745,7 @@ def git_unstage(paths: list[str]) -> str:
         )
         if result.returncode != 0:
             # 降级
-            cmd = [*_GIT, "reset", "--"] + rel_paths
+            cmd = [*_GIT, "reset", "--"] + [_lit(p) for p in rel_paths]
             result = win_rights.git(
                 cmd, cwd=cwd, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=30,

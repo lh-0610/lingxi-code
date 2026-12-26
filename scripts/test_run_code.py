@@ -113,3 +113,17 @@ def test_ui_summary_uses_description_or_first_line():
     assert describe_tool_call("run_code", {"code": "x = 1\nprint(x)", "description": "读两个文件"})[1] == "读两个文件"
     assert describe_tool_call("run_code", {"code": "x = 1\nprint(x)"})[1] == "x = 1"
     assert describe_tool_call("run_code", {"code": "   "})[1] == ""
+
+
+def test_a_session_limited_to_some_tools_gets_only_those_in_a_program(proj):
+    """只读子 Agent 的工具表里没有 git_status，可程序里 tools.git_status() 以前照样调得到：run_code 不看会话准用哪些工具。"""
+    from src import session
+    sess = session.current_session()
+    old = sess.allowed_tools
+    sess.allowed_tools = {"read_file", "search_files", "run_code"}
+    try:
+        out = run_program("print(tools.read_file('a.py').splitlines()[0])\nreturn tools.git_status()\n")
+        assert "def send" in out and "run_code 里没有 tools.git_status" in out and "read_file、search_files" in out and "git_diff" not in out
+    finally:
+        sess.allowed_tools = old
+    assert "run_code 里没有 tools.git_status" not in run_program("return tools.git_status()\n")

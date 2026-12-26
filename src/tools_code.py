@@ -125,15 +125,22 @@ class _Tools:
     def __getattr__(self, name):
         # 只有没这个工具时才走到这里：原来报 "'_Tools' object has no attribute 'check_code'"，
         # 模型看不出是"这里不让用"还是"拼错了"
-        raise AttributeError(f"run_code 里没有 tools.{name}：这里只能调只读工具（{'、'.join(CODE_TOOL_NAMES)}）。"
+        names = self.__dict__.get("_names") or CODE_TOOL_NAMES
+        raise AttributeError(f"run_code 里没有 tools.{name}：这里只能调只读工具（{'、'.join(names)}）。"
                              "改文件、跑命令、跑测试、静态检查请直接调对应的工具")
 
     def __init__(self, calls):
+        from . import session as _session
         from .tools import get_tool_map
         tool_map = get_tool_map()
-        for name in CODE_TOOL_NAMES:
-            if name in tool_map:
-                setattr(self, name, self._wrap(tool_map[name], calls))
+        # 这个会话只准用一部分工具时（只读子 Agent），程序里也只有那一部分：不然工具表里没给它的，写一行 tools.xxx() 就调到了
+        try:
+            allowed = getattr(_session.current_session(), "allowed_tools", None)
+        except Exception:
+            allowed = None
+        self.__dict__["_names"] = tuple(n for n in CODE_TOOL_NAMES if n in tool_map and (not allowed or n in allowed))
+        for name in self._names:
+            setattr(self, name, self._wrap(tool_map[name], calls))
 
     @staticmethod
     def _wrap(t, calls):

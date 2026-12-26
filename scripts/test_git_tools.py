@@ -1191,14 +1191,16 @@ class TestGitShowAfterReview:
         assert len(last) == 5 and len(seen) > 5
         for cmd, _env in seen:                               # 中间那几条：剥到提交的只拿 hash；找文件的是「hash -- ./项目里的路径」，照字面
             if "ls-tree" in cmd:
-                assert cmd[cmd.index("ls-tree") + 1:] == ["-z", head, "--", "./a.py"], cmd
+                assert cmd[cmd.index("ls-tree") + 1:] == ["-z", head, "--", ":(literal)./a.py"], cmd
+            # 路径是一个一个标成「照字面」的，不给整条命令加 --literal-pathspecs（那会变成环境变量传给钩子）
+            assert "--literal-pathspecs" not in cmd and "--no-optional-locks" in cmd, cmd
             if "rev-parse" in cmd and "--verify" not in cmd:
                 assert all(re.fullmatch(r"[0-9a-f]{40}\^\{commit\}", a) for a in cmd[cmd.index("rev-parse") + 1:]), cmd
         file_at_head = _git(history, "rev-parse", "HEAD:a.py")
         # 交给 show / diff 的一律是 hash（文件也是它那个对象的 hash），后面总跟一个 --：模型写的字一个都到不了这里
         for cmd, (revs, path) in zip(last, (([head], ""), ([main, head], ""), ([file_at_head], ""), ([head], "a.py"), ([main, head], ""))):
             at = cmd.index("--end-of-options")
-            assert cmd[at + 1:at + 1 + len(revs)] == revs and cmd[at + 1 + len(revs)] == "--" and cmd[at + 2 + len(revs):] == ([path] if path else []), cmd
+            assert cmd[at + 1:at + 1 + len(revs)] == revs and cmd[at + 1 + len(revs)] == "--" and cmd[at + 2 + len(revs):] == ([":(literal)" + path] if path else []), cmd
             assert {"--no-ext-diff", "--no-textconv", "--submodule=short"} <= set(cmd[:at])
         for cmd, _env in seen:
             if "rev-parse" in cmd and "--verify" in cmd:
@@ -1499,7 +1501,7 @@ class TestGitShowAfterFourthReview:
         """范围的一头写成一棵树：--relative 只按「proj/」这个名字筛，legacy 那棵树里 proj/ 下面的文件就当成项目里的给出来了。"""
         out = git_show.func(rev, max_chars=60000)
         assert "TOP-SECRET" not in out and "credentials" not in out and "outside.txt" not in out and "diff --git" not in out, out[:300]
-        assert out.startswith("失败："), out[:200]
+        assert out.startswith(("失败：", "找不到")), out[:200]         # 写的就是一串 hash 的，只说找不到（见第六轮：不告诉它仓库里有没有这个对象）
 
     def test_an_object_that_is_not_a_commit_is_not_shown_by_its_hash(self, twin):
         """直接给一个文件、一棵树的 hash（别的输出里的 index abc..def 就有）：以前照样给内容，项目外的也给。"""
@@ -1508,7 +1510,8 @@ class TestGitShowAfterFourthReview:
         for rev in (blob, blob[:8], tree, f"{EMPTY_TREE}..{tree}", f"{tree}:proj/credentials.env", f"{tree}:credentials.env"):
             out = git_show.func(rev, max_chars=60000)
             assert "TOP-SECRET" not in out and "credentials.env |" not in out and "diff --git" not in out, (rev, out[:300])
-            assert "不是一个提交" in out, (rev, out[:200])
+            assert out.startswith("找不到"), (rev, out[:200])
+        assert "不是一个提交" in git_show.func("HEAD^{tree}"), "不是写的 hash 的，照样告诉它该怎么写"
         assert "inside = 1" in git_show.func("HEAD:src/a.py"), "正常的还看得了"
 
     def test_a_range_end_written_as_a_file_is_refused_without_asking_git(self, twin, monkeypatch):
@@ -1813,3 +1816,122 @@ class TestGitPathsAreLiteral:
         there.mkdir(parents=True)
         (there / "HEAD").write_text("ref: refs/remotes/origin/main\n", encoding="utf-8")
         assert git_show.func("origin").startswith("找不到") and "+x = 2" in git_show.func("main")
+
+
+# ── 第六轮评审（只审第五轮的修复，2026-12-27）真跑出来的 ──
+
+class TestHooksSeeAnUntouchedEnvironment:
+    """上一轮给所有 git 命令加了 --literal-pathspecs。git 把它写成环境变量 GIT_LITERAL_PATHSPECS=1 传给它起的所有程序：
+    提交时跑的钩子里按通配符做的检查一个文件都配不上，悄悄不查了，提交照样成功。"""
+
+    def _hook(self, repo, name, note):
+        hook = repo / ".git" / "hooks" / name
+        hook.write_text("#!/bin/sh\n"
+                        f'echo "LIT=[$GIT_LITERAL_PATHSPECS]" >> "{note.as_posix()}"\n'
+                        f"git diff --cached --name-only -- '*.py' >> \"{note.as_posix()}\"\n"
+                        "if git diff --cached --name-only -- '*.py' | grep -q bad; then echo 'bad.py 不许提交' >&2; exit 1; fi\n", encoding="utf-8", newline="\n")
+
+    def test_a_pre_commit_hook_that_uses_a_wildcard_still_stops_the_commit(self, history, tmp_path_factory):
+        note = tmp_path_factory.mktemp("hook") / "seen.txt"
+        self._hook(history, "pre-commit", note)
+        (history / "bad.py").write_text("DO-NOT-COMMIT\n", encoding="utf-8")
+        assert "bad.py" in git_stage.func(["bad.py"])
+        out = git_commit.func("加上 bad")
+        seen = note.read_text(encoding="utf-8")
+        assert "LIT=[]" in seen and "bad.py" in seen, seen
+        assert "成功" not in out and "bad.py 不许提交" in out, out[:300]
+        assert "bad.py" not in _git(history, "show", "--stat", "--format=", "HEAD")
+
+    def test_no_command_carries_the_global_option(self):
+        """源码里不再出现这个全局选项：要照字面的路径各自加 :(literal)。"""
+        import pathlib
+        for name in ("tools_git.py", "tools_git_remote.py"):
+            text = (pathlib.Path(__file__).parent.parent / "src" / name).read_text(encoding="utf-8")
+            assert '"--literal-pathspecs"' not in text, name
+
+    @pytest.mark.parametrize("name", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_NOGLOB_PATHSPECS"])
+    def test_other_pathspec_settings_in_the_environment_do_not_break_it(self, history, monkeypatch, name):
+        """环境里设了 git 别的全局路径选项：和「整条命令照字面」不能一起用，上一轮带 path 的 git_diff 直接报错。"""
+        monkeypatch.setenv(name, "1")
+        (history / "a.py").write_text("x = 3\n", encoding="utf-8")
+        assert "+x = 3" in git_diff.func(path="a.py") and git_show.func("HEAD:a.py").strip() == "x = 2"
+        assert "把 x 改成 2" in git_log.func(path="a.py")
+
+
+class TestReadOnlyGitToolsStayInTheProject:
+    def test_git_status_lists_only_the_project(self, untracked_outside):
+        """项目是仓库的子目录：git status 不带路径列的是整个仓库，项目外改过的、暂存的、没跟踪的文件名都出来。"""
+        repo = untracked_outside.parent
+        (repo / "secret" / "outside.txt").write_text("改了\n", encoding="utf-8")
+        (repo / "plan.txt").write_text("暂存的\n", encoding="utf-8")
+        _git(repo, "add", "plan.txt")
+        out = git_status.func()
+        assert "new.py" in out and "secret" not in out and "plan.txt" not in out and "notes.txt" not in out and "../" not in out, out
+
+    @pytest.mark.parametrize("tool, args", [(git_diff, {"path": ":!package-lock.json"}), (git_diff, {"path": ":(exclude)a.py"}), (git_log, {"path": ":/"}),
+                                            (git_show, {"rev": "HEAD", "path": ":(top)src"}), (git_diff, {"path": " :^src"})])
+    def test_a_path_that_starts_with_a_colon_is_refused_as_that(self, history, tool, args):
+        """git 的排除、从仓库根算这类写法（`:!x`、`:(top)x`）：照字面认以后一个都配不上，回「工作区干净」会被当真——直说不认。"""
+        (history / "a.py").write_text("x = 3\n", encoding="utf-8")
+        out = tool.func(**args)
+        assert "不认" in out and "干净" not in out and "没有提交历史" not in out, out[:200]
+
+    def test_git_log_says_when_a_commit_touched_only_other_places(self, nested):
+        assert "只有标题的提交动的是仓库别处" in git_log.func()
+
+    def test_git_log_in_a_project_that_is_the_repository_says_nothing_extra(self, history):
+        assert "仓库别处" not in git_log.func()
+
+    @pytest.mark.skipif(os.name != "nt", reason="目录联接是 Windows 的")
+    def test_a_junction_that_leads_out_is_not_followed(self, nested, tmp_path_factory):
+        """项目里有一个目录联接指到项目外：点名那个路径会被拒绝，可 git_diff() 把联接那头的文件当成没跟踪的新文件整份读出来。"""
+        import _winapi
+        elsewhere = tmp_path_factory.mktemp("elsewhere")
+        (elsewhere / "id_rsa.txt").write_text("ELSEWHERE-SECRET\n", encoding="utf-8")
+        (nested / "new.py").write_text("NEW_IN_PROJECT = 1\n", encoding="utf-8")
+        link = nested / "keys"
+        _winapi.CreateJunction(str(elsewhere), str(link))
+        try:
+            for args in ({}, {"path": "."}, {"path": "keys"}, {"path": "keys/id_rsa.txt"}):
+                out = git_diff.func(max_chars=30000, **args)
+                assert "ELSEWHERE-SECRET" not in out and "id_rsa" not in out, (args, out[:400])
+            assert "NEW_IN_PROJECT" in git_diff.func(max_chars=30000)
+        finally:
+            os.rmdir(link)
+
+    def test_looking_does_not_rewrite_the_index(self, history):
+        """git status 会顺手刷新暂存区：要拿 index.lock，和用户自己正在跑的 git 抢。只看不改的那几条带 --no-optional-locks。
+        （git diff 发现「时间变了、内容没变」的文件时自己还是会刷新，那个选项管不到它；关掉 diff.autoRefreshIndex 的话这种
+        文件会被当成有改动，所以不关——这里不拿它来量。）"""
+        index = history / ".git" / "index"
+        os.utime(history / "a.py", (1_000_000_000, 1_000_000_000))      # 文件的时间和暂存区里记的不一样了：git 会想刷新
+        before = (index.read_bytes(), index.stat().st_mtime_ns)
+        for tool, args in ((git_status, {}), (git_log, {}), (git_show, {"rev": "HEAD"}), (git_show, {"rev": ":a.py"}), (git_status, {})):
+            tool.func(**args)
+            assert (index.read_bytes(), index.stat().st_mtime_ns) == before, (tool.name, args)
+
+    def test_guessing_an_object_hash_tells_nothing(self, twin):
+        """猜一个文件的内容、自己算出对象的 hash 来问：答「是一个文件」就等于告诉它仓库里（项目外也算）有这份内容。"""
+        import hashlib
+        there = _git(twin.parent, "rev-parse", "HEAD:legacy/proj/credentials.env")
+        absent = hashlib.sha1(b"blob 9\0NOT-THERE").hexdigest()
+        assert git_show.func(there).replace(there, "H") == git_show.func(absent).replace(absent, "H")
+        assert git_show.func(there[:10]).replace(there[:10], "H") == git_show.func(absent[:10]).replace(absent[:10], "H")
+
+    def test_an_ambiguous_short_hash_does_not_list_the_candidates(self, history):
+        """短 hash 撞上几个对象时，git 的报错后面跟着一张候选对象的单子（hint: 015e012 blob）。"""
+        import hashlib
+        seen, pair = {}, None
+        for i in range(200000):
+            body = f"n = {i}\n".encode()
+            h = hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest()
+            if h[:4] in seen:
+                pair = (seen[h[:4]], body, h[:4])
+                break
+            seen[h[:4]] = body
+        (history / "one.txt").write_bytes(pair[0])
+        (history / "two.txt").write_bytes(pair[1])
+        _git(history, "add", "-A")
+        _git(history, "commit", "-q", "-m", "两个对象的 hash 开头四位一样")
+        out = git_show.func(pair[2])
+        assert "hint" not in out and " blob" not in out and "one.txt" not in out, out[:400]
