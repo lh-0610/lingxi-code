@@ -562,11 +562,21 @@ def _read_pr(number, repo) -> str:
     cwd = _repo(repo)
     host, slug, number = _which(cwd, number)
     owner, _, name = slug.partition("/")
-    got = json.loads(_gh(cwd, "api", "graphql", "--hostname", host, "-f", f"query={_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"))
-    pr = ((got.get("data") or {}).get("repository") or {}).get("pullRequest")
+    pr = _ask_github(cwd, host, _QUERY, owner, name, number, "pullRequest")
     if not pr:
         return _read_issue(cwd, host, owner, name, number)
     return _tell(number, pr)
+
+
+def _ask_github(cwd, host, query, owner, name, number, what):
+    """查一个 PR / issue，没有这个编号的返回 None。没有的时候 gh 不是回空，是带着「Could not resolve to a …」退出码 1。"""
+    try:
+        got = json.loads(_gh(cwd, "api", "graphql", "--hostname", host, "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"))
+    except _Refused as e:
+        if re.search(r"Could not resolve to an? (?:PullRequest|Issue)\b", str(e)):
+            return None
+        raise
+    return ((got.get("data") or {}).get("repository") or {}).get(what)
 
 
 _ISSUE = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){
@@ -577,8 +587,7 @@ closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number titl
 
 def _read_issue(cwd, host, owner, name, number) -> str:
     """没有这个编号的 PR，看是不是 issue：GitHub 上两样共用一套编号。"""
-    got = json.loads(_gh(cwd, "api", "graphql", "--hostname", host, "-f", f"query={_ISSUE}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"))
-    one = ((got.get("data") or {}).get("repository") or {}).get("issue")
+    one = _ask_github(cwd, host, _ISSUE, owner, name, number, "issue")
     if not one:
         raise _Refused(f"没有 #{number} 这个 PR 或 issue")
     nodes = lambda x: (x or {}).get("nodes") or []       # noqa: E731

@@ -240,6 +240,10 @@ def hub(repo, monkeypatch):
     def fake(cwd, *args, text=None):
         calls.append((args, text))
         got = answers.get(args[0] + " " + args[1], "")
+        if args[:2] == ("api", "graphql") and got:          # 没有这个编号时真的 gh 就是这样：退出码 1（2026-12-26 看公开仓库时见到的）
+            what = "pullRequest" if "pullRequest(number" in " ".join(args) else "issue"
+            if not json.loads(got)["data"]["repository"].get(what):
+                raise R._Refused(f"gh 报错：gh: Could not resolve to {'a PullRequest' if what == 'pullRequest' else 'an Issue'} with the number of 9.")
         if isinstance(got, Exception):
             raise got
         return got
