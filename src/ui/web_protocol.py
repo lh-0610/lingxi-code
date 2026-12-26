@@ -995,7 +995,7 @@ SetAction = Literal[
     "addModel", "editModel", "deleteModel", "revoke", "newCommand", "editCommand", "deleteCommand", "openMyCommands", "openProjectCommands",
     "newHook", "editHook", "deleteHook", "openMyHooks", "openProjectHooks", "rowOn", "rowOff",
     "newMemory", "editMemory", "deleteMemory", "keepMemory", "dropMemory", "newSchedule", "editSchedule", "deleteSchedule", "runSchedule",
-    "installPlugin", "showPlugin", "updatePlugin", "deletePlugin", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder", "usage"]
+    "installPlugin", "installPluginZip", "showPlugin", "updatePlugin", "deletePlugin", "browse", "roles", "logs", "config", "about", "addFolder", "dropFolder", "usage"]
 
 
 class SetButton(TypedDict):

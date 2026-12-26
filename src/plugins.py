@@ -1,7 +1,8 @@
 """插件：一个文件夹打包命令、操作手册、子 Agent、钩子和 MCP 服务，一次装好，一起开关、一起删。
 
 格式是 Claude Code 的：`.claude-plugin/plugin.json`（也认 `.lingxi-plugin/`，优先；没有也行，名字取文件夹名），
-`commands/`、`agents/`、`skills/`、`hooks/hooks.json`、`.mcp.json`。只从本机的文件夹装。
+`commands/`、`agents/`、`skills/`、`hooks/hooks.json`、`.mcp.json`。从本机的文件夹或 `.zip` 压缩包装（压缩包先安全解到系统
+临时文件夹里，再和文件夹走同一套规矩）；没有在线市场，模型自己不能装。
 
 - **装就是抄一份**到 `chat_memory/plugins/<名字>/`，里面放一个 `.installed.json`（从哪来、什么时候、开没开）。原来的文件夹
   以后怎么变都不影响；要新的点「更新」，重新看一遍再点头。没有 `.installed.json` 的文件夹不算装过，不加载。
@@ -19,14 +20,18 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import locale
+import ntpath
 import os
 import re
 import shutil
 import stat
 import sys
+import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from dataclasses import dataclass, field, replace
 
 from . import hooks as _hooks
@@ -37,6 +42,7 @@ from .win_job import alive
 
 MANIFESTS = (".lingxi-plugin", ".claude-plugin")
 MARK = ".installed.json"
+UNPACKED = "lingxi-plugin-"              # 解压缩包用的临时文件夹，名字的开头
 MAX_JSON, MAX_FILES, MAX_BYTES = 256 * 1024, 20_000, 300 * 1024 * 1024
 MAX_EACH, MAX_HOOKS, MAX_RUN = 100, 60, 4000            # 一样最多几个；钩子最多几个、一条命令多长：再多用户看不过来
 ROOT, DATA, PROJECT = "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR"
@@ -62,7 +68,8 @@ class Plugin:
     unused: tuple = ()           # 用不上的，一样一句
     start_on: bool = True        # 作者想不想装上就开
     enabled: bool = True
-    source: str = ""             # 从哪个文件夹装的
+    source: str = ""             # 从哪个文件夹（压缩包：那个 .zip）装的
+    via: str = ""                # 来源是哪一种："" 是文件夹，"zip" 是压缩包
     problem: str = ""            # 装过，可是现在读不了
     written: str = ""            # 会自己跑的那几处，文件里原样写的内容的指纹
 
@@ -239,15 +246,15 @@ def _read_servers(parts, unused) -> dict:
     return out
 
 
-def read(folder, name="") -> Plugin:
+def read(folder, name="", what="这个文件夹", pick="选里面的一个文件夹") -> Plugin:
     """一个文件夹里有哪些东西。name：没写名字时叫什么（默认是文件夹名）。不像插件的抛 ValueError，话能直接给用户看；读不了抛 OSError。"""
     root = os.path.realpath(folder)
     if not os.path.isdir(root):
         raise ValueError("这个文件夹不在了")
     manifest = next((m for d in MANIFESTS if (m := _json(os.path.join(root, d, "plugin.json")))), {})
     name = str(manifest.get("name") or name or os.path.basename(root)).strip()
-    if not NAME_RE.match(name):
-        raise ValueError(f"插件的名字「{name[:60]}」不能用：只能有字母、数字、汉字、- 和 _，不超过 40 个字")
+    if not NAME_RE.match(name) or _device(name):       # 设备名：它的文件夹建不出来，报出来的却是「已经在了」
+        raise ValueError(f"插件的名字「{name[:60]}」不能用：只能有字母、数字、汉字、- 和 _，不超过 40 个字，也不能是 nul、con、com1 这类 Windows 的设备名")
     unused = [f"{word}" for key, file, word in _UNUSED if key and manifest.get(key) or file and os.path.exists(os.path.join(root, file))]
     parts = [list(_parts(root, manifest, *which, unused)) for which in (("hooks", os.path.join("hooks", "hooks.json"), "hooks"), ("mcpServers", ".mcp.json", "mcpServers"))]
     commands, servers = _commands(root, manifest, unused), _read_servers(parts[1], unused)
@@ -256,7 +263,7 @@ def read(folder, name="") -> Plugin:
     if wants := manifest.get("dependencies"):
         unused.append("它还要别的插件，要用得自己装：" + "、".join(str(d.get("name", d) if isinstance(d, dict) else d)[:60] for d in (wants if isinstance(wants, (list, dict)) else [wants])))
     if not (commands or agents or skills or found or servers):
-        raise ValueError(_not_one(root) if not unused else "里面没有灵犀用得上的东西：" + "、".join(unused))
+        raise ValueError(_not_one(root, what, pick) if not unused else "里面没有灵犀用得上的东西：" + "、".join(unused))
     if len(found) > MAX_HOOKS or any(len(h.run) > MAX_RUN for h in found) or len(json.dumps(servers)) > MAX_JSON // 8:
         raise ValueError(f"钩子或 MCP 服务太多、太长，没法让你看清楚它要运行什么，不装（钩子最多 {MAX_HOOKS} 个，一条命令最多 {MAX_RUN} 字）")
     for word, had in (("命令", commands), ("手册", skills), ("子 Agent", agents)):
@@ -267,7 +274,7 @@ def read(folder, name="") -> Plugin:
                   tuple(skills[:MAX_EACH]), tuple(found), servers, tuple(dict.fromkeys(unused)), manifest.get("defaultEnabled") is not False, written=_sum(parts))
 
 
-def _not_one(root) -> str:
+def _not_one(root, what="这个文件夹", pick="选里面的一个文件夹") -> str:
     """选的不是插件：是一堆插件的合集就说选哪个。"""
     inside = []
     try:
@@ -279,8 +286,158 @@ def _not_one(root) -> str:
     except (OSError, ValueError):
         pass
     if inside:
-        return f"这里面有 {len(inside)} 个插件，要一个一个装。选里面的一个文件夹：" + "、".join(os.path.normpath(p) for p in inside[:20]) + ("……" if len(inside) > 20 else "")
-    return "这个文件夹不是插件：没有 .claude-plugin/plugin.json，也没有 commands、skills、agents、hooks 这些文件夹"
+        return f"这里面有 {len(inside)} 个插件，要一个一个装。{pick}：" + "、".join(os.path.normpath(p) for p in inside[:20]) + ("……" if len(inside) > 20 else "")
+    return f"{what}不是插件：没有 .claude-plugin/plugin.json，也没有 commands、skills、agents、hooks 这些文件夹"
+
+
+# ── 从 .zip 读 ──
+
+def _plugin_here(folder) -> bool:
+    """这一层像不像插件的根：有清单，或者有那几个默认的文件夹、文件。"""
+    return any(os.path.isfile(os.path.join(folder, d, "plugin.json")) for d in MANIFESTS) or \
+        any(os.path.exists(os.path.join(folder, n)) for n in ("commands", "agents", "skills", "hooks", ".mcp.json", "SKILL.md"))
+
+
+def _zip_rel(name) -> str | None:
+    """zip 里一条的名字 → '/' 分开的相对路径；绝对路径、盘符、跑出去的 ..、Windows 用不了的名字（含设备名）都是 None。"""
+    if not name or any(ord(c) < 32 for c in name):
+        return None
+    plain = name.replace("\\", "/")
+    if plain.startswith("/") or re.match(r"^[A-Za-z]:", plain):
+        return None
+    parts = [p for p in plain.split("/") if p not in ("", ".")]
+    if any(p == ".." or p.endswith((" ", ".")) or re.search(r'[<>:"|?*]', p) or _device(p) for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def _device(name) -> bool:
+    """是不是 Windows 的设备名（nul、con、com1、lpt1……，带不带扩展名都算）：照这个名字打开的是设备，不是文件——写进 nul 的东西悄悄没了，
+    写进串口、打印机口会卡住或者真的发出去。哪些算，各版 Windows 不一样，宁可多拒。"""
+    return ntpath.isreserved(name)
+
+
+def _zip_names(infos) -> list:
+    """每一条叫什么。没标明是 UTF-8 的，zipfile 一律按 cp437 解，中文就成了乱码：还原成字节，整包认一种都解得开的编码（一个一个认，短名字会认错）。"""
+    plain = [None if i.flag_bits & 0x800 or i.filename != i.orig_filename.replace(os.sep, "/") else i.orig_filename.encode("cp437") for i in infos]
+    system = locale.getencoding().lower()
+    for how in ("utf-8", *([system] if system in ("cp932", "cp949", "cp950") else []), "gbk"):
+        try:
+            return [i.filename if raw is None else raw.decode(how) for i, raw in zip(infos, plain)]
+        except UnicodeDecodeError:
+            pass
+    return [i.filename for i in infos]
+
+
+def _chunks(zf, info, rel):
+    """一条的内容，一块一块给。读不出来的抛 ValueError：坏了、压缩方法不认识、要密码，zipfile / zlib / bz2 / lzma / zstd 各抛各的
+    （bz2 的还是 OSError），不一个个认。"""
+    try:
+        with zf.open(info) as src:
+            while chunk := src.read(1 << 20):
+                yield chunk
+    except Exception as e:
+        raise ValueError(f"这个压缩包打不开或者坏了（{rel[:80]}：{type(e).__name__} {e}），没有装") from e
+
+
+def _unpack_into(zf, root, stem) -> tuple[str, str]:
+    """检查每一条、只写普通文件。返回 (插件根文件夹, 没写名字时叫什么)。"""
+    files, total, seen = [], 0, set()
+    for info, name in zip(zf.infolist(), _zip_names(zf.infolist())):
+        rel = _zip_rel(name)
+        if rel is None:
+            raise ValueError(f"压缩包里有不能用的路径（{name[:80]}），没有装")
+        if not rel or name.endswith(("/", "\\")):
+            continue
+        mode = info.external_attr >> 16
+        if stat.S_IFMT(mode) and not stat.S_ISREG(mode):      # 没写类型位的普通文件（0o600 这种）也照收
+            raise ValueError(f"压缩包里有链接或者特殊文件（{rel[:80]}），没有装")
+        if info.flag_bits & 0x1:
+            raise ValueError("这个压缩包设了打开密码，先解开再装")
+        parts = rel.split("/")
+        if parts[0] == "__MACOSX" or parts[-1] in (".DS_Store", "Thumbs.db") or ".git" in parts:
+            continue                                              # macOS / 系统带的、以及 .git：抄的时候也不要
+        key = os.path.normcase(rel)
+        if key in seen:
+            raise ValueError(f"压缩包里有重名的文件（{rel[:80]}），没有装")
+        seen.add(key)
+        files.append((info, rel))
+        total += max(0, info.file_size)
+        if len(files) > MAX_FILES or total > MAX_BYTES:
+            raise ValueError(f"这个压缩包太大了（最多 {MAX_FILES} 个文件、{MAX_BYTES // 1024 // 1024} MB），没有装")
+    written = 0
+    for info, rel in files:
+        at = os.path.join(root, *rel.split("/"))
+        if not _under(at, root):
+            raise ValueError(f"压缩包里的路径不安全（{rel[:80]}），没有装")
+        try:
+            os.makedirs(os.path.dirname(at), exist_ok=True)
+            with open(at, "wb") as out:
+                for chunk in _chunks(zf, info, rel):
+                    written += len(chunk)
+                    if written > MAX_BYTES:
+                        raise ValueError(f"这个压缩包太大了（最多 {MAX_FILES} 个文件、{MAX_BYTES // 1024 // 1024} MB），没有装")
+                    out.write(chunk)
+        except OSError as e:
+            raise ValueError(f"压缩包里的文件写不出来（{rel[:80]}：{e}），没有装") from e
+    folder = root
+    while not _plugin_here(folder) and len(only := os.listdir(folder)) == 1 and only != ["plugins"] and os.path.isdir(os.path.join(folder, only[0])):
+        folder = os.path.join(folder, only[0])                # 外面包着的一层层：GitHub 下载的是「仓库-main/…」。plugins 是合集放插件的地方，留着给 read 说
+    if folder == root and not _plugin_here(root):
+        inside = [os.path.join(root, d) for d in sorted(os.listdir(root)) if os.path.isdir(os.path.join(root, d))]
+        good = [d for d in inside if _plugin_here(d)]
+        if len(good) > 1:
+            raise ValueError(f"这个压缩包里有 {len(good)} 个插件，要一个一个装。解压以后选里面的一个文件夹："
+                             + "、".join(os.path.basename(d) for d in good[:20]) + ("……" if len(good) > 20 else ""))
+        folder = good[0] if good else root                    # 旁边还有说明之类的：里面只有一个插件，就是它
+    return folder, (stem if folder == root else os.path.basename(folder))
+
+
+class Unpacked:
+    """解到系统临时文件夹里的一个 .zip。folder：插件根（外面包着的几层文件夹已经进去了）；name：没写名字时叫什么。"""
+
+    def __init__(self, archive, root, folder, name):
+        self.archive, self.folder, self.name = archive, folder, name
+        self._root = root
+
+    def read(self) -> Plugin:
+        """和 read(文件夹) 同一套规矩。"""
+        return read(self.folder, self.name, what="这个压缩包", pick="解压以后选里面的一个文件夹")
+
+    def close(self) -> None:
+        """删掉解出来的临时文件夹。装完、不装了、出错了都要叫。"""
+        if os.path.isdir(self._root):
+            try:
+                _wipe(self._root)
+            except OSError as e:
+                logger.warning(f"插件的临时文件夹没删掉：{e}")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
+def unpack(archive) -> Unpacked:
+    """一个 .zip 安全地解到系统临时文件夹里：只写普通文件、路径不跑出、个数和大小沿用上限、加密的不收。
+    打不开、坏了、不合规矩抛 ValueError（话能直接给用户看）；不留临时文件夹。用完要 close()；没来得及的（进程没了），下次 tidy 清。"""
+    path = os.path.realpath(archive)
+    if not os.path.isfile(path):
+        raise ValueError("这个压缩包不在了")
+    try:
+        zf = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError) as e:      # ValueError：标着 UTF-8 的名字其实不是
+        raise ValueError("这个文件打不开：不是 zip 压缩包，或者坏了") from e
+    root = tempfile.mkdtemp(prefix=f"{UNPACKED}{os.getpid()}-")       # 带上进程号：没来得及删的，tidy 认得出是谁的
+    try:
+        with zf:
+            folder, name = _unpack_into(zf, root, os.path.splitext(os.path.basename(path))[0])
+    except BaseException:
+        if os.path.isdir(root):
+            _wipe(root)
+        raise
+    return Unpacked(path, root, folder, name)
 
 
 # ── 装了哪些 ──
@@ -304,13 +461,13 @@ def _stamp(folder) -> tuple:
 def _one(name, folder) -> tuple:
     """→ (装着的这个；没装过是 None, 能不能记住)。"""
     old = _seen.get(folder, (None, None))[1]
-    on, source = None, ""
+    on, source, via = None, "", ""
     try:
         mark = _json(os.path.join(folder, MARK))
         if not mark:
             return None, True
-        on, source = mark.get("enabled") is True, str(mark.get("from") or "")
-        p = replace(read(folder, name), name=name, enabled=on, source=source)
+        on, source, via = mark.get("enabled") is True, str(mark.get("from") or ""), str(mark.get("via") or "")
+        p = replace(read(folder, name), name=name, enabled=on, source=source, via=via)
         if mark.get("runs") != p.digest():
             raise ValueError("这一版灵犀会多运行它里面的一些东西，先停着。点「更新」看一遍" if mark.get("written") == p.written else
                              "装好以后，里面要自己运行的东西被改过，先停着。点「更新」重新看一遍，或者删掉")
@@ -318,12 +475,12 @@ def _one(name, folder) -> tuple:
     except OSError as e:                                 # 正被别的程序占着：接着用上次读到的（开关照现在的），下回再读
         if on is None:                                   # 连开没开都读不了：照上次点的
             on = _switched.get(folder, old is not None and old.enabled)
-        return (replace(old, enabled=on) if old and not old.problem else Plugin(name, folder, enabled=bool(on), source=source, problem=f"现在读不了：{e}")), False
+        return (replace(old, enabled=on) if old and not old.problem else Plugin(name, folder, enabled=bool(on), source=source, via=via, problem=f"现在读不了：{e}")), False
     except ValueError as e:
-        return Plugin(name, folder, enabled=bool(on), source=source, problem=str(e)), True
+        return Plugin(name, folder, enabled=bool(on), source=source, via=via, problem=str(e)), True
     except Exception as e:
         logger.exception(f"插件「{name}」读不了")
-        return Plugin(name, folder, enabled=bool(on), source=source, problem=f"读不了：{type(e).__name__} {e}"), True
+        return Plugin(name, folder, enabled=bool(on), source=source, via=via, problem=f"读不了：{type(e).__name__} {e}"), True
 
 
 def installed() -> list:
@@ -515,6 +672,7 @@ def _spares() -> list:
 
 def tidy() -> None:
     """上次没做完的收拾好：换到一半的放回去，别的删掉。"""
+    _drop_unpacked()
     with _lock:
         for path, kind, name, free in _spares():
             back = os.path.join(home(), name)
@@ -529,6 +687,19 @@ def tidy() -> None:
             if kind == "gone" and os.path.isfile(os.path.join(path, MARK)) and not os.path.exists(back):
                 _wipe(data_dir(name))                    # 删到一半：它存的东西还没来得及删
             _wipe(path)
+
+
+def _drop_unpacked() -> None:
+    """解压缩包留下的临时文件夹（最多 300 MB 一个）：造它的灵犀已经不在了的删掉。平常装完、不装了当场就删；确认框开着、正在装的时候
+    退出或者崩了，就只能等这里——退出是直接结束进程，不等还在删的线程。别的灵犀正用着的不碰。"""
+    try:
+        names = os.listdir(tempfile.gettempdir())
+    except OSError:
+        return
+    for n in names:
+        m = re.fullmatch(re.escape(UNPACKED) + r"(\d+)-.+", n)
+        if m and int(m[1]) != os.getpid() and not alive(int(m[1])):
+            _wipe(os.path.join(tempfile.gettempdir(), n))
 
 
 def running(name) -> bool:
@@ -553,6 +724,7 @@ def _shift(src, dst, tries=20) -> None:
 def _mark(folder, **values) -> None:
     path = os.path.join(folder, MARK)
     data = {**_json(path), **values}
+    data = {k: v for k, v in data.items() if v is not None}
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     _shift(path + ".tmp", path)
@@ -576,8 +748,9 @@ def _let_go(p, release):
         _going.discard(p.name)
 
 
-def install(folder, seen: Plugin, release=None) -> Plugin:
+def install(folder, seen: Plugin, release=None, archive="") -> Plugin:
     """把 folder 抄一份进来。seen：给用户看过、点了安装的那一份（`read` 的结果）。已经装过的换掉，开关照旧。
+    archive：这一份是从哪个 .zip 解出来的（给了就记压缩包当来源，以后点「更新」再解一次它）。
     release：装着的那份正被它自己的 MCP 服务占着时叫它放开。没装成抛 ValueError / OSError，原来装着的还在。"""
     if _under(folder, home()) or _under(home(), folder):
         raise ValueError("这个文件夹在灵犀自己的数据里，选插件原来的那个文件夹")
@@ -591,7 +764,8 @@ def install(folder, seen: Plugin, release=None) -> Plugin:
             made = read(fresh, seen.name)
             if made.what() != seen.what():
                 raise ValueError("装的时候里面的东西变了，和你刚才看的不一样，没有装。再选一次，重新看看。")
-            _mark(fresh, **{"from": os.path.realpath(folder), "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "enabled": old.enabled if old else seen.start_on, "runs": made.digest(), "written": made.written})
+            _mark(fresh, **{"from": os.path.realpath(archive) if archive else os.path.realpath(folder), "via": "zip" if archive else None,
+                            "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "enabled": old.enabled if old else seen.start_on, "runs": made.digest(), "written": made.written})
             if not old and os.path.exists(dest):
                 raise ValueError(f"{dest} 已经在了，可它不是装上去的，灵犀不动它。先把它挪走。")
             if not old:

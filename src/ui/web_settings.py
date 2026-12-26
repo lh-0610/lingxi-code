@@ -284,10 +284,21 @@ class SettingsWindow(Form):
             self._picked["plugin"] = os.path.dirname(path)
             self._install_plugin(path)
 
+    def _do_installPluginZip(self, _key):
+        if not self._plugin_free():
+            return
+        path, _kind = QFileDialog.getOpenFileName(self._w, "选插件的压缩包", self._picked.get("pluginZip", ""), "zip 压缩包 (*.zip)")
+        if path:
+            self._picked["pluginZip"] = os.path.dirname(path)
+            self._install_plugin_zip(path)
+
     def _do_updatePlugin(self, key):
         p = plugins.find(self.sheet.thing("plugins", key))
         if p is not None and p.source and self._plugin_free():
-            self._install_plugin(p.source, p.name)
+            if p.via == "zip":
+                self._install_plugin_zip(p.source, p.name)
+            else:
+                self._install_plugin(p.source, p.name)
 
     def _install_plugin(self, folder, name=""):
         """看一遍里面有什么，点了才装。name：更新的是哪个，那边改了名就不是它了。"""
@@ -307,6 +318,48 @@ class SettingsWindow(Form):
             if dialogs.confirm_danger(self._w, **lists.install_words(new, old)):
                 self._in_back("正在装…", lambda: plugins.install(folder, new, config_apply.restart_mcp), self._plugin_done("没装上"),
                               new.servers or old and (old.servers or plugins.running(old.name)))
+        self._in_back("正在看里面有什么…", look, ask)
+
+    def _install_plugin_zip(self, archive, name=""):
+        """从 .zip 装（更新时也用）：先解到系统临时文件夹里看一遍有什么，点了才装，之后删掉临时文件夹。"""
+        def look():
+            u = plugins.unpack(archive)
+            try:
+                new = u.read()
+                if name and new.name.casefold() != name.casefold():
+                    raise ValueError(f"那里现在是另一个插件「{new.name}」，要装它就从压缩包安装")
+                return new, u
+            except BaseException:
+                u.close()
+                raise
+
+        def ask(got, error):
+            new, u = got if error is None and got is not None else (None, None)
+            # 文件多时要删好几秒，不在界面线程里删。没删完就退出了的（退出不等线程）、崩了的，下次启动由 plugins.tidy 清
+            drop = threading.Thread(target=u.close, name="plugins") if u is not None else None
+            if self.popup.done:                          # 等的时候把设置关了：不装了，解出来的也删掉
+                if drop is not None:
+                    drop.start()
+                return
+            if error is not None:
+                dialogs.warning(self._w, "没装上", lists.plain(error), detail=archive, detail_label="选择的压缩包")
+                return
+            try:
+                old = plugins.find(new.name)
+                sure = dialogs.confirm_danger(self._w, **lists.install_words(new, old))
+            except BaseException:                        # 问都没问成：解出来的不能就这么留着
+                drop.start()
+                raise
+            if not sure:
+                drop.start()
+                return
+
+            def work():
+                try:
+                    return plugins.install(u.folder, new, config_apply.restart_mcp, archive=u.archive)
+                finally:
+                    u.close()
+            self._in_back("正在装…", work, self._plugin_done("没装上"), new.servers or old and (old.servers or plugins.running(old.name)))
         self._in_back("正在看里面有什么…", look, ask)
 
     def _do_deletePlugin(self, key):

@@ -3,9 +3,12 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import sys
+import tempfile
 import time
 import types
+import zipfile
 
 import pytest
 
@@ -804,3 +807,348 @@ def test_a_one_shot_run_waits_for_its_servers(full, monkeypatch):
     put_in(full)
     cli._wait_mcp(sys.stderr)
     assert len(waited) == 1
+
+
+# ── 从 .zip 装 ──
+
+def zip_of(root, target, inside=""):
+    """把 root 里的东西打进一个 zip。inside：都放进这一层文件夹里。"""
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(pathlib.Path(root).rglob("*")):
+            if f.is_file() and not (f.parent == pathlib.Path(root) and f.name == plugins.MARK):
+                rel = f.relative_to(root).as_posix()
+                z.write(f, f"{inside}/{rel}" if inside else rel)
+    return pathlib.Path(target)
+
+
+def _temp_mine():
+    return {n for n in os.listdir(tempfile.gettempdir()) if n.startswith("lingxi-plugin-")}
+
+
+@pytest.fixture(autouse=True)
+def own_temp(tmp_path_factory, monkeypatch):
+    """每条用例自己的临时目录：数解出来的文件夹清没清时，别的进程（并行的测试、开着的灵犀）也在系统临时目录里解。"""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("temp")))
+
+
+def _encrypt(path):
+    """把 central directory 里每一条的加密位打开（writestr 写不进这个位）。"""
+    data = bytearray(pathlib.Path(path).read_bytes())
+    for i in range(len(data) - 10):
+        if data[i:i + 4] == b"PK\x01\x02":
+            data[i + 8] |= 1
+    pathlib.Path(path).write_bytes(bytes(data))
+
+
+def test_a_zip_reads_the_same_as_its_folder(full, tmp_path):
+    z = zip_of(full, tmp_path / "kit.zip")
+    before = _temp_mine()
+    with plugins.unpack(str(z)) as u:
+        got = u.read()
+        want = plugins.read(str(full))
+        assert got.what() == want.what() and got.name == "kit" and got.version == "1.0" and got.hooks[0].run == want.hooks[0].run
+        assert os.path.isdir(u.folder) and u.folder != str(full) and u.archive == os.path.realpath(z)
+    assert not os.path.exists(u._root) and _temp_mine() == before
+
+
+def test_a_zip_with_one_top_folder_goes_into_it(tmp_path):
+    root = tmp_path / "build" / "kit-main"
+    manifest(root, version="2.0")
+    put(root, commands__a_dot_md="x")
+    z = pathlib.Path(tmp_path / "下载的.zip")
+    with zipfile.ZipFile(z, "w") as f:
+        for p in sorted(root.rglob("*")):
+            if p.is_file():
+                f.write(p, f"kit-main/{p.relative_to(root).as_posix()}")
+        f.writestr("__MACOSX/kit-main/._plugin.json", "垃圾")
+        f.writestr("kit-main/.DS_Store", "垃圾")
+    with plugins.unpack(str(z)) as u:
+        p = u.read()
+        assert p.name == "kit-main" and p.version == "2.0" and [c[0] for c in p.commands] == ["a"]
+        assert not os.path.exists(os.path.join(u.folder, ".DS_Store"))
+
+
+def test_a_zip_without_a_name_takes_the_file_name(tmp_path):
+    root = tmp_path / "src"
+    put(root, commands__a_dot_md="x")
+    z = zip_of(root, tmp_path / "my-kit-1.zip")
+    with plugins.unpack(str(z)) as u:
+        assert u.read().name == "my-kit-1"
+
+
+@pytest.mark.parametrize("entry", ["../evil.txt", "commands/../../evil.txt", "/abs.txt", "C:/abs.txt", "a\\..\\..\\evil.txt", "a/b:c.txt", "a/b?.txt", "dir /x.txt"])
+def test_a_zip_that_writes_outside_is_refused(tmp_path, entry):
+    root = tmp_path / "kit"
+    manifest(root, name="kit")
+    put(root, commands__a_dot_md="x")
+    z = pathlib.Path(tmp_path / "坏.zip")
+    with zipfile.ZipFile(z, "w") as f:
+        f.write(root / "commands" / "a.md", "commands/a.md")
+        f.writestr(entry, "坏")
+    before = _temp_mine()
+    with pytest.raises(ValueError, match="不能用的路径"):
+        plugins.unpack(str(z))
+    assert _temp_mine() == before and not (tmp_path / "evil.txt").exists()
+
+
+def test_a_zip_with_a_link_or_a_password_is_refused(tmp_path):
+    root = tmp_path / "kit"
+    manifest(root, name="kit")
+    put(root, commands__a_dot_md="x")
+    z = zip_of(root, tmp_path / "kit.zip")
+    with zipfile.ZipFile(z, "a") as f:
+        i = zipfile.ZipInfo("commands/link.md")
+        i.external_attr = (stat.S_IFLNK | 0o777) << 16
+        f.writestr(i, "commands/a.md")
+    with pytest.raises(ValueError, match="链接或者特殊文件"):
+        plugins.unpack(str(z))
+    z2 = zip_of(root, tmp_path / "kit2.zip")
+    _encrypt(z2)
+    with pytest.raises(ValueError, match="密码"):
+        plugins.unpack(str(z2))
+
+
+def test_a_zip_with_duplicate_names_is_refused(tmp_path):
+    z = pathlib.Path(tmp_path / "重名.zip")
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("commands/README.md", "一")
+        f.writestr("commands/readme.md" if os.name == "nt" else "commands/README.md", "二")
+    with pytest.raises(ValueError, match="重名"):
+        plugins.unpack(str(z))
+
+
+def test_a_broken_file_or_a_corrupt_zip_is_refused(tmp_path):
+    bad = tmp_path / "不是.zip"
+    bad.write_text("不是压缩包", encoding="utf-8")
+    with pytest.raises(ValueError, match="不是 zip"):
+        plugins.unpack(str(bad))
+    with pytest.raises(ValueError, match="不在了"):
+        plugins.unpack(str(tmp_path / "没有.zip"))
+    z = tmp_path / "kit.zip"
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as f:
+        f.writestr("commands/a.md", "UNIQUE-PAYLOAD-42")
+    z.write_bytes(z.read_bytes().replace(b"UNIQUE-PAYLOAD-42", b"UNIQUE-PAYLOAD-43"))
+    before = _temp_mine()
+    with pytest.raises(ValueError, match="坏了"):
+        plugins.unpack(str(z))
+    assert _temp_mine() == before
+
+
+def test_a_zip_too_big_or_with_too_many_files_is_refused(tmp_path, monkeypatch):
+    root = tmp_path / "kit"
+    manifest(root, name="kit")
+    put(root, commands__a_dot_md="x" * 100)
+    z = zip_of(root, tmp_path / "kit.zip")
+    size, count = plugins.MAX_BYTES, plugins.MAX_FILES
+    monkeypatch.setattr(plugins, "MAX_BYTES", 50)
+    with pytest.raises(ValueError, match="太大了"):
+        plugins.unpack(str(z))
+    monkeypatch.setattr(plugins, "MAX_BYTES", size)
+    monkeypatch.setattr(plugins, "MAX_FILES", 1)
+    with pytest.raises(ValueError, match="太大了"):
+        plugins.unpack(str(z))
+    monkeypatch.setattr(plugins, "MAX_FILES", count)
+
+
+def test_a_zip_that_is_not_one_plugin(tmp_path):
+    z = pathlib.Path(tmp_path / "空.zip")
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("readme.txt", "x")
+    with plugins.unpack(str(z)) as u:
+        with pytest.raises(ValueError, match="这个压缩包不是插件"):
+            u.read()
+    build = tmp_path / "build"
+    for name in ("甲", "乙"):
+        manifest(build / name, name=name)
+        put(build / name, commands__a_dot_md="x")
+    z2 = pathlib.Path(tmp_path / "俩.zip")
+    with zipfile.ZipFile(z2, "w") as f:
+        for p in sorted(build.rglob("*")):
+            if p.is_file():
+                f.write(p, p.relative_to(build).as_posix())
+    with pytest.raises(ValueError, match="有 2 个插件"):
+        plugins.unpack(str(z2))
+
+
+def _collection(at, *names):
+    for name in names:
+        manifest(at / "plugins" / name, name=name)
+        put(at / "plugins" / name, commands__a_dot_md="x")
+    put(at, README_dot_md="x")
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_collection_from_github_says_which_ones_are_inside(tmp_path, listed):
+    """GitHub 下载的都包着一层「仓库-main」：和解压以后选那个文件夹说的一样（2026-12-26 验收：说成了「不是插件」）。"""
+    top = tmp_path / "build" / "repo-main"
+    _collection(top, "one", "two")
+    if listed:
+        put(top, _dot_claude_plugin__marketplace_dot_json={"plugins": [{"name": n, "source": f"./plugins/{n}"} for n in ("one", "two")]})
+    with plugins.unpack(str(zip_of(top, tmp_path / "repo.zip", inside="repo-main"))) as u, pytest.raises(ValueError) as said:
+        u.read()
+    with pytest.raises(ValueError) as same:
+        plugins.read(str(top))
+    assert "有 2 个插件" in str(said.value) and str(said.value) == str(same.value).replace("选里面的一个文件夹", "解压以后选里面的一个文件夹")
+
+
+def test_a_collection_with_nothing_else_keeps_the_whole_path(tmp_path):
+    for name in ("one", "two"):
+        manifest(tmp_path / "all" / "plugins" / name, name=name)
+        put(tmp_path / "all" / "plugins" / name, commands__a_dot_md="x")
+    with plugins.unpack(str(zip_of(tmp_path / "all", tmp_path / "all.zip"))) as u, pytest.raises(ValueError, match=r"plugins.one、plugins.two"):
+        u.read()
+
+
+def test_a_plugin_two_folders_down_is_found(tmp_path):
+    manifest(tmp_path / "kit", name="kit")
+    put(tmp_path / "kit", commands__a_dot_md="x")
+    with plugins.unpack(str(zip_of(tmp_path / "kit", tmp_path / "deep.zip", inside="下载/kit-main"))) as u:
+        assert u.read().name == "kit"
+
+
+def _named(target, names, how):
+    """里面的文件名按 how 编码存、不标「这是 UTF-8」：不少压缩软件就这么打包。"""
+    with zipfile.ZipFile(target, "w") as z:
+        for i, n in enumerate(names):
+            z.writestr(f"{i:03}".ljust(len(n.encode(how)), "Q"), "x")
+    data = pathlib.Path(target).read_bytes()
+    for i, n in enumerate(names):
+        mark = f"{i:03}".ljust(len(n.encode(how)), "Q").encode()
+        assert data.count(mark) == 2
+        data = data.replace(mark, n.encode(how))
+    pathlib.Path(target).write_bytes(data)
+    return str(target)
+
+
+@pytest.mark.parametrize("how", ["gbk", "utf-8"])
+@pytest.mark.parametrize("system", ["cp936", "cp1252", "utf-8"])
+def test_chinese_names_in_a_zip_are_read_right(tmp_path, monkeypatch, how, system):
+    """「亅」「乗」这些字的第二个字节在 GBK 里是 | 和 \\：按乱码认，会当成不能用的名字、或者多出一层文件夹。"""
+    monkeypatch.setattr(plugins.locale, "getencoding", lambda: system)
+    odd = [next(chr(c) for c in range(0x4E00, 0x9FA5) if chr(c).encode("gbk", "ignore")[1:] == low) for low in (b"|", b"\\")]
+    names = ["问好", "联通", *odd]
+    with plugins.unpack(_named(tmp_path / "kit.zip", [f"commands/{n}.md" for n in names], how)) as u:
+        assert sorted(c[0] for c in u.read().commands) == sorted(names)
+
+
+def test_japanese_names_on_a_japanese_system(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugins.locale, "getencoding", lambda: "cp932")
+    with plugins.unpack(_named(tmp_path / "kit.zip", ["commands/試験.md", "commands/表.md"], "cp932")) as u:
+        assert sorted(c[0] for c in u.read().commands) == ["表", "試験"]
+
+
+def test_names_that_cannot_be_read_are_said_in_words(tmp_path):
+    z = tmp_path / "kit.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("commands/问.md", "x")
+    z.write_bytes(z.read_bytes().replace("问".encode(), b"\xff\xfe\xfd"))
+    with pytest.raises(ValueError, match="坏了"):
+        plugins.unpack(str(z))
+
+
+def test_zip_install_records_the_archive_and_updates_from_it(tmp_path, workspace):  # noqa: F811
+    root = tmp_path / "kit"
+    manifest(root, name="kit", version="1.0")
+    put(root, commands__a_dot_md="x")
+    z = zip_of(root, tmp_path / "kit.zip")
+    with zipfile.ZipFile(z, "a") as f:
+        f.writestr(".installed.json", json.dumps({"from": "伪造的"}))
+    with plugins.unpack(str(z)) as u:
+        seen = u.read()
+        made = plugins.install(u.folder, seen, archive=u.archive)
+    assert not os.path.exists(u._root)
+    assert made.via == "zip" and made.source == os.path.realpath(z) and made.version == "1.0"
+    mark = json.loads((pathlib.Path(made.folder) / ".installed.json").read_text(encoding="utf-8"))
+    assert mark["from"] == os.path.realpath(z) and mark["via"] == "zip" and mark["runs"] == made.digest()
+    plugins._seen.clear()
+    assert plugins.find("kit").via == "zip"
+    root2 = tmp_path / "kit2"
+    manifest(root2, name="kit", version="2.0")
+    put(root2, commands__a_dot_md="新的")
+    z2 = zip_of(root2, tmp_path / "kit2.zip")
+    with plugins.unpack(str(z2)) as u:
+        made2 = plugins.install(u.folder, u.read(), archive=u.archive)
+    assert made2.version == "2.0" and made2.enabled and made2.via == "zip" and made2.source == os.path.realpath(z2)
+    assert (pathlib.Path(made2.folder) / "commands" / "a.md").read_text(encoding="utf-8") == "新的"
+    made3 = plugins.install(str(root), plugins.read(str(root)))
+    assert made3.via == "" and made3.source == os.path.realpath(root) and made3.version == "1.0"
+
+
+# ── 2026-12-26 夜里的评审：真跑出来的五处 ──
+
+def test_a_spoiled_mark_only_stops_that_one(full, monkeypatch):
+    """.installed.json 写坏了、正被占着：这一个标成有问题，别的照用。以前读不成时用到一个还没赋值的名字，installed() 整个抛出去，
+    发消息、调工具全坏。"""
+    put_in(full)
+    other = pathlib.Path(plugins.home()) / "坏的"
+    put(other, commands__a_dot_md="x")
+    (other / plugins.MARK).write_text("{not json", encoding="utf-8")
+    got = {p.name: p for p in plugins.installed()}
+    assert not got["kit"].problem and "写得不对" in got["坏的"].problem and not got["坏的"].enabled
+    assert [p.name for p in plugins.active()] == ["kit"] and "kit:ship" in commands()
+    real = plugins._json
+    monkeypatch.setattr(plugins, "_json", lambda path: (_ for _ in ()).throw(PermissionError("占着")) if "坏的" in path else real(path))
+    plugins._seen.clear()
+    got = {p.name: p for p in plugins.installed()}
+    assert "现在读不了" in got["坏的"].problem and not got["kit"].problem
+
+
+def test_device_names_are_not_paths():
+    """照 nul、com1、lpt1 这些名字打开的是设备，不是文件。只查名字，不去真开它们。"""
+    for name in ("commands/NUL", "commands/nul.md", "COM1/x.md", "skills/a/LPT1", "commands/con.txt", "aux", "a/PRN.md", "CONIN$", "commands/Com9.tar.gz"):
+        assert plugins._zip_rel(name) is None, name
+    for name in ("commands/console.md", "null/a.md", "commands/com.md", "lpt/x"):
+        assert plugins._zip_rel(name) == name
+
+
+def test_a_zip_with_a_device_name_is_refused_before_anything_is_written(tmp_path):
+    """靶子只用 nul：保护没了的话，写进去的东西只是没了，不会去碰串口和打印机。"""
+    z = tmp_path / "kit.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("commands/ok.md", "x")
+        f.writestr("commands/NUL", "不该有人收到")
+    before = _temp_mine()
+    with pytest.raises(ValueError, match="不能用的路径"):
+        plugins.unpack(str(z))
+    assert _temp_mine() == before
+
+
+def test_a_plugin_named_like_a_device_is_refused(tmp_path):
+    """它的文件夹建不出来；以前报成「…\\plugins\\nul 已经在了，可它不是装上去的」。"""
+    root = manifest(tmp_path / "x", name="nul")
+    put(root, commands__a_dot_md="x")
+    with pytest.raises(ValueError, match="设备名"):
+        plugins.read(str(root))
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_spoiled_data_is_said_in_words_whatever_the_method(tmp_path, method):
+    """每种压缩方法坏了抛的异常不一样（lzma 的不在 zipfile 那几种里，bz2 的是 OSError）：都说成「坏了」，不留临时文件夹。"""
+    z = tmp_path / "kit.zip"
+    with zipfile.ZipFile(z, "w", method) as f:
+        f.writestr("commands/a.md", "".join(f"第 {i} 行，{i * 7919 % 1000}\n" for i in range(800)))
+    data = bytearray(z.read_bytes())
+    at = data.find(b"commands/a.md") + len("commands/a.md") + 16
+    for i in range(at, at + 40):
+        data[i] ^= 0xFF
+    z.write_bytes(bytes(data))
+    before = _temp_mine()
+    with pytest.raises(ValueError, match="坏了"):
+        plugins.unpack(str(z))
+    assert _temp_mine() == before
+
+
+def test_unpacked_folders_of_a_gone_lingxi_are_cleared(full, tmp_path):
+    """确认框开着就退出、正在装时崩了：解出来的没人删（退出是直接结束进程）。收拾时，造它的灵犀不在了的删掉；还开着的、自己的、不认识的不碰。"""
+    import subprocess
+    gone = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
+    gone.wait()
+    temp = pathlib.Path(tempfile.gettempdir())
+    dead, theirs, odd, old = (temp / n for n in (f"{plugins.UNPACKED}{gone.pid}-abcd1234", f"{plugins.UNPACKED}{os.getppid()}-abcd1234", f"{plugins.UNPACKED}x-1", f"{plugins.UNPACKED}12345678"))
+    for folder in (dead, theirs, odd, old):
+        put(folder, kit__commands__a_dot_md="x")
+    mine = plugins.unpack(str(zip_of(full, tmp_path / "kit.zip")))
+    plugins.tidy()
+    assert not dead.exists() and theirs.exists() and odd.exists() and old.exists() and os.path.isdir(mine.folder)
+    assert os.path.basename(mine._root).startswith(f"{plugins.UNPACKED}{os.getpid()}-")
+    mine.close()

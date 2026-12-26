@@ -15,7 +15,7 @@ EMPTY = {"rules": "（还没有记住任何权限——在确认卡上点「允�
          "hooks": "（还没有钩子——点「新建钩子」，或直接写配置文件）",
          "models": "（还没有自定义模型，点下面的按钮添加）",
          "folders": "（还没有附加目录）",
-         "plugins": "（还没有插件——点「从文件夹安装…」）",
+         "plugins": "（还没有插件——点「从文件夹安装…」或「从压缩包安装…」）",
          "memories": "（还没有记住什么）",
          "schedules": "（还没有定时任务——点「新建定时任务」）"}
 ACCESS_WORDS = {schedules.READ: "只读", schedules.EDIT: "可以改文件", schedules.RUN: "可以改文件、跑命令"}

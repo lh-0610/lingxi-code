@@ -49,7 +49,7 @@ class SettingsSheet:
         if block.name == "memories":
             return [{"kind": "buttons", "buttons": [_button("newMemory", "＋ 记一条")]}, table]
         if block.name == "plugins":
-            return [{"kind": "buttons", "buttons": [_button("installPlugin", "＋ 从文件夹安装…")]}, table]
+            return [{"kind": "buttons", "buttons": [_button("installPlugin", "＋ 从文件夹安装…"), _button("installPluginZip", "＋ 从压缩包安装…")]}, table]
         if block.name == "schedules":
             return [{"kind": "buttons", "buttons": [_button("newSchedule", "＋ 新建定时任务")]}, table]
         if block.name == "commands":

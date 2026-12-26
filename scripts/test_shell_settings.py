@@ -53,7 +53,7 @@ def later(w, step):
     return lambda p: Timer.singleShot(0, w, lambda: step(p))
 
 
-ASKS = set("addModel editModel deleteModel newCommand editCommand deleteCommand newHook editHook deleteHook newSchedule editSchedule deleteSchedule newMemory editMemory deleteMemory browse about installPlugin showPlugin updatePlugin deletePlugin".split())
+ASKS = set("addModel editModel deleteModel newCommand editCommand deleteCommand newHook editHook deleteHook newSchedule editSchedule deleteSchedule newMemory editMemory deleteMemory browse about installPlugin installPluginZip showPlugin updatePlugin deletePlugin".split())
 
 
 def do(w, what, name=None, row=0):
@@ -377,7 +377,7 @@ def test_the_page_cannot_add_a_rule_or_trust_a_hook():
     folders = {"addFolder", "dropFolder"}            # 附加目录那个小框的：加哪个是用户在系统的对话框里选的，网页给不了路径（test_extra_folders_ui.py）
     assert not acts & folders and acts == set(typing.get_args(web_protocol.SetAction)) - folders == {
         "addModel", "editModel", "deleteModel", "revoke", "newCommand", "editCommand", "deleteCommand", "openMyCommands", "openProjectCommands", "newHook", "editHook",
-        "deleteHook", "rowOn", "rowOff", "newSchedule", "editSchedule", "deleteSchedule", "runSchedule", "newMemory", "editMemory", "deleteMemory", "keepMemory", "dropMemory", "openMyHooks", "openProjectHooks", "installPlugin", "showPlugin",
+        "deleteHook", "rowOn", "rowOff", "newSchedule", "editSchedule", "deleteSchedule", "runSchedule", "newMemory", "editMemory", "deleteMemory", "keepMemory", "dropMemory", "openMyHooks", "openProjectHooks", "installPlugin", "installPluginZip", "showPlugin",
         "updatePlugin", "deletePlugin", "browse", "roles", "logs", "config", "about", "usage"}
 
 

@@ -4,7 +4,9 @@
 """
 import os
 import pathlib
+import tempfile
 import threading
+import zipfile
 
 import pytest
 
@@ -140,3 +142,117 @@ def test_the_composer_lists_them(ui, kit):  # noqa: F811
     [op] = ui.wire.ops("commands")
     assert op[2] == [{"name": "kit:ship", "desc": "", "source": "plugin"}]
     assert pathlib.Path(plugins.home()).is_dir()
+
+
+# ── 从 .zip 装：和从文件夹装同一张确认卡、点了才装 ──
+
+def _unpacked_left():
+    return {n for n in os.listdir(tempfile.gettempdir()) if n.startswith("lingxi-plugin-")}
+
+
+@pytest.fixture(autouse=True)
+def own_temp(tmp_path_factory, monkeypatch):
+    """每条用例自己的临时目录：并行的测试、开着的灵犀也在系统临时目录里解。"""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("temp")))
+
+
+def _pack(kit, at):
+    """把 kit 文件夹打进 zip（包一层顶层文件夹，像从 GitHub 下载的）。"""
+    with zipfile.ZipFile(at, "w", zipfile.ZIP_DEFLATED) as f:
+        for p in sorted(kit.rglob("*")):
+            if p.is_file():
+                f.write(p, f"kit/{p.relative_to(kit).as_posix()}")
+
+
+@pytest.fixture
+def zip_kit(tmp_path, cfg, kit, monkeypatch):  # noqa: F811
+    z = tmp_path / "下载的" / "kit.zip"
+    _pack(kit, z)
+    monkeypatch.setattr(web_settings.QFileDialog, "getOpenFileName", lambda *a: (str(z), ""))
+    return z
+
+
+def test_install_from_zip_lists_what_runs_first(ui, opened, zip_kit, again):  # noqa: F811
+    before = _unpacked_left()
+    seen = []
+    opened(do(ui, "installPluginZip"), then(lambda p: seen.append(p.view), click(ui, "安装"), back(ui, settled(ui, 0, lambda: again))))
+    assert seen[0]["title"] == "安装插件「kit」（1.0）？" and "跑测试" in seen[0]["detail"] and "node s.js" in seen[0]["detail"] and "直接运行" in seen[0]["info"]
+    [row] = rows(ui)
+    assert (row["name"], row["where"], row["on"]) == ("kit", "1.0", True) and again == [["kit:db"]]
+    p = plugins.find("kit")
+    assert p.via == "zip" and p.source == os.path.realpath(zip_kit)
+    assert _unpacked_left() == before
+
+
+def test_zip_not_agreeing_copies_nothing(ui, opened, zip_kit, again):  # noqa: F811
+    before = _unpacked_left()
+    for no in (click(ui, "取消"), close(ui)):
+        opened(do(ui, "installPluginZip"), then(no, back(ui, close(ui))))
+    assert not os.path.exists(plugins.home()) and again == [] and not ui.web_popups.settings.plugin_busy
+    spin(lambda: _unpacked_left() == before, what="删掉解出来的")
+
+
+def test_a_zip_that_does_not_go_in_leaves_nothing(ui, opened, zip_kit, again, monkeypatch):  # noqa: F811
+    def full(*_a, **_k):
+        raise OSError("磁盘满了")
+    monkeypatch.setattr(plugins, "install", full)
+    said = []
+    opened(do(ui, "installPluginZip"), click(ui, "安装"), then(lambda p: said.append((p.view["title"], p.view["detail"], _unpacked_left())), click(ui, "知道了"), back(ui, close(ui))))
+    assert said == [("没装上", "磁盘满了", set())]
+
+
+def test_the_window_does_not_wait_for_the_unpacked_files_to_go(ui, opened, zip_kit, again, monkeypatch):  # noqa: F811
+    """上万个文件要删好几秒：点了取消、看的时候关了设置，都不能在界面线程里删（2026-12-26 验收）。"""
+    where, real, look, go = [], plugins.Unpacked.close, plugins.unpack, threading.Event()
+    monkeypatch.setattr(plugins.Unpacked, "close", lambda self: (where.append(threading.current_thread() is threading.main_thread()), real(self)))
+    opened(do(ui, "installPluginZip"), then(click(ui, "取消"), back(ui, close(ui))))
+    spin(lambda: where and not _unpacked_left(), what="取消以后删掉")
+    monkeypatch.setattr(plugins, "unpack", lambda *a: go.wait(10) and look(*a))
+    opened(then(do(ui, "installPluginZip"), lambda p: Timer.singleShot(60, ui, lambda: close(ui)(p))))
+    go.set()
+    spin(lambda: len(where) == 2 and not _unpacked_left(), what="关了设置以后删掉")
+    assert where == [False, False]
+
+
+def test_closing_settings_while_a_zip_is_looked_at(ui, opened, zip_kit, again, monkeypatch):  # noqa: F811
+    real, go = plugins.unpack, threading.Event()
+    monkeypatch.setattr(plugins, "unpack", lambda *a: go.wait(10) and real(*a))
+    before = _unpacked_left()
+    opened(then(do(ui, "installPluginZip"), lambda p: Timer.singleShot(60, ui, lambda: close(ui)(p))))
+    assert ui.web_popups.settings.plugin_busy
+    go.set()
+    spin(lambda: not ui.web_popups.settings.plugin_busy, what="看完")
+    assert ui.web_popups.desk.top is None and not os.path.exists(plugins.home())
+    spin(lambda: _unpacked_left() == before, what="删掉解出来的")
+
+
+def test_choosing_no_zip_does_nothing(ui, opened, zip_kit, again, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(web_settings.QFileDialog, "getOpenFileName", lambda *a: ("", ""))
+    opened(then(do(ui, "installPluginZip"), lambda p: Timer.singleShot(30, ui, lambda: close(ui)(p))))
+    assert not os.path.exists(plugins.home()) and again == [] and not ui.web_popups.settings.plugin_busy
+
+
+def test_a_zip_that_is_not_one_is_said(ui, opened, zip_kit, again, tmp_path, monkeypatch):  # noqa: F811
+    bad = tmp_path / "坏的.zip"
+    bad.write_text("不是压缩包", encoding="utf-8")
+    monkeypatch.setattr(web_settings.QFileDialog, "getOpenFileName", lambda *a: (str(bad), ""))
+    said = []
+    opened(do(ui, "installPluginZip"), then(lambda p: said.append(p.view), close(ui), back(ui, close(ui))))
+    assert "不是 zip" in said[0]["text"] and "坏的.zip" in said[0]["detail"] and said[0]["detailLabel"] == "选择的压缩包"
+    assert not os.path.exists(plugins.home()) and not ui.web_popups.settings.plugin_busy
+
+
+def test_update_from_zip_looks_again(ui, opened, zip_kit, again):  # noqa: F811
+    before = _unpacked_left()
+    with plugins.unpack(str(zip_kit)) as u:
+        plugins.install(u.folder, u.read(), archive=u.archive)
+    kit = zip_kit.parent / "kit"
+    manifest(kit, name="kit", version="2.0")
+    put(kit, hooks__hooks_dot_json={"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "新加的"}]}]}})
+    _pack(kit, zip_kit)
+    seen = []
+    opened(do(ui, "updatePlugin", "plugins"), then(lambda p: seen.append(p.view), click(ui, "更新"), back(ui, settled(ui, 0, lambda: again))))
+    assert "1.0 → 2.0" in seen[0]["title"] and "新加的" in seen[0]["detail"]
+    p = plugins.find("kit")
+    assert p.version == "2.0" and p.via == "zip" and p.source == os.path.realpath(zip_kit)
+    assert _unpacked_left() == before
