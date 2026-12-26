@@ -912,6 +912,8 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
         if len(output) > limit or not whole:
             how = "把 max_chars 调大" if blob else "用 path 限定到一个文件，或者把 max_chars 调大"
             output = output[:limit] + f"\n\n... [太长，只给了前 {limit} 字。{how}（最多 {_SHOW_MAX_CHARS}）]"
+        elif late:                                       # 到时间被结束的：读到的只是前面一截，不能当成全部
+            output = output.rstrip("\n") + f"\n\n... [{_SHOW_TIMEOUT_S} 秒到了，后面的没读完。用 path 限定一下再看]"
         return seen_from(cwd) + output
     except FileNotFoundError:
         return "git 未安装或不在 PATH 中，无法查看提交。"

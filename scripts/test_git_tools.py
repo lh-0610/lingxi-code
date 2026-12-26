@@ -1220,3 +1220,12 @@ class TestGitShowAfterReview:
         time.sleep(0.5)
         assert not any(alive(int(pid)) for pid in note.read_text().split()), "那一棵都结束了"
 
+    def test_output_cut_short_by_the_time_limit_says_so(self, history, monkeypatch):
+        """到时间被结束时读到的只是前面一截：要说出来，不能当成全部。"""
+        from src import tools_git
+        monkeypatch.setattr(tools_git, "_git_capture", lambda cmd, cwd, most, seconds: (b"abc1234 t 2026-12-27\nfirst part only\n", True, None, "", True))
+        out = git_show.func("HEAD")
+        assert "first part only" in out and "15 秒到了，后面的没读完" in out
+        monkeypatch.setattr(tools_git, "_git_capture", lambda cmd, cwd, most, seconds: (b"", True, None, "", True))
+        assert git_show.func("HEAD") == "git 执行超时（15s），范围可能太大，用 path 限定一下。"
+
