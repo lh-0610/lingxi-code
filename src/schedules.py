@@ -23,6 +23,11 @@ DAILY, WEEKDAYS, WEEKLY, MONTHLY, ONCE = CLOCKS = ("daily", "weekdays", "weekly"
 REPEATS = CLOCKS + watches.KINDS         # 后两种不看钟：有新提交、文件夹里有新文件就跑（noticed）
 # 没人看着的时候准它做到哪一步：只读 / 改项目里的文件 / 再加跑命令
 READ, EDIT, RUN = ACCESS = ("read", "edit", "run")
+ACCESS_NOTES = {                         # 设置里、对话里建的确认卡上，说的是同一句
+    READ: "只看不动：读文件、查 Git 记录、搜网页。记住过的权限也不算，只有核对依赖漏洞例外",
+    EDIT: "能改这个项目里的文件，命令只能跑你记住过的，不跑测试。删除、移动、改项目外的不行",
+    RUN: "再加上命令和测试。删除、Git 提交和推送、发布、改系统设置的会拦下，但它自己写的脚本里做的拦不全：只交给信得过的活",
+}
 WEEK = "一二三四五六日"
 CORRECTED = timedelta(hours=2)           # 刚跑过又往回拨了这么多以内：对时、夏令时，不是钟错了
 GRACE = timedelta(minutes=10)            # 晚这么久以内照跑（上一个还没跑完、机器正忙），再晚算错过
@@ -117,8 +122,8 @@ def update(task_id, **changes) -> bool:
         return False
 
 
-def put(*, name, prompt, project, access, model, when, late, editing=None, now=None) -> str:
-    """新建，或者改 editing（编号）那一条。返回编号；填得不对抛 ValueError。"""
+def check(*, name, prompt, project, access, when, now=None, **_more) -> tuple:
+    """填得对不对，不对抛 ValueError，话可以直接给用户看。返回 (下一次, 看着的那个地方现在的样子)。"""
     name, prompt = " ".join(name.split()), prompt.strip()
     if not name or not prompt:
         raise ValueError("名字和要做的事都要写")
@@ -138,9 +143,16 @@ def put(*, name, prompt, project, access, model, when, late, editing=None, now=N
         except watches.Blind as e:
             raise ValueError(str(e)) from e
     if at is None and not watching:
-        raise ValueError("这个时间已经过了")
+        raise ValueError(f"这个时间已经过了，现在是 {now:%Y-%m-%d %H:%M}")
+    return at, watches.first(when, state) if watching else None
+
+
+def put(*, name, prompt, project, access, model, when, late, editing=None, now=None) -> str:
+    """新建，或者改 editing（编号）那一条。返回编号；填得不对抛 ValueError。"""
+    at, seen = check(name=name, prompt=prompt, project=project, access=access, when=when, now=now)
+    name, prompt = " ".join(name.split()), prompt.strip()
     new = {"name": name, "prompt": prompt, "project": project or None, "access": access, "model": model, "when": when, "late": bool(late),
-           "enabled": True, "next": _stamp(at) if at else None, "over": False, "seen": watches.first(when, state) if watching else None}          # 建好以后放进来的就算新的，不等第一眼
+           "enabled": True, "next": _stamp(at) if at else None, "over": False, "seen": seen}          # 建好以后放进来的就算新的，不等第一眼
     with _LOCK:
         tasks = _load()
         old = next((t for t in tasks if t["id"] == editing), None)

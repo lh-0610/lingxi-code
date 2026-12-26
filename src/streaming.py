@@ -94,6 +94,8 @@ def _describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = f"{args.get('name', '')} → {args.get('new_name', '')}（{args.get('path', '')}）"
     elif name == "http_request":
         detail = f"{str(args.get('method') or 'GET').upper()} {args.get('url', '')}"
+    elif name == "schedule_task":
+        detail = {"list": "看有哪些", "create": "新建", "update": "修改", "delete": "删除"}.get(args.get("action"), "") + " ".join(f" {args[k]}" for k in ("name", "task_id") if args.get(k))
     elif name == "check_dependencies":
         detail = str(args.get("path") or "整个项目")
     elif name == "edit_pdf":
@@ -1931,6 +1933,8 @@ def _no_one_to_ask(name: str, args: dict) -> str:
         return ""
     if name == "read_mcp":
         return "已拒绝：子 Agent 不能读 MCP 服务的资源和提示词，那是用户的外部服务和真实数据。把需要的写进结果，交回主会话去读。"
+    if name == "schedule_task" and args.get("action") != "list":
+        return "已拒绝：子 Agent 不能动定时任务，那要先问用户。写进结果，交回主会话去建。"
     if name == "check_dependencies":
         return "已拒绝：子 Agent 不能把依赖清单发出去核对，那要先问用户。写进结果，交回主会话去查。"
     if name == "http_request":
@@ -2187,7 +2191,7 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             logger.warning(f"拒绝 MCP 调用 {mcp_name}：{_mcp_refusal[:40]}")
             return
     _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr", "review_pr"}
-    _asks_first = _git_write_tools | {"http_request", "check_dependencies", "read_mcp"}
+    _asks_first = _git_write_tools | {"http_request", "check_dependencies", "read_mcp"} | ({"schedule_task"} if args.get("action") != "list" else set())
     if _refused := _no_one_to_ask(name, args):
         state.chat_history.append(ToolMessage(content=_refused, tool_call_id=call_id))
         logger.warning(f"子 Agent 调 {name} 没让")
@@ -2212,6 +2216,14 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
                 from .tools_deps import confirmation as _deps_card
                 _msg, _what = _deps_card(args)
                 _kind = KIND_HTTP
+            elif name == "schedule_task":
+                from .permission_modes import KIND_SCHEDULE
+                from .tools_schedule import confirmation as _schedule_card
+                _msg, _wrong = _schedule_card(args)
+                if _wrong:                       # 填得不对：不拿去问用户，让模型改
+                    state.chat_history.append(ToolMessage(content=_wrong, tool_call_id=call_id))
+                    return
+                _kind = KIND_SCHEDULE
             elif name == "read_mcp":
                 _msg = f"将从 MCP 服务 {args.get('server', '')} 读取:\n" + _pretty_args({k: v for k, v in args.items() if k != "server" and v})
                 _kind, _what = KIND_MCP, f"read:{args.get('server', '')}"            # 「记住」只记读这一个服务

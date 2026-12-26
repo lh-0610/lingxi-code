@@ -141,11 +141,6 @@ def command_fields(*, name="", description="", body="", source=sc.SOURCE_MINE, p
 # ── 定时任务 ──────────────────────────────────────────────
 
 SCHEDULE_HINT = "灵犀开着才跑，收在托盘里也算"
-_ACCESS_NOTES = {
-    schedules.READ: "只看不动：读文件、查 Git 记录、搜网页。记住过的权限也不算，只有核对依赖漏洞例外",
-    schedules.EDIT: "能改这个项目里的文件，命令只能跑你记住过的，不跑测试。删除、移动、改项目外的不行",
-    schedules.RUN: "再加上命令和测试。删除、Git 提交和推送、发布、改系统设置的会拦下，但它自己写的脚本里做的拦不全：只交给信得过的活",
-}
 _ACCESS_PICKS = [("只读", schedules.READ), ("可以改文件", schedules.EDIT), ("还可以跑命令", schedules.RUN)]
 _REPEATS = [("每天", schedules.DAILY), ("周一到周五（不管节假日）", schedules.WEEKDAYS), ("每周一次", schedules.WEEKLY), ("每月一次", schedules.MONTHLY),
             ("只一次", schedules.ONCE), ("项目有新提交时", watches.COMMIT), ("文件夹里有新文件时", watches.FILES)]
@@ -181,7 +176,7 @@ def schedule_fields(project, editing) -> tuple[list, dict]:
         fv.text("name", "名字", t["name"], "每周周报"),
         fv.lines("prompt", "到点做什么（写清楚：那时候没有人能回答它）", t["prompt"], "看这一周的 Git 提交，按模块写一份周报：做了什么、还剩什么。", 120),
         fv.pick("project", "在哪个项目里", t["project"] or "", [("无项目", ""), *places]),
-        fv.pick("access", "准它做什么", t["access"], _ACCESS_PICKS, note=_ACCESS_NOTES[t["access"]]),
+        fv.pick("access", "准它做什么", t["access"], _ACCESS_PICKS, note=schedules.ACCESS_NOTES[t["access"]]),
         fv.pick("repeat", "什么时候跑", when["repeat"], _REPEATS, **shown["repeat"]),
         {**fv.text("folder", "看哪个文件夹", when.get("folder", ""), "C:\\Users\\我\\Downloads", **shown["folder"]), "kind": "folder"},
         fv.text("match", "只看这些文件（空着 = 全部；多个用 | 隔开）", when.get("match", ""), "*.pdf | *.xlsx", mono=True, **shown["match"]),
@@ -192,7 +187,7 @@ def schedule_fields(project, editing) -> tuple[list, dict]:
         fv.pick("late", "到点时没开着", "run" if t["late"] else "ask", [("下次打开时问我", "ask"), ("下次打开时直接补跑一次", "run")], **shown["late"]),
         fv.pick("model", "用哪个模型", t["model"], [("跟着上次用的", ""), *((n, n) for n in can)]),
     ]
-    swaps = {"access": {a: {"access": {"note": note}} for a, note in _ACCESS_NOTES.items()},
+    swaps = {"access": {a: {"access": {"note": note}} for a, note in schedules.ACCESS_NOTES.items()},
              "repeat": {r: _when_patches(r) for _text, r in _REPEATS}}
     return fields, swaps
 
