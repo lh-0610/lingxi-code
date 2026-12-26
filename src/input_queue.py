@@ -50,7 +50,7 @@ def new_queue():
 
 
 def new_queue_item(text, images, *, project=None, worktree=None, task_id=None,
-                   source="send"):
+                   source="send", command=None):
     """构造一个入队条目。message_id 在入队时就分配好，派发（接纳）时沿用。
 
     images 是 [(path, b64), ...]；这里只保存可恢复的引用与内容身份
@@ -64,6 +64,7 @@ def new_queue_item(text, images, *, project=None, worktree=None, task_id=None,
         "created_at": datetime.now().isoformat(),
         "state": QUEUED,
         "source": source,                       # send / remote
+        "command": command or "",               # 斜杠命令的标签：text 是展开的全文，不是用户自己打的字
         # 入队时的现场快照：派发前核对，漂移就暂停并说明，不悄悄发到新现场
         "created_project": project,
         "created_worktree": worktree,
@@ -296,6 +297,8 @@ def set_text(queue, queue_item_id, text):
         return False, f"队列内容总量超限（上限 {limits.QUEUE_MAX_TOTAL_CHARS} 字符）", None
     backup = it["text"]
     it["text"] = text
+    if it.get("command") and text != backup and not it["command"].endswith("（改过）"):
+        it["command"] += "（改过）"
     return True, "", backup
 
 

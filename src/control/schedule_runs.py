@@ -12,7 +12,7 @@ from datetime import datetime
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from .. import agent, models, paths, projects, roles, schedules, unattended, watches
+from .. import agent, models, paths, projects, roles, schedules, unattended
 from .. import session as _session
 from .. import task_state as _ts
 from ..paths import logger
@@ -29,7 +29,6 @@ _STATUS = {"completed": schedules.DONE, "cancelled": schedules.STOPPED, "unverif
 class _Run:
     def __init__(self, task, sess, last):
         self.id, self.name, self.sess, self.last = task["id"], task["name"], sess, last
-        self.stirs = task["when"]["repeat"] == watches.FILES and task["access"] != schedules.READ         # 自己可能动过看着的那个文件夹
         self.marks = sess.unattended                 # 跑完标记就摘了，拒绝过几步、怎么结束的还要看
         self.seen, self.spent, self.overtime, self.told = time.monotonic(), 0.0, False, False
 
@@ -96,17 +95,23 @@ class ScheduleControl:
         """有事就跑的那几个：看在后台线程里看（网络盘会卡住），这里收上一眼的结果、再放出去看下一眼。"""
         if self._watcher is not None and self._watcher.is_alive():
             return
-        while self.schedule_news:
-            self.line_up_schedule(self.schedule_news.popleft())
-        busy = {*self.schedule_queue, *([self.schedule_run.id] if self.schedule_run else [])}
-        settle, root = set(self.schedule_settle), paths.get_data_dir()
+        with contextlib.suppress(schedules.Unreadable):      # 读不出来就留着，下一眼再收
+            while self.schedule_news:
+                task_id, tired = self.schedule_news[0]
+                task = schedules.get(task_id)
+                self.schedule_news.popleft()
+                if tired:
+                    self.ui.notify_schedule(None, False, f"{tired}，先关掉了。可能是它自己或别的任务改的东西又触发了它，到 设置 → 定时 看一眼")
+                    self.ui.schedules_changed()
+                elif task is not None and task.get("enabled"):          # 看到以后、收之前关掉了的不跑
+                    self.line_up_schedule(task_id)
+        busy, root = {*self.schedule_queue, *([self.schedule_run.id] if self.schedule_run else [])}, paths.get_data_dir()
 
         def look():
             paths.set_data_dir(root)
             try:
-                got, settled = schedules.noticed(busy, settle)
-                self.schedule_news.extend(got)
-                self.schedule_settle -= settled
+                got = schedules.noticed(busy)
+                self.schedule_news.extend([*((i, "") for i in got.run), *got.tired])
             except Exception:
                 logger.exception("看有没有新提交、新文件时出错了")
             finally:
@@ -231,8 +236,6 @@ class ScheduleControl:
         if run is None or run.sess is not sess:
             return False
         self.schedule_run = None
-        if run.stirs:
-            self.schedule_settle.add(run.id)
         result, denied = run.marks["result"], len(run.marks["denied"])
         status = _STATUS.get(getattr(result, "status", ""), schedules.FAILED)
         notes = [f"跑满 {LIMIT_S // 60} 分钟停下了"] if run.overtime else []

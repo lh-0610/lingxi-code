@@ -383,6 +383,22 @@ class TestSendWaitsForWorkerExit:
         assert len(fake_loop) == 2
         assert _history_texts(sess).count("second") == 1
 
+    def test_a_slash_command_that_waited_keeps_its_label(self, ui, fake_loop):
+        """停下上一轮、等它退出时发的命令：标签跟着走，发出去以后输入框也清得掉。"""
+        from src import slash_commands
+        place = slash_commands.mine_dir()
+        os.makedirs(place, exist_ok=True)
+        with open(os.path.join(place, "照着做.md"), "w", encoding="utf-8") as f:
+            f.write("展开的全文")
+        sess = session.get_active()
+        _worker, release = _plant_finishing_worker(sess)
+        _type(ui, "/照着做")
+        ui._send_message()
+        release.set()
+        assert _wait_until(lambda: len(fake_loop) == 1)
+        sent = next(m for m in sess.chat_history if "展开的全文" in str(m.content))
+        assert sent.additional_kwargs["lingxi_command"] == "/照着做" and ui.entry.toPlainText() == ""
+
     def test_finished_signal_before_thread_exit_still_waits(self, ui, fake_loop):
         """finished 信号先到、线程后退出：仍要等线程退出，不得带病启动。"""
         sess = session.get_active()

@@ -73,6 +73,12 @@ def _build_model_list():
             ))
         except Exception:
             continue
+    seen = {}
+    for i, (name, mtype, mid, think) in enumerate(base):             # 同名的后几个说明白是哪条路：菜单里分得清，设置里按名字存也不会选到前一个
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            shown = f"{name}（{'Responses' if mtype == 'responses' else seen[name]}）"
+            base[i] = (shown, mtype, mid, think)
     return base
 
 

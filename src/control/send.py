@@ -136,7 +136,7 @@ class SendControl:
             return
         # 斜杠命令（slash_commands.py）：内置的在本机执行、不发给模型；自己的命令展开成全文照普通消息发，
         # 气泡里只放「/review src/tools.py」小标签。不是命令（或没这个命令）照原样发
-        command_label = None
+        command_label, typed = None, text
         slash = slash_commands.resolve(text)
         if slash is not None:
             kind, value, extra = slash
@@ -157,12 +157,12 @@ class SendControl:
         # on_send_click），当前轮结束后按顺序逐项派发。入队持久化成功才清输入，
         # 失败时文字与附件原样保留（可重试）。
         if getattr(active, "is_generating", False):
-            if self.enqueue_input(active, text, images, source="send"):
+            if self.enqueue_input(active, text, images, source="send", command=command_label):
                 self.ui.clear_input()
             return
         # B09a 统一启动闸：旧 worker 真正退出前不开新一轮。排队 / 被拒时输入
         # 原样保留（不清空、不画成已发送、不提前进历史），接纳成功才清理。
-        if self.gate_new_run_request(active, "send", text=text, images=images) != "start":
+        if self.gate_new_run_request(active, "send", text=text, images=images, command=command_label, typed=typed) != "start":
             return
         if not self.do_send(text, images, command=command_label):
             return

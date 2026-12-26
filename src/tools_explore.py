@@ -77,7 +77,11 @@ def _cheaper() -> int | None:
     """用户在设置里给「查代码」单独选的模型；没选、已经没有了、还没配好的，跟主 Agent 用一个。"""
     from . import config, models
     i = models.resolve_model_ref(config.EXPLORE_MODEL_ID, exclude_types=("claude-code",))
-    return i if i >= 0 and not models.get_model_config_issues(i) else None
+    if i >= 0 and not (issues := models.get_model_config_issues(i)):
+        return i
+    if config.EXPLORE_MODEL_ID:
+        logger.warning(f"设置里给「查代码」选的模型 {config.EXPLORE_MODEL_ID} 用不了，跟主 Agent 用一个：{'；'.join(issues) if i >= 0 else '不在模型列表里了'}")
+    return None
 
 
 @tool(parse_docstring=True)
@@ -90,6 +94,7 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
         thoroughness: "quick" 几轮内给出最可能的位置；"medium"（默认）把主要调用链走通；"thorough" 入口、分支、测试都找全（慢）。
         agent: 让哪个专门的子 Agent 去（系统提示「专门的子 Agent」里的名字）；一般留空。
     """
+    from . import models
     from .agent import agent_loop
     from .roles import get_explore_system_prompt
     from .subagent import HeadlessUI
@@ -116,8 +121,7 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
             return str(e)
         if not tools:
             return f"「{who.name}」的定义里没有一个只读的工具，不能用 explore 派；要它改文件就用 spawn_agents。"
-        from .models import MODEL_LIST
-        if model is not None and MODEL_LIST[model][1] == "claude-code":
+        if model is not None and models.MODEL_LIST[model][1] == "claude-code":
             return f"「{who.name}」指定的模型是 Claude Code：它用自己的一套工具，管不住「只读」，不能用 explore 派。换一个，或者不写 agent。"
 
     if model is None:
@@ -195,7 +199,9 @@ def explore(question: str, thoroughness: str = "medium", agent: str = "") -> str
         usage = getattr(child, "session_token_usage", {}) or {}
         logger.info(f"explore（{depth}）：{rounds} 轮，输入 {usage.get('input', 0)} token，"
                     f"{time.monotonic() - started:.0f}s，问题 {question[:60]!r}")
-        return f"{report}\n\n（{f'子 Agent「{who.name}」' if who else '探索子代理'}：{depth}，{rounds} 轮）"
+        by = f"子 Agent「{who.name}」，用的 {models.MODEL_LIST[child.current_model_index][0]}" if who else "探索子代理"
+        same = "\n**注意：这个模型和你现在用的是同一个，算不上另一双眼睛**，告诉用户可以到 设置 → 模型 → 分工 换一家。" if who and who.second and child.current_model_index == parent.current_model_index else ""
+        return f"{report}\n\n（{by}：{depth}，{rounds} 轮）{same}"
     finally:
         if child.key:
             _session.drop(child.key)

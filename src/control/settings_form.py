@@ -359,8 +359,8 @@ def split_lines(text) -> list:
 def model_options(empty) -> list:
     """能选哪些模型：[(显示的字, 值)]，第一个是不选。值存显示名不存 model_id：两个模型可能共用一个 id，显示名唯一。
     Claude Code 是命令行模式，图片识别、派出去查东西都用不了它。"""
-    from ..models import MODEL_LIST
-    return [(empty, "")] + [(name, name) for name, mtype, model_id, _ in MODEL_LIST if model_id and mtype != "claude-code"]
+    from ..models import MODEL_LIST, model_ready
+    return [(empty, "")] + [(name if model_ready(i) else f"{name}（还没填密钥）", name) for i, (name, mtype, model_id, _) in enumerate(MODEL_LIST) if model_id and mtype != "claude-code"]
 
 
 def model_of(config, key) -> str:

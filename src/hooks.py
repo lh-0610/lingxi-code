@@ -842,16 +842,17 @@ def transcript_path(sess) -> str:
 
 
 def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: dict | None = None,
-             should_stop=None, timeout: int | None = None) -> HookRun:
+             should_stop=None, timeout: int | None = None, as_typed=False) -> HookRun:
     """跑一个钩子，等它结束（或超时 / 用户停止）。不抛异常。timeout 给了就用它（不超过钩子自己的）。
 
     标准输入那段 JSON 的字段和 Claude Code 一样（hook_event_name / session_id / cwd / permission_mode，
-    工具前后再加 tool_name / tool_input / tool_use_id ……）；老时机另外保留原来的 event / file / command。"""
+    工具前后再加 tool_name / tool_input / tool_use_id ……）；老时机另外保留原来的 event / file / command。
+    as_typed：跑的不是钩子脚本，是用户打的一条命令（/goal）：原样跑，标准输入是空的。"""
     from . import session as _session
     sess = _session.current_session()
     shown_file = _rel(file, cwd) if file else ""
     try:
-        cmdline, refused = _fill_file(hook.run, shown_file), ""
+        cmdline, refused = hook.run if as_typed else _fill_file(hook.run, shown_file), ""
     except ValueError as e:
         cmdline, refused = hook.run, str(e)
     run = HookRun(event=hook.event, name=hook.label, command=cmdline, scope=hook.scope,
@@ -889,7 +890,7 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
     def _talk():
         try:
             box["out"], box["err"] = proc.communicate(
-                json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                b"" if as_typed else json.dumps(payload, ensure_ascii=False).encode("utf-8"))
         except Exception as e:      # 管道被杀掉时关掉
             box.setdefault("exc", e)
 

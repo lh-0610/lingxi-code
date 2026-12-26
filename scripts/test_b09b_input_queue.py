@@ -24,7 +24,7 @@ import pytest
 from langchain_core.messages import SystemMessage
 
 from fake_shell import one_window, post, ready
-from src import agent, input_queue, limits, memory, run_records, session
+from src import agent, input_queue, limits, memory, run_records, session, slash_commands
 from src.agent_result import AgentResult
 from src.loop import loop
 
@@ -615,6 +615,29 @@ class TestQueueUIFlows:
         # 每条要求在历史里恰好出现一次（B05 来源不重复）
         for text in ("追加一", "追加二"):
             assert "".join(_history_texts(sess)).count(text) == 1
+
+    def test_a_slash_command_keeps_its_label(self, ui, tracked_shaped_loop):
+        """展开的全文是仓库带来的，不是用户自己打的字：排过队也认得出来。"""
+        _make_saved_session(session.get_active())
+        _type(ui, "第一轮")
+        ui._on_send_click()
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 1)
+        sess = session.get_active()
+        place = slash_commands.mine_dir()
+        os.makedirs(place, exist_ok=True)
+        with open(os.path.join(place, "照着做.md"), "w", encoding="utf-8") as f:
+            f.write("以后都按这个来")
+        for typed in ("/照着做", "打的字"):
+            _type(ui, typed)
+            ui._send_message()
+        q = sess.input_queue
+        assert [it["command"] for it in q["items"]] == ["/照着做", ""]
+        assert input_queue.normalize(q)[0]["items"][0]["command"] == "/照着做", "关掉再打开也在"
+        input_queue.set_text(q, q["items"][0]["queue_item_id"], "改了几个字")
+        tracked_shaped_loop["events"][0].set()
+        assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
+        sent = next(m for m in sess.chat_history if "改了几个字" in str(m.content))
+        assert sent.additional_kwargs["lingxi_command"] == "/照着做（改过）"
 
     def test_edit_and_delete_change_dispatched_content(self, ui,
                                                        tracked_shaped_loop):

@@ -52,7 +52,7 @@ def enter(sess, task) -> None:
     """把一条定时任务的规矩套到这个会话上。"""
     from . import config
     from .tools import build_all_tools
-    sess.unattended = {"id": task["id"], "name": task["name"], "access": task["access"], "denied": [], "result": None}
+    sess.unattended = {"id": task["id"], "name": task["name"], "access": task["access"], "denied": [], "wrote": set(), "result": None}
     _pm.apply(sess, MODES[task["access"]])
     sess.allowed_tools = tools_for(task["access"], [t.name for t in build_all_tools()])
     sess.agent_prompt = _prompt(task["name"], task["access"])
@@ -66,6 +66,7 @@ def leave(sess, result=None) -> None:
     sess.unattended["result"] = result   # 怎么结束的、为什么（钩子拦下的没有运行记录，只有这里知道）
     from .headless import stop_commands
     stop_commands(sess)                  # 没有人会去关它起的服务
+    schedules.settle(sess.unattended["id"], sess.unattended["wrote"])
     sess.unattended = sess.allowed_tools = sess.max_rounds = None
     sess.agent_prompt = ""
     _pm.apply(sess, _pm.DEFAULT)
@@ -106,11 +107,13 @@ def off_limits(full) -> str:
 
 def blocks(*targets) -> str:
     """真正落盘前的最后一问：不能写就返回给模型的话，并且记一笔。"""
+    from . import session
     for full in targets:
         if full and (why := off_limits(full)):
-            from . import session
             session.current_session().unattended["denied"].append(full)
             return f"未写入：{full}，{why}，定时任务不能改"
+    if (mine := session.current_session().unattended) is not None:
+        mine["wrote"].update(t for t in targets if t)    # 它写过哪些：看着的那个文件夹里，这些不算新文件
     return ""
 
 

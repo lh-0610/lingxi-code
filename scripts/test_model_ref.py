@@ -113,6 +113,15 @@ class TestVisionModelRef:
         assert models.current_model_supports_vision() is False
 
 
+def test_two_of_the_same_name_can_be_told_apart(monkeypatch):
+    """自带的配置里就有两个 deepseek-flash（两条通道）：菜单里分不清，设置里按名字存总落到前一个。"""
+    monkeypatch.setattr(models, "BUILTIN_MODEL_LIST", [("deepseek-flash", "deepseek", "deepseek-flash", False), ("deepseek-flash", "responses", "deepseek-flash", True)])
+    monkeypatch.setattr(models.config, "CUSTOM_MODELS", [{"name": "甲", "model_id": "x"}, {"name": "甲", "model_id": "y"}])
+    built = models._build_model_list()
+    assert [m[0] for m in built] == ["deepseek-flash", "deepseek-flash（Responses）", "⚙ 甲", "⚙ 甲（2）"] and [m[2] for m in built] == ["deepseek-flash", "deepseek-flash", "x", "y"]
+    assert models.resolve_model_ref("deepseek-flash（Responses）", model_list=built) == 1 and models.resolve_model_ref("deepseek-flash", model_list=built) == 0
+
+
 class TestModelSupportsImages:
     """哪些模型能直接收图：设置里选的识图模型 / 自定义勾了「支持图片输入」/ DeepSeek 官方 flash。"""
 

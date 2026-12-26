@@ -101,7 +101,18 @@ def scope_of(project) -> str:
 
 def _normalize_text(text: str) -> str:
     """规范化文本用于去重比较。"""
-    return text.strip().lower()
+    return " ".join(text.split()).lower()
+
+
+def _one_line(text) -> str:
+    """一条就是一行：它原样进系统提示，带着换行就能在里面冒充另起的一节。"""
+    text = " ".join(str(text or "").split())
+    return text[:MEMORY_FACT_MAX_LENGTH] + "..." if len(text) > MEMORY_FACT_MAX_LENGTH else text
+
+
+def _has(rows, text, scope) -> bool:
+    """这个范围里（和管所有项目的里）有没有一样的。"""
+    return any(_normalize_text(m.get("text", "")) == _normalize_text(text) and m.get("scope") in (scope, GLOBAL) for m in rows)
 
 
 def add_memory(text: str, scope: str = "global") -> dict:
@@ -114,23 +125,15 @@ def add_memory(text: str, scope: str = "global") -> dict:
     Returns:
         添加的记忆条目，如果已存在（或内容为空）则返回 None；读写磁盘失败抛 MemoryStoreError
     """
-    # 截断过长文本
-    if len(text) > MEMORY_FACT_MAX_LENGTH:
-        text = text[:MEMORY_FACT_MAX_LENGTH] + "..."
-    
-    text = text.strip()
+    text = _one_line(text)
     if not text:
         return None
 
     with _LOCK:                # 读 - 改 - 写整段持锁：两个会话同时记，后写的不能盖掉先写的
         data = _load()         # 读失败（瞬时）直接抛出去：绝不写盘，否则可能把空结构覆盖真实记忆
-        normalized = _normalize_text(text)
-
-        # 去重检查
-        for mem in data["memories"]:
-            if _normalize_text(mem.get("text", "")) == normalized and mem.get("scope") in (scope, GLOBAL):
-                logger.info(f"记忆已存在，跳过: {text}")
-                return None
+        if _has(data["memories"], text, scope):
+            logger.info(f"记忆已存在，跳过: {text}")
+            return None
 
         # 生成新条目
         mem_id = uuid.uuid4().hex[:8]  # 随机 id，避免同毫秒撞 ID
@@ -147,21 +150,22 @@ def add_memory(text: str, scope: str = "global") -> dict:
     return new_mem
 
 
-def everything(project=None) -> list[str]:
-    """记着的、等着点头的、点过「不用」的，都算：挑新的时候别再挑出来。读不了抛 MemoryStoreError。"""
+def known(project=None) -> tuple[list, list[str]]:
+    """(这个项目里管用的那些, 等着点头的和点过「不用」的那些话)。读不了抛 MemoryStoreError。"""
     data, mine = _load(), (GLOBAL, scope_of(project))
-    return [m.get("text", "") for part in ("memories", "suggested") for m in data.get(part) or [] if m.get("scope") in mine] + list(data.get("declined") or [])
+    kept, waiting = ([m for m in data.get(part) or [] if m.get("id") and m.get("text") and m.get("scope") in mine] for part in ("memories", "suggested"))
+    return kept, [*(data.get("declined") or []), *(m["text"] for m in waiting)]
 
 
-def suggest(text, scope=GLOBAL) -> bool:
-    """放进等用户点头的那一堆。返回放没放进去。"""
-    text = text.strip()[:MEMORY_FACT_MAX_LENGTH]
+def suggest(text, scope=GLOBAL, replaces="") -> bool:
+    """放进等用户点头的那一堆。replaces：点了「记住」就换掉的那一条的编号。返回放没放进去。"""
+    text = _one_line(text)
     with _LOCK:
         data = _load()
         waiting = data.setdefault("suggested", [])
-        if not text or any(_normalize_text(m.get("text", "")) == _normalize_text(text) for m in [*data["memories"], *waiting]):
+        if not text or _has([*data["memories"], *waiting], text, scope):
             return False
-        waiting.append({"id": uuid.uuid4().hex[:8], "text": text, "created": datetime.now().isoformat(), "scope": scope})
+        waiting.append({"id": uuid.uuid4().hex[:8], "text": text, "created": datetime.now().isoformat(), "scope": scope, **({"replaces": replaces} if replaces else {})})
         del waiting[:-SUGGESTED_MAX]
         _save(data)
         return True
@@ -186,7 +190,10 @@ def settle(mem_id, keep) -> bool:
             return False
         data["suggested"] = [m for m in data["suggested"] if m is not one]
         if keep:
-            data["memories"].append({**one, "created": datetime.now().isoformat()})
+            old = one.pop("replaces", "")
+            data["memories"] = [m for m in data["memories"] if not old or m.get("id") != old]
+            if not _has(data["memories"], one["text"], one.get("scope")):        # 等着点头的时候模型自己又记了一遍
+                data["memories"].append({**one, "created": datetime.now().isoformat()})
         else:
             data["declined"] = [*(data.get("declined") or []), one["text"]][-DECLINED_MAX:]
         _save(data)
@@ -195,7 +202,7 @@ def settle(mem_id, keep) -> bool:
 
 def rewrite(mem_id, text) -> bool:
     """改一条的字。返回还有没有这一条。"""
-    text = text.strip()[:MEMORY_FACT_MAX_LENGTH]
+    text = _one_line(text)
     with _LOCK:
         data = _load()
         one = next((m for m in data["memories"] if m.get("id") == mem_id), None)
@@ -290,7 +297,7 @@ def render_memories_for_prompt(scope: str = "global", max_chars: int = 4000, pro
     
     total_chars = 0
     for mem in memories:
-        text = mem.get("text", "").strip()
+        text = " ".join(mem.get("text", "").split())     # 以前存的可能带换行
         if not text:
             continue
         line = f"- {text}" + ("（只管这个项目）" if mem.get("scope") != GLOBAL else "")

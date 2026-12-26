@@ -130,10 +130,11 @@ def memory_groups(row_key) -> list:
     names = {memory_store.scope_of(p["path"]): p.get("name") or os.path.basename(p["path"]) for p in projects.list_projects()}
 
     def row(m, waiting):
-        scope = m.get("scope") or memory_store.GLOBAL
-        return _row(row_key((waiting, m["id"])), m["text"], "", [_button("keepMemory", "记住"), _button("dropMemory", "不用", "以后也不再提")] if waiting else [
+        scope, old = m.get("scope") or memory_store.GLOBAL, said.get(m.get("replaces")) if waiting else ""
+        return _row(row_key((waiting, m["id"])), m["text"], f"换掉原来的：{old}" if old else "", [_button("keepMemory", "记住"), _button("dropMemory", "不用", "以后也不再提")] if waiting else [
             _button("editMemory", "改"), _button("deleteMemory", "删除")], where="所有项目" if scope == memory_store.GLOBAL else names.get(scope) or os.path.basename(scope), whereTip="" if scope == memory_store.GLOBAL else scope)
     kept = sorted(memory_store.all_kept(), key=lambda m: m.get("created", ""), reverse=True)
+    said = {m["id"]: m["text"] for m in kept}
     return [("从聊天里挑出来的，点「记住」才算数", [row(m, True) for m in memory_store.suggestions()]), ("记住了的", [row(m, False) for m in kept])]
 
 
@@ -141,6 +142,8 @@ def memory_groups(row_key) -> list:
 
 def schedule_last(task) -> tuple[str, bool]:
     """上次怎么样：(文字, 是不是没成)。"""
+    if task.get("blind") and task.get("enabled"):
+        return task["blind"], True
     last = task.get("last")
     if not last:
         return "没跑过", False

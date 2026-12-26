@@ -2,12 +2,13 @@
 
 - 命令是**用户自己打的**，就按他打的跑，不再弹卡；模型改不了它，也不能自己定一个目标。
 - 有个头：最多核对 LIMIT 次；连着 SAME 次输出一模一样就停下，说明它卡住了，再来也是白花钱。
-- 没达到就照实说没达到，不算做完。
+- 没达到就照实说没达到，不算做完；达到以后又改过、次数用完了没再核对的，也照实说。
 """
 import hashlib
 import re
 
 LIMIT, SAME, TIMEOUT_S = 10, 3, 900
+NOTHING_ELSE = "让下面这条检查通过。"
 USAGE = ("用法：第一行写检查命令，第二行起写要做的事（可以不写）\n\n/goal pytest -q\n把登录那几条失败的测试修好\n\n"
          f"灵犀每次想收工时会跑一遍这条命令，没通过（退出码不是 0）就把输出交给它接着修，最多 {LIMIT} 次。")
 
@@ -20,13 +21,19 @@ def parse(args) -> tuple[str, str]:
 
 def message(command, what) -> str:
     """发给模型的那段话。"""
-    return (f"{what or '让下面这条检查通过。'}\n\n目标：让这条命令通过（退出码 0）\n```\n{command}\n```\n"
+    return (f"{what or NOTHING_ELSE}\n\n目标：让这条命令通过（退出码 0）\n```\n{command}\n```\n"
             "你觉得做好了就收工，程序会自己跑一遍来核对；没过会把输出交给你接着修。要靠把问题真的修好来通过："
             "不要删掉或跳过失败的检查、放松条件、改这条命令会读的配置来绕过去。确实过不了就说清楚卡在哪。")
 
 
 def new(command) -> dict:
-    return {"command": command, "runs": 0, "outputs": [], "passed_at": None}
+    return {"command": command, "runs": 0, "outputs": [], "passed_at": None, "over": ""}
+
+
+def typed(text) -> str:
+    """展开了的那段 → 用户当初打的「/goal 命令 换行 要做的事」。编辑重发时用；认不出来是空串。"""
+    m = re.fullmatch(r"(.*?)\n\n目标：让这条命令通过（退出码 0）\n```\n(.*?)\n```\n.*", text, re.S)
+    return "" if not m else f"/goal {m[2]}" + ("" if m[1] == NOTHING_ELSE else f"\n{m[1]}")
 
 
 def still_passed(goal, history) -> bool:
@@ -50,7 +57,7 @@ def check(goal, history):
     hooks._waiting(ui, f"核对目标：{goal['command'][:80]}…")
     try:
         run = hooks.run_hook(hooks.Hook(event=hooks.BEFORE_FINISH, run=goal["command"], name="目标", timeout=TIMEOUT_S, on_error=hooks.ON_ERROR_BLOCK), cwd=cwd,
-                             should_stop=hooks._stop_requested)
+                             should_stop=hooks._stop_requested, as_typed=True)
     finally:
         hooks._waiting(ui, "")
     if run.outcome != hooks.STOPPED:
@@ -60,7 +67,8 @@ def check(goal, history):
         else:
             goal["passed_at"] = None
             goal["outputs"].append(_shape(run.text()))
-            run.note = given_up(goal) or f"没达到，交给灵犀接着修（第 {goal['runs']} / {LIMIT} 次）"
+            goal["over"] = f"超过 {TIMEOUT_S // 60} 分钟没跑完，不再继续" if run.outcome == hooks.TIMEOUT else given_up(goal)
+            run.note = goal["over"] or f"没达到，交给灵犀接着修（第 {goal['runs']} / {LIMIT} 次）"
         if run.code is not None:                         # 目标命令就是测试命令的话，算跑过测试了
             _record_command_test_result(goal["command"], cwd, run.code, run.text(), started)
     hooks._show(ui, run)
@@ -68,8 +76,8 @@ def check(goal, history):
 
 
 def _shape(text) -> str:
-    """输出的样子，时间、耗时、临时路径不算：只有这些变了就是一模一样。"""
-    return hashlib.sha1(re.sub(r"0x[0-9a-f]+|\d+(?:\.\d+)?", "0", text, flags=re.I).encode("utf-8", "replace")).hexdigest()
+    """输出的样子，耗时、几点几分、内存地址不算：只有这些变了就是一模一样。别的数字留着：覆盖率、还剩几个错，看的就是数字。"""
+    return hashlib.sha1(re.sub(r"0x[0-9a-f]+|\b\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|毫秒|秒)\b|(?:\d{4}-\d\d-\d\d[T ])?\b\d\d?:\d\d:\d\d(?:[.,]\d+)?", "0", text, flags=re.I).encode("utf-8", "replace")).hexdigest()
 
 
 def given_up(goal) -> str:

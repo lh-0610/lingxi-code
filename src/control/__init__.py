@@ -37,7 +37,7 @@ class ChatControl(SendControl, AdmissionControl, QueueControl, ResultControl, Ta
         self.last_ws_key = {"code": None, "rag": None}      # 两个工作区各自最近的会话，切回去时先找它（sessions.py）
         self.panels = RightPanels()                         # 右侧两块怎么摆：停靠、浮层、各多宽、放大浏览器（panels.py）
         self.schedule_queue, self.schedule_run = [], None   # 排着要跑的定时任务（编号）、正在跑的那个（schedule_runs.py）
-        self.schedule_news, self.schedule_settle, self._watcher = deque(), set(), None       # 有新提交、新文件，该跑的那几个；看的那条线程
+        self.schedule_news, self._watcher = deque(), None   # 后台看到的：(编号, 太累了关掉的写名字)；看的那条线程
         self.schedules_tidy = self._asking_missed = False           # 上次没了结的理过了没有；正在问错过的要不要补跑
         self._told_set_aside = False
         self.schedule_unsaved = {}                                  # 没能写进文件的结果，下次看的时候再写

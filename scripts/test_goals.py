@@ -1,9 +1,11 @@
 """/goal（src/goals.py、agent._goal_gate）：没通过就接着修。模型是假的，主循环、检查命令、窗口后台都是真的。"""
 import sys
+from types import SimpleNamespace
 
 import pytest
+from langchain_core.messages import HumanMessage
 
-from src import goals, models, session, state
+from src import goals, hooks, models, session, state
 from test_cli_headless import say, tool
 from test_schedules import apart, desk  # noqa: F401
 from test_shell_view import spin, ui, window  # noqa: F401
@@ -88,8 +90,79 @@ def test_changed_again_after_passing_is_checked_again():
     assert goals.still_passed(goal, [said("read_file"), said("git_diff")]) and not goals.still_passed(goal, [said("read_file"), said("edit_file")])
 
 
-def test_numbers_and_times_do_not_make_an_output_new():
-    assert goals._shape("1 failed in 2.31s at 0x7f") == goals._shape("1 failed in 19.8s at 0xab") != goals._shape("2 passed, 1 error")
+def test_only_times_do_not_make_an_output_new():
+    same = goals._shape("1 failed in 2.31s at 0x7f\n2026-12-26 10:11:12,345 完 12ms 3 秒")
+    assert same == goals._shape("1 failed in 19.8s at 0xab\n2026-12-27 01:01:02,999 完 7ms 40 秒") and same != goals._shape("2 failed in 2.31s at 0x7f\n2026-12-26 10:11:12,345 完 12ms 3 秒")
+    for a, b in (("覆盖率 40%", "覆盖率 45%"), ("15 errors", "12 errors"), ("3 failed, 5 passed", "1 failed, 7 passed"), ("score 0.71", "score 0.74")):
+        assert goals._shape(a) != goals._shape(b), "数字在变就是有进展"
+
+
+def test_the_command_runs_as_typed(go, desk):  # noqa: F811
+    (desk.home / "say.py").write_text("import sys; print('参数', sys.argv[1:], '输入', repr(sys.stdin.read())); sys.exit(1)\n", encoding="utf-8")
+    sess = go([say("好了。")], command=f'"{sys.executable}" say.py {{file}}')
+    assert "参数 ['{file}'] 输入 ''" in handed_back(sess)[0], "不是钩子：不换 {file}，也不塞一段 JSON 进去"
+
+
+def test_too_slow_a_check_is_not_run_again(go, monkeypatch):
+    monkeypatch.setattr(goals, "TIMEOUT_S", 1)
+    sess = go([say("好了。")], command=f'"{sys.executable}" -c "import time; time.sleep(60)"')
+    assert handed_back(sess) == [] and "没跑完，不再继续" in last(sess)
+
+
+def test_never_more_than_the_limit(go, desk, monkeypatch):  # noqa: F811
+    """最后一次通过了，又被别的检查交回去改过：次数用完就不再跑，照实说。"""
+    from src import agent
+    monkeypatch.setattr(goals, "LIMIT", 2)
+    turns, ran, really = iter([True, True]), [], goals.check
+
+    def back(_ui, result, text):
+        again = next(turns, False)
+        if again:
+            state.chat_history.append(HumanMessage(content="还差一点，再改改"))
+        return result, text, again, []
+    monkeypatch.setattr(agent, "_finish_hooks_gate", back)
+    monkeypatch.setattr(goals, "check", lambda *a: ran.append(1) or really(*a))
+    sess = go([edit(5, "1"), say("一"), edit(2, "2"), say("二"), edit(3, "3"), say("三"), edit(4, "4"), say("四")])
+    assert len(ran) == 2 and "目标没达到" in last(sess) and "之后又改过" in last(sess) and (desk.home / "app.py").read_text() == "value = 4\n"
+
+
+def test_stopping_while_it_is_being_checked_keeps_the_goal(go, desk, monkeypatch):  # noqa: F811
+    """核对最长一刻钟，正是最可能点停止的时候：接着干的时候还要核对。"""
+    def stopped(goal, _history):
+        goal["runs"], session.current_session().stop_flag = 1, True
+        return SimpleNamespace(outcome=hooks.STOPPED)
+    monkeypatch.setattr(goals, "check", stopped)
+    sess = go([say("改好了。")])
+    assert sess.goal and sess.goal["command"].endswith("check.py")
+
+
+def test_editing_the_goal_message_sets_it_again(go, desk, monkeypatch):  # noqa: F811
+    from src import agent
+    sess = go([edit(2, "1"), say("好了。")])
+    w, shown = desk.w, []
+    assert sess.goal is None
+    index = next(i for i, m in enumerate(sess.chat_history) if type(m).__name__ == "HumanMessage")
+    command = f'"{sys.executable}" check.py'
+
+    def box(answer):
+        monkeypatch.setattr(w, "_show_timeline_edit_dialog", lambda text, note=None: shown.append(text) or answer)
+    box("/goal")
+    monkeypatch.setattr(agent, "truncate_history", lambda *a, **k: pytest.fail("还没问清楚就截断了"))
+    w._on_user_edit(index)
+    assert shown == [f"/goal {command}\n把 value 改成 2"], "给他看当初打的字，不是展开的那一大段"
+    monkeypatch.undo()
+    monkeypatch.setattr(state, "current_project", str(desk.home))
+    model = desk.model([say("本来就对。")])
+    monkeypatch.setattr(w, "_show_timeline_edit_dialog", lambda text, note=None: f"/goal {command}\n再看一遍")
+    w._on_user_edit(index)
+    spin(lambda: not sess.is_generating, 60000, "跑完")
+    assert "目标达到了" in last(sess) and len(model.seen) == 1 and sum("再看一遍" in str(m.content) for m in sess.chat_history) == 1
+
+
+@pytest.mark.parametrize("command, what", [("pytest -q", "把登录修好\n别动别的"), ("pytest", "")])
+def test_back_to_what_was_typed(command, what):
+    text = goals.message(command, what)
+    assert goals.parse(goals.typed(text).removeprefix("/goal ")) == (command, what) and goals.typed("随便一段话") == ""
 
 
 def test_a_command_that_is_not_there(go):

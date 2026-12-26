@@ -14,8 +14,8 @@ class QueueDispatchMixin:
     def _persist_queue_change(self, sess, undo=None):
         return ChatControl.persist_queue_change(control_of(self), sess, undo=undo)
 
-    def _enqueue_input(self, sess, text, images, source="send") -> bool:
-        return ChatControl.enqueue_input(control_of(self), sess, text, images, source=source)
+    def _enqueue_input(self, sess, text, images, source="send", command=None) -> bool:
+        return ChatControl.enqueue_input(control_of(self), sess, text, images, source=source, command=command)
 
     def _reject_input(self, source, reason):
         ChatControl.reject_input(control_of(self), source, reason)

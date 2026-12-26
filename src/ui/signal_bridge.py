@@ -17,6 +17,7 @@ class SignalBridge(Object):
     token_usage = Signal(dict, dict)   # (session_usage, round_usage)
     sessions_refresh = Signal()        # 异步标题生成完后刷新侧栏会话列表
     note = Signal(str)                         # 后台线程干完一件事，弹一句提示
+    relist = Signal(str)                       # 后台线程改了设置里哪张列表的东西，开着就重列
     session_search_done = Signal(str, object)  # 跨会话搜索 worker 完成：(查询词, 结果列表)
     # 让 worker 线程能阻塞式请求 UI 弹确认框：发 (命令文本, 用于回传结果的 dict,
     # threading.Event)。槽运行在 UI 主线程，问完用户后写 dict + 唤醒 Event

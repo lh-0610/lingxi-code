@@ -21,9 +21,9 @@ class RunAdmissionMixin:
         return ChatControl.pending_run_for(control_of(self), sess)
 
     def _gate_new_run_request(self, sess, source, text="", images=None,
-                              queue_item_id=None) -> str:
+                              queue_item_id=None, command=None, typed=None) -> str:
         return ChatControl.gate_new_run_request(control_of(self), sess, source, text=text,
-                                                images=images, queue_item_id=queue_item_id)
+                                                images=images, queue_item_id=queue_item_id, command=command, typed=typed)
 
     def _pending_wait_tick(self, req):
         ChatControl.pending_wait_tick(control_of(self), req)

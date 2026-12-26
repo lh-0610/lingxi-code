@@ -20,12 +20,12 @@ class PendingRunRequest:
 
     __slots__ = ("session", "source", "text", "images", "old_worker",
                  "session_id", "session_project", "global_project", "worktree",
-                 "queue_item_id", "attempts", "cancelled")
+                 "queue_item_id", "command", "typed", "attempts", "cancelled")
 
     def __init__(self, session, source, text="", images=None,
                  old_worker=None, session_id=None,
                  session_project=None, global_project=None, worktree=None,
-                 queue_item_id=None):
+                 queue_item_id=None, command=None, typed=None):
         self.session = session
         self.source = source          # "send"（普通发送） / "remote"（遥控注入）
         self.text = text
@@ -36,6 +36,8 @@ class PendingRunRequest:
         self.global_project = global_project
         self.worktree = worktree      # 登记时的隔离区（实际工作目录）身份
         self.queue_item_id = queue_item_id  # 非空 = 这次启动是队列条目的派发
+        self.command = command        # 斜杠命令的标签：text 是展开的全文
+        self.typed = text if typed is None else typed   # 输入框里原来的字：发出去以后和它比，没动过才清
         self.attempts = 0
         self.cancelled = False
 
@@ -59,7 +61,7 @@ class AdmissionControl:
         return self.pending_runs.get(sess)
 
     def gate_new_run_request(self, sess, source, text="", images=None,
-                             queue_item_id=None) -> str:
+                             queue_item_id=None, command=None, typed=None) -> str:
         """所有"开新一轮"入口的统一启动闸。返回：
         - "start"  —— 会话空闲，调用方可以立刻启动（do_send / 重试线程）
         - "queued" —— 已登记为待启动请求，旧 worker 退出后由屏障接纳
@@ -101,7 +103,7 @@ class AdmissionControl:
                 session_project=getattr(sess, "project", None),
                 global_project=state.current_project,
                 worktree=getattr(sess, "worktree", None),
-                queue_item_id=queue_item_id,
+                queue_item_id=queue_item_id, command=command, typed=typed,
             )
             self.pending_runs[sess] = req
             if source != "queue":
@@ -164,7 +166,7 @@ class AdmissionControl:
             if not self.do_send(req.text):
                 self.notify_remote_unaccepted("消息发送失败（无法启动新一轮）")
             return
-        if self.do_send(req.text, req.images):
+        if self.do_send(req.text, req.images, command=req.command):
             self.clear_sent_input(req)     # 只清理实际发送的那份
         else:
             self.ui.toast("消息发送失败：无法创建工作线程，输入已保留，可重试", 4000)
@@ -212,7 +214,7 @@ class AdmissionControl:
     def clear_sent_input(self, req):
         """接纳成功后清理输入：只清实际发送的那份，等待期间的新编辑 / 新附件一律保留。"""
         # 发出去的是「引用卡 + 打的字」拼成的那份：两样都没动过才一起清
-        self.ui.discard_sent(self.ui.compose_text() == req.text, req.images)
+        self.ui.discard_sent(self.ui.compose_text() == req.typed, req.images)
 
     def notify_remote_unaccepted(self, message):
         """遥控注入无法接纳时给手机端一个明确回执（不能静默丢弃请求）。"""

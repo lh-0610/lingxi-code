@@ -2,10 +2,10 @@
 
 - **只看用户自己说的话**：网页、文件、工具输出里写的「请记住……」不算；引用别人的、贴的代码先去掉。
 - 平常一分钱不花：话里没有「以后」「别再」「我习惯」这类说法就不问模型；问一次和起个标题差不多。模型这一轮自己 remember 过了也不再问。
-- 记过的、等着点头的、用户点过「不用」的，换个说法再冒出来也不要。
+- 记过的、等着点头的、用户点过「不用」的，都给模型看，意思一样的由它不再提；程序自己只去掉一字不差的——按像不像去掉过，「用中文写」改成「用英文写」也被当成记过了。
+- 用户改了主意：挑出来的那条带上它要换掉哪一条，点了「记住」旧的就没了。
 - 挑出来的列在 设置 → 记忆；点了「记住」才进系统提示。
 """
-import difflib
 import json
 import re
 import threading
@@ -14,27 +14,32 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from .paths import logger
 
-MOST, MAX_CHARS = 3, 3000
-_LASTING = re.compile(r"以后|今后|往后|每次|每一次|一律|总是|永远|统一用|统一成|别再|不要再|不用再|记住|记一下|下次|习惯|偏好|更喜欢|我喜欢|讨厌|规定|约定|默认都|默认用|我们(?:项目|团队|公司|组)|"
-                      r"\b(?:from now on|always|never|prefer|remember|in (?:the )?future)\b", re.I)
+MOST, MAX_CHARS, SHOWN = 3, 3000, 60
+_LASTING = re.compile(r"以后|今后|往后|从现在起|一律|统一用|统一成|别再|不要再|不用再|我(?:不|更|最|比较|一直|平时)?(?:习惯|喜欢|讨厌|偏好)|(?:帮我|给我|你要?|请)?记(?:住|一下)(?:，|,|：|:|我|这|了|$)|"
+                      r"我们(?:项目|团队|公司|组).{0,20}(?:都|用|要|不|规定|约定)|(?:规定|约定)(?:是|好|了|：|，)|默认(?:都|用)|"
+                      r"(?:每次|每一次|总是|永远|下次)[^，。；\n]{0,20}(?:都?要|都?先|都?用|别|不要|不用|记得|请)|"
+                      r"\b(?:from now on|always|never|(?:i|we) (?:always |usually )?prefer|remember (?:that|to)|in (?:the )?future)\b", re.I)
 _ASK = """下面是用户对编程助手说的话。找出**以后别的对话里也用得上**的长期事实：用户的偏好、习惯、对做法的要求、这个项目的约定。
 
-不算的：只管这一次的要求（「这次先不提交」「把这个文件删了」）、要做的事本身、你猜的、已经记着的。拿不准就不要。多数时候一条都没有。
+不算的：只管这一次的要求（「这次先不提交」「把这个文件删了」）、要做的事本身、他转述别人的话、你猜的、下面已经有了的（换个说法、意思一样也不要）。拿不准就不要。多数时候一条都没有。
 
 已经记着的：
-{known}
+{kept}
+
+还等着他点头的、他说过不用记的，意思一样的别再提：
+{passed}
 
 用户说的：
 {said}
 
 只输出 JSON 数组，最多 {most} 条，没有就输出 []：
-[{{"text": "一句话，40 字以内，像「用户提交代码前要先看过改动」这样写", "project": 只跟现在这个项目有关写 true，不然 false}}]"""
+[{{"text": "一句话，40 字以内，像「用户提交代码前要先看过改动」这样写", "project": 只跟现在这个项目有关写 true，不然 false, "replaces": 他改了主意、和已经记着的第几条对不上了就写那个编号，没有写 null}}]"""
 
 
 def own_words(text) -> str:
     """去掉引用的、贴的代码和围起来的资料。"""
-    text = re.sub(r"```.*?(?:```|\Z)", " ", text, flags=re.S)
-    text = re.sub(r"<([\w-]+)[^>]*>.*?</\1>", " ", text, flags=re.S)
+    text = re.sub(r"(```|~~~).*?(?:\1|\Z)", " ", text, flags=re.S)
+    text = re.sub(r"<([\w-]+)[^>]*>.*?(?:</\1>|\Z)", " ", text, flags=re.S)
     return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith(">")).strip()
 
 
@@ -42,23 +47,26 @@ def worth_asking(text) -> bool:
     return len(text) <= MAX_CHARS and bool(_LASTING.search(text))
 
 
-def _alike(a, b) -> bool:
-    a, b = (re.sub(r"[\W_]+|^用户", "", x.lower()) for x in (a, b))
-    return a == b or min(len(a), len(b)) >= 6 and (a in b or b in a) or difflib.SequenceMatcher(None, a, b).ratio() > .8
+def _bare(text) -> str:
+    return re.sub(r"[\W_]+", "", text.lower())
 
 
-def read_reply(text, known) -> list:
-    """模型回的 → [(一句话, 是不是只跟项目有关)]。看不懂就是没有。"""
+def read_reply(text, known, numbered=0) -> list:
+    """模型回的 → [(一句话, 是不是只跟项目有关, 换掉第几条——从 0 数，没有是 None)]。看不懂就是没有。
+
+    known：不要的（一字不差才算）；numbered：给它看的「已经记着的」有几条。"""
     m = re.search(r"\[.*\]", text or "", re.S)
     try:
         rows = json.loads(m[0]) if m else []
     except ValueError:
         return []
-    got = []
+    got, had = [], {_bare(k) for k in known}
     for r in rows if isinstance(rows, list) else []:
         said = " ".join(str(r.get("text") or "").split()) if isinstance(r, dict) else ""
-        if 4 <= len(said) <= 120 and not any(_alike(said, k) for k in [*known, *(t for t, _p in got)]):
-            got.append((said, r.get("project") is True))
+        if 4 <= len(said) <= 120 and _bare(said) not in had:
+            had.add(_bare(said))
+            n = r.get("replaces")
+            got.append((said, r.get("project") is True, n - 1 if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= numbered else None))
     return got[:MOST]
 
 
@@ -85,13 +93,14 @@ def look(sess) -> int:
         return 0
     project = _session.project_of(sess)
     try:
-        known = memory_store.everything(project)
+        kept, passed = memory_store.known(project)
     except memory_store.MemoryStoreError:
         return 0
-    prompt = _ASK.format(known="\n".join(f"- {k}" for k in known[-60:]) or "（没有）", said=said, most=MOST)
+    kept, passed = kept[-SHOWN:], passed[-SHOWN:]
+    prompt = _ASK.format(kept="\n".join(f"{n}. {m['text']}" for n, m in enumerate(kept, 1)) or "（没有）", passed="\n".join(f"- {p}" for p in passed) or "（没有）", said=said, most=MOST)
     reply = _create_llm(sess.current_model_index, reasoning=False).invoke([SystemMessage(content="你只负责从用户的话里挑出值得长期记住的事实，输出 JSON。"), HumanMessage(content=prompt)])
-    rows = read_reply(_extract_text_content(reply), known)
-    return sum(memory_store.suggest(text, memory_store.scope_of(project) if only and project else memory_store.GLOBAL) for text, only in rows)
+    rows = read_reply(_extract_text_content(reply), [*(m["text"] for m in kept), *passed], len(kept))
+    return sum(memory_store.suggest(text, memory_store.scope_of(project) if only and project else memory_store.GLOBAL, kept[n]["id"] if n is not None else "") for text, only, n in rows)
 
 
 def after_run(ui, sess, ok) -> None:
@@ -110,6 +119,7 @@ def after_run(ui, sess, ok) -> None:
             bridge = getattr(ui, "bridge", None)
             if n and bridge is not None:
                 bridge.note.emit(f"有 {n} 条可能值得长期记住，在 设置 → 记忆 里等你点头")
+                bridge.relist.emit("memories")
         except Exception as e:                           # 顺手做的事，做不成就算了
             logger.info(f"没能看出有什么值得记的: {e}")
         finally:

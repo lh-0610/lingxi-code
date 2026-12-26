@@ -79,6 +79,23 @@ import src.external_editor as _external_editor  # noqa: E402
 _external_editor.real_find = _external_editor.find
 _external_editor.find = lambda: None
 
+# 也不许起用户机器上真的 Claude Code：MODEL_LIST 第一项就是它，忘了选模型的用例会一路跑到 `claude -p`
+# （2026-12-26 查出来已经起过 6 次，好在都没登录上）。要测那条路的用例自己换 claude_code.subprocess.Popen。
+import src.claude_code as _claude_code  # noqa: E402
+
+
+class _NoClaude:
+    def __getattr__(self, name):
+        import subprocess
+        return getattr(subprocess, name)
+
+    @staticmethod
+    def Popen(cmd, *a, **k):
+        raise FileNotFoundError(f"测试里不起真的 Claude Code：{cmd[:1]}")
+
+
+_claude_code.subprocess = _NoClaude()
+
 # 5. 测试大多不挂界面（state.ui_ref = None）。正常程序没有界面时一律拒绝改文件 / 跑命令
 #    （fail-closed），测试是明确的无界面环境、自己在临时目录里，显式打开放行。
 #    要测"没界面就拒绝"的用例自己 monkeypatch 回 False。

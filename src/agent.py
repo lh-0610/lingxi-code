@@ -1096,6 +1096,10 @@ def _goal_gate(ui, gathered, clean_text) -> tuple:
     from . import goals, hooks
     if goals.still_passed(goal, state.chat_history):
         return "", False
+    if not goal["over"] and goal["runs"] >= goals.LIMIT:           # 最后一次通过了，又被别的检查交回去改过：次数用完了，不再跑
+        goal["over"], goal["passed_at"] = "达到过，之后又改过，核对的次数用完了没再核对", None
+    if goal["over"]:
+        return goal["over"], False
     hooks.begin_tool_call()
     try:
         run = goals.check(goal, state.chat_history)
@@ -1103,8 +1107,8 @@ def _goal_gate(ui, gathered, clean_text) -> tuple:
         views = hooks.end_tool_call()[0]
     if run.outcome in (hooks.OK, hooks.STOPPED) or state.stop_flag:
         return "", False
-    if why := goals.given_up(goal):
-        return why, False
+    if goal["over"]:
+        return goal["over"], False
     from . import task_state as _ts
     state.chat_history.append(_build_ai_message(gathered, clean_text, []))           # 它这次说的话留着：下一次才知道自己试过什么
     msg = _ts.tag_internal_message(HumanMessage(content=(
@@ -1118,8 +1122,11 @@ def _goal_gate(ui, gathered, clean_text) -> tuple:
 def _settle_goal(result, clean_text, missed) -> tuple:
     """这一轮真要结束了：目标达到了没有，写在回答最前面。"""
     sess = _session_mod.current_session()
-    goal, sess.goal = sess.goal, None
-    if not goal or state.stop_flag or not goal["runs"]:
+    goal = sess.goal
+    if not goal or state.stop_flag:                      # 核对到一半点了停止：目标留着，点「继续任务」接着算
+        return result, clean_text
+    sess.goal = None
+    if not goal["runs"]:
         return result, clean_text
     if goal["passed_at"] is not None:
         return result, f"目标达到了：`{goal['command']}` 通过（核对了 {goal['runs']} 次）。\n\n{clean_text or ''}"

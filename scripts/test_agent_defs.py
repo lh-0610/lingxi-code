@@ -121,7 +121,7 @@ def test_explore_follows_the_definition(runtime, mine, monkeypatch):
     monkeypatch.setattr(session, "register", lambda s: kids.append(s) or real(s))
     model = fake_model(monkeypatch, agent, [call("list_directory", {"path": "."}), call("write_file", {"path": "a.txt", "content": "x"}), say("app.py:1")])
     out = explore.func("找 send", "quick", "找字")
-    assert "app.py:1" in out and "子 Agent「找字」：quick" in out
+    assert "app.py:1" in out and "子 Agent「找字」，用的 " in out and "：quick，3 轮" in out
     [kid] = kids
     assert kid.allowed_tools == {"read_file", "read_files", "search_files", "search_in_file"} and kid.current_model_index == 7 and parent.current_model_index != 7
     assert all("只读的代码探索助手" in m[0].content and m[0].content.endswith("只报行号") for m in model.seen)

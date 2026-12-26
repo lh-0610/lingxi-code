@@ -43,13 +43,13 @@ class QueueControl:
                        "索引更新失败，已暂停自动推进；重开会话列表会自动修复")
         return True, "会话列表索引更新失败（已保留；队列已暂停自动推进，重开会话列表会自动修复）"
 
-    def enqueue_input(self, sess, text, images, source="send") -> bool:
+    def enqueue_input(self, sess, text, images, source="send", command=None) -> bool:
         """入队服务：桌面与遥控共用。入队不进 chat_history、不接 B05 来源——
         那是正式派发（接纳）时的事。持久化成功才报告"已排队"。"""
         scene = self.queue_scene(sess)
         item = _iq.new_queue_item(text, images, project=scene["project"],
                                   worktree=scene["worktree"],
-                                  task_id=scene["task_id"], source=source)
+                                  task_id=scene["task_id"], source=source, command=command)
         ok, reason = _iq.enqueue(sess.input_queue, item)
         if not ok:
             self.reject_input(source, reason)
@@ -223,7 +223,7 @@ class QueueControl:
             return
         if item.get("source") == "remote":
             state.remote_session = True
-        ok = self.do_send(item.get("text") or "", pairs, message_id=item["message_id"])
+        ok = self.do_send(item.get("text") or "", pairs, message_id=item["message_id"], command=item.get("command") or None)
         if ok:
             _iq.mark_admitted(q, item_id)
             self.refresh_queue_panel()

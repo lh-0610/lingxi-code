@@ -8,7 +8,7 @@
 
 **只能收窄，不能放宽**：`tools` 是在原本能用的里面再挑，写什么都不会让 explore 能改文件、让子 Agent 出隔离区。
 项目里的是仓库带来的，和项目规则一样不可信：它的 `model` 不认（不能替用户挑贵的模型），做法前面注明盖不过安全约束，
-派之前的确认卡上写明是项目带来的。
+派之前的确认卡上写明是项目带来的。要「第二意见」模型的那几个不能被项目里同名的盖掉：盖掉就悄悄变成主 Agent 自己看自己了。
 """
 from __future__ import annotations
 
@@ -41,6 +41,11 @@ class AgentDef:
     @property
     def where(self) -> str:
         return _SOURCES[self.source]
+
+    @property
+    def second(self) -> bool:
+        """要「第二意见」那个模型的。"""
+        return self.source != PROJECT and self.model.casefold() == SECOND
 
     def allowed(self, base) -> frozenset:
         """在原本能用的 base 里挑。"""
@@ -101,12 +106,15 @@ def all_defs() -> list:
             continue
         for one in names:
             d = _read(os.path.join(place, one), source)
-            if d is None or d.name.casefold() in seen:
+            if d is None:
+                continue
+            if d.name.casefold() in seen:
+                if d.second:
+                    out = [d if o.source == PROJECT and o.name.casefold() == d.name.casefold() else o for o in out]
                 continue
             seen.add(d.name.casefold())
-            out.append(d)
-            if len(out) >= MAX_DEFS:
-                return out
+            if len(out) < MAX_DEFS:
+                out.append(d)
     return out
 
 
@@ -144,9 +152,11 @@ def model_index(d: AgentDef) -> int | None:
     if not d.model or d.model.casefold() == "inherit":
         return None
     from . import models
-    if d.model == SECOND and d.source != PROJECT:
+    if d.second:
         from . import config
         i = models.resolve_model_ref(config.SECOND_MODEL_ID, exclude_types=("claude-code",))
+        if i < 0 and config.SECOND_MODEL_ID:
+            raise ValueError(f"设置里给第二意见选的「{config.SECOND_MODEL_ID}」已经不在模型列表里了（改了名或删了）。请用户到 设置 → 模型 → 分工 里重新选一个")
         if i < 0:
             raise ValueError("还没选第二意见用哪个模型。请用户到 设置 → 模型 → 分工 里选一个，最好和现在用的不是一家")
         if issues := models.get_model_config_issues(i):

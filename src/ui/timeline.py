@@ -15,7 +15,7 @@ import os
 
 from langchain_core.messages import HumanMessage
 
-from .. import agent
+from .. import agent, goals, slash_commands
 from .. import session as _session
 from ..content_blocks import block_text
 from ..control.input_text import strip_injected_hints
@@ -179,12 +179,23 @@ class TimelineMixin:
         note = None
         if self._message_has_images(msg):
             note = "这条消息原本带有图片。编辑重发只发送文字，图片不会保留；如需图片请重新上传。"
-        new_text = self._show_timeline_edit_dialog(self._user_message_text(msg), note=note)
+        text = self._user_message_text(msg)
+        goal = goals.typed(text) if str((msg.additional_kwargs or {}).get("lingxi_command") or "").startswith("/goal ") else ""
+        new_text = self._show_timeline_edit_dialog(goal or text, note=note)
         if not new_text or self._timeline_moved(sess, index):
             return
+        typed = slash_commands.split_input(new_text) if goal else None
+        if typed and typed[0] == "goal":                 # 还是 /goal：照新打的重新定目标，不能只把那段话发出去
+            why = "没写检查命令" if not goals.parse(typed[1])[0] else self._goal_problem(sess)
+            if why:                                      # 先问清楚再截断，不然原来那条也没了
+                self._show_toast(why, 3000)
+                return
         agent.truncate_history(sess, index)
         self._reset_render_state()
         self._redraw_chat()
+        if typed and typed[0] == "goal":
+            self._set_goal(sess, typed[1])
+            return
         self._do_send(new_text)
 
     def _on_user_rewind(self, index):

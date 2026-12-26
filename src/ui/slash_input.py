@@ -65,20 +65,24 @@ class SlashCommandsMixin:
             return True
         return False
 
+    def _goal_problem(self, sess) -> str:
+        """现在用不了 /goal 的原因。"""
+        from .. import models
+        from .. import permission_modes as _pm
+        return ("灵犀正在干活，这一轮做完再 /goal" if getattr(sess, "is_generating", False) else "正在压缩上下文，压完再发" if sess in self._compacting
+                else "知识库模式只能检索，用不了 /goal" if getattr(sess, "rag_mode", False) else "Plan 模式不动手改，先切到 Act" if _pm.current(sess) == _pm.PLAN
+                else "Claude Code 自己管自己的收尾，用不了 /goal，换个模型" if models.MODEL_LIST[sess.current_model_index][1] == "claude-code" else "")
+
     def _set_goal(self, sess, args) -> bool:
         """/goal：第一行是检查命令，后面是要做的事。真开跑了才清输入框。"""
-        from .. import goals, models
-        from .. import permission_modes as _pm
+        from .. import goals
         command, what = goals.parse(args)
         if not command:
             self._clear_empty_state()
             self.chat_area.notice(goals.USAGE)
             self._scroll_to_bottom()
             return False
-        busy = ("灵犀正在干活，这一轮做完再 /goal" if getattr(sess, "is_generating", False) else "正在压缩上下文，压完再发" if sess in self._compacting
-                else "知识库模式只能检索，用不了 /goal" if getattr(sess, "rag_mode", False) else "Plan 模式不动手改，先切到 Act" if _pm.current(sess) == _pm.PLAN
-                else "Claude Code 自己管自己的收尾，用不了 /goal，换个模型" if models.MODEL_LIST[sess.current_model_index][1] == "claude-code" else "")
-        if busy:
+        if busy := self._goal_problem(sess):
             self._show_toast(busy, 2500)
             return False
         return self._do_send(goals.message(command, what), command=sc.display_label("goal", command), goal=goals.new(command))

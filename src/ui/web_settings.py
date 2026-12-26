@@ -212,9 +212,17 @@ class SettingsWindow(Form):
         if ok and text.strip():
             self._memory(memory_store.add_memory, " ".join(text.split()))
 
-    def _do_editMemory(self, key):
+    def _kept_memory(self, key) -> tuple[str, str]:
+        """这一行记着的那条：(编号, 字)。是等着点头的、已经没了、文件读不了，字是空的。"""
         waiting, mem_id = self.sheet.thing("memories", key) or (True, "")
-        old = "" if waiting else next((m["text"] for m in memory_store.all_kept() if m["id"] == mem_id), "")
+        try:
+            return mem_id, "" if waiting else next((m["text"] for m in memory_store.all_kept() if m["id"] == mem_id), "")
+        except memory_store.MemoryStoreError as e:
+            dialogs.critical(self._w, "读不了", f"长期记忆的文件读不了：{e}")
+            return mem_id, ""
+
+    def _do_editMemory(self, key):
+        mem_id, old = self._kept_memory(key)
         if not old:
             return
         text, ok = dialogs.get_text(self._w, "改这一条", "一句话写清一件事", old, ok_text="保存", multiline=True, rows=3)
@@ -222,8 +230,7 @@ class SettingsWindow(Form):
             self._memory(memory_store.rewrite, mem_id, " ".join(text.split()))
 
     def _do_deleteMemory(self, key):
-        waiting, mem_id = self.sheet.thing("memories", key) or (True, "")
-        text = "" if waiting else next((m["text"] for m in memory_store.all_kept() if m["id"] == mem_id), "")
+        mem_id, text = self._kept_memory(key)
         if text and self._sure("memories", text):
             self._memory(memory_store.delete_memory, mem_id)
 
