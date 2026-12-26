@@ -591,10 +591,19 @@ def _ensure_memory_dir():
             _atomic_write_json(memory_index(), [], ensure_ascii=True, indent=None)
 
 
-def _conversation_only(messages):
-    """存盘消息里去掉系统提示词（每次切会话都会按当前代码重新生成，不是对话内容）。"""
-    return [m for m in (messages or [])
-            if not (isinstance(m, dict) and m.get("type") == "SystemMessage")]
+def _what_was_said(messages):
+    """存盘消息里谁说了什么、调了什么工具、得到什么：判断「对话变了没有」只看这些。
+
+    别的都是附在上面的说明（来源、编号、模型名、钩子行……），会随版本增减：老会话读进来时补上新字段，
+    整条比就成了「变了」。系统提示词也不算，每次切会话都按当前代码重新生成。"""
+    said = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            said.append(m)
+        elif m.get("type") != "SystemMessage":
+            calls = [(c.get("id"), c.get("name"), c.get("args")) if isinstance(c, dict) else c for c in m.get("tool_calls") or []]
+            said.append((m.get("type"), m.get("content") or "", calls, m.get("tool_call_id") or ""))
+    return said
 
 
 def _msg_to_dict(msg):
@@ -976,11 +985,9 @@ def _save_session_locked(*, session=None, started=None):
 
     # 只有对话真的变了才算"新活动"、刷新 updated（侧栏按它排序）。切会话时会先把当前会话
     # 存一遍——内容没变也照样刷新的话，看过一眼就跳到分组最前（用户实测：点谁谁跑到第一个）。
-    # 系统提示词不算对话：切到会话时它按当前代码重新生成（里面有「今天是 X 月 X 日」、工作目录
-    # 等），跨天或改过提示词后它和存盘时不一样——算进去的话，隔天点开任何会话都会被顶到最前、
-    # 显示「刚刚」（用户实测复发）。只比用户 / 模型 / 工具这些真正的对话消息。
-    touched = not existing or (_conversation_only(existing.get("messages"))
-                               != _conversation_only(data["messages"]))
+    # 复发过两次，都是比多了：一次是系统提示词（里面有「今天是 X 月 X 日」），一次是老会话读进来时
+    # 补上的来源标记。所以只比说了什么，不整条比。
+    touched = not existing or _what_was_said(existing.get("messages")) != _what_was_said(data["messages"])
     if not touched and existing.get("updated"):
         data["updated"] = existing["updated"]
 
