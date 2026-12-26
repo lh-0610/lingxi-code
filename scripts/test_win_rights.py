@@ -247,7 +247,7 @@ def test_folders_made_for_others_can_be_entered(owned_by_administrators):
     try:
         assert wr._owner(theirs) == wr.ADMINS
         if sys.version_info >= (3, 13):
-            assert wr.run("echo 1> x", shell=True, cwd=None, env={**os.environ, "T": theirs}, **QUIET) and wr.run(f'echo 1> "{theirs}\\x"', shell=True, **QUIET).returncode, "这样建的进不去，才需要 workdir"
+            assert wr.run(f'echo 1> "{theirs}\\x"', shell=True, **QUIET).returncode, "这样建的进不去，才需要 workdir"
     finally:
         __import__("shutil").rmtree(theirs)
     with wr.workdir("lingxi_t_") as ours:
