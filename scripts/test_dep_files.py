@@ -208,10 +208,39 @@ def test_children_of_a_workspace_are_in_the_lock_above(tmp_path):
     assert set(left(tmp_path)) == {"/packages/a/package.json"}, "上面有锁文件、但不是工作区：各管各的"
     (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
     assert left(tmp_path) == {} and [p for p, _ in D.scan(str(child), str(tmp_path))[1]] == [], "只查子文件夹也看得到上面"
-    (tmp_path / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+    (tmp_path / "Cargo.toml").write_text('[workspace]\nmembers = ["packages/*"]\nexclude = ["packages/fuzz"]\n', encoding="utf-8")
     (tmp_path / "Cargo.lock").write_text("", encoding="utf-8")
     (child / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
     assert left(tmp_path) == {}
+    for place, name in (("packages/fuzz", "Cargo.toml"), ("examples/demo", "package.json")):
+        (tmp_path / place).mkdir(parents=True)
+        (tmp_path / place / name).write_text("{}" if name == "package.json" else "[package]\n", encoding="utf-8")
+    assert set(left(tmp_path)) == {"/packages/fuzz/Cargo.toml", "/examples/demo/package.json"}, "名单里没有的、排除掉的，不在根上那份锁文件里"
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "pnpm-workspace.yaml").write_text("packages:\n  - 'packages/**'\n  - examples/*\n  - '!packages/a'\n", encoding="utf-8")
+    assert set(left(tmp_path)) == {"/packages/fuzz/Cargo.toml", "/packages/a/package.json"}
+    (tmp_path / "app").mkdir()
+    (tmp_path / "gradle.lockfile").write_text("a:b:1.0=x\n", encoding="utf-8")
+    (tmp_path / "settings.gradle").write_text("include 'app'", encoding="utf-8")
+    (tmp_path / "app" / "build.gradle").write_text("dependencies {\n}\n", encoding="utf-8")
+    assert "/app/build.gradle" in left(tmp_path), "Gradle 的锁文件每个子项目各一份"
+
+
+def test_what_powershell_writes(tmp_path):
+    """Windows 自带的 PowerShell 里 pip freeze > requirements.txt 是 UTF-16：以前一条没读，还说没有已知漏洞。"""
+    (tmp_path / "requirements.txt").write_bytes("Django==2.2.0\r\n".encode("utf-16"))
+    (tmp_path / "poetry.lock").write_text("# 空的\n", encoding="utf-8")
+    got = {f.path.rpartition("\\")[2].rpartition("/")[2]: f for f in D.scan(str(tmp_path))[0]}
+    assert {tuple(d) for d in got["requirements.txt"].deps} == {("PyPI", "Django", "2.2.0")} and "一条依赖都没读出来" in got["poetry.lock"].bad
+
+
+def test_places_that_are_easy_to_miss(tmp_path):
+    (tmp_path / "requirements").mkdir()
+    (tmp_path / "requirements" / "base.txt").write_text("django==2.0\n", encoding="utf-8")
+    (tmp_path / "packages.config").write_text('<packages><package id="Newtonsoft.Json" version="9.0.1"/></packages>', encoding="utf-8")
+    (tmp_path / "setup.py").write_text("setup(install_requires=['x'])", encoding="utf-8")
+    (tmp_path / "environment.yml").write_text("name: a\ndependencies:\n - x\n", encoding="utf-8")
+    assert {d.name for f in D.scan(str(tmp_path))[0] for d in f.deps} == {"django", "Newtonsoft.Json"} and set(left(tmp_path)) == {"/setup.py", "/environment.yml"}
 
 
 def test_following_requirements(tmp_path):
@@ -230,8 +259,18 @@ def test_following_requirements(tmp_path):
     ("poetry.lock", '[[package]]\nname = "lodash"\nversion = "1.0"\n[[package]]\nname = "pay"\nversion = "1.0"\n[package.source]\ntype = "legacy"\nurl = "https://pypi.corp.example/simple"\n'),
     ("uv.lock", '[[package]]\nname = "lodash"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n[[package]]\nname = "pay"\nversion = "1.0"\nsource = { registry = "https://pypi.corp.example/simple" }\n'),
     ("Gemfile.lock", "GEM\n  remote: https://rubygems.org/\n  specs:\n    lodash (1.0)\n\nGEM\n  remote: https://gems.corp.example/\n  specs:\n    pay (1.0)\n"),
+    ("pnpm-lock.yaml", "packages:\n\n  lodash@1.0.0:\n    resolution: {integrity: x}\n\n  pay@1.0.0:\n    resolution: {integrity: x, tarball: https://npm.corp.example/pay.tgz}\n"),
+    ("pnpm-lock.yaml", "packages:\n\n  registry.npmmirror.com/lodash/1.0.0:\n    dev: true\n\n  npm.corp.example/pay/1.0.0:\n    dev: true\n"),
+    ("composer.lock", '{"packages": [{"name": "lodash", "version": "1.0", "dist": {"url": "https://api.github.com/x"}}, {"name": "pay", "version": "1.0", "dist": {"url": "https://php.corp.example/pay.zip"}}]}'),
+    ("Pipfile.lock", '{"_meta": {"sources": [{"name": "a", "url": "https://mirrors.sjtug.sjtu.edu.cn/pypi"}, {"name": "b", "url": "https://pypi.corp.example"}]}, "default": {"lodash": {"version": "==1", "index": "a"}, "pay": {"version": "==1", "index": "b"}}}'),
+    ("yarn.lock", '"lodash@npm:1":\n  version: 1.0.0\n  resolution: "lodash@npm:1.0.0"\n\n"pay@npm:1":\n  version: 1.0.0\n  resolution: "pay@npm:1.0.0::__archiveUrl=https%3A%2F%2Fnpm.corp.example%2Fpay.tgz"\n'),
 ])
 def test_which_came_from_a_private_place(tmp_path, name, text):
     (tmp_path / name).write_text(text, encoding="utf-8")
     one = D.read(str(tmp_path / name))
     assert one.inner == {"pay"} and {d.name for d in one.deps} == {"lodash", "pay"}
+
+
+def test_an_index_of_our_own_marks_the_whole_file(tmp_path):
+    (tmp_path / "requirements.txt").write_text("--extra-index-url https://pypi.corp.example/simple\npay==1\n", encoding="utf-8")
+    assert D.read(str(tmp_path / "requirements.txt")).inner == {"pay"}

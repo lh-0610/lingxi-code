@@ -9,12 +9,18 @@ import os
 import re
 import tomllib
 from collections import namedtuple
+from urllib.parse import unquote
 
 Dep = namedtuple("Dep", "ecosystem name version")
 SKIP_DIRS = frozenset("node_modules .git .venv venv env site-packages dist build target vendor __pycache__ .tox .nox .gradle .idea .lingxi .claude bin obj".split())
 MAX_FILE, MAX_FILES = 30_000_000, 200
 _HOSTS = re.compile(r"://(?:[\w.-]+\.)?(?:npmjs\.org|yarnpkg\.com|npmmirror\.com|npm\.taobao\.org|pypi\.org|pythonhosted\.org|crates\.io|rubygems\.org|packagist\.org|nuget\.org|"
-                    r"tencent\.com|tencentyun\.com|aliyun\.com|huaweicloud\.com|tuna\.tsinghua\.edu\.cn|ustc\.edu\.cn|github\.com/rust-lang)(?=[:/]|$)", re.I)
+                    r"tencent\.com|tencentyun\.com|aliyun\.com|huaweicloud\.com|edu\.cn|cnpmjs\.org|nlark\.com|163\.com|pytorch\.org|github\.com/rust-lang|github\.com)(?=[:/]|$)", re.I)
+
+
+def _private(url) -> bool:
+    """不是公开仓库、也不是认得的镜像站。"""
+    return "://" in str(url or "") and not _HOSTS.search(str(url))
 
 
 class Found:
@@ -28,7 +34,7 @@ class Found:
         name, version = str(name or "").strip(), str(version or "").strip()
         if re.fullmatch(r"[\w.@/:~+*!'()-]{1,199}", name) and re.fullmatch(r"[\w.+!~-]{1,79}", version):          # 名字要写在确认卡上：带换行的能冒充卡上的话
             self.deps.add(Dep(ecosystem, name, version))
-            if "://" in str(source or "") and not _HOSTS.search(str(source)):
+            if _private(source):
                 self.inner.add(name)
         else:
             self.loose += 1
@@ -65,6 +71,7 @@ def _yarn(found, text):
         came = (re.search(r'^\s+resolved\s+"([^"]+)"', body, re.M) or [0, ""])[1]
         if not version or head.startswith("#") or not _public(came):
             continue
+        came = came or unquote((re.search(r"__archiveUrl=([^\"&\s]+)", body) or [0, ""])[1])
         spec = re.search(r'^\s+resolution:\s+"([^"]+)"', body, re.M)                # yarn 2 以后，别名解开的在这里
         first = (spec[1] if spec else head.split(",")[0]).strip().strip('":')
         if re.search(r"@(?:workspace|portal|link|file|patch|git)[:+]", first):
@@ -76,11 +83,12 @@ def _yarn(found, text):
 
 def _pnpm(found, text):
     section = re.search(r"^packages:\n(.*?)(?=^\S|\Z)", text, re.M | re.S)
-    for key in re.findall(r"^ {2}(\S[^\n]*?):[^\S\n]*(?:\{.*)?$", section[1] if section else "", re.M):
+    for key, rest in re.findall(r"^ {2}(\S[^\n]*?):[^\S\n]*((?:\{.*)?(?:\n {3,}.*|\n(?=\n))*)", section[1] if section else "", re.M):
         key = key.strip("'\"").lstrip("/").split("(")[0]
-        m = re.fullmatch(r"(@[^/]+/[^/@]+|[^/@]+)[@/](\d[^/@_]*)(?:_.*)?", key)          # 版本后面的 _… 是配套的包；名字里也有下划线（@types/babel__core）
+        # 前面可能写着从哪个仓库来的；版本后面的 _… 是配套的包，名字里也有下划线（@types/babel__core）
+        m = re.fullmatch(r"([\w-]+(?:\.[\w-]+)+(?::\d+)?/)?(@[^/]+/[^/@]+|[^/@]+)[@/](\d[^/@_]*)(?:_.*)?", key)
         if m:
-            found.add("npm", *m.groups())
+            found.add("npm", m[2], m[3], f"https://{m[1]}" if m[1] else (re.search(r"tarball: ([^\s,}]+)", rest) or [0, ""])[1])
 
 
 def _bun(found, text):
@@ -91,6 +99,7 @@ def _bun(found, text):
 
 
 def _requirements(found, text):
+    private = any(_private(u) for u in re.findall(r"^\s*(?:-i|--index-url|--extra-index-url)[\s=]+(\S+)", text, re.M))
     for line in re.sub(r"\\\n", " ", text).splitlines():
         line = re.split(r"\s#|^#", line)[0].strip()
         if m := re.match(r"(?:-r|-c|--requirement|--constraint)[\s=]*(\S+)", line):
@@ -100,6 +109,8 @@ def _requirements(found, text):
         m = re.match(r"([A-Za-z0-9][\w.-]*)\s*(?:\[[^\]]*\])?\s*(?:===?\s*([\w.+!-]+)(?=\s*(?:;|--|,|$)))?", line)
         if m and m[2] and "*" not in line.split(";")[0]:
             found.add("PyPI", m[1], m[2])
+            if private:                                  # 看不出哪个是从那儿来的，都当是
+                found.inner.add(m[1])
         elif m:
             found.loose += 1
 
@@ -122,11 +133,12 @@ def _toml(ecosystem):
 
 def _pipfile(found, text):
     data = json.loads(text)
+    urls = {s.get("name"): s.get("url") for s in (data.get("_meta") or {}).get("sources") or []}
     for part in ("default", "develop"):
         for name, p in (data.get(part) or {}).items():
             version = str(p.get("version") or "")
             if version.startswith("=="):
-                found.add("PyPI", name, version[2:])
+                found.add("PyPI", name, version[2:], urls.get(p.get("index")))
 
 
 def _go(found, text):
@@ -159,7 +171,7 @@ def _go(found, text):
 
 def _gem(found, text):
     for section in re.findall(r"^GEM\n(.*?)(?=^\S|\Z)", text, re.M | re.S):          # 几个源就有几段
-        came = (re.search(r"^ {2}remote: (\S+)", section, re.M) or [0, ""])[1]
+        came = max(re.findall(r"^ {2}remote: (\S+)", section, re.M), key=_private, default="")
         for name, version in re.findall(r"^ {4}(\S+) \(([^)]+)\)$", section, re.M):
             found.add("RubyGems", name, re.split(r"-(?=[a-z])", version)[0], came)
 
@@ -168,7 +180,7 @@ def _composer(found, text):
     data = json.loads(text)
     for p in [*(data.get("packages") or []), *(data.get("packages-dev") or [])]:
         if (p.get("dist") or {}).get("type") != "path":
-            found.add("Packagist", p.get("name"), str(p.get("version") or "").removeprefix("v"))
+            found.add("Packagist", p.get("name"), str(p.get("version") or "").removeprefix("v"), (p.get("dist") or {}).get("url"))
 
 
 def _nuget(found, text):
@@ -176,6 +188,12 @@ def _nuget(found, text):
         for name, p in one.items():
             if p.get("type") != "Project":
                 found.add("NuGet", name, p.get("resolved"))
+
+
+def _packages_config(found, text):
+    for tag in re.findall(r"<package\b[^>]*>", re.sub(r"<!--.*?-->", "", text, flags=re.S)):
+        part = dict(re.findall(r"""\b(id|version)\s*=\s*["']([^"']+)""", tag))
+        found.add("NuGet", part.get("id"), part.get("version"))
 
 
 def _csproj(found, text):
@@ -209,23 +227,24 @@ def _pom(found, text):
 READERS = {
     "package-lock.json": _npm, "npm-shrinkwrap.json": _npm, "yarn.lock": _yarn, "pnpm-lock.yaml": _pnpm, "bun.lock": _bun, "poetry.lock": _toml("PyPI"), "uv.lock": _toml("PyPI"),
     "pdm.lock": _toml("PyPI"), "pipfile.lock": _pipfile, "cargo.lock": _toml("crates.io"), "go.mod": _go, "gemfile.lock": _gem, "composer.lock": _composer,
-    "packages.lock.json": _nuget, "gradle.lockfile": _gradle, "pom.xml": _pom,
+    "packages.lock.json": _nuget, "packages.config": _packages_config, "gradle.lockfile": _gradle, "pom.xml": _pom,
 }
 # 有它没有锁文件：说得出为什么没查
 WITHOUT_LOCK = {"package.json": ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"), "cargo.toml": ("cargo.lock",),
                 "gemfile": ("gemfile.lock",), "composer.json": ("composer.lock",), "pyproject.toml": ("poetry.lock", "uv.lock", "pdm.lock", "requirements.txt"), "pipfile": ("pipfile.lock",),
-                "build.gradle": ("gradle.lockfile",), "build.gradle.kts": ("gradle.lockfile",)}
+                "build.gradle": ("gradle.lockfile",), "build.gradle.kts": ("gradle.lockfile",), "setup.py": ("requirements.txt", "poetry.lock", "uv.lock", "pdm.lock", "pipfile.lock"),
+                "setup.cfg": ("requirements.txt", "poetry.lock", "uv.lock", "pdm.lock", "pipfile.lock"), "environment.yml": (), "environment.yaml": ()}
 # 里面写了这些才算真有依赖：每个 pyproject.toml 都说一句「没有锁文件」就没人看了
-_HAS_DEPS = {"pyproject.toml": r"^\s*dependencies\s*=\s*\[\s*[\"'\n]|^\[tool\.poetry\.(?:group\.[\w.-]+\.)?dependencies\]", "build.gradle": r"^\s*dependencies\s*\{", "build.gradle.kts": r"^\s*dependencies\s*\{"}
-_WORKSPACE = {"package.json": (("package.json", r'"workspaces"\s*:'), ("pnpm-workspace.yaml", "")), "cargo.toml": (("cargo.toml", r"^\[workspace\]"),), "pyproject.toml": (("pyproject.toml", r"^\[tool\.uv\.workspace\]"),),
-              "build.gradle": (("settings.gradle", ""), ("settings.gradle.kts", "")), "build.gradle.kts": (("settings.gradle", ""), ("settings.gradle.kts", ""))}
+_HAS_DEPS = {"pyproject.toml": r"^\s*dependencies\s*=\s*\[\s*[\"'\n]|^\[tool\.poetry\.(?:group\.[\w.-]+\.)?dependencies\]|^\[project\.optional-dependencies\]|^\[dependency-groups\]",
+             "setup.py": r"\binstall_requires\s*=", "setup.cfg": r"^install_requires\s*=", "environment.yml": r"^dependencies:", "environment.yaml": r"^dependencies:", "build.gradle": r"^\s*dependencies\s*\{", "build.gradle.kts": r"^\s*dependencies\s*\{"}
+_WORKSPACE = {"package.json": ("package.json", "pnpm-workspace.yaml"), "cargo.toml": ("cargo.toml",), "pyproject.toml": ("pyproject.toml",)}          # Gradle 不算：它的锁文件每个子项目各一份
 
 
-def reader(name):
-    low = name.lower()
+def reader(path):
+    folder, low = os.path.basename(os.path.dirname(path)).lower(), os.path.basename(path).lower()
     if low in READERS:
         return READERS[low]
-    if re.fullmatch(r"(?:[\w.-]*requirements[\w.-]*|constraints[\w.-]*)\.(?:txt|lock|in)", low):
+    if re.fullmatch(r"(?:[\w.-]*requirements[\w.-]*|constraints[\w.-]*)\.(?:txt|lock|in)", low) or folder in ("requirements", "reqs") and low.endswith((".txt", ".in")):          # requirements/base.txt
         return _requirements
     return _csproj if low.endswith((".csproj", ".fsproj", ".vbproj")) else None
 
@@ -235,23 +254,58 @@ def read(path) -> Found:
     try:
         if os.path.getsize(path) > MAX_FILE:
             raise ValueError("文件太大")
-        with open(path, encoding="utf-8-sig", errors="replace") as f:
-            reader(os.path.basename(path))(found, f.read().replace("\r\n", "\n"))
+        text = _text(path)
+        reader(path)(found, text)
+        if text.strip() and not (found.deps or found.loose or found.more or found.bad):
+            found.bad = "一条依赖都没读出来，可能本来就没有"
     except (OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError) as e:          # 手改坏了、格式不认识：说出来，不当成没有依赖
         found.bad = f"{type(e).__name__}: {str(e)[:120]}"
     return found
 
 
 def _text(path) -> str:
+    """Windows 自带的 PowerShell 里 pip freeze > requirements.txt 存的是 UTF-16。读不了抛 OSError。"""
+    with open(path, "rb") as f:
+        raw = f.read(MAX_FILE)
+    code = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    return raw.decode(code, "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _peek(path) -> str:
     try:
-        with open(path, encoding="utf-8-sig", errors="replace") as f:
-            return f.read(MAX_FILE)
+        return _text(path)
     except OSError:
         return ""
 
 
+def _members(path) -> tuple[list, list]:
+    """工作区的根上写着哪些文件夹是它的、哪些不是：(要的, 不要的)。不是工作区就都是空的。"""
+    text, name = _peek(path), os.path.basename(path).lower()
+    try:
+        if name == "package.json":
+            had = json.loads(text).get("workspaces") or []
+            had = had.get("packages") or [] if isinstance(had, dict) else had
+        elif name == "pnpm-workspace.yaml":
+            had = re.findall(r"^\s+-\s*['\"]?([^'\"\n#]+)", (re.search(r"^packages:[^\n]*\n((?:[ \t]+.*\n?|\n)*)", text, re.M) or [0, ""])[1], re.M)
+        else:
+            data = tomllib.loads(text)
+            data = data.get("workspace") if name == "cargo.toml" else ((data.get("tool") or {}).get("uv") or {}).get("workspace")
+            return list((data or {}).get("members") or []), list((data or {}).get("exclude") or [])
+    except (ValueError, AttributeError, TypeError):
+        return [], []
+    had = [str(h).strip() for h in had]
+    return [h for h in had if not h.startswith("!")], [h[1:] for h in had if h.startswith("!")]
+
+
+def _is_one(rel, globs) -> bool:
+    def way(glob):
+        parts = re.split(r"(\*\*|\*|\?)", str(glob).replace("\\", "/").removeprefix("./").strip("/"))
+        return "".join({"**": ".*", "*": "[^/]*", "?": "[^/]"}.get(p, re.escape(p)) for p in parts)
+    return any(re.fullmatch(way(g), rel) for g in globs)
+
+
 def _covered(here, name, within) -> bool:
-    """上面某一层是工作区的根、有锁文件：子包的依赖都在那一份里。"""
+    """上面某一层是工作区的根、有锁文件，而且名单里有它：依赖都在那一份里。"""
     at = here
     while at != within and os.path.dirname(at) != at:
         at = os.path.dirname(at)
@@ -259,8 +313,12 @@ def _covered(here, name, within) -> bool:
             names = {n.lower() for n in os.listdir(at)}
         except OSError:
             continue
-        if names & set(WITHOUT_LOCK[name]) and any(n in names and re.search(mark, _text(os.path.join(at, n)), re.M) for n, mark in _WORKSPACE.get(name, ())):
-            return True
+        if names & set(WITHOUT_LOCK[name]):
+            rel = os.path.relpath(here, at).replace("\\", "/")
+            for n in _WORKSPACE.get(name, ()):
+                mine, out = _members(os.path.join(at, n)) if n in names else ([], [])
+                if _is_one(rel, mine) and not _is_one(rel, out):
+                    return True
     return False
 
 
@@ -279,8 +337,8 @@ def _includes(got, within):
             continue
         one = Found(path)
         try:
-            _requirements(one, _text(path).replace("\r\n", "\n"))
-        except (ValueError, RecursionError) as e:
+            _requirements(one, _text(path))
+        except (OSError, ValueError, RecursionError) as e:
             one.bad = type(e).__name__
         got.append(one)
         waiting += [(one, m) for m in one.more]
@@ -290,7 +348,7 @@ def scan(root, within=None) -> tuple[list, list]:
     """一个文件夹下所有认得的：([Found], [没读的——(路径, 为什么)])。root 也可以就是一个文件；within：项目的根，引用的文件不能出去。"""
     within = within or (os.path.dirname(root) if os.path.isfile(root) else root)
     if os.path.isfile(root):
-        got = [read(root)] if reader(os.path.basename(root)) else []
+        got = [read(root)] if reader(root) else []
         _includes(got, within)
         return got, []
     got, left, over = [], [], 0
@@ -299,7 +357,7 @@ def scan(root, within=None) -> tuple[list, list]:
         low = {n.lower() for n in names}
         for n in sorted(names):
             path, kind = os.path.join(here, n), n.lower()
-            if reader(n):
+            if reader(path):
                 if len(got) < MAX_FILES:
                     got.append(read(path))
                 else:
@@ -307,7 +365,7 @@ def scan(root, within=None) -> tuple[list, list]:
             elif kind == "bun.lockb":
                 left.append((path, "是二进制的，读不了：用 bun install --save-text-lockfile 换成 bun.lock"))
             elif kind in WITHOUT_LOCK and not low & {*WITHOUT_LOCK[kind], *(("bun.lockb",) if kind == "package.json" else ())}:
-                if (kind not in _HAS_DEPS or re.search(_HAS_DEPS[kind], _text(path), re.M)) and not _covered(here, kind, within):
+                if (kind not in _HAS_DEPS or re.search(_HAS_DEPS[kind], _peek(path), re.M)) and not _covered(here, kind, within):
                     left.append((path, "没有锁文件，看不出装的是哪个版本"))
     _includes(got, within)
     if over:

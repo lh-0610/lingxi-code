@@ -139,6 +139,8 @@ def test_unanswered_is_not_clean(workspace, osv, monkeypatch):  # noqa: F811
     osv.answer = lambda out: {"results": [None, {"error": "x"}, {}]}
     out = check()
     assert "核对了 1 个依赖" in out and "2 个漏洞库没答上来：a、b" in out
+    osv.answer = lambda out: {"results": [None] * 3}
+    assert "等于没查" in check() and "没有已知漏洞" not in check()
     monkeypatch.setattr(T, "PAGES", 3)
     osv.answer = lambda out: {"results": [{"next_page_token": str(len(osv.asked))} for _ in out]}
     assert "3 个漏洞库没答上来" in check() and len(osv.asked) < 10, "翻页没完没了：有个头"
@@ -177,7 +179,7 @@ def test_stopping(workspace, osv, monkeypatch):  # noqa: F811
     assert "停止" in check() and osv.asked == []
 
 
-@pytest.mark.parametrize("small, big", [("1.9", "1.10"), ("1.0rc1", "1.0"), ("1.0a1", "1.0b1"), ("2.0", "10.0"), ("1.0", "1.0.1"), ("4.17.15", "4.17.21"), ("1.0-beta.2", "1.0"), ("5.1.0b1", "5.1")])
+@pytest.mark.parametrize("small, big", [("1.9", "1.10"), ("1.0rc1", "1.0"), ("1.0a1", "1.0b1"), ("2.0", "10.0"), ("1.0", "1.0.1"), ("4.17.15", "4.17.21"), ("1.0-beta.2", "1.0"), ("5.1.0b1", "5.1"), ("1.0", "1.0.post1"), ("1.0.post1", "1.0.1"), ("1.0.post1", "1.0.post2"), ("4.1.0.CR1", "4.1.0.Final")])
 def test_versions(small, big):
     assert T._key(small) < T._key(big) and T._key("v1.0.0") == T._key("1.0")
 
@@ -190,6 +192,8 @@ def test_the_fix_nearest_to_what_is_installed():
     until = vuln("a")
     until["affected"][0]["ranges"][0]["events"].append({"last_affected": "1.0"})
     assert T._fixed(until, Dep("PyPI", "a", "1.0")) is None
+    until["affected"] += vuln("a", "0.5")["affected"]
+    assert T._fixed(until, Dep("PyPI", "a", "1.0")) is None, "分两段写的，有一段说不清就是说不清"
 
 
 @pytest.mark.parametrize("eco, small, big", [("npm", "15.0.0-canary.180", "15.0.0"), ("npm", "15.0.0-canary.9", "15.0.0-canary.180"), ("Go", "0.3.1-0.20210101000000-abcdef", "0.3.1"), ("crates.io", "1.0.0-nightly", "1.0.0"),

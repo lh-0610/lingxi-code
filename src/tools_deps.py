@@ -173,26 +173,27 @@ def _key(version, ecosystem="PyPI") -> list:
         while numbers and not numbers[-1]:
             numbers.pop()
         return [numbers, 0 if pre else 1, [(0, int(w), "") if w.isdigit() else (1, 0, w) for w in pre.split(".") if w], []]
-    main, *rest = re.split(r"(?<=\d)[-_.]?(?=(?:a|b|c|rc|alpha|beta|dev|pre|preview|m|snapshot)\.?\d*\b)", str(version).lower().lstrip("v").split("+")[0], maxsplit=1)
+    plain, _, post = re.sub(r"[-_.]?(?:post|rev)[-_.]?(\d+)", r"\0\1", str(version).lower().lstrip("v").split("+")[0]).partition("\0")          # 1.0.post1 在 1.0 后面、1.0.1 前面
+    main, *rest = re.split(r"(?<=\d)[-_.]?(?=(?:a|b|c|rc|cr|alpha|beta|dev|pre|preview|m|milestone|snapshot)\.?\d*\b)", plain, maxsplit=1)
     numbers = [int(n) for n in re.findall(r"\d+", main)]
     while numbers and not numbers[-1]:
         numbers.pop()
-    return [numbers, 0 if rest else 1, re.sub(r"[^a-z]", "", rest[0]) if rest else "", [int(n) for n in re.findall(r"\d+", rest[0])] if rest else []]
+    return [numbers, 0 if rest else 1, re.sub(r"[^a-z]", "", rest[0]) if rest else "", [int(n) for n in re.findall(r"\d+", rest[0] if rest else post)]]
 
 
 def _fixed(vuln, dep) -> str | None:
     """修好它的、离现在最近的版本；还没有修好的版本是空串；看不出来（没要到详情、只写了到哪个版本为止还有）是 None。
     装着正式版的，有正式版就不说预发布版。"""
-    later, known, now = [], False, _key(dep.version, dep.ecosystem)
+    later, known, vague, now = [], False, False, _key(dep.version, dep.ecosystem)
     for a in vuln.get("affected") or []:
         p = a.get("package") or {}
         same = re.sub(r"[-_.]+", "-", str(p.get("name"))).lower() == re.sub(r"[-_.]+", "-", dep.name).lower()
         if same and str(p.get("ecosystem", "")).split(":")[0] == dep.ecosystem:
             events = [e for r in a.get("ranges") or [] if r.get("type") != "GIT" for e in r.get("events") or [] if isinstance(e, dict)]
             later += [e["fixed"] for e in events if "fixed" in e and _key(e["fixed"], dep.ecosystem) > now]
-            known = known or bool(events) and not any("last_affected" in e for e in events)
+            known, vague = known or bool(events), vague or any("last_affected" in e for e in events)
     later.sort(key=lambda v: (now[1] == 1 and _key(v, dep.ecosystem)[1] == 0, _key(v, dep.ecosystem)))
-    return later[0] if later else "" if known else None
+    return later[0] if later else "" if known and not vague else None
 
 
 def _merge(ids, about, dep) -> list:
@@ -223,7 +224,7 @@ def _report(root, found, left, where, hits, silent, about) -> str:
             rows.append((dep, said))
     rows.sort(key=lambda r: (_ORDER[r[1][0][0]], r[0].name.lower()))
     files = [os.path.relpath(f.path, root).replace("\\", "/") for f in found if f.deps]
-    lines = [f"核对了 {len(where) - len(silent)} 个依赖（{'、'.join(files[:8])}{'…' if len(files) > 8 else ''}）：" + (
+    lines = ["漏洞库一个都没答上来，等于没查。"] if len(silent) == len(where) else [f"核对了 {len(where) - len(silent)} 个依赖（{'、'.join(files[:8])}{'…' if len(files) > 8 else ''}）：" + (
         f"{len(rows)} 个有已知漏洞，一共 {sum(len(s) for _d, s in rows)} 个漏洞。" if rows else "没有已知漏洞。")]
     body = []
     for dep, said in rows[:60]:
