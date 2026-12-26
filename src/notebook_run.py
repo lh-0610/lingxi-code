@@ -9,17 +9,14 @@
 - 确认卡和跑脚本一样（`python -` 加全部代码）：危险命令、会写文件的脚本照样认得出来。
 """
 import base64
-import contextlib
 import copy
 import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import time
-import uuid
 
 from langchain_core.tools import tool
 
@@ -329,23 +326,12 @@ def _ask(full, todo, upto, save) -> None:
         raise _Refused("已拒绝：用户不允许运行。" + (f"\n用户补充说明：{said}" if said else ""))
 
 
-@contextlib.contextmanager
-def _workdir():
-    """临时文件夹。不用 tempfile.TemporaryDirectory：它只给建它的人和管理员，灵犀带着管理员权限时归管理员组，去掉权限的 Python 就进不去了。"""
-    work = os.path.join(tempfile.gettempdir(), f"lingxi_nb_{uuid.uuid4().hex}")
-    os.mkdir(work)
-    try:
-        yield work
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-
-
 def _execute(python, todo, cwd, seconds) -> tuple:
     """([每一格的结果], 没跑完的原因)。"""
     from . import win_rights
     from .background import _kill_proc_tree
     from .tools_exec import _command_env
-    with _workdir() as work:
+    with win_rights.workdir("lingxi_nb_") as work:
         runner, given, report, errors = (os.path.join(work, n) for n in ("runner.py", "cells.json", "report.jsonl", "err.txt"))
         with open(runner, "w", encoding="utf-8") as f:
             f.write(RUNNER)

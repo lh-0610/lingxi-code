@@ -182,7 +182,7 @@ def _worries(cwd, base) -> list:
 def _history(cwd, span) -> tuple:
     """这些提交加进来的字：(文字, 看全了没有)。二进制的也当文字看，UTF-16（PowerShell 的 > 默认就是）去掉中间的零。"""
     from .background import _kill_proc_tree
-    proc = subprocess.Popen([*_GIT, "-c", "core.quotePath=false", "log", "-p", "--cc", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--format=", span], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = win_rights.popen([*_GIT, "-c", "core.quotePath=false", "log", "-p", "--cc", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--format=", span], cwd=cwd, env=win_rights.git_env(None, cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     late = threading.Timer(30, _kill_proc_tree, [proc])
     late.start()
     try:

@@ -38,7 +38,7 @@ def test_the_administrator_part_is_gone():
 @real
 def test_its_children_have_none_either(tmp_path):
     inner = f"import subprocess; print(subprocess.run({WHO!r}, capture_output=True, stdin=subprocess.DEVNULL).stdout.decode('gbk', 'replace'))"
-    assert wr.USER_LEVEL in wr.run([sys.executable, "-c", inner], text=True, **QUIET).stdout
+    assert wr.USER_LEVEL in wr.run([sys.executable, "-c", inner], env={**os.environ, "PYTHONIOENCODING": "utf-8"}, text=True, encoding="utf-8", **QUIET).stdout
 
 
 @real
@@ -195,6 +195,86 @@ def test_its_worktrees_and_submodules_too(repo, tmp_path, monkeypatch):
     assert trusted(repo) == {"仓库", "另一份", "带的 库"} and {"仓库", "另一份"} <= trusted(tmp_path / "另一份") and trusted(repo / "带的 库") == {"带的 库"}
 
 
+def test_broken_and_strange_repositories(repo, tmp_path, monkeypatch):
+    """每条命令之前都要算一遍：坏文件不能让命令跑不了，别人写的路径不能去碰，也不能算半天。"""
+    monkeypatch.setattr(wr, "_owner", lambda path: wr.ADMINS)
+    touched, real = [], os.path.exists
+    monkeypatch.setattr(wr.os.path, "exists", lambda p: touched.append(str(p)) or real(p))
+    trusted = lambda at: {v for k, v in (wr.git_env({}, at) or {}).items() if k.startswith("GIT_CONFIG_VALUE")}  # noqa: E731
+    top, other = os.path.realpath(repo).replace("\\", "/"), tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    drive = os.path.splitdrive(str(other))[0]
+    (repo / ".gitmodules").write_text("\n".join(f"\tpath = {p}" for p in ("//some-host/share/x", r"\\some-host\share\y", "../other", str(other), f"{drive}/", ".", "", "..")), encoding="utf-8")
+    (repo / ".git" / "worktrees" / "w").mkdir(parents=True)
+    (repo / ".git" / "worktrees" / "w" / "gitdir").write_text("//some-host/share/w/.git\n")
+    assert trusted(repo) == {top} and not [p for p in touched if "some-host" in p]
+    (repo / ".gitmodules").write_text("\n" * 190_000, encoding="utf-8")
+    start = time.monotonic()
+    assert trusted(repo) == {top} and time.monotonic() - start < 1
+    for junk in (b"\0" * 60, b"gitdir: //some-host/share/.git", b"gitdir: \0\0", b"gitdir: D:/no/such", b"\xff\xfe", b""):
+        bad = tmp_path / "坏的"
+        bad.mkdir(exist_ok=True)
+        (bad / ".git").write_bytes(junk)
+        assert trusted(bad) == {os.path.realpath(bad).replace("\\", "/")}, junk
+    assert not [p for p in touched if "some-host" in p]
+    monkeypatch.setattr(wr, "_repo", lambda f: (_ for _ in ()).throw(ValueError("embedded null character")))
+    assert wr.git_env({"A": "1"}, repo) == {"A": "1"} and wr.git_env(None, repo) is None
+
+
+# ── UAC 开着、「以管理员身份运行」的电脑：新建的东西默认归管理员组 ──
+
+@pytest.fixture
+def owned_by_administrators():
+    """把这个进程「新建的东西默认归谁」换成管理员组，用完换回来。关了 UAC 的电脑上归用户自己，不这样试不出来。"""
+    import ctypes
+    from ctypes import wintypes
+    token = wr._own_token()
+    before = wr._info(token, 4)
+    admins = wr._sid(wr.ADMINS)
+    wr._ok(wr._a.SetTokenInformation(token, 4, ctypes.byref(ctypes.c_void_p(admins.value)), 8))
+    try:
+        yield
+    finally:
+        wr._ok(wr._a.SetTokenInformation(token, 4, before, 8))
+        wr._k.LocalFree(admins)
+        wr._k.CloseHandle(wintypes.HANDLE(token.value))
+
+
+@real
+def test_folders_made_for_others_can_be_entered(owned_by_administrators):
+    import tempfile
+    theirs = tempfile.mkdtemp(prefix="lingxi_t_")
+    try:
+        assert wr._owner(theirs) == wr.ADMINS
+        if sys.version_info >= (3, 13):
+            assert wr.run("echo 1> x", shell=True, cwd=None, env={**os.environ, "T": theirs}, **QUIET) and wr.run(f'echo 1> "{theirs}\\x"', shell=True, **QUIET).returncode, "这样建的进不去，才需要 workdir"
+    finally:
+        __import__("shutil").rmtree(theirs)
+    with wr.workdir("lingxi_t_") as ours:
+        assert wr._owner(ours) == wr.ADMINS and wr.run("echo 1> x", shell=True, cwd=ours, **QUIET).returncode == 0
+    assert not os.path.exists(ours)
+
+
+@real
+def test_sub_agents_notebooks_and_tests_there(owned_by_administrators, tmp_path):
+    from src import notebook_run, worktree as wt
+    with wr.workdir("lingxi_t_") as top:
+        go = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=top, check=True, **QUIET)  # noqa: E731
+        go("init", "-q", ".")
+        with open(os.path.join(top, "a.txt"), "w") as f:
+            f.write("1\n")
+        go("add", "-A")
+        go("commit", "-qm", "x")
+        path = os.path.join(top, "另一份")
+        go("worktree", "add", "-q", path)
+        base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=top, text=True, **QUIET).stdout.strip()
+        with open(os.path.join(path, "新的.txt"), "w") as f:
+            f.write("2\n")
+        assert "新的.txt" in str(wt._worktree_changes(path, base))
+        [cell], why = notebook_run._execute(sys.executable, [{"cell": 1, "source": "print(6 * 7)"}], top, 60)
+        assert not why and "42" in json.dumps(cell)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows")
 def test_hooks_see_names_as_they_were_written(tmp_path):
     """git 的钩子是 sh 写的，分大小写：$http_proxy 变成 HTTP_PROXY 就空了。"""
@@ -325,11 +405,15 @@ def test_switched_off_in_settings_it_is_an_ordinary_command(ui, monkeypatch):
 
 @pytest.mark.parametrize("said, hint", [("拒绝访问。", True), ("请求的操作需要提升。", True), ("Error: EPERM: operation not permitted", True), ("PermissionError: [WinError 5]", True),
                                         ("对路径“C:\\x”的访问被拒绝。", True), ("Access to the path 'C:\\x' is denied.", True), ("你没有足够的权限执行此操作。", True), ("[WinError 1314] 客户端没有所需的特权", True),
+                                        ("对路径“C:\\x”的访问被\r\n拒绝。", True), ("访问被拒\r\n  绝", True), ("Access to the path 'C:\\x' is\r\n denied.", True), ("Permission denied, please try again.", False),
+                                        ("FSUTIL 实用程序要求你具有管理权限。", True), ("This must be run as administrator", True),
                                         ("bash: x: Permission denied", True), ("git@github.com: Permission denied (publickey).", False), ("remote: Permission to a/b.git denied to c.", False), ("ERROR: Permission denied to a/b", False),
                                         ("SyntaxError", False), ("WinError 50", False), ("", False)])
 def test_the_hint_about_rights(monkeypatch, said, hint):
     monkeypatch.setattr(wr, "dropping", lambda: True)
     assert bool(wr.denied_note(said)) is hint
+    start = time.monotonic()
+    assert wr.denied_note("x" * 900_000 + "拒绝访问") and not wr.denied_note("Access to " * 90_000) and time.monotonic() - start < 3
     monkeypatch.setattr(wr, "dropping", lambda: False)
     assert wr.denied_note(said) == ""
 

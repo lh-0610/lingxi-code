@@ -13,15 +13,18 @@ Claude Code——都去掉管理员权限再起：和用户平常双击打开的
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import getpass
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import types
+import uuid
 from ctypes import wintypes as w
 
 from .paths import logger
@@ -58,6 +61,18 @@ def git(cmd, **kw) -> subprocess.CompletedProcess:
     return run(cmd, **kw)
 
 
+@contextlib.contextmanager
+def workdir(prefix: str):
+    """灵犀建好、交给去掉权限的程序用的临时文件夹。不能用 tempfile.TemporaryDirectory / mkdtemp：新版 Python 建的只给管理员和「归谁的那个」，
+    「以管理员身份运行」时新文件归管理员组，去掉权限的程序就进不去了。"""
+    path = os.path.join(tempfile.gettempdir(), prefix + uuid.uuid4().hex)
+    os.mkdir(path)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def env_for(env: dict | None, *folders) -> dict | None:
     """跑命令、跑测试的环境变量：git 认归管理员组的仓库，pytest 换个进得去的临时文件夹。没什么要加的原样还回去（None 就是 None：照原样继承）。"""
     env = git_env(env, *folders)
@@ -80,8 +95,12 @@ def git_env(env: dict | None, *folders) -> dict | None:
     别的 worktree——写明信任，别的不管。没什么要加的原样还回去。"""
     if not dropping():
         return env
-    roots = {at: None for f in folders if f and (repo := _repo(f)) for at in _family(repo)}
-    roots = [r for r in roots if any(_owner(p) == ADMINS for p in (r, os.path.join(r, ".git"), _git_dir(r)))]
+    try:
+        roots = {at: None for f in folders if f and (repo := _repo(f)) for at in _family(repo)}
+        roots = [r for r in roots if any(_owner(p) == ADMINS for p in (r, os.path.join(r, ".git"), _git_dir(r)))]
+    except (OSError, ValueError) as e:                       # 坏掉的 .git 里什么都有：算不出来就不加，命令照跑
+        logger.info(f"算不出要信任哪些仓库：{e}")
+        return env
     base = os.environ if env is None else env
     try:
         n = max(0, int(base.get("GIT_CONFIG_COUNT") or 0))
@@ -96,13 +115,18 @@ def git_env(env: dict | None, *folders) -> dict | None:
 
 
 # 命令没做成、像是缺管理员权限时打的字（中英文系统）。740：程序自己写明了要管理员；1314：建符号链接这类要特权的
-_DENIED = re.compile(r"拒绝访问|访问被拒绝|需要提升|没有足够的权限|所需的特权|Access (?:to .{1,300} )?is denied|required privilege|requires elevation|\bEACCES\b|\bEPERM\b|"
-                     r"WinError (?:5|740|1314)\b|Permission denied(?! *\(| to\b)", re.I)
+_DENIED = re.compile(r"拒绝访问|访问被拒绝|需要提升|没有足够的权限|所需的特权|管理权限|以管理员身份|Access (?:to .{1,300} )?is denied|required privilege|requires elevation|"
+                     r"(?:run as|as an?|requires?) administrator|\bEACCES\b|\bEPERM\b|WinError (?:5|740|1314)\b|Permission denied(?! *\(| to\b|, please)", re.I)
+_FOLD = re.compile(r"[ \t]*\r?\n[ \t]*")
 
 
 def denied_note(output: str, how="确实是要改系统的东西、装软件，再用 admin=True 重跑，会先问用户") -> str:
     """没做成、输出里有「拒绝访问」这类话时，给模型补一句。只说可能，不说死：文件正被占着也是这句话。output 给没截过的。"""
-    if not dropping() or not _DENIED.search(output):
+    if not dropping():
+        return ""
+    if len(output) > 400_000:
+        output = output[:200_000] + output[-200_000:]
+    if not any(_DENIED.search(t) for t in (output, _FOLD.sub("", output), _FOLD.sub(" ", output))):      # PowerShell 按窗口宽度折行，会从「访问被」中间断开
         return ""
     return f"\n（这是去掉管理员权限跑的，里面有「拒绝访问」这类话。文件正被占着、只读也会这样，先看清是哪个；{how}。）"
 
@@ -122,21 +146,26 @@ def _first_line(path) -> str:
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.readline(4000).strip()
-    except OSError:
+    except (OSError, ValueError):
         return ""
+
+
+def _elsewhere(path, root) -> bool:
+    """指到网络上去了（项目自己就在网络上的不算）。每条命令都要看一遍这些路径，不能因为打开了一个仓库就去连别人写的主机。"""
+    return path.replace("/", "\\").startswith("\\\\") and not root.startswith("\\\\") or "\0" in path
 
 
 def _git_dir(root) -> str:
     """这个仓库的 .git 真正在哪：worktree 和子模块的 .git 是一个文件，里面写着地方。"""
     at = os.path.join(root, ".git")
     said = _first_line(at).removeprefix("gitdir:").strip() if os.path.isfile(at) else ""
-    return os.path.normpath(os.path.join(root, said)) if said else at
+    return os.path.normpath(os.path.join(root, said)) if said and not _elsewhere(said, root) else at
 
 
 def _family(root) -> list:
     """root 自己、主仓库和各个 worktree、第一层子模块。"""
     own = _git_dir(root)
-    common = os.path.normpath(os.path.join(own, _first_line(os.path.join(own, "commondir")) or "."))
+    common = os.path.normpath(os.path.join(own, said if (said := _first_line(os.path.join(own, "commondir"))) and not _elsewhere(said, root) else "."))
     found = [root, *([os.path.dirname(common)] if os.path.basename(common) == ".git" else [])]
     try:
         found += [os.path.dirname(at) for n in os.listdir(os.path.join(common, "worktrees")) if (at := _first_line(os.path.join(common, "worktrees", n, "gitdir")))]
@@ -144,10 +173,11 @@ def _family(root) -> list:
         pass
     try:
         with open(os.path.join(root, ".gitmodules"), encoding="utf-8", errors="replace") as f:
-            found += [os.path.join(root, m[1].strip()) for m in re.finditer(r"^\s*path\s*=\s*(.+)$", f.read(200_000), re.M)]
+            inside = [os.path.normpath(os.path.join(root, m[1].strip())) for m in re.finditer(r"^[ \t]*path[ \t]*=[ \t]*(\S.*)$", f.read(200_000), re.M)]
+            found += [p for p in inside if p.startswith(root + os.sep)]                 # 仓库里写的，写什么都行：指到外面的不认
     except OSError:
         pass
-    return [os.path.realpath(f) for f in found if os.path.exists(os.path.join(f, ".git"))][:60]
+    return [os.path.realpath(f) for f in found if not _elsewhere(f, root) and os.path.exists(os.path.join(f, ".git"))][:60]
 
 
 if sys.platform == "win32":

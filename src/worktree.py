@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import logging
-import tempfile
 import threading
 import functools
 
@@ -137,7 +136,7 @@ def _worktree_info_from_path(wt_path: str) -> dict:
 @contextmanager
 def _temporary_index(path: str):
     # 临时索引同时用于读取净变化和应用补丁，不能改变用户或子 Agent 的暂存状态。
-    with tempfile.TemporaryDirectory(prefix="lingxi-index-") as directory:
+    with win_rights.workdir("lingxi-index-") as directory:
         temp_index = os.path.join(directory, "index")
         index_path = _git_path(path, "index")
         if os.path.exists(index_path):
