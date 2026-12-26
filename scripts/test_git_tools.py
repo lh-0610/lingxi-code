@@ -1184,13 +1184,16 @@ class TestGitShowAfterReview:
         for rev, path in (("HEAD", ""), ("main..HEAD", ""), ("HEAD:a.py", ""), ("HEAD", "a.py"), ("main...HEAD", "")):
             git_show.func(rev, path=path)
         assert all(env.get("GIT_NO_LAZY_FETCH") == "1" and env.get("GIT_TERMINAL_PROMPT") == "0" for _cmd, env in seen), "问版本号的那几条也不许去连远端"
-        last = [cmd for cmd, _env in seen if "log.showSignature=false" in cmd]
+        for cmd, _env in seen:                               # 每一条都不验签名、不问 fsmonitor
+            assert cmd[cmd.index("log.showSignature=false") - 1] == "-c" and cmd[cmd.index("core.fsmonitor=false") - 1] == "-c", cmd
+        last = [cmd for cmd, _env in seen if "rev-parse" not in cmd and "merge-base" not in cmd]
         assert len(last) == 5 and len(seen) > 5
-        # 交给 show / diff 的一律是 hash，后面总跟一个 --：模型写的字到不了能被当成路径的位置
-        for cmd, (revs, path) in zip(last, (([head], ""), ([main, head], ""), ([f"{head}:./a.py"], ""), ([head], "a.py"), ([main, head], ""))):
+        file_at_head = _git(history, "rev-parse", "HEAD:a.py")
+        # 交给 show / diff 的一律是 hash（文件也是它那个对象的 hash），后面总跟一个 --：模型写的字一个都到不了这里
+        for cmd, (revs, path) in zip(last, (([head], ""), ([main, head], ""), ([file_at_head], ""), ([head], "a.py"), ([main, head], ""))):
             at = cmd.index("--end-of-options")
             assert cmd[at + 1:at + 1 + len(revs)] == revs and cmd[at + 1 + len(revs)] == "--" and cmd[at + 2 + len(revs):] == ([path] if path else []), cmd
-            assert cmd[cmd.index("log.showSignature=false") - 1] == "-c" and {"--no-ext-diff", "--no-textconv", "--submodule=short"} <= set(cmd[:at])
+            assert {"--no-ext-diff", "--no-textconv", "--submodule=short"} <= set(cmd[:at])
         for cmd, _env in seen:
             if "rev-parse" in cmd and "--verify" in cmd:
                 assert cmd[cmd.index("--verify") + 1] == "--end-of-options", cmd
@@ -1360,4 +1363,103 @@ class TestGitShowAfterSecondReview:
             out = git_show.func(rev)
             assert "部分克隆" in out and "run_command" in out and "没有「a.py」这个文件" not in out, (rev, out[:200])
         assert "加上 b" in git_log.func("")                                  # 提交本身在，历史照样看得了
+
+
+class TestGitShowAfterThirdReview:
+    """第三轮（只审第二轮的修复，2026-12-27）真跑出来的。最重的一条前两轮都没查到。"""
+
+    @pytest.mark.parametrize("rev", ["HEAD:src/a.py..HEAD~1", "HEAD:..HEAD", "HEAD:src/a.py..", ":src/a.py..HEAD", "HEAD:src/a.py..:/c1", "HEAD:src/a.py...main", "HEAD~1:src/a.py..HEAD:src/a.py"])
+    def test_a_range_hidden_in_the_file_part_shows_nothing_from_outside(self, nested, rev):
+        """「版本:文件」的文件那半截里写范围：以前原样拼给 git show，被拆成「整段历史带补丁」，项目外的文件也在里面。"""
+        out = git_show.func(rev, max_chars=60000)
+        assert "TOP-SECRET" not in out and "REPO_ROOT_FILE" not in out and "secret/outside" not in out, out[:300]
+        assert out.startswith("失败：") and "path" in out, "告诉模型比两个版本该怎么写"
+
+    def test_what_show_gets_for_a_file_is_the_hash_of_that_file(self, nested, monkeypatch):
+        from src import tools_git
+        seen, real = [], tools_git.win_rights.popen
+        monkeypatch.setattr(tools_git.win_rights, "popen", lambda cmd, **k: seen.append(list(cmd)) or real(cmd, **k))
+        assert git_show.func("HEAD:src/a.py").strip() == "inside = 1"
+        [show] = [cmd for cmd in seen if "show" in cmd]
+        import re
+        assert re.fullmatch(r"[0-9a-f]{40}", show[show.index("--end-of-options") + 1]) and show[-1] == "--"
+
+    def test_a_file_name_in_another_case_is_still_found(self, nested):
+        """Windows 上别的工具都不分大小写；照模型写的找不到，再照磁盘上的名字找一次。"""
+        assert git_show.func("HEAD:SRC/A.PY").strip() == "inside = 1" and git_show.func("HEAD:Src\\a.py").strip() == "inside = 1"
+        assert "没有「没有.py」这个文件" in git_show.func("HEAD:没有.py")
+
+    def test_a_submodule_or_an_odd_file_name_is_not_called_a_partial_clone(self, history):
+        """是不是部分克隆看仓库配置，不看报错里有没有 promisor 这个词；子模块在上层只是一个提交号。"""
+        assert "没有「docs/promisor-remote.md」这个文件" in git_show.func("HEAD:docs/promisor-remote.md")
+        _git(history, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",vendor/lib")
+        _git(history, "commit", "-q", "-m", "加一个子模块的记号")
+        out = git_show.func("HEAD:vendor/lib")
+        assert "部分克隆" not in out and "子模块" in out
+
+    def test_other_failures_are_not_called_no_such_version(self, history, monkeypatch):
+        """仓库配置坏了、归属不对：以前一律说成「找不到这个版本」，git_log 却照实报错。"""
+        from src import tools_git
+        with open(history / ".git" / "config", "a", encoding="utf-8") as f:
+            f.write("\n[这不是合法的一节\n")
+        out = git_show.func("HEAD")
+        assert out.startswith("git 执行出错") and "找不到" not in out
+        real = tools_git._git_capture
+        _git_fix = (history / ".git" / "config").read_text(encoding="utf-8").replace("\n[这不是合法的一节\n", "")
+        (history / ".git" / "config").write_text(_git_fix, encoding="utf-8")
+        monkeypatch.setattr(tools_git, "_git_capture", lambda cmd, *a, **k: (b"", True, 128, "fatal: bad object deadbeef", False) if "merge-base" in cmd else real(cmd, *a, **k))
+        out = git_show.func("main...HEAD")
+        assert out.startswith("git 执行出错") and "没有共同的祖先" not in out
+        monkeypatch.setattr(tools_git, "_git_capture", lambda cmd, *a, **k: (b"", True, 1, "", False) if "merge-base" in cmd else real(cmd, *a, **k))
+        assert "没有共同的祖先" in git_show.func("main...HEAD")
+
+    def test_the_staged_copy_does_not_start_the_file_watcher_named_in_the_config(self, history):
+        """`:文件` 看暂存区那份要读索引；索引里记过 fsmonitor 时 git 会去起 core.fsmonitor 配的程序。靶子是临时目录里的记号文件。"""
+        mark, hook = history / "跑过了.txt", history / "fsm.cmd"
+        hook.write_text(f'@echo ran>> "{mark}"\r\n', encoding="gbk")
+        _git(history, "config", "core.fsmonitor", str(hook).replace("\\", "/"))
+        subprocess.run(["git", "update-index", "--fsmonitor"], cwd=history, capture_output=True, stdin=subprocess.DEVNULL)
+        subprocess.run(["git", "status"], cwd=history, capture_output=True, stdin=subprocess.DEVNULL)
+        if not mark.exists():
+            pytest.skip("这台机器上的 git 没去起 fsmonitor 配的程序，靶子不成立")
+        before = mark.read_text(encoding="gbk", errors="replace").count("ran")
+        assert git_show.func(":a.py").strip() == "x = 2" and "+x = 2" in git_show.func("main")
+        assert mark.read_text(encoding="gbk", errors="replace").count("ran") == before
+
+    def test_several_git_calls_share_one_time_limit(self, history, monkeypatch):
+        from src import tools_git
+        given, real = [], tools_git._git_capture
+        monkeypatch.setattr(tools_git, "_git_capture", lambda cmd, cwd, most, seconds: given.append(seconds) or real(cmd, cwd, most, seconds))
+        git_show.func("main...HEAD")
+        assert len(given) >= 4 and all(s <= tools_git._SHOW_TIMEOUT_S for s in given) and given == sorted(given, reverse=True), given
+
+    def test_what_a_program_starts_right_away_is_in_the_group_even_when_we_are_busy(self, tmp_path):
+        """进程是挂起着起、放进作业以后才放行的：它一上来就起别的程序、自己马上退，那个程序也在作业里。
+        先起再放的话，别的线程占着解释器时来不及放进去（实测 0/6），留下的程序占着管道，限时守不住。"""
+        import sys
+        import threading
+        import time
+
+        from src import tools_git
+        from src.win_job import alive
+        note = tmp_path / "pid.txt"
+        child = f"import os, time; open({str(note)!r}, 'w').write(str(os.getpid())); time.sleep(120)"
+        code = f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {child!r}])"
+        busy = threading.Event()
+        spinners = [threading.Thread(target=lambda: [sum(range(2000)) for _ in iter(busy.is_set, True)], daemon=True) for _ in range(3)]
+        for t in spinners:
+            t.start()
+        try:
+            start = time.monotonic()
+            raw, whole, exit_code, _err, late = tools_git._git_capture([sys.executable, "-c", code], str(tmp_path), 1000, 3.0)
+            took = time.monotonic() - start
+        finally:
+            busy.set()
+        assert late and not whole and took < 12, took
+        for _ in range(40):
+            if note.exists() and note.read_text().strip():
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        assert not alive(int(note.read_text())), "它起的那个也结束了"
 

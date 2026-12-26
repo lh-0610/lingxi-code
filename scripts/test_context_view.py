@@ -135,3 +135,47 @@ def test_the_trim_line_is_the_real_one_for_this_model(monkeypatch):
     b = context_view.breakdown(s)
     assert b["line"] == 37_000 + 12_000 and "涨过约 49.0K 会自动" in context_view.text(s) and "200" not in context_view.text(s).splitlines()[0].split("；")[1]
 
+
+# ── 第三轮评审（2026-12-27）──
+
+def _setup(monkeypatch, window=200_000, budget=180_000):
+    monkeypatch.setattr(streaming, "_tools_overhead_tokens", lambda: 12_000)
+    monkeypatch.setattr(streaming, "_bound_tools", lambda: [object()] * 90)
+    monkeypatch.setattr(streaming, "_current_history_budget", lambda: budget)
+    monkeypatch.setattr(context_view, "context_window_of", lambda sess: window)
+
+
+def test_it_counts_the_conversation_it_was_given_not_the_one_in_front(monkeypatch):
+    """摘要、折过的名单是按「这条线程现在绑着的会话」读的：前台是 A、看的是 B 时不能拿 A 的摘要算 B。"""
+    _setup(monkeypatch)
+    a, b = session.Session(), session.Session()
+    a.chat_history, b.chat_history = _long(40), _long(40)
+    a.compaction = {"summary": "A 压过了。", "covered_upto": len(a.chat_history) - 12, "forced_upto": True}
+    session.set_active(a)
+    seen_b, seen_a = context_view.breakdown(b), context_view.breakdown(a)
+    assert not seen_b["compacted"] and seen_a["compacted"] and seen_b["total"] > seen_a["total"] * 3
+    assert session.get_active() is a and session.get_bound() is None, "算完把线程放回原样"
+
+
+def test_folded_results_hidden_behind_the_summary_are_not_counted(monkeypatch):
+    _setup(monkeypatch)
+    s = session.Session()
+    session.set_active(s)
+    s.chat_history = _long(40)
+    s.evicted_tool_results = [f"c{i}" for i in range(10)]
+    s.compaction = {"summary": "前面的压过了。", "covered_upto": len(s.chat_history) - 12, "forced_upto": True}
+    b = context_view.breakdown(s)
+    assert b["compacted"] and b["folded"] == 0 and "折成了一行" not in context_view.text(s)
+    s.evicted_tool_results = [f"c{i}" for i in range(30, 40)]      # 摘要后面还在发的是最后 3 轮：c37、c38、c39
+    assert context_view.breakdown(s)["folded"] == 3
+
+
+def test_above_the_trim_line_it_does_not_say_this_is_what_will_be_sent(monkeypatch):
+    """已经超过回收线：下一次发送前就会再折，这个数不会原样发出去，别再说「涨过…会自动折」。"""
+    _setup(monkeypatch, window=400_000, budget=100_000)
+    s = session.Session()
+    session.set_active(s)
+    s.chat_history = _long(60)
+    first = context_view.text(s).splitlines()[0]
+    assert "已经超过约" in first and "下一次发送前会再把一批" in first and "涨过约" not in first
+

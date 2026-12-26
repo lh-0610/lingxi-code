@@ -38,18 +38,27 @@ def _called(history) -> dict:
     return out
 
 
-def _as_sent(history) -> tuple:
-    """(现在真正要发的那一份, 是不是压缩过, 折着几条工具结果, 涨过多少会再折一批——只算消息；算不出是 0)。"""
+def _as_sent(sess, history) -> tuple:
+    """(现在真正要发的那一份, 是不是压缩过, 还在发的里面折着几条工具结果, 涨过多少会再折一批——只算消息；算不出是 0)。
+
+    发送那几步读的是「这条线程现在绑着的会话」的摘要、折过的名单和模型：先把线程绑到 sess 上再算，算完放回去——
+    不然前台是另一个会话时，算出来的是那一个的。"""
+    from .. import session as _session
     from .. import state, streaming
+    before = _session.get_bound()
+    _session.bind_thread(sess)
     try:
         budget = streaming._current_history_budget()
         covered = streaming._summary_in_use(history, budget)
         unfolded = streaming._with_summary(history, covered) if covered else list(history)
-        folded = list(getattr(state, "evicted_tool_results", None) or [])
-        sent = streaming._trim_tool_results(unfolded, folded, high=float("inf"), low=0)[0] if folded else unfolded
+        going = {getattr(m, "tool_call_id", None) for m in unfolded}
+        folded = [i for i in (getattr(state, "evicted_tool_results", None) or []) if i in going]      # 被摘要盖住的那些不再发，不算
+        sent = streaming._trim_tool_results(unfolded, list(folded), high=float("inf"), low=0)[0] if folded else unfolded
         return list(sent), bool(covered), len(folded), int(streaming._trim_watermarks(budget)[0])
     except Exception:                                    # 算不出来就按完整的记录给，总比报错强
         return list(history), False, 0, 0
+    finally:
+        _session.restore_bound(before)
 
 
 def breakdown(sess) -> dict:
@@ -58,7 +67,7 @@ def breakdown(sess) -> dict:
 
     from .. import streaming
     whole = list(getattr(sess, "chat_history", None) or [])
-    history, compacted, folded, line = _as_sent(whole)
+    history, compacted, folded, line = _as_sent(sess, whole)
     est = lambda msgs: streaming._estimate_tokens(msgs)                                                                    # noqa: E731
     lead = history[:1] if history and isinstance(history[0], SystemMessage) else []
     rest = history[len(lead):]
@@ -93,7 +102,9 @@ def text(sess) -> str:
     head = f"上下文（估算）：现在发给模型的约 {_short(total)}"
     if window:
         head += f"，是模型窗口 {_short_window(window)} 的 {max(1, round(total * 100 / window)) if total else 0}%"
-    if b["line"]:
+    if b["line"] and total > b["line"]:                  # 已经过线了：这个数不会原样发出去，下一次发送前就会再折
+        head += f"；已经超过约 {_short(b['line'])} 的回收线，下一次发送前会再把一批较早的大工具结果折成一行"
+    elif b["line"]:
         head += f"；涨过约 {_short(b['line'])} 会自动把较早的大工具结果折成一行"
     lines = [head + "。"]
     if b["compacted"] or b["folded"]:

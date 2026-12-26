@@ -437,15 +437,16 @@ def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
     except (TypeError, ValueError):
         limit = BG_WAIT_DEFAULT_S
     flat = lambda s: s.replace("\r\n", "\n").casefold()                                                                # noqa: E731
-    needle, shown, seen, start, fresh = flat(want), want[:80], None, time.monotonic(), time.monotonic()
+    needle, shown, seen, start = flat(want), want[:80], None, time.monotonic()
     while True:
         snap = _bg.get_snapshot(bg_id, owner_id=owner_id)
         if snap is None:
             return None, ""
         partial = snap["output_partial"] or ""
         mark = (snap["output_total_chars"], len(partial))
+        fresh = time.monotonic() - snap.get("output_idle_s", 0.0)        # 最后一次有输出的时刻：这次调用之前就静了多久也算在内
         if mark != seen:                                 # 有新输出才重新找：缓冲可能有几十万字
-            seen, fresh = mark, time.monotonic()
+            seen = mark
             if needle in flat("".join(snap["output_tail"]) + partial):
                 return snap, f"（等到了「{shown}」，等了 {int(time.monotonic() - start)} 秒）"
         # 输出太多、前面的被挤出缓冲了：要找的字可能出过又被挤掉，别劝模型接着等
@@ -461,8 +462,11 @@ def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
         if getattr(state, "stop_flag", False):
             return snap, "（用户按了停止，没有接着等）"
         if time.monotonic() - start >= limit:
-            still = "命令自己已经退出，它起的程序还在往这里写" if snap["running"] is False else "命令还在跑"
-            return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，{still}。" + (f"{lost}" if lost else "要接着等就再调一次") + "）"
+            if snap["running"] is False:             # 命令自己退了：看这段时间它起的程序到底写没写，别把占着管道不出声的说成「还在写」
+                quiet = int(time.monotonic() - fresh)
+                still = (f"命令自己已经退出，它起的程序还开着输出，可已经 {quiet} 秒没有新输出了" if quiet >= limit else "命令自己已经退出，它起的程序还在往这里写")
+                return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，{still}。" + (lost or ("要接着等就再调一次" if quiet < limit else "多半等不到了")) + "）"
+            return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，命令还在跑。" + (f"{lost}" if lost else "要接着等就再调一次") + "）"
         time.sleep(_BG_WAIT_POLL_S)
 
 

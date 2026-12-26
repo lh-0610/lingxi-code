@@ -692,3 +692,40 @@ class TestWaitForOutputAfterReview:
             session.set_active(mine)
         assert "未找到" in out and "PRIVATE-OUTPUT" not in out
 
+
+class TestWaitForOutputAfterThirdReview:
+    def _holder(self, tmp_path):
+        """起一个命令：自己马上退，留下一个占着输出管道、一个字不写的程序。"""
+        child, launcher = tmp_path / "holder.py", tmp_path / "launcher.py"
+        child.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+        launcher.write_text(f"import subprocess, sys\nsubprocess.Popen([sys.executable, {str(child)!r}])\nprint('launcher done', flush=True)\n", encoding="utf-8")
+        bg_id = _bg_id_from(run_command.func(f'"{sys.executable}" -u "{launcher}"', background=True))
+        assert _wait_until_snap(bg_id, lambda s: s["running"] is False and s["output_total_lines"] >= 1)
+        return bg_id
+
+    def test_silence_before_the_call_counts(self, bg_env, tmp_path, monkeypatch):
+        """调之前已经静了很久：不再从头等一遍。"""
+        from src import tools_exec
+        monkeypatch.setattr(tools_exec, "_BG_WAIT_QUIET_S", 2)
+        bg_id = self._holder(tmp_path)
+        assert _wait_until_snap(bg_id, lambda s: s["output_idle_s"] > 2.5)
+        for _ in range(2):
+            start = time.monotonic()
+            out = read_background_output.func(bg_id, wait_for="never-printed", timeout=60)
+            assert "可 2 秒没有新输出了" in out and time.monotonic() - start < 1.5
+
+    def test_a_short_wait_does_not_claim_it_is_still_writing(self, bg_env, tmp_path):
+        """timeout 比「静多久算数」短：到时间说的得是实情——它没在写，别劝模型再调一次。"""
+        bg_id = self._holder(tmp_path)
+        assert _wait_until_snap(bg_id, lambda s: s["output_idle_s"] > 1.5)
+        out = read_background_output.func(bg_id, wait_for="never-printed", timeout=1)
+        first = out.split("\n")[3]
+        assert "命令自己已经退出，它起的程序还开着输出，可已经" in first and "秒没有新输出了" in first and "多半等不到了" in first
+        assert "还在往这里写" not in first and "要接着等就再调一次" not in first
+
+    def test_the_snapshot_says_how_long_it_has_been_quiet(self, bg_env):
+        bg_id = _bg_id_from(run_command.func(f'"{sys.executable}" -u -c "import time; print(1, flush=True); time.sleep(3); print(2, flush=True); time.sleep(30)"', background=True))
+        assert _wait_until_snap(bg_id, lambda s: s["output_total_lines"] == 1 and s["output_idle_s"] > 1.0)
+        assert _wait_until_snap(bg_id, lambda s: s["output_total_lines"] == 2)
+        assert get_snapshot(bg_id)["output_idle_s"] < 1.5
+

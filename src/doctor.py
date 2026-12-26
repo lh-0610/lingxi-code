@@ -58,11 +58,10 @@ def _version(program, *args) -> tuple:
     path = shutil.which(program)
     if not path:
         return "", ""
-    try:
-        proc = subprocess.Popen([path, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    try:                                 # 它起的程序也在这个组里：外壳先退了、里面那层还占着管道时，照父子关系找不到它
+        proc, group = Group.start(subprocess.Popen, [path, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     except OSError:
         return path, ""
-    group = Group(proc)                  # 它起的程序也在里面：外壳先退了、里面那层还占着管道时，照父子关系找不到它
     try:
         out, _ = proc.communicate(timeout=VERSION_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -124,7 +123,11 @@ def _models() -> list:
             from urllib.parse import urlparse
 
             from . import config
-            host = (urlparse(str(getattr(config, "OLLAMA_BASE_URL", "") or "")).hostname or "localhost").lower()
+            where = str(getattr(config, "OLLAMA_BASE_URL", "") or "").strip()
+            try:                                         # 没写 http:// 的（192.168.1.5:11434）Ollama 自己会补上，这里也补
+                host = (urlparse(where if "://" in where else "http://" + where).hostname or "localhost").lower()
+            except ValueError:
+                host = "localhost"
             if host not in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
                 return "remote"
         return shutil.which(program)

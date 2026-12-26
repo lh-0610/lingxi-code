@@ -333,11 +333,15 @@ def _run(args, prompt, project, out, err, shutdown) -> int:
         err.write(f"/{command.name} 是窗口里的命令，命令行里用不了。\n")
         return EXIT_USAGE
     if command is not None:
-        shipped = next((c for c in _sc.SHIPPED if c.name == command.name.lower()), None)
-        if command.source == _sc.SOURCE_PROJECT and shipped is not None:
-            # 项目里的同名文件不顶替自带的：拿它对别人的仓库跑 /review 时，被审的那一方不能把评审的要求换掉
-            err.write(f"项目里有一个同名的 /{command.name}（{command.path}），这里用的是灵犀自带的那份。要用项目里的，把它的内容直接当任务传进来。\n")
-            command = shipped
+        if command.source == _sc.SOURCE_PROJECT:
+            # 项目里的同名文件不顶替别处的：拿它对别人的仓库跑 /review（或者自己的 /严审、插件的 /audit）时，被审的那一方
+            # 不能把要求换掉。窗口里项目的盖过「我的」是看得见的（列表里写着来源），这里看不见
+            wanted = typed[0].lower()
+            others = [c for c in (*_sc._load_dir(_sc.mine_dir(), _sc.SOURCE_MINE), *_sc.SHIPPED, *_sc.plugin_commands())
+                      if c.name.lower() == wanted or _sc._short(c) == wanted]
+            if others:
+                err.write(f"项目里有一个同名的 /{command.name}（{command.path}），这里没有用它，用的是别处的那份。要用项目里的，把它的内容直接当任务传进来。\n")
+                command = others[0]
         whose = {_sc.SOURCE_BUILTIN: "灵犀自带的", _sc.SOURCE_PROJECT: "这个项目里的", _sc.SOURCE_MINE: "我的", _sc.SOURCE_PLUGIN: "插件带的"}.get(command.source, command.source)
         err.write(f"/{command.name} 是{whose}命令" + (f"（{command.path}）" if command.path else "") + "，展开成一段话发给模型。\n")
         used = {"name": command.name, "source": command.source, "path": command.path}

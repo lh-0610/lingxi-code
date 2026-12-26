@@ -183,8 +183,12 @@ def test_ollama_on_another_machine_needs_no_local_program(workspace, monkeypatch
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
     monkeypatch.setattr(config, "OLLAMA_BASE_URL", "http://192.168.1.20:11434", raising=False)
     assert doctor._models()[0].level == doctor.OK
-    monkeypatch.setattr(config, "OLLAMA_BASE_URL", "http://127.0.0.1:11434", raising=False)
-    assert doctor._models()[0].level == doctor.BAD
+    for remote in ("192.168.1.5:11434", "myserver:11434", "192.168.1.5", "https://ollama.example.com"):      # 没写 http:// 的 Ollama 自己会补
+        monkeypatch.setattr(config, "OLLAMA_BASE_URL", remote, raising=False)
+        assert doctor._models()[0].level == doctor.OK, remote
+    for local in ("http://127.0.0.1:11434", "localhost:11434", "http://[::1]:11434", "", "http://[::1"):      # 最后一个写坏了：当本机，不抛
+        monkeypatch.setattr(config, "OLLAMA_BASE_URL", local, raising=False)
+        assert doctor._models()[0].level == doctor.BAD, local
 
 
 def test_the_version_is_kept_when_only_the_wrapper_left(workspace, monkeypatch, tmp_path):  # noqa: F811

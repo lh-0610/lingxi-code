@@ -79,6 +79,7 @@ class _Task:
         self.output_dropped_lines = self.output_dropped_chars = 0
         self.output_head_dropped = self.output_truncated = False
         self.partial = b""                 # 读到了、还没换行的那半行：等人输入的提示（"继续吗? [y/N] "）就停在这里
+        self.last_output_mono = self.started_mono      # 最后一次读到输出是什么时候（没读到过就是起它的时候）
         self.read_error = ""
         self.reader_done = threading.Event()
         self.stop_lock = threading.Lock()  # 单任务控制互斥，不阻塞其他任务的快照/停止
@@ -148,6 +149,7 @@ def _reader(task):
             raw = task.proc.stdout.read(min(4096, task.max_pending_bytes))
             if not raw:
                 break
+            task.last_output_mono = time.monotonic()
             # 即使测试流无视 read(n)，临时半行也不超过字节上限。
             offset = 0
             while offset < len(raw):
@@ -357,6 +359,7 @@ def _snapshot_locked(task):
         "stop_error": task.stop_error, "tree_error": task.tree_error,
         "read_error": task.read_error, "output_complete": task.reader_done.is_set(),
         "output_partial": _decode_chunk(task.partial), "accepts_input": _input_of(task.proc) is not None,
+        "output_idle_s": max(0.0, time.monotonic() - task.last_output_mono),      # 多久没有新输出了
         "output_tail": list(task.output), "output_chars": task.output_chars,
         "output_total_lines": task.output_total_lines,
         "output_total_chars": task.output_total_chars,

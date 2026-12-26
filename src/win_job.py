@@ -54,6 +54,27 @@ class Group:
             if self._job and not k.AssignProcessToJobObject(self._job, int(proc._handle)):
                 self.close()
 
+    @classmethod
+    def start(cls, popen, *args, **kw):
+        """起一个进程，从它的第一条指令起就在作业里：挂起着起、放进作业、再放行。返回 (进程, 这个组)。
+
+        先起再放的话中间有空档：别的线程占着解释器时这个空档有一百多毫秒，进程起了别的程序自己就退的，那些程序就不在作业里，
+        「连它起的一起结束」就落空了（2026-12-27 第三轮评审量的：空闲时 0.1 毫秒、6/6 放得进，有一条线程在忙时 0/6）。"""
+        if sys.platform != "win32":
+            proc = popen(*args, **kw)
+            return proc, cls(proc)
+        proc = popen(*args, **{**kw, "creationflags": kw.get("creationflags", 0) | 0x4})       # CREATE_SUSPENDED
+        try:
+            group = cls(proc)
+            nt = ctypes.WinDLL("ntdll")
+            nt.NtResumeProcess.argtypes, nt.NtResumeProcess.restype = [wintypes.HANDLE], ctypes.c_long
+            if nt.NtResumeProcess(int(proc._handle)) != 0:
+                raise OSError("挂起着起的进程没能放行")
+        except BaseException:
+            proc.kill()                  # 放不了行就别留着一个永远挂起的进程
+            raise
+        return proc, group
+
     def end(self):
         if self._job:
             _kernel().TerminateJobObject(self._job, 1)
