@@ -10,7 +10,7 @@ import shutil
 import pytest
 
 from src.tools import (
-    git_diff, git_log, git_status, git_stage, git_unstage, git_commit,
+    git_diff, git_log, git_show, git_status, git_stage, git_unstage, git_commit,
     build_git_write_confirmation, ALL_TOOLS, TOOL_DISPLAY_NAMES,
 )
 
@@ -1027,3 +1027,98 @@ class TestPanelDiffHelpers:
         diff_numstat(str(git_repo), ["README.md"])
         file_diff_text(str(git_repo), "README.md")
         assert v["diff_reviewed"] is False
+
+
+# ── git_show：看一个提交、两个版本之间、某个版本里的文件（只读）──────────────────
+
+def _git(cwd, *args):
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def history(project_dir):
+    """main 上两个提交，feature 分支上再多一个。"""
+    _git(project_dir, "init", "-q", "-b", "main")
+    _git(project_dir, "config", "user.email", "t@example.com")
+    _git(project_dir, "config", "user.name", "测试")
+    (project_dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (project_dir / "说明.md").write_text("第一版\n", encoding="utf-8")
+    _git(project_dir, "add", "-A")
+    _git(project_dir, "commit", "-q", "-m", "第一个提交")
+    (project_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+    _git(project_dir, "commit", "-q", "-am", "把 x 改成 2\n\n因为 1 不够")
+    _git(project_dir, "switch", "-q", "-c", "feature")
+    (project_dir / "b.py").write_text("y = 3\n", encoding="utf-8")
+    (project_dir / "说明.md").write_text("第二版\n", encoding="utf-8")
+    _git(project_dir, "add", "-A")
+    _git(project_dir, "commit", "-q", "-m", "加上 b")
+    return project_dir
+
+
+class TestGitShow:
+    def test_registered_as_read_only(self):
+        from src.run_records import SIDE_EFFECT_FREE_TOOLS
+        from src.streaming import PARALLEL_SAFE_TOOLS, PLAN_MODE_READONLY_TOOLS
+        from src.tools_explore import EXPLORE_TOOL_NAMES
+        assert "git_show" in {t.name for t in ALL_TOOLS} and "git_show" in TOOL_DISPLAY_NAMES
+        assert all("git_show" in names for names in (SIDE_EFFECT_FREE_TOOLS, PARALLEL_SAFE_TOOLS, PLAN_MODE_READONLY_TOOLS, EXPLORE_TOOL_NAMES))
+
+    def test_one_commit(self, history):
+        out = git_show.func("main")
+        assert "把 x 改成 2" in out and "因为 1 不够" in out and "测试" in out          # 说明、正文、作者
+        assert "-x = 1" in out and "+x = 2" in out and "a.py | 2 +-" in out            # 改了什么、改动量
+        assert "b.py" not in out
+        assert "第一个提交" in git_show.func("main~1") and "+x = 1" in git_show.func("main~1")
+        assert "-x = 1" in git_show.func(_git(history, "rev-parse", "--short", "main"))
+
+    def test_between_two_versions(self, history):
+        out = git_show.func("main...HEAD")
+        assert "+y = 3" in out and "-第一版" in out and "+第二版" in out and "x = 2" not in out and "2 files changed" in out
+        assert "+y = 3" in git_show.func("main..feature") and "-y = 3" in git_show.func("feature..main")
+        assert git_show.func("main..main") == "这两个版本之间没有差别。"
+        only = git_show.func("main..HEAD", path="b.py")
+        assert "+y = 3" in only and "第二版" not in only
+
+    def test_a_file_as_it_was(self, history):
+        assert git_show.func("main~1:a.py").strip() == "x = 1" and git_show.func("HEAD:说明.md").strip() == "第二版"
+        assert "path 留空" in git_show.func("HEAD:a.py", path="a.py")
+        assert "找不到" in git_show.func("main:没有这个.py")
+
+    def test_long_output_is_cut_and_says_so(self, history):
+        (history / "big.txt").write_text("\n".join(f"第 {i} 行" for i in range(5000)), encoding="utf-8")
+        _git(history, "add", "-A")
+        _git(history, "commit", "-q", "-m", "大文件")
+        out = git_show.func("HEAD", max_chars=1500)
+        assert "只给了前 1500 字" in out and "big.txt" in out and len(out) < 1800
+        assert "只给了前 60000 字" not in git_show.func("HEAD", max_chars=10**9)[:100] and len(git_show.func("HEAD", max_chars=10**9)) <= 60200
+
+    @pytest.mark.parametrize("rev", ["", "   ", "--output=evil.txt", "-p", "HEAD --output=evil.txt", "HEAD\n--output=evil.txt", "a" * 300])
+    def test_what_is_not_a_revision_never_reaches_git(self, history, rev, monkeypatch):
+        """以 - 开头的会被 git 当成选项（--output 能写文件）：到不了 git，项目里也不会多出文件。"""
+        from src import tools_git
+        monkeypatch.setattr(tools_git.win_rights, "git", lambda *a, **k: pytest.fail("不该起 git"))
+        before = sorted(os.listdir(history))
+        assert git_show.func(rev).startswith("失败：")
+        assert sorted(os.listdir(history)) == before
+
+    def test_unknown_revision_and_outside_paths(self, history, tmp_path_factory):
+        assert "找不到「没有这个分支」" in git_show.func("没有这个分支")
+        assert "不允许" in git_show.func("HEAD", path="../")
+        elsewhere = tmp_path_factory.mktemp("不是仓库")
+        from src import session as _session, state
+        state.current_project = _session.get_active().project = str(elsewhere)
+        assert git_show.func("HEAD") == "当前项目不是 git 仓库。"
+
+    def test_it_does_not_run_programs_named_in_the_repo_config(self, history):
+        """仓库配置里的外部 diff 程序、textconv 不跑：这个工具不问就执行。靶子是临时目录里的一个记号文件。"""
+        mark = history / "跑过了.txt"
+        tool = history / "ext.cmd"
+        tool.write_text(f'@echo ran> "{mark}"\r\n', encoding="gbk")
+        _git(history, "config", "diff.external", str(tool).replace("\\", "/"))
+        _git(history, "config", "diff.x.textconv", str(tool).replace("\\", "/"))
+        (history / ".gitattributes").write_text("*.py diff=x\n", encoding="utf-8")
+        assert "+y = 3" in git_show.func("main..HEAD") and "+y = 3" in git_show.func("HEAD")
+        assert not mark.exists()
+

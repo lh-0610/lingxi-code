@@ -1,4 +1,4 @@
-"""Git 工具：只读（git_diff / git_log / git_status）+ 写操作（git_stage / git_unstage /
+"""Git 工具：只读（git_diff / git_log / git_show / git_status）+ 写操作（git_stage / git_unstage /
 git_commit，执行前强制弹确认卡）。推送、换分支、开 PR 在 tools_git_remote.py。从 tools.py 拆出的兄弟模块。
 
 build_git_write_confirmation 供 streaming 在执行 git 写工具前弹确认卡用（tools.py re-export）。
@@ -780,6 +780,79 @@ def git_log(path: str = "", limit: int = 15) -> str:
         return "git log 执行超时（10s）。"
     except Exception as e:
         return f"git log 执行异常: {e}"
+
+
+_REV_MAX_CHARS, _SHOW_MAX_CHARS = 200, 60000
+
+
+def _rev_problem(rev) -> str:
+    """rev 能不能交给 git；能是空串。空白、控制字符、以 - 开头的不收：后者会被 git 当成选项（--output=… 能写文件）。"""
+    if not isinstance(rev, str) or not rev.strip():
+        return "要写看哪个提交（hash、HEAD~1、分支名、标签），或者两个版本（main..HEAD、main...HEAD）。"
+    if len(rev) > _REV_MAX_CHARS or rev.startswith("-") or any(c.isspace() or ord(c) < 32 for c in rev):
+        return f"「{rev[:60]}」不是一个提交或版本范围：不能有空格，也不能以 - 开头。"
+    return ""
+
+
+@tool(parse_docstring=True)
+def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
+    """看一个提交改了什么，或者两个版本之间差在哪（只读）。还没提交的改动用 git_diff。
+
+    Args:
+        rev: 一个提交（hash、HEAD~1、分支名、标签）；或者两个版本：`main..HEAD` 是两头直接比，`main...HEAD` 是从分叉的地方算起（这个分支自己多出来的）；`HEAD~3:src/a.py` 是那个版本里这个文件的内容。
+        path: 限定文件或目录。
+        max_chars: 最多返回多少字。
+    """
+    try:
+        import shutil as _shutil
+        if not _shutil.which("git"):
+            return "git 未安装或不在 PATH 中，无法查看提交。"
+        rev = rev.strip() if isinstance(rev, str) else rev
+        if why := _rev_problem(rev):
+            return "失败：" + why
+        path = _shown_path(path)
+        resolved, cwd = confined(path)
+        if not cwd:
+            return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
+        ranged, blob = ".." in rev, ":" in rev and ".." not in rev
+        if blob and path:
+            return "失败：rev 写成「版本:文件」时已经点名了文件，path 留空。"
+        # 不跑仓库配置里的外部程序（diff 驱动、textconv、验签名的 gpg）：这个工具不问就执行
+        quiet = ["-c", "log.showSignature=false"]
+        plain = ["--no-ext-diff", "--no-textconv", "--no-color"]
+        if ranged:
+            cmd = [*_GIT, *quiet, "diff", "--relative", "--stat", "--patch", *plain, "--end-of-options", rev]
+        elif blob:
+            cmd = [*_GIT, *quiet, "show", *plain, "--end-of-options", rev]
+        else:
+            cmd = [*_GIT, *quiet, "show", "--relative", "--stat", "--patch", *plain, "--date=short", "--format=%h %an %ad%n%s%n%b", "--end-of-options", rev]
+        if path:
+            cmd.extend(["--", os.path.realpath(resolved) if seen_from(cwd) else path])
+        result = win_rights.git(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL)
+        if result.returncode != 0:
+            stderr = (result.stderr or "").strip()
+            low = stderr.lower()
+            if "not a git repository" in low:
+                return "当前项目不是 git 仓库。"
+            if any(w in low for w in ("unknown revision", "bad revision", "ambiguous argument", "invalid object name", "bad object", "does not exist in", "exists on disk, but not in")):
+                return f"找不到「{rev}」这个版本（或者那个版本里没有这个文件）。先用 git_log 看有哪些提交。"
+            return f"git 执行出错: {stderr[:2000] or '未知错误'}"
+        output = result.stdout or ""
+        if not output.strip():
+            return "这两个版本之间没有差别。" if ranged else "这个文件在那个版本里是空的。" if blob else "这个提交没有改动内容。"
+        try:
+            limit = max(1000, min(int(max_chars), _SHOW_MAX_CHARS))
+        except (TypeError, ValueError):
+            limit = 8000
+        if len(output) > limit:
+            output = output[:limit] + f"\n\n... [太长，只给了前 {limit} 字，一共 {len(output)} 字。用 path 限定到一个文件，或者把 max_chars 调大（最多 {_SHOW_MAX_CHARS}）]"
+        return seen_from(cwd) + output
+    except FileNotFoundError:
+        return "git 未安装或不在 PATH 中，无法查看提交。"
+    except subprocess.TimeoutExpired:
+        return "git 执行超时（15s），范围可能太大，用 path 限定一下。"
+    except Exception as e:
+        return f"git 执行异常: {e}"
 
 
 def _is_inside_git_repo(cwd: str) -> bool:

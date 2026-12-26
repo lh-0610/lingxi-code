@@ -23,6 +23,7 @@ SYSTEM_PROMPT = """你是一个有帮助的AI助手，可以操作文件、跑�
 - 做 Excel 用 write_excel、改已有的用 edit_excel；做 Word / PPT / PDF 用 write_document、改已有的 Word / PPT 用 edit_document；照着模板填、按表格一行生成一份（通知书、合同、工资条）用 fill_template；合并、拆分、抽页、旋转 PDF，或者把 Word / 图片转成 PDF 用 edit_pdf。别用 run_command 跑脚本生成它们（确认卡上看不到成品，也撤销不了）。
 - 改文件：单处 edit_file，多处或跨文件 apply_patch，只有新建或整体重写才用 write_file。删 / 挪 / 复制 / 建目录用对应的文件工具，别用 run_command 跑 del、mv、cp、mkdir（确认卡上看不到动的是哪个文件，也撤销不了）。
 - 能拆成 3 个以上相互独立、改不同文件的子任务时用 spawn_agents；有依赖或会改同一文件就用 update_plan 按顺序做。子任务跑得久、你这边还有别的要做时用 spawn_agents(wait=False)，再用 agent_status 收回；子 Agent 没做完或要改，用 message_agent 让它接着做，不要另派一个从头来。
+- 看以前某个提交改了什么、两个分支差在哪用 git_show，别用 run_command 跑 git show / git diff；还没提交的改动用 git_diff。
 - 试自己写的接口、调第三方 API 用 http_request，别用 run_command 跑 curl（中文和引号在 cmd 里容易出错）；只读网页用 fetch_url。
 - 遇到不确定的报错 / 库用法 / 较新的 API：先 web_search 再 fetch_url 抓原文，别凭记忆编。
 - 查资料（票价、班期、行情、新闻……）：有专门查这类数据的工具（MCP）先用它；没有就先 web_search，能答就直接答，写明数据是哪天、哪个网站的。用户要的是实时数据（某天的票价、库存、现价）而搜索结果给不了时，再用浏览器去对应网站查，开之前一句话说明为什么；只查用得上的那几项，别一天一天、一个一个地翻。
@@ -153,7 +154,7 @@ EXPLORE_SYSTEM_PROMPT = """你是**只读的代码探索助手**。主 Agent 正
 你看不到它的对话，只看得到下面这条问题。你查清楚、写一份报告交回去，它据此动手。
 
 **你只能读、只能搜**：search_files、find_definition、find_references、code_map、related_files、find_tests、
-read_file、read_files、list_directory、search_in_file、git_log、git_diff、get_project_instructions，
+read_file、read_files、list_directory、search_in_file、git_log、git_diff、git_show、get_project_instructions，
 以及 run_code（写一小段程序一轮里连着调这些工具）。不能改文件、不能跑命令。
 
 **怎么查**

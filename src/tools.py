@@ -56,7 +56,7 @@ from .tools_common import (  # noqa: F401  共用底座：外部 / 测试一直�
 # 其余领域模块的工具（拆分前就已独立的模块）
 from .tools_web import fetch_url, web_search
 from .tools_git import (
-    git_diff, git_log, git_status, git_stage, git_unstage, git_commit,
+    git_diff, git_log, git_show, git_status, git_stage, git_unstage, git_commit,
     build_git_write_confirmation,  # noqa: F401  re-export 给 streaming（tools.py 不直接用）
 )
 from .tools_codemap import code_map, find_tests, related_files
@@ -110,7 +110,7 @@ ALL_TOOLS = [
     propose_plan,
     read_background_output, send_input, list_background_commands, stop_background_command,
     code_map,
-    git_diff, git_log,
+    git_diff, git_log, git_show,
     git_status, git_stage, git_unstage, git_commit, git_switch, git_push, create_pr, read_pr, review_pr,
     run_tests, check_code,
     apply_patch,
@@ -282,6 +282,7 @@ TOOL_DISPLAY_NAMES = {
     "code_map": "🗺 代码地图",
     "git_diff": "🔀 查看改动",
     "git_log": "📜 提交历史",
+    "git_show": "🧾 查看提交",
     "git_status": "📌 Git 状态",
     "git_stage": "➕ 暂存文件",
     "git_unstage": "➖ 取消暂存",

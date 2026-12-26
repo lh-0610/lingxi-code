@@ -261,7 +261,7 @@ PLAN_MODE_READONLY_TOOLS = {
     "describe_mcp_tools",  # 只是查 MCP 工具的说明，不调用它们
     "load_skill",  # 读操作手册
     "read_pr",  # 看 PR 的状态和评论
-    "git_diff", "git_log", "git_status",  # 只读 git：只看 diff/log/status，绝不碰 commit/add/push
+    "git_diff", "git_log", "git_show", "git_status",  # 只读 git：只看 diff/log/show/status，绝不碰 commit/add/push
     # 注意 `check_code` **不在**这份白名单里：配了 config 的 `check_command` 之后它就执行
     # 那条命令，那是用户配的任意命令，无法保证只读（`_run_code_check` 先判 check_command、
     # 再判扩展名，所以 Python 文件同样走它，不限于非 Python 项目）；非 Python 文件跑项目自己的
@@ -1807,7 +1807,7 @@ PARALLEL_SAFE_TOOLS = {
     "read_file", "read_files", "explore", "run_code", "search_in_file", "search_files", "list_directory", "code_map",
     "find_definition", "find_references",  # jedi 代码导航，纯读无副作用
     "find_tests", "related_files",  # 测试发现 / 关联文件，纯读无副作用
-    "git_diff", "git_log", "git_status", "read_pr", "load_skill", "check_code", "read_background_output",
+    "git_diff", "git_log", "git_show", "git_status", "read_pr", "load_skill", "check_code", "read_background_output",
     "list_background_commands", "fetch_url", "web_search",
     "read_image",  # 读图：只读文件 + 视觉识别，无磁盘副作用
     "query_table",  # 查表：只读；自己有锁，一次查一个
