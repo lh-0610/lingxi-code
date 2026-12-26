@@ -633,6 +633,8 @@ class TestQueueUIFlows:
         q = sess.input_queue
         assert [it["command"] for it in q["items"]] == ["/照着做", ""]
         assert input_queue.normalize(q)[0]["items"][0]["command"] == "/照着做", "关掉再打开也在"
+        input_queue.set_text(q, q["items"][0]["queue_item_id"], q["items"][0]["text"])
+        assert q["items"][0]["command"] == "/照着做", "没改字的不算改过"
         input_queue.set_text(q, q["items"][0]["queue_item_id"], "改了几个字")
         tracked_shaped_loop["events"][0].set()
         assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)

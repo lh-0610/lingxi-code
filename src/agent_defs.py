@@ -44,8 +44,8 @@ class AgentDef:
 
     @property
     def second(self) -> bool:
-        """要「第二意见」那个模型的。"""
-        return self.source != PROJECT and self.model.casefold() == SECOND
+        """要「第二意见」那个模型的。项目带来的 model 一律是空的。"""
+        return self.model.casefold() == SECOND
 
     def allowed(self, base) -> frozenset:
         """在原本能用的 base 里挑。"""

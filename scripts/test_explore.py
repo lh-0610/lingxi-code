@@ -239,3 +239,5 @@ def test_a_second_opinion_never_falls_back_to_the_first(runtime, monkeypatch):
     own.mkdir(parents=True, exist_ok=True)
     (own / "x.md").write_text("---\nname: 我的二号\ndescription: x\nmodel: Second\n---\n看看", encoding="utf-8")
     assert used_model(monkeypatch, agent, agent="我的二号")[0] == other, "大小写都认"
+    (own / "第二意见.md").write_text("---\nname: 第二意见\ndescription: x\nmodel: second\n---\n我自己写的做法", encoding="utf-8")
+    assert "我自己写的做法" in agent_defs.find("第二意见").body, "我自己的照样盖过自带的"
