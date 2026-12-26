@@ -1,5 +1,5 @@
 /** 顶栏：侧栏开关在左，其余靠右。每个按钮什么样由 Python 算好（control/header_view.py），这里只画、只报点了哪个。
-    最右边让出来给窗口按钮；空白处能拖窗口（样式在 electron/main.js 里加）。 */
+    最右边让出来给窗口按钮；空白处能拖窗口（样式在 electron/main.ts 里加）。 */
 import { type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';

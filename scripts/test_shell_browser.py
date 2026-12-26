@@ -1,4 +1,4 @@
-"""外壳里的侧栏浏览器：引擎（electron/browser*.js）和它的规矩，跑在只有浏览器的小外壳里（shell_browser_host.py）。
+"""外壳里的侧栏浏览器：引擎（electron/browser*.ts）和它的规矩，跑在只有浏览器的小外壳里（shell_browser_host.py）。
 
 工具各自的行为在 test_browser_bridge.py、test_browser_gate_real.py，这里是引擎自己的：网站碰不到我们、只认自己问的、
 协议和权限、新窗口、停下和迟到的回话、登录数据、藏着时照样干活。真外壳里画在哪、键盘归谁在 test_shell_browser_ui.py。页面都是本机的，不连外网。没有 electron.exe 就跳过（不起外壳的几条照跑）。
@@ -132,7 +132,7 @@ def events(web):
 
 @real
 def test_the_site_sees_nothing_of_ours(web, base):
-    """顶层、同站子框架、跨站子框架都一样：没有 Node、没有 tree.js、没有通道；多出来的只有 prompt（Electron 不带它）。"""
+    """顶层、同站子框架、跨站子框架都一样：没有 Node、没有 tree.ts、没有通道；多出来的只有 prompt（Electron 不带它）。"""
     look = "[typeof require, typeof process, typeof module, typeof __lx, typeof ipcRenderer, typeof lxShell, typeof lxElsewhere, typeof prompt].join()"
     inner = f"<script>top.postMessage({look}, '*')</script>"
     from urllib.parse import quote
@@ -515,7 +515,7 @@ def test_a_broken_dialog_still_answers(outside, monkeypatch):
 
 def test_the_shell_never_decides_whether_to_ask():
     """问不问用户只在 Python 的 security.decide_action：主进程里没有一处判断动作要不要紧，也没有「放行」这回事。"""
-    source = "".join(open(os.path.join(ROOT, "electron", f), encoding="utf-8").read() for f in os.listdir(os.path.join(ROOT, "electron")) if f.startswith("browser"))
+    source = "".join(open(os.path.join(ROOT, "electron", f), encoding="utf-8").read() for f in os.listdir(os.path.join(ROOT, "electron")) if f.startswith("browser") and f.endswith(".ts"))
     assert not re.search(r"consequential|decide|allowlist|删除|提交|支付", re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S))
 
 
@@ -528,7 +528,7 @@ def test_every_action_is_there():
         with open(os.path.join(ROOT, "src", name), encoding="utf-8") as f:
             source = f.read()
         ours |= set(re.findall(r'(?:_bridge_call|\.call)\(\s*"(\w+)"', source)) | set(re.findall(r'"op": "(\w+)"', source))
-    with open(os.path.join(ROOT, "electron", "browser.js"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "electron", "browser.ts"), encoding="utf-8") as f:
         source = f.read()
     theirs = set(re.findall(r"^  (?:async )?(\w+)\([^)]*\) \{", source.split("const OPS = {", 1)[1], re.M))
     assert ours <= theirs and len(ours) == 25, (ours - theirs, len(ours))

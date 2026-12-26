@@ -87,9 +87,8 @@ def build_backend(work) -> str:
 
 def app_files(check) -> list:
     """外壳自己的文件：(来处, 放在包里哪)。遥控（drive.js）只进检查用的包。"""
-    scripts = sorted(n for n in os.listdir(os.path.join(ROOT, "electron")) if n.endswith(".js") and (check or n != "drive.js"))
-    return [(("electron", n),) * 2 for n in scripts] + [(("src", "ui", "web", n),) * 2 for n in PAGE] + [
-        (("src", "browser", "tree.js"),) * 2, (("icon.ico",),) * 2]
+    scripts = sorted(n for n in os.listdir(os.path.join(ROOT, "electron", "dist")) if n.endswith(".js") and (check or n != "drive.js"))
+    return [(("electron", "dist", n),) * 2 for n in scripts] + [(("src", "ui", "web", n),) * 2 for n in PAGE] + [(("icon.ico",),) * 2]
 
 
 def clear(out):
@@ -118,7 +117,7 @@ def assemble(out, electron, backend, version, check):
         os.makedirs(os.path.dirname(os.path.join(app, *target)), exist_ok=True)
         shutil.copy2(os.path.join(ROOT, *source), os.path.join(app, *target))
     with open(os.path.join(app, "package.json"), "w", encoding="utf-8") as f:
-        json.dump({"name": "lingxi-shell", "productName": NAME, "version": version, "private": True, "main": "electron/main.js"}, f, ensure_ascii=False, indent=2)
+        json.dump({"name": "lingxi-shell", "productName": NAME, "version": version, "private": True, "main": "electron/dist/main.js"}, f, ensure_ascii=False, indent=2)
     if check:
         with open(os.path.join(app, "check.json"), "w", encoding="utf-8") as f:
             json.dump({"quiet": True, "drive": True, "window": {"width": 1200, "height": 800}}, f)

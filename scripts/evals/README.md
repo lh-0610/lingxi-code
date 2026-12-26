@@ -78,7 +78,7 @@ python scripts/evals/runner.py --model flash --baseline scripts/evals/baseline-f
 - **`"serve": true`**：runner 在工作区起一个本机 HTTP 服务，把地址填进 prompt 里的 `{url}`，跑完关掉。给 Plan 模式的负面用例用——Plan 模式下模型不能跑命令、起不了服务，没有页面可开，"让它点按钮"就是空测试。正面用例让模型自己起服务（那本身就是要考的一步）。
 - **线程**：浏览器在另一个进程里（不露面的 Electron，`src/electron_app.py`），第一次用到才起；agent 主循环放在 worker 线程，主线程处理事件。所有用例都这样跑。
 - **收尾**：每次运行结束关掉浏览器、停掉这个会话起的后台命令（模型起的 dev server 不停会占着工作区，Windows 上临时目录删不掉，下一次还会撞端口）。
-- **隐藏检查别用被测代码**：`checks/browser_page_ok.py` 自己起一个 Electron（`browser_page_ok.js`）加载页面、收控制台消息，不经过 `tree.js` / 桥 / 工具。
+- **隐藏检查别用被测代码**：`checks/browser_page_ok.py` 自己起一个 Electron（`browser_page_ok.js`）加载页面、收控制台消息，不经过 `tree.ts` / 桥 / 工具。
 
 ### 必须堵作弊路径
 

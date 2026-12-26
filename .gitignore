@@ -12,6 +12,7 @@ __pycache__/
 
 # ─── 打包产物 ───
 dist/
+!electron/dist/
 build/
 # PyInstaller 自动生成的 .spec 可能含本机路径，默认忽略；
 # 但 lingxi.spec 是手维护的发布配置（已清洗，无本机路径），需要提交

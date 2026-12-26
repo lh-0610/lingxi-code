@@ -1,4 +1,4 @@
-"""侧栏浏览器在 Python 这边的一半：网页由 Electron 开（electron/browser.js）。
+"""侧栏浏览器在 Python 这边的一半：网页由 Electron 开（electron/browser.ts）。
 
 工具（tools_browser.py）叫 `bridge.get_bridge().call(动作, …)`，动作经管道（shell_pipe；命令行 -p 是 electron_app）交给外壳做、等它回话。问不问用户在工具里早就定好了，这里和外壳都不放行任何东西。
 
@@ -482,7 +482,7 @@ class ShellBridge(Object):
         self._tell({"id": next(self._ids), "op": "tab_new", "args": {}, "secs": 10})
 
     def place(self, spot):
-        """网页露在哪：{tab, box, page, room, tools, glow, under}，见 electron/browser.js 的 put；None 都不露。"""
+        """网页露在哪：{tab, box, page, room, tools, glow, under}，见 electron/browser.ts 的 put；None 都不露。"""
         self._tell({"place": spot})
 
     def halo(self, on, css=None, tab_id=None, cursor=None):

@@ -3,5 +3,5 @@
   "productName": "灵犀",
   "version": "0.0.1",
   "private": true,
-  "main": "main.js"
+  "main": "dist/main.js"
 }

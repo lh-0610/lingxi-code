@@ -1,4 +1,4 @@
-"""命令行 -p 用 Electron 干活（src/electron_app.py、electron/headless.js）：真的起 main.py -p 那条路，模型是假的，网页是本机的。
+"""命令行 -p 用 Electron 干活（src/electron_app.py、electron/headless.ts）：真的起 main.py -p 那条路，模型是假的，网页是本机的。
 
 每条自己的临时目录、自己的数据；窗口在屏幕外、不出声、不碰剪贴板。收尾看的是三样：退出码、没有剩下的 Electron 进程、
 没有剩下的临时文件夹。没有 Electron 时怎样在 test_cli_headless.py。

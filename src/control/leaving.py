@@ -2,7 +2,7 @@
 
 确认框画在网页上，会有「没人能点」的时候：页面崩了、画不出来、反复崩。平常没人能点
 就算取消，用在退出上会变成永远退不掉，所以这时改请外壳弹系统自己的框来问（`outside`），还是要点了才算。
-后台自己没反应的那种由外壳等不到回话来认（electron/main.js 的 wantOut）。
+后台自己没反应的那种由外壳等不到回话来认（electron/main.ts 的 wantOut）。
 """
 from collections import namedtuple
 

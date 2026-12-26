@@ -600,7 +600,7 @@ class TestHeader:
 # ── 拖窗口：哪儿能点、哪儿能拖 ──
 
 class TestDragging:
-    """外壳按网页的样式定哪儿能拖（electron/main.js 加的 -webkit-app-region）。浏览器不看谁盖着谁，按写的先后一块块算：后面的说了算。"""
+    """外壳按网页的样式定哪儿能拖（electron/main.ts 加的 -webkit-app-region）。浏览器不看谁盖着谁，按写的先后一块块算：后面的说了算。"""
 
     @staticmethod
     def drags(w, x, y):

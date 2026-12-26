@@ -3,7 +3,8 @@
     单独一个透明的小窗口，跟着灵犀的窗口走，**鼠标一律穿过去**：用户照常点网页，也不动系统的鼠标。不能画在网页里（网站会看见、截图会带上），
     也不能叠一层 WebContentsView：那一层会把鼠标全接走（实测，普通的图层要么被网页盖住、要么也接鼠标）。
     里面只有我们自己写的这一页，网站的字一个也不进来。 */
-const { BrowserWindow, session } = require('electron');
+import { BrowserWindow, session, type BaseWindow } from 'electron';
+import type { Box } from './types';
 
 const IDLE_MS = 1500, FADE_MS = 300;            // 停手这么久以后淡出
 
@@ -38,17 +39,27 @@ function go(x, y, kind, label) {
 }
 </script>`;
 
-class Halo {
-  constructor(win) {
+export interface Beam { on: boolean; css?: Record<string, string>; cursor?: { x: number; y: number; kind: string; label: string } | null }
+
+export class Halo {
+  win: BaseWindow;
+  on: boolean;
+  rect: Box | null;
+  over?: boolean;
+  idle?: ReturnType<typeof setTimeout>;
+  own?: BrowserWindow;
+  drawn?: Promise<void>;
+
+  constructor(win: BaseWindow) {
     this.win = win;
     this.on = false;
     this.rect = null;
-    for (const name of ['move', 'resize']) win.on(name, () => this.lay());
+    for (const name of ['move', 'resize'] as const) win.on(name as 'move', () => this.lay());
     win.on('closed', () => { this.over = true; });
   }
 
   /** 后台说的：on 正在操作；css 颜色；cursor：{ x, y, kind, label }，相对网页左上角的窗口像素。 */
-  set({ on, css, cursor }) {
+  set({ on, css, cursor }: Beam) {
     if (on) {
       clearTimeout(this.idle);
       this.on = true;
@@ -65,7 +76,7 @@ class Halo {
   }
 
   /** 网页露在哪一圈里；null 是没露着、被盖着：柔光跟着收。 */
-  follow(rect) {
+  follow(rect: Box | null) {
     if (JSON.stringify(rect) === JSON.stringify(this.rect)) return;
     this.rect = rect;
     this.lay();
@@ -93,11 +104,9 @@ class Halo {
     return own;
   }
 
-  run(name, ...args) {
+  run(name: string, ...args: unknown[]) {
     if (this.over) return;
     this.open();
-    this.drawn.then(() => this.own.webContents.executeJavaScript(`${name}(${args.map(a => JSON.stringify(a)).join(',')})`)).catch(() => {});
+    this.drawn!.then(() => this.own!.webContents.executeJavaScript(`${name}(${args.map(a => JSON.stringify(a)).join(',')})`)).catch(() => {});
   }
 }
-
-module.exports = { Halo };

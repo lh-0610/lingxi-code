@@ -32,7 +32,7 @@ jobs:
       - name: Ruff check
         run: python -m ruff check src/
 
-      # ── 网页界面（web/，TypeScript）：类型检查、组件测试，再从源码构建一遍，和提交的产物逐字节比 ──
+      # ── 网页界面和外壳（web/、electron/，TypeScript）：类型检查、组件测试，再从源码构建一遍，和提交的产物逐字节比 ──
       # 产物是提交进仓库的（跑灵犀不用装 Node），这里防的是改了源码忘了重新构建、或者手改了产物
       - uses: actions/setup-node@v4
         with:
@@ -44,7 +44,7 @@ jobs:
         run: |
           cd web && npm ci && npm run check && npm test && cd ..
           python scripts/web_build.py
-          git diff --exit-code -- src/ui/web web/build.json web/src/protocol.gen.ts
+          git diff --exit-code -- src/ui/web electron/dist web/build.json web/src/protocol.gen.ts
 
       # ── pytest：装齐 requirements-dev.txt（含可选依赖）跑测试套件 ──
       # 与 CLAUDE.md 里开发机的装法一致。早先只装核心依赖，但测试套件默认 tree-sitter 语言包 /

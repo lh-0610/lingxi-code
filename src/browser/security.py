@@ -95,7 +95,7 @@ CONSEQUENCE_WORDS = re.compile(r"\b(ok)\b")
 def is_consequential(info: dict, *, submit: bool = False, origin: str | None = None) -> bool:
     """这个 click/type 动作有没有后果（提交表单 / 触发写操作）。
 
-    info 来自 tree.js 的 info({ref})：{tag,type,name,formMethod,formAction,inForm}，
+    info 来自 tree.ts 的 info({ref})：{tag,type,name,formMethod,formAction,inForm}，
     按**可激活祖先**的结构判（点提交按钮里的 img 也算点提交）。
     口径（2026-11-17 拍板）：
     - POST 表单的提交（submit/image 按钮、表单内回车）→ 有后果；

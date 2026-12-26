@@ -98,8 +98,7 @@ a = Analysis(
         ('skills', 'skills'),               # 自带的操作手册（src/skills.py）
         ('agents', 'agents'),               # 自带的子 Agent 定义（src/agent_defs.py）
         ('config.example.json', '.'),       # 配置模板，首次启动时复制成 config.json
-        # src 下的非 py 资源：代码里按文件路径读，静态分析带不上（漏了 tree.js 安装版的侧栏浏览器起不来）
-        ('src/browser/tree.js', 'src/browser'),
+        # src 下的非 py 资源：代码里按文件路径读，静态分析带不上
         ('src/ui/web/messages.css', 'src/ui/web'),   # 界面页（scripts/web_build.py 的产物）
         ('src/ui/web/messages.js', 'src/ui/web'),
         ('src/ui/web/page.html', 'src/ui/web'),

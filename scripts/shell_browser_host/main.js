@@ -6,7 +6,7 @@ const { join } = require('node:path');
 
 const opts = JSON.parse(process.env.LX_HOST);
 const root = join(__dirname, '..', '..');
-const { Browser } = require(join(root, 'electron', 'browser.js'));
+const { Browser } = require(join(root, 'electron', 'dist', 'browser.js'));
 process.on('uncaughtException', e => { console.error(e); app.exit(70); });
 app.setPath('userData', opts.data);
 app.enableSandbox();
@@ -20,7 +20,7 @@ app.whenReady().then(() => {
   const win = new BaseWindow({ x: -20000, y: 0, width: 1000, height: 900, show: false, frame: false, skipTaskbar: true, focusable: false });
   win.showInactive();
   const focus = [];
-  const browser = new Browser({ win, root, tell: words => say({ site: words }), focused: (tab, on) => focus.push([tab.id, on]) });
+  const browser = new Browser({ win, tell: words => say({ site: words }), focused: (tab, on) => focus.push([tab.id, on]) });
   global.host = { browser, win };
   for (const name of ['show', 'hide', 'minimize', 'restore']) win.on(name, () => browser.changed());
   const run = async line => {

@@ -1,4 +1,4 @@
-"""看视频（src/video_frames.py + electron/frames.js）。three_colors.webm：红、绿、蓝各一秒，浏览器录的（文件里没写总长）。"""
+"""看视频（src/video_frames.py + electron/frames.ts）。three_colors.webm：红、绿、蓝各一秒，浏览器录的（文件里没写总长）。"""
 import io
 import os
 import shutil

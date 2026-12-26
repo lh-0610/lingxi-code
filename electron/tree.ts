@@ -2,8 +2,23 @@
 // DocumentCreation 早期注入、MainWorld、runsOnSubFrames。安装一次后调
 // window.__lx.snapshot / find / click / type / act / readText / console / state / info。
 // 设计依据 docs/browser-design.md §3.4/§3.5/§4.1/§6.1。
+interface Window { __lx?: Record<string, (args?: any) => unknown> }
+
 (() => {
   if (window.__lx) return "already-installed";
+
+  /** 网页里随便哪个元素：各种控件才有的那几样写成可能没有。 */
+  interface El extends HTMLElement {
+    type?: string; value?: string; checked?: boolean; indeterminate?: boolean; disabled?: boolean; required?: boolean; readOnly?: boolean; multiple?: boolean; size?: number;
+    selected?: boolean; selectedIndex?: number; options?: HTMLOptionsCollection; open?: boolean; labels?: NodeListOf<HTMLLabelElement> | null; form?: HTMLFormElement | null;
+    control?: El | null; src?: string; currentSrc?: string; href?: string;
+  }
+  type Cell = HTMLTableCellElement;
+  interface Grid { grid: Cell[][]; pos: Map<Cell, { r: number; c: number }>; rows: HTMLTableRowElement[] }
+  interface Bad { ok: false; error: string; [more: string]: unknown }
+  interface Expect { doc?: string; fp?: string }
+  /** 主进程问话时带来的那一包，各样按需要取。 */
+  interface Opts { ref: string; expect?: Expect | null; __seed?: number }
 
   const INTERACTIVE = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio",
     "combobox", "listbox", "option", "slider", "spinbutton", "switch", "menuitem",
@@ -23,14 +38,14 @@
     "menuitemcheckbox", "menuitemradio", "tab", "treeitem", "cell", "columnheader",
     "rowheader", "listitem", "checkbox", "radio", "switch"]);
 
-  const refs = new Map();      // ref -> element
-  const elRefs = new Map();    // element -> ref：同一文档内 ref 稳定复用，不清空不重排
+  const refs = new Map<string, El>();      // ref -> element
+  const elRefs = new Map<El, string>();    // element -> ref：同一文档内 ref 稳定复用，不清空不重排
   let refSeq = 0;
   let generation = 0;
   // 每文档唯一标识：换文档后旧 ref 一律失效（工具层比对签发时的 docId）
   const docId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
-  const clean = (s, max) => {
+  const clean = (s: string | null | undefined, max: number) => {
     s = (s || "").replace(/\s+/g, " ").trim();
     return s.length > max ? s.slice(0, max) + "…" : s;
   };
@@ -40,8 +55,8 @@
   // 浏览器自动填充用的这几种 autocomplete 也算；「显示密码」把 type 临时改成 text 的，
   // 见过一次是密码框就一直按密码框处理（seenSecret）。
   const SECRET_AUTOCOMPLETE = /(^|\s)(current-password|new-password|one-time-code|cc-number|cc-csc)(\s|$)/;
-  const seenSecret = new WeakSet();
-  function isSecret(el) {
+  const seenSecret = new WeakSet<El>();
+  function isSecret(el: El) {
     if (!el || el.tagName !== "INPUT") return false;
     if (seenSecret.has(el)) return true;
     const t = (el.type || "").toLowerCase();
@@ -53,14 +68,14 @@
     return false;
   }
 
-  function roleOf(el) {
-    const explicit = (el.getAttribute("role") || "").trim().split(/\s+/)[0];
+  function roleOf(el: El): string {
+    const explicit = (el.getAttribute("role") || "").trim().split(/\s+/)[0]!;
     if (explicit) return explicit;
     const tag = el.tagName;
     if (tag === "A") return el.hasAttribute("href") ? "link" : "generic";
     if (tag === "BUTTON") return "button";
     if (tag === "SUMMARY") return "button";
-    if (tag === "SELECT") return el.multiple || el.size > 1 ? "listbox" : "combobox";
+    if (tag === "SELECT") return el.multiple || el.size! > 1 ? "listbox" : "combobox";
     if (tag === "TEXTAREA") return "textbox";
     if (tag === "IMG") return (el.getAttribute("alt") === "" ? "presentation" : "img");
     if (tag === "INPUT") {
@@ -104,7 +119,7 @@
   // 只在这一层恰好一个这样的标签、而且除了它自己再没有别的可见输入控件时才算——两个编辑器
   // 共用一层时宁可不取名，也不能把标题的名字安到正文上
   const EDITABLE_SEL = "input:not([type=hidden]),textarea,select,[contenteditable=''],[contenteditable='true']";
-  function orphanLabelFor(el) {
+  function orphanLabelFor(el: El): string {
     let a = el.parentElement;
     for (let i = 0; a && a !== document.body && i < 8; i++, a = a.parentElement) {
       const labels = Array.from(a.querySelectorAll("label")).filter(l => {
@@ -114,26 +129,26 @@
       });
       if (!labels.length) continue;
       if (labels.length !== 1) return "";
-      for (const c of a.querySelectorAll(EDITABLE_SEL)) {
+      for (const c of a.querySelectorAll<El>(EDITABLE_SEL)) {
         if (c === el || el.contains(c) || c.contains(el)) continue;
         if (visible(c)) return "";
       }
-      return labels[0].textContent || "";
+      return labels[0]!.textContent || "";
     }
     return "";
   }
 
   // 元素里「给人看的」文字：跳过表单控件自己的内容（下拉框的全部选项、文本域里的字）
   const CONTROL_TEXT_TAGS = new Set(["SELECT", "OPTION", "TEXTAREA", "SCRIPT", "STYLE", "TEMPLATE"]);
-  function plainText(node) {
+  function plainText(node: Node) {
     let out = "";
-    const walk = (n) => {
+    const walk = (n: El) => {
       if (n.nodeType === 3) { out += n.textContent; return; }
       if (n.nodeType !== 1 || CONTROL_TEXT_TAGS.has(n.tagName)) return;
-      for (const c of n.childNodes) walk(c);
+      for (const c of n.childNodes) walk(c as El);
       if (n.tagName === "TD" || n.tagName === "TH" || n.tagName === "BR") out += " ";
     };
-    walk(node);
+    walk(node as El);
     return out.replace(/\s+/g, " ").trim();
   }
 
@@ -146,20 +161,20 @@
   const AMOUNT = /^[\d,.\s]+$/;
   const DITTO = /^(〃|″|”|"|同上)$/;
 
-  function hasControl(cell) {
+  function hasControl(cell: Element) {
     return !!cell.querySelector("input:not([type=hidden]),select,textarea");
   }
 
   // 表格的格子网格（处理 rowspan / colspan）：返回 { grid[r][c] = 格子, pos: 格子 -> {r, c} }
-  function tableGrid(table) {
+  function tableGrid(table: HTMLTableElement): Grid | null {
     const rows = Array.from(table.rows).filter(tr => tr.closest("table") === table);
     if (rows.length > TABLE_ROW_CAP) return null;
-    const grid = [], pos = new Map();
+    const grid: Cell[][] = [], pos = new Map<Cell, { r: number; c: number }>();
     rows.forEach((tr, r) => {
       grid[r] = grid[r] || [];
       let c = 0;
       for (const cell of tr.cells) {
-        while (grid[r][c]) c++;
+        while (grid[r]![c]) c++;
         pos.set(cell, { r, c });
         const rs = Math.max(1, Math.min(cell.rowSpan || 1, rows.length - r));
         const cs = Math.max(1, Math.min(cell.colSpan || 1, 50));
@@ -172,7 +187,7 @@
   }
 
   // 像表头的一行：在 thead 里、全是 th，或者没有输入控件、也没有金额那样的数字格
-  function headerLike(tr, cells) {
+  function headerLike(tr: HTMLTableRowElement, cells: Cell[]) {
     if (tr.parentElement && tr.parentElement.tagName === "THEAD") return true;
     const own = Array.from(tr.cells);
     if (own.length && own.every(c => c.tagName === "TH")) return true;
@@ -181,25 +196,25 @@
     return texts.length > 0 && !texts.some(t => AMOUNT.test(t) && /\d/.test(t));
   }
 
-  function usableLabel(t) {
+  function usableLabel(t: string) {
     return !!t && HAS_WORD.test(t) && !(AMOUNT.test(t) && t.replace(/\D/g, "").length > 3) && t.length <= 40;
   }
 
   // 格子里排在控件前面的字（控件自己的内容不算）
-  function textBefore(cell, el) {
+  function textBefore(cell: Element, el: El) {
     let out = "", done = false;
-    const walk = (n) => {
+    const walk = (n: El) => {
       if (done) return;
       if (n === el) { done = true; return; }
       if (n.nodeType === 3) { out += n.textContent; return; }
       if (n.nodeType !== 1 || CONTROL_TEXT_TAGS.has(n.tagName)) return;
-      for (const c of n.childNodes) walk(c);
+      for (const c of n.childNodes) walk(c as El);
     };
-    walk(cell);
+    walk(cell as El);
     return out.replace(/\s+/g, " ").trim();
   }
 
-  function tableContextName(el) {
+  function tableContextName(el: El) {
     const cell = el.closest("td,th");
     const table = cell && cell.closest("table");
     if (!table) return "";
@@ -216,9 +231,9 @@
                         "colspan", "type", "for", "id", "role"] });
     domWatched = true;
   } catch (e) { /* 盯不了就每次重算 */ }
-  const tableNameCache = new WeakMap();
+  const tableNameCache = new WeakMap<HTMLTableElement, { v: number; names: Map<El, string> }>();
 
-  function tableNames(table) {
+  function tableNames(table: HTMLTableElement) {
     const hit = tableNameCache.get(table);
     if (domWatched && hit && hit.v === domVersion) return hit.names;
     const names = computeTableNames(table);
@@ -234,16 +249,17 @@
   //    和别的行对齐（現金 · 第4列 → 第4列是合计列）。一个字都没有的格子（合计行）给「第几行 · 第几列」；
   // ③ 同一行同类控件还重名：加「第几格」；
   // ④ 同一张表不同行重名（T 字账右半边「〃」解析成上一行的日期，两格都叫「×9.3/31」）：加「第几行」。
-  function computeTableNames(table) {
-    const out = new Map();
+  function computeTableNames(table: HTMLTableElement) {
+    interface Item { el: El; r: number; c: number; kind: string; base: string; hasCol: boolean; row: string; col: string }
+    const out = new Map<El, string>();
     const g = tableGrid(table);
     if (!g) return out;
-    const items = [];
-    for (const el of table.querySelectorAll(FORM_CONTROL_SEL)) {
+    const items: Item[] = [];
+    for (const el of table.querySelectorAll<El>(FORM_CONTROL_SEL)) {
       if (el.closest("table") !== table || hasOwnName(el)) continue;
-      const cell = el.closest("td,th");
+      const cell = el.closest<Cell>("td,th");
       if (!cell || !g.pos.has(cell)) continue;
-      const { r, c } = g.pos.get(cell);
+      const { r, c } = g.pos.get(cell)!;
       const p = contextParts(el, cell, table, g);
       items.push({ el, r, c, kind: controlKind(el), base: p.name, hasCol: p.hasCol, row: "", col: "" });
     }
@@ -253,25 +269,25 @@
       if (!it.hasCol && cols.size > 1) it.col = "第" + (it.c + 1) + "列";
       if (!it.base && it.col && named) it.row = "第" + (it.r + 1) + "行";
     }
-    const full = it => [it.base, it.row, it.col].filter(Boolean).join(" · ");
+    const full = (it: Item) => [it.base, it.row, it.col].filter(Boolean).join(" · ");
     // ③ 同一行同类重名
-    const groups = new Map();
+    const groups = new Map<string, Item[]>();
     for (const it of items) {
       if (!full(it)) continue;
       const k = it.kind + "\u0000" + it.r + "\u0000" + full(it);
       if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(it);
+      groups.get(k)!.push(it);
     }
     for (const list of groups.values()) {
       if (list.length > 1) list.forEach((it, i) => { it.col = [it.col, "第" + (i + 1) + "格"].filter(Boolean).join(" · "); });
     }
     // ④ 不同行重名
-    const byName = new Map();
+    const byName = new Map<string, Item[]>();
     for (const it of items) {
       if (!full(it)) continue;
       const k = it.kind + "\u0000" + full(it);
       if (!byName.has(k)) byName.set(k, []);
-      byName.get(k).push(it);
+      byName.get(k)!.push(it);
     }
     for (const list of byName.values()) {
       if (list.length > 1 && new Set(list.map(it => it.r)).size > 1)
@@ -286,27 +302,27 @@
 
   const FORM_CONTROL_SEL = "input:not([type=hidden]),select,textarea";
 
-  function controlKind(el) {
+  function controlKind(el: El) {
     if (el.tagName !== "INPUT") return el.tagName;
     const t = (el.type || "text").toLowerCase();
     return t === "checkbox" || t === "radio" ? t : "text";
   }
 
   // 控件自己带名字（aria / 标签文字 / placeholder / title）：不用表格起名，也不参与「第几格」
-  function hasOwnName(el) {
+  function hasOwnName(el: El) {
     if (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby")) return true;
     if (el.labels && Array.from(el.labels).some(l => plainText(l))) return true;
     return !!(el.getAttribute("placeholder") || el.title);
   }
 
-  function contextParts(el, cell, table, g) {
-    const { r, c } = g.pos.get(cell);
-    const parts = [];
+  function contextParts(el: El, cell: Cell, table: HTMLTableElement, g: Grid) {
+    const { r, c } = g.pos.get(cell)!;
+    const parts: string[] = [];
 
     // 外层表格（题目表里套着答题表）：外层这一行的第一格是短的编号就带上（「10」）
     const outerCell = table.parentElement && table.parentElement.closest("td,th");
     if (outerCell && outerCell.parentElement) {
-      const first = outerCell.parentElement.cells[0];
+      const first = (outerCell.parentElement as HTMLTableRowElement).cells[0];
       if (first && first !== outerCell && !first.contains(table)) {
         const t = plainText(first);
         if (t && t.length <= 6 && HAS_WORD.test(t)) parts.push(t);
@@ -323,12 +339,12 @@
     const before = textBefore(cell, el);
     if (usableLabel(before)) rowLabel = before + "（填空）";
     for (let cc = c - 1; !rowLabel && cc >= 0; cc--) {
-      const left = g.grid[r][cc];
+      const left = g.grid[r]![cc];
       if (!left || left === cell) continue;
       const t = plainText(left);
       if (DITTO.test(t)) {
         for (let rr = r - 1; rr >= 0 && !rowLabel; rr--) {
-          const up = g.grid[rr] && g.grid[rr][cc];
+          const up = g.grid[rr] && g.grid[rr]![cc];
           const ut = up ? plainText(up) : "";
           if (usableLabel(ut)) rowLabel = ut;
           else if (!DITTO.test(ut)) break;
@@ -343,8 +359,8 @@
     let colLabel = "", headerRow = -1;
     for (let rr = r - 1; rr >= 0; rr--) {
       const rowCells = (g.grid[rr] || []).filter(Boolean);
-      if (!headerLike(g.rows[rr], rowCells)) continue;
-      const h = g.grid[rr][c];
+      if (!headerLike(g.rows[rr]!, rowCells)) continue;
+      const h = g.grid[rr]![c];
       const t = h ? plainText(h) : "";
       if (!t || !HAS_WORD.test(t)) break;
       colLabel = t;
@@ -365,7 +381,7 @@
     if (!rowLabel && colLabel) {
       let n = 0, total = 0;
       for (let rr = headerRow + 1; rr < g.rows.length; rr++) {
-        if (Array.from(g.rows[rr].cells).some(hasControl)) {
+        if (Array.from(g.rows[rr]!.cells).some(hasControl)) {
           total++;
           if (rr <= r) n = total;
         }
@@ -379,7 +395,7 @@
     return { name: parts.join(" · "), hasCol: !!colLabel };
   }
 
-  function nameOf(el, role, useText) {
+  function nameOf(el: El, role: string, useText?: boolean): string {
     const labelledby = el.getAttribute("aria-labelledby");
     if (labelledby) {
       const parts = labelledby.split(/\s+/).map(id => {
@@ -430,7 +446,7 @@
   // 没写 alt 的图（题目里的票据、截图）以前只剩一行无名的「- img」，模型分不清是哪张，
   // 只好拿旁边输入框的 ref 去截图（实测：簿记模试的納品書截成了一个空输入框）。
   // 用地址里的文件名当名字；data: / blob: 这种没有文件名的不给
-  function imgFileName(el) {
+  function imgFileName(el: El) {
     const src = el.currentSrc || el.getAttribute("src") || "";
     if (!src || /^(data|blob):/i.test(src)) return "";
     let seg = "";
@@ -442,7 +458,7 @@
     try { return decodeURIComponent(seg); } catch (e) { return seg; }
   }
 
-  function visible(el) {
+  function visible(el: El) {
     if (el.getAttribute("aria-hidden") === "true") return false;
     const cs = getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")
@@ -462,7 +478,7 @@
   // 给读屏软件，屏幕上看不见、真人点不到、脚本点了也没用。只认这两个角色——别的自定义
   // 控件（slider/checkbox）可能只是没写样式才 0 面积，不能误杀。原生 <option>/<select>
   // 除外（系统弹窗里显示）
-  function isA11yTwin(el, role) {
+  function isA11yTwin(el: El, role: string) {
     if (role !== "option" && role !== "listbox") return false;
     if (el.tagName === "OPTION" || el.tagName === "SELECT") return false;
     const r = el.getBoundingClientRect();
@@ -472,7 +488,7 @@
   // 没写角色但能点的元素（React/Vue 用 JS 绑定的 div/li、antd 下拉的可见选项，复审 #8）：
   // cursor:pointer 或带 tabindex 也发 ref。cursor 会继承：只认连续 pointer 链的最外层，
   // 选项的内容 div 也继承 pointer，不该各占一个 ref。返回要附在行尾的标记（无则空串）。
-  function clickMarker(el) {
+  function clickMarker(el: El) {
     let cs;
     try { cs = getComputedStyle(el); } catch (e) { return ""; }
     if (cs.cursor === "pointer") {
@@ -496,7 +512,7 @@
     }
   }
 
-  function assignRef(el) {
+  function assignRef(el: El) {
     const old = elRefs.get(el);
     if (old && refs.get(old) === el) return old;
     const id = "e" + (++refSeq);
@@ -507,7 +523,7 @@
     return id;
   }
 
-  function lineFor(el, role, name, depth, withRef, click) {
+  function lineFor(el: El, role: string, name: string, depth: number, withRef: boolean, click: string) {
     let line = "  ".repeat(depth) + "- " + role;
     if (name) line += " " + JSON.stringify(name);
     if (/^H[1-6]$/.test(el.tagName)) line += " [level=" + el.tagName[1] + "]";
@@ -545,7 +561,7 @@
     // 其余标准状态：规范里定死的有限几种，读一次就够，不随项目适配
     if (role === "button" && el.tagName === "SUMMARY" && exp === null && el.parentElement
         && el.parentElement.tagName === "DETAILS")
-      line += " [expanded=" + (el.parentElement.open ? "true" : "false") + "]";
+      line += " [expanded=" + ((el.parentElement as El).open ? "true" : "false") + "]";
     const cur = el.getAttribute("aria-current");
     if (cur && cur !== "false") line += cur === "true" ? " [current]" : " [current=" + cur + "]";
     const sort = el.getAttribute("aria-sort");
@@ -572,13 +588,13 @@
   // 哪些数。实测模型为此截了 4 张整页图、横向滚动去看，还有两个合计格没看懂、空着没填（第五次
   // 复测）。按行列排出来：印好的字照写，能操作的写成「种类[ref=eN]值」，一眼看得出。
   // 只排自己直接含输入框、里面没有嵌套表的（外层排版用的大表照常逐个元素走）
-  const GRID_KIND = {
+  const GRID_KIND: Record<string, string> = {
     textbox: "输入", searchbox: "输入", spinbutton: "输入", combobox: "下拉", listbox: "下拉",
     checkbox: "勾选", radio: "单选", switch: "开关", slider: "滑块",
     button: "按钮", link: "链接", img: "图",
   };
 
-  function gridToken(el, role) {
+  function gridToken(el: El, role: string) {
     let t = GRID_KIND[role] + "[ref=" + assignRef(el) + "]";
     if (role === "checkbox" || role === "radio" || role === "switch") {
       const on = el.tagName === "INPUT" ? el.checked : el.getAttribute("aria-checked") === "true";
@@ -589,74 +605,75 @@
       return n ? t + JSON.stringify(clean(n, 30)) : t;
     }
     let v = el.tagName === "SELECT"
-      ? (el.selectedIndex >= 0 && el.options[el.selectedIndex] ? el.options[el.selectedIndex].text : "")
+      ? (el.selectedIndex! >= 0 && el.options![el.selectedIndex!] ? el.options![el.selectedIndex!]!.text : "")
       : (el.value || "");
     v = String(v).trim();
     if (!v) return t;
     return isSecret(el) ? t + "（已填）" : t + "=" + JSON.stringify(clean(v, 30));
   }
 
-  function gridCell(cell) {
+  function gridCell(cell: Cell) {
     let out = "";
-    const walkC = (n) => {
+    const walkC = (n: El) => {
       if (n.nodeType === 3) { out += n.textContent; return; }
       if (n.nodeType !== 1 || SKIP_TAG.has(n.tagName) || !visible(n)) return;
       const role = roleOf(n);
       if (GRID_KIND[role]) { out += " " + gridToken(n, role) + " "; return; }
-      for (const c of n.childNodes) walkC(c);
+      for (const c of n.childNodes) walkC(c as El);
     };
-    for (const c of cell.childNodes) walkC(c);
+    for (const c of cell.childNodes) walkC(c as El);
     return out.replace(/\s+/g, " ").trim();
   }
 
   // 格子上下的画线：会计表靠它区分小计（下划线）、合计（双线），文字里没有（实测模型为看哪行是
   // 合计、哪列是净额截了 6 张图）。只标跟表里大多数格子不一样的——整张表格子都有边框时一个都不标
-  function edgeSig(cell) {
+  interface Edges { top: string; bottom: string }
+  function edgeSig(cell: Cell): Edges {
     const cs = getComputedStyle(cell);
-    const kind = (style, width) => (parseFloat(width) > 0 && style !== "none" && style !== "hidden")
+    const kind = (style: string, width: string) => (parseFloat(width) > 0 && style !== "none" && style !== "hidden")
       ? (style === "double" ? "double" : "line") : "";
     return { top: kind(cs.borderTopStyle, cs.borderTopWidth),
              bottom: kind(cs.borderBottomStyle, cs.borderBottomWidth) };
   }
 
-  function edgeMarks(cells) {
-    const sigs = new Map();
-    const count = { top: new Map(), bottom: new Map() };
+  function edgeMarks(cells: Set<Cell>) {
+    const sigs = new Map<Cell, Edges>();
+    const count = { top: new Map<string, number>(), bottom: new Map<string, number>() };
     for (const cell of cells) {
       const s = edgeSig(cell);
       sigs.set(cell, s);
-      for (const side of ["top", "bottom"]) count[side].set(s[side], (count[side].get(s[side]) || 0) + 1);
+      for (const side of ["top", "bottom"] as const) count[side].set(s[side], (count[side].get(s[side]) || 0) + 1);
     }
-    const usual = {};
-    for (const side of ["top", "bottom"]) {
+    const usual: Partial<Edges> = {};
+    for (const side of ["top", "bottom"] as const) {
       let best = "", n = -1;
       for (const [k, v] of count[side]) if (v > n) { best = k; n = v; }
       usual[side] = best;
     }
-    const mark = { line: "▁", double: "═" };
-    const out = new Map();
+    const mark: Record<string, string> = { line: "▁", double: "═" };
+    const out = new Map<Cell, { before: string; after: string }>();
     for (const [cell, s] of sigs) {
       const m = { before: "", after: "" };
       if (s.top && s.top !== usual.top) m.before = s.top === "double" ? "═" : "▔";
-      if (s.bottom && s.bottom !== usual.bottom) m.after = mark[s.bottom];
+      if (s.bottom && s.bottom !== usual.bottom) m.after = mark[s.bottom]!;
       if (m.before || m.after) out.set(cell, m);
     }
     return out;
   }
 
-  function gridRows(table) {
+  function gridRows(table: HTMLTableElement) {
     if (table.querySelector("table")) return null;
-    const own = Array.from(table.querySelectorAll(FORM_CONTROL_SEL))
+    const own = Array.from(table.querySelectorAll<El>(FORM_CONTROL_SEL))
       .some(el => el.closest("table") === table && visible(el));
     if (!own) return null;
     const g = tableGrid(table);
     if (!g) return null;
     const marks = edgeMarks(new Set(g.pos.keys()));
-    const out = [];
+    const out: string[] = [];
     g.rows.forEach((tr, r) => {
       if (!visible(tr)) return;
-      const cells = [];
-      let prev = null;
+      const cells: string[] = [];
+      let prev: Cell | null = null;
       for (const cell of g.grid[r] || []) {
         if (cell === prev) continue;                 // 横向合并（colspan）只写一次
         prev = cell;
@@ -671,7 +688,7 @@
     return out.length ? out : null;
   }
 
-  function snapshot(opts) {
+  function snapshot(opts: { mode?: string; maxDepth?: number | null; maxChars?: number | null; rootRef?: string; __seed?: number }) {
     opts = opts || {};
     const mode = opts.mode || "interactive";
     const maxDepth = opts.maxDepth != null ? opts.maxDepth : 12;
@@ -680,7 +697,7 @@
     pruneRefs();
     // 编号跨文档单调递增（Python 侧喂种子）：换页后旧编号不会重新签发指向别的元素
     if (opts.__seed) refSeq = Math.max(refSeq, opts.__seed);
-    let root = document.body;
+    let root: El = document.body;
     if (opts.rootRef) {
       const r = refs.get(opts.rootRef);
       if (!r || !r.isConnected) return { ok: false, error: "rootRef 不存在或已脱离页面（重新 snapshot）" };
@@ -719,13 +736,14 @@
   // 走一遍页面出文字树。mode=interactive 时不出正文行，但数一下有多少字（state.textChars）；
   // withText 让交互树也带上正文行——不用 all 模式代替：all 会给每个表格单元格、段落各出一行，
   // 外层单元格的名字是整块内容连起来的，重复一遍又一遍
-  function walkTree(root, mode, maxDepth, maxChars, withText) {
-    const lines = [];
-    const state = { chars: 0, truncated: false, nodes: 0, kept: 0, textChars: 0, textShown: 0 };
+  interface Walked { chars: number; truncated: boolean; nodes: number; kept: number; textChars: number; textShown: number; cutEl?: El; gridSeen?: boolean }
+  function walkTree(root: El, mode: string, maxDepth: number, maxChars: number, withText?: boolean) {
+    const lines: string[] = [];
+    const state: Walked = { chars: 0, truncated: false, nodes: 0, kept: 0, textChars: 0, textShown: 0 };
     // §3.5 折叠状态：进入 contentinfo/banner 时限制链接数；收起的 combobox 只给选中项。
     let foldActive = false, foldLeft = 0, foldSkipped = 0;
 
-    function emit(line, el) {
+    function emit(line: string, el?: El) {
       state.chars += line.length + 1;
       if (state.chars > maxChars) {
         state.truncated = true;
@@ -740,7 +758,7 @@
     // 按钮、链接、标题里面的字已经在它那行的名字里了（named > 0），不算正文
     let named = 0;
 
-    function walk(el, depth) {
+    function walk(el: El, depth: number): boolean {
       if (state.truncated || state.nodes >= WALK_NODE_CAP) return false;
       state.nodes++;
       if (SKIP_TAG.has(el.tagName) || !visible(el)) return false;
@@ -748,12 +766,12 @@
       if (role === "hidden" || role === "presentation") return false;
       if (isA11yTwin(el, role)) {
         // 自己的行不进树（不发 ref），子元素照常遍历——0 宽容器里溢出的可见内容不剪
-        for (const c of el.childNodes) if (c.nodeType === 1) walk(c, depth);
+        for (const c of el.childNodes) if (c.nodeType === 1) walk(c as El, depth);
         return false;
       }
 
       if (el.tagName === "TABLE" && depth <= maxDepth) {
-        const grid = gridRows(el);
+        const grid = gridRows(el as unknown as HTMLTableElement);
         if (grid) {
           const ind = "  ".repeat(depth);
           const head = state.gridSeen ? "- table（按行列排）"
@@ -782,7 +800,7 @@
       let selectSkipped = 0, isNamed = false;
 
       try {
-        let selfLine = null;
+        let selfLine: string | null = null;
         const isInteractive = INTERACTIVE.has(role);
         const click = (!isInteractive && !LANDMARK.has(role) && role !== "heading" && role !== "img")
           ? clickMarker(el) : "";
@@ -808,13 +826,13 @@
         const before = lines.length;
         const childDepth = selfLine !== null && depth <= maxDepth ? depth + 1 : depth;
 
-        const walkChild = (c) => {
+        const walkChild = (c: El) => {
           if (collapsedSelect && c.tagName === "OPTION" && !c.selected) { selectSkipped++; return; }
           walk(c, childDepth);
         };
         // 裸文本节点（容器里混排的文字）只在 all 模式、且该元素自身没产出行时补，
         // 否则"带子元素的 div"里的文字会丢（diff 假阴性），也与 name 重复
-        const walkNode = (c) => {
+        const walkNode = (c: ChildNode) => {
           if (c.nodeType === 3) {
             if (mode === "all" ? selfLine !== null : named) return;
             const t = clean(c.textContent, mode === "all" ? 200 : Infinity);
@@ -825,7 +843,7 @@
               state.textShown += Math.min(t.length, INLINE_NODE_CHARS);
             return;
           }
-          if (c.nodeType === 1) walkChild(c);
+          if (c.nodeType === 1) walkChild(c as El);
         };
         if (el.shadowRoot) for (const c of el.shadowRoot.childNodes) walkNode(c);
         for (const c of el.childNodes) walkNode(c);
@@ -844,7 +862,7 @@
         if (isFoldLandmark) {
           if (foldSkipped > 0 && !state.truncated && depth <= maxDepth)
             emit("  ".repeat(depth + 1) + "- text: " + JSON.stringify("…还有 " + foldSkipped + " 个链接，用 browser_find 查"));
-          foldActive = saved.foldActive; foldLeft = saved.foldLeft; foldSkipped = saved.foldSkipped;
+          foldActive = saved!.foldActive; foldLeft = saved!.foldLeft; foldSkipped = saved!.foldSkipped;
         }
       }
     }
@@ -856,10 +874,10 @@
   // 快照截断后，截断区（从第一个没写进去的元素往后）里还有几样要紧的东西。实测：模试页前面
   // 几百个下拉框占满了快照，两张单据图在截断区里，模型不知道有图，直接下载网页源码去找
   const REST_CAP = 6000;
-  function restAfter(root, cutEl) {
+  function restAfter(root: El, cutEl: El) {
     const rest = { img: 0, field: 0, button: 0, link: 0, heading: 0 };
     let n = 0;
-    for (const el of root.querySelectorAll("img,[role=img],input,select,textarea,button,[role=button],a[href],h1,h2,h3,h4,h5,h6")) {
+    for (const el of root.querySelectorAll<El>("img,[role=img],input,select,textarea,button,[role=button],a[href],h1,h2,h3,h4,h5,h6")) {
       if (++n > REST_CAP) break;
       if (el !== cutEl && !cutEl.contains(el)
           && !(cutEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
@@ -875,8 +893,8 @@
     return rest;
   }
 
-  function resolve(ref) {
-    const el = refs.get(ref);
+  function resolve(ref: string | undefined): Bad | { ok: true; el: El } {
+    const el = refs.get(ref!);
     if (!el) return { ok: false, error: "ref 不存在: " + ref + "（页面变了就重新 snapshot）" };
     if (!el.isConnected) return { ok: false, error: "ref 已脱离页面: " + ref };
     return { ok: true, el };
@@ -884,8 +902,8 @@
 
   // 可激活祖先：点按钮里的 img/span 会冒泡激活外层按钮/链接，有后果判定和确认卡
   // 都要按祖先判，否则点提交按钮的子元素就绕过了"有后果必问"
-  function activatable(el) {
-    let n = el;
+  function activatable(el: El): El {
+    let n: El | null = el;
     while (n && n.nodeType === 1) {
       const tag = n.tagName;
       const typ = (n.type || "").toLowerCase();
@@ -900,8 +918,8 @@
       if (n !== el && isClickBox(n, el)) return n;
       if (n.parentElement) n = n.parentElement;
       else {
-        const root = n.getRootNode();
-        n = root && root.host ? root.host : null;
+        const root = n.getRootNode() as ShadowRoot;
+        n = root && root.host ? root.host as El : null;
       }
     }
     return el;
@@ -912,33 +930,33 @@
   // el 自己就是控件、或者这一块里还有别的控件（一整个列表、菜单）时不算——那时点的是其中一项
   const CONTROLS = "a[href],button,input,select,textarea,summary,[onclick],[contenteditable],[role=button],"
     + "[role=link],[role=menuitem],[role=tab],[role=option],[role=checkbox],[role=radio],[role=switch]";
-  function isClickBox(n, el) {
+  function isClickBox(n: El, el: El) {
     if (n === document.body || n === document.documentElement) return false;
     if (INTERACTIVE.has(roleOf(el)) || el.isContentEditable) return false;
     return clickMarker(n) === "[cursor=pointer]" && !n.querySelector(CONTROLS);
   }
 
   // 正在打字的地方：空格是打一个空格、不是激活它
-  function isEditable(el) {
+  function isEditable(el: El) {
     if (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable) return true;
     return el.tagName === "INPUT"
       && !/^(submit|image|button|reset|checkbox|radio|file|color|range)$/.test((el.type || "").toLowerCase());
   }
 
-  function formOf(el) {
+  function formOf(el: El) {
     return el.form || (el.closest ? el.closest("form") : null);
   }
 
   // 表单的默认提交按钮（表单内回车时浏览器替用户点的那个）的名字：回车提交按它判有没有后果
-  function defaultSubmitName(form) {
-    const els = Array.from((form && form.elements) || []);
+  function defaultSubmitName(form: HTMLFormElement) {
+    const els = Array.from((form && form.elements) || []) as El[];
     const b = els.find(e => (e.tagName === "BUTTON" && (e.type || "submit") === "submit")
       || (e.tagName === "INPUT" && (e.type === "submit" || e.type === "image")));
     return b ? nameOf(b, roleOf(b), true) : "";
   }
 
   // 结构指纹：批准（info）与执行（click/type）之间元素被页面改过就拒绝
-  function fingerprint(el) {
+  function fingerprint(el: El) {
     const a = activatable(el);
     const form = formOf(a);
     return JSON.stringify({
@@ -953,14 +971,14 @@
   }
 
   // §6.1：按 ref 返回结构信息，供工具层在执行 click/type 前判"有后果"。
-  function info(opts) {
+  function info(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     return { ok: true, ref: opts.ref, ...infoOf(r.el) };
   }
 
   // 结构信息的本体（info 按 ref 取，describeAt 按坐标取，共用一份口径）
-  function infoOf(el) {
+  function infoOf(el: El) {
     const a = activatable(el);
     const role = roleOf(a);
     const form = formOf(a);
@@ -985,7 +1003,7 @@
   }
 
   // 执行时核对批准时的文档与元素指纹：换文档 / 元素被改 → 拒绝，让模型重新快照
-  function checkExpect(opts, el) {
+  function checkExpect(opts: { expect?: Expect | null }, el: El): Bad | null {
     const expect = opts && opts.expect;
     if (!expect) return null;
     if (expect.doc && expect.doc !== docId)
@@ -1000,10 +1018,10 @@
   // Radix 菜单）点不开，还报「样式都没有变化」；被全屏遮罩盖住的按钮也能点中（真人点不到）；
   // 打开的新窗口在浏览器内核看来不算用户发起。改成工具层往 view 发真实鼠标事件，这里负责：
   // 滚到可见、算点击坐标、命中检测（点下去落在谁身上）、确认事件真的到了。
-  const arrival = { el: null, down: false, click: false };
+  const arrival: { el: El | null; down: boolean; click: boolean } = { el: null, down: false, click: false };
 
-  function within(node, el) {
-    for (let n = node; n; n = n.parentElement || (n.getRootNode && n.getRootNode().host) || null)
+  function within(node: Element | null, el: Element) {
+    for (let n = node; n; n = n.parentElement || (n.getRootNode && (n.getRootNode() as ShadowRoot).host) || null)
       if (n === el) return true;
     return false;
   }
@@ -1011,20 +1029,20 @@
   // 落点和目标在同一个小组件里（往上 3 层内有共同祖先，不算 body / html）：组件库常把真正的
   // 输入框做成透明的，上面叠一块显示当前值的兄弟元素（antd Select），真人点的就是那块。
   // 全屏遮罩和目标的共同祖先是 body，照样算挡住。
-  function sameWidget(hit, el) {
-    let a = el;
+  function sameWidget(hit: Element, el: Element) {
+    let a: Element | null = el;
     for (let i = 0; i < 3; i++) {
-      a = a.parentElement || (a.getRootNode && a.getRootNode().host) || null;
+      a = a.parentElement || (a.getRootNode && (a.getRootNode() as ShadowRoot).host) || null;
       if (!a || a === document.body || a === document.documentElement) return false;
       if (within(hit, a)) return true;
     }
     return false;
   }
 
-  function hitAt(x, y) {
-    let hit = document.elementFromPoint(x, y);
+  function hitAt(x: number, y: number) {
+    let hit = document.elementFromPoint(x, y) as El | null;
     while (hit && hit.shadowRoot) {          // 开放 shadow DOM：往里找到真正落点
-      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      const inner = hit.shadowRoot.elementFromPoint(x, y) as El | null;
       if (!inner || inner === hit) break;
       hit = inner;
     }
@@ -1035,12 +1053,12 @@
     window.addEventListener(t, e => {
       const el = arrival.el;
       if (!el || !e.isTrusted) return;
-      if (within(e.target, el) || within(el, e.target) || sameWidget(e.target, el)) {
+      if (within(e.target as El, el) || within(el, e.target as El) || sameWidget(e.target as El, el)) {
         if (t === "click") arrival.click = true; else arrival.down = true;
       }
     }, true);
 
-  function pointOf(opts) {
+  function pointOf(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     const el = r.el;
@@ -1054,8 +1072,8 @@
     if (rect.width < 1 || rect.height < 1)
       return { ok: true, synthetic: true, why: "no-box" };   // 透明 0 尺寸的原生控件等
     // 中心点被挡就试几个内部点（角上贴着别的元素、中间有个浮动图标……）
-    const pts = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]];
-    let blocker = null, bx = 0, by = 0;
+    const pts: [number, number][] = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]];
+    let blocker: El | null = null, bx = 0, by = 0;
     for (const [fx, fy] of pts) {
       const x = rect.left + rect.width * fx, y = rect.top + rect.height * fy;
       if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
@@ -1073,7 +1091,7 @@
   }
 
   // 输入时「灵犀的鼠标」停在哪：输入框右边、垂直居中（页面 CSS 坐标，看不见就不给）
-  function anchorOf(opts) {
+  function anchorOf(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     const rect = r.el.getBoundingClientRect();
@@ -1090,7 +1108,7 @@
   // 不滚动、不做遮挡判定——坐标点就是要点的地方，落在谁身上就点谁；登记送达目标，
   // 工具层发完真实点击后用 pointArrived 确认。落在 iframe 上时只报 iframe 的序号，
   // 由工具层换算进那个 frame 再来一次（跨域的里面这里看不到）。
-  function describeAt(opts) {
+  function describeAt(opts: { x: number; y: number; __seed?: number }) {
     opts = opts || {};
     pruneRefs();
     if (opts.__seed) refSeq = Math.max(refSeq, opts.__seed);
@@ -1111,7 +1129,7 @@
              interactive: INTERACTIVE.has(role) || !!clickMarker(hit) };
   }
 
-  function click(opts) {
+  function click(opts: Opts & { button?: string; double?: boolean; modifiers?: string[] | null }) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     const el = r.el;
@@ -1121,7 +1139,7 @@
     if (el.tagName === "OPTION") {
       const sel = el.closest("select");
       if (sel) {
-        sel.value = el.value;
+        sel.value = el.value!;
         el.selected = true;
         sel.dispatchEvent(new Event("input", { bubbles: true }));
         sel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1137,14 +1155,14 @@
     } else {
       // 右键 / 中键 / 双击 / 带修饰键：el.click() 只会左键单击，按真实点击的事件顺序自己发
       const r = el.getBoundingClientRect();
-      const code = { left: 0, middle: 1, right: 2 }[btn];
+      const code = ({ left: 0, middle: 1, right: 2 } as Record<string, number>)[btn]!;
       const init = { bubbles: true, cancelable: true, composed: true, view: window,
-                     button: code, buttons: 1 << [0, 2, 1][code],
+                     button: code, buttons: 1 << [0, 2, 1][code]!,
                      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
                      ctrlKey: mods.includes("Control"), shiftKey: mods.includes("Shift"),
                      altKey: mods.includes("Alt"), metaKey: mods.includes("Meta") };
-      const fire = (type, extra) => el.dispatchEvent(new MouseEvent(type, Object.assign({}, init, extra)));
-      const once = detail => {
+      const fire = (type: string, extra: object) => el.dispatchEvent(new MouseEvent(type, Object.assign({}, init, extra)));
+      const once = (detail: number) => {
         fire("mousedown", { detail });
         fire("mouseup", { detail, buttons: 0 });
         // 同真实浏览器：左键是 click，右键 / 中键是 auxclick（右键随后还有 contextmenu）
@@ -1158,7 +1176,7 @@
     return { ok: true, role, name: nameOf(el, role) };
   }
 
-  function type(opts) {
+  function type(opts: Opts & { text?: string; clear?: boolean; submit?: boolean }): Bad | { ok: true; value?: string; secret?: boolean; filled?: boolean } {
     opts = opts || {};
     const r = resolve(opts.ref);
     if (!r.ok) return r;
@@ -1170,12 +1188,12 @@
     // 走匹配 option 置值 + change（复审 9）
     if (el.tagName === "SELECT") {
       const want = String(text);
-      const opt = Array.from(el.options).find(
+      const opt = Array.from(el.options!).find(
         o => o.value === want || (o.textContent || "").trim() === want);
       if (!opt) {
         // 选项文字是页面写的：单独给，由工具层围进 untrusted 围栏（复审 #19），不拼进错误文案
         return { ok: false, error: "select 没有匹配的选项",
-          options: Array.from(el.options).slice(0, 50).map(
+          options: Array.from(el.options!).slice(0, 50).map(
             o => clean(o.value || o.textContent || "", 80)) };
       }
       el.value = opt.value;
@@ -1197,7 +1215,7 @@
       el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
     } else {
       const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")!.set!;
       setter.call(el, opts.clear === false ? el.value + text : text);
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1215,31 +1233,31 @@
   // 监听 keyup 的（Vue @keyup.enter、很多搜索框）收不到（复审 #12）。老代码看 keyCode / which：
   // 放在构造参数里（Chromium 认这几个旧字段）。事后在实例上 defineProperty 不行——我们在隔离
   // 世界里，页面脚本拿到的是另一个包装对象，看不到隔离世界加的属性（实测 keyCode 仍是 0）
-  function pressEnter(el) {
+  function pressEnter(el: El) {
     for (const type of ["keydown", "keypress", "keyup"]) {
       el.dispatchEvent(new KeyboardEvent(type, {
         key: "Enter", code: "Enter", bubbles: true, cancelable: true,
         keyCode: 13, which: 13, charCode: type === "keypress" ? 13 : 0,
-      }));
+      } as KeyboardEventInit));
     }
   }
 
-  function find(opts) {
+  function find(opts: { text?: string; limit?: number; __seed?: number }) {
     opts = opts || {};
     pruneRefs();
     if (opts.__seed) refSeq = Math.max(refSeq, opts.__seed);
     const text = opts.text || "";
     const limit = opts.limit || 20;
     const q = text.toLowerCase();
-    const out = [];
-    const stack = Array.from(document.body.children);
+    const out: { ref: string; role: string; name: string; tag: string; click?: string; href?: string }[] = [];
+    const stack = Array.from(document.body.children) as El[];
     let visited = 0;
     while (stack.length && out.length < limit && visited < WALK_NODE_CAP) {
-      const el = stack.pop();
+      const el = stack.pop()!;
       visited++;
       if (SKIP_TAG.has(el.tagName) || !visible(el)) continue;
-      if (el.shadowRoot) stack.push(...el.shadowRoot.children);
-      stack.push(...el.children);
+      if (el.shadowRoot) stack.push(...el.shadowRoot.children as HTMLCollectionOf<El>);
+      stack.push(...el.children as HTMLCollectionOf<El>);
       const role = roleOf(el);
       if (role === "hidden" || role === "presentation") continue;
       const click = role === "generic" ? clickMarker(el) : "";
@@ -1249,10 +1267,10 @@
       const name = nameOf(el, role, !!click);
       const hay = (name + " " + (el.getAttribute("placeholder") || "")).toLowerCase();
       if (!hay.includes(q)) continue;
-      const kids = el.shadowRoot ? Array.from(el.shadowRoot.children) : Array.from(el.children);
+      const kids = (el.shadowRoot ? Array.from(el.shadowRoot.children) : Array.from(el.children)) as El[];
       if (kids.some(c => visible(c) && (roleOf(c) !== "generic" || clickMarker(c))
           && nameOf(c, roleOf(c), !!clickMarker(c)).toLowerCase().includes(q))) continue;
-      const m = { ref: assignRef(el), role, name, tag: el.tagName.toLowerCase() };
+      const m: typeof out[number] = { ref: assignRef(el), role, name, tag: el.tagName.toLowerCase() };
       if (click) m.click = click;
       if (role === "link") {
         const href = el.getAttribute("href") || "";
@@ -1263,13 +1281,13 @@
     return { ok: true, query: text, matches: out, count: out.length, url: location.href, docId, nextSeq: refSeq };
   }
 
-  function readText(opts) {
+  function readText(opts: { maxChars?: number }) {
     opts = opts || {};
     const maxChars = opts.maxChars || 8000;
     // 多 article 页面不能只读第一篇（复审 11）：优先 main/[role=main]，
     // 没有 main 时合并所有 article，再退 body
     let parts, source;
-    const main = document.querySelector("main, [role=main]");
+    const main = document.querySelector<El>("main, [role=main]");
     if (main) {
       parts = [main.innerText || ""];
       source = main.tagName.toLowerCase();
@@ -1287,8 +1305,8 @@
     // 拿到的还是底下的页面，以为弹窗没打开（Google 机票的日期网格，实测）。放在最前面并标明
     const roots = main ? [main] : (source === "body" ? [document.body] : Array.from(document.querySelectorAll("article")));
     const DLG = "dialog[open], [role=dialog], [role=alertdialog]";
-    const shown = [], dlgParts = [];
-    for (const d of document.querySelectorAll(DLG)) {
+    const shown: El[] = [], dlgParts: string[] = [];
+    for (const d of document.querySelectorAll<El>(DLG)) {
       if (roots.some(r => r.contains(d)) || shown.some(s => s.contains(d))) continue;
       const rect = d.getBoundingClientRect();
       const t = (d.innerText || "").trim();
@@ -1305,12 +1323,13 @@
     return { ok: true, chars: text.length, truncated, text, source, url: location.href };
   }
 
-  function act(opts) {
+  interface Step extends Opts { op: string }
+  function act(opts: { steps?: Step[] }) {
     const steps = (opts && opts.steps) || [];
-    const results = [];
+    const results: object[] = [];
     for (let i = 0; i < steps.length; i++) {
-      const s = steps[i];
-      let r;
+      const s = steps[i]!;
+      let r: { ok: boolean; error?: string };
       if (s.op === "click") r = click(s);
       else if (s.op === "type") r = type(s);
       else r = { ok: false, error: "未知 op: " + s.op };
@@ -1326,7 +1345,7 @@
   // 用户整批批准后 fill 一次填完；单个字段失败不影响其它，各自报原因。
 
   // 这个元素能怎么填："text" / "select" / "checkbox" / "radio"；不能填（按钮、链接……）返回 ""
-  function fieldKind(el) {
+  function fieldKind(el: El) {
     if (el.tagName === "SELECT") return "select";
     if (el.tagName === "TEXTAREA") return "text";
     if (el.tagName === "INPUT") {
@@ -1344,13 +1363,13 @@
     return "";
   }
 
-  function isChecked(el) {
+  function isChecked(el: El) {
     if (el.tagName === "INPUT") return !!el.checked;
     return (el.getAttribute("aria-checked") || "").toLowerCase() === "true";
   }
 
-  function fillInfo(opts) {
-    const out = [];
+  function fillInfo(opts: { refs?: string[] }) {
+    const out: object[] = [];
     for (const ref of (opts && opts.refs) || []) {
       const r = resolve(ref);
       if (!r.ok) { out.push({ ref, ok: false, error: r.error }); continue; }
@@ -1366,7 +1385,7 @@
   // 去空格、校验。灵犀的视图没有系统焦点时 Chromium 不发 focus / blur，只改了值的格子停在没规范化
   // 的样子（实测：模试页失焦才加逗号、交卷按「102,000」逐字比对，填的 102000 整题判零分）。
   // 先听浏览器自己发了没有，没发才补，不会发两遍。
-  function focusMove(el, on) {
+  function focusMove(el: El, on: boolean) {
     const type = on ? "focus" : "blur";
     let got = false;
     const seen = () => { got = true; };
@@ -1378,8 +1397,8 @@
     el.dispatchEvent(new FocusEvent(on ? "focusin" : "focusout", { bubbles: true }));
   }
 
-  function fill(opts) {
-    const results = [];
+  function fill(opts: { fields?: { ref: string; value: unknown; expect?: Expect | null }[] }) {
+    const results: object[] = [];
     for (const f of (opts && opts.fields) || []) {
       const r = resolve(f.ref);
       if (!r.ok) { results.push({ ref: f.ref, ok: false, error: r.error }); continue; }
@@ -1420,17 +1439,17 @@
     return { ok: true, docId, results };
   }
 
-  // console 通道：隔离世界拦不到页面 console.*（那些由 electron/browser_tab.js 听 console-message 送来）。
+  // console 通道：隔离世界拦不到页面 console.*（那些由 electron/browser_tab.ts 听 console-message 送来）。
   // 这里只收资源加载失败（捕获 phase 的 error 事件，img/script/link/iframe）——
   // 只记失败的网址，不记状态码。
-  const consoleBuf = [];
-  const push = (level, text) => {
+  const consoleBuf: { level: string; text: string; t: number }[] = [];
+  const push = (level: string, text: string) => {
     consoleBuf.push({ level, text: String(text).slice(0, 2000), t: Date.now() });
     if (consoleBuf.length > 200) consoleBuf.shift();
   };
   window.addEventListener("error", e => {
-    const t = e.target;
-    if (t && t !== window && t.tagName &&
+    const t = e.target as El | null;
+    if (t && (t as unknown) !== window && t.tagName &&
         ["IMG", "SCRIPT", "LINK", "IFRAME"].includes(t.tagName)) {
       push("error", "资源加载失败: " + (t.src || t.href || "(unknown)"));
     } else if (e.message) {
@@ -1450,20 +1469,21 @@
   const VISUAL_PROPS = ["display", "visibility", "opacity", "color", "backgroundColor",
     "backgroundImage", "textDecorationLine", "fontWeight", "fontStyle", "borderTopColor",
     "borderRightColor", "borderBottomColor", "borderLeftColor", "outlineStyle", "outlineColor",
-    "boxShadow", "transform", "filter"];
-  const PSEUDO_PROPS = ["content", "color", "backgroundColor", "display"];
-  const CSS_NAME = p => p.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
+    "boxShadow", "transform", "filter"] as const;
+  const PSEUDO_PROPS = ["content", "color", "backgroundColor", "display"] as const;
+  const CSS_NAME = (p: string) => p.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
   const SCOPE_CAP = 120;
   const MUT_CAP = 4000;
-  let mutObs = null;
-  let mutated = new Set();      // 上次 takeRecords 以来属性变过的元素
-  let busy = new WeakSet();     // 动作前空闲期就在自己变的元素
-  let baseline = null;          // {target, items: [{el, st, pseudo}]}
+  interface Styles { st: Record<string, string>; pseudo: Record<string, string> }
+  let mutObs: MutationObserver | null = null;
+  let mutated = new Set<El>();      // 上次 takeRecords 以来属性变过的元素
+  let busy = new WeakSet<El>();     // 动作前空闲期就在自己变的元素
+  let baseline: { target: El; items: (Styles & { el: El })[]; docId: string } | null = null;          // {target, items: [{el, st, pseudo}]}
 
-  function noteRecords(records) {
+  function noteRecords(records: MutationRecord[]) {
     for (const m of records) {
       if (m.type !== "attributes") continue;
-      if (mutated.size < MUT_CAP) mutated.add(m.target);
+      if (mutated.size < MUT_CAP) mutated.add(m.target as El);
     }
   }
 
@@ -1483,29 +1503,29 @@
     return out;
   }
 
-  function rendered(el) {
+  function rendered(el: El) {
     return el.isConnected && el.getClientRects().length > 0;
   }
 
   // 一直在跑的 CSS 动画（加载转圈等）：它动的属性随时在变，比较时跳过
-  function loopingProps(el) {
-    const skip = new Set();
+  function loopingProps(el: El) {
+    const skip = new Set<string>();
     try {
       for (const a of el.getAnimations()) {
         const timing = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
         if (!timing || timing.iterations !== Infinity) continue;
-        const kf = a.effect.getKeyframes ? a.effect.getKeyframes() : [];
+        const kf = (a.effect as KeyframeEffect).getKeyframes ? (a.effect as KeyframeEffect).getKeyframes() : [];
         for (const f of kf) for (const k of Object.keys(f)) skip.add(k);
       }
     } catch (e) { /* 拿不到就不跳过 */ }
     return skip;
   }
 
-  function styleOf(el) {
+  function styleOf(el: El): Styles {
     const cs = getComputedStyle(el);
-    const st = {};
+    const st: Record<string, string> = {};
     for (const p of VISUAL_PROPS) st[p] = cs[p];
-    const pseudo = {};
+    const pseudo: Record<string, string> = {};
     for (const which of ["::before", "::after"]) {
       const ps = getComputedStyle(el, which);
       if (ps.content && ps.content !== "none" && ps.content !== "normal")
@@ -1516,22 +1536,22 @@
 
   // 点击处附近：目标往上两层的整棵子树（同一行 / 同一项里的兄弟元素，删除线常画在旁边的
   // 文字上）+ 祖先链 + aria-controls / label 指向的元素
-  function scopeOf(target) {
-    const set = new Set();
+  function scopeOf(target: El) {
+    const set = new Set<El>();
     let root = target;
     for (let i = 0; i < 2 && root.parentElement && root.parentElement !== document.body; i++)
       root = root.parentElement;
     // 祖先在前（自上而下）、子树按层序在后：报告时父元素先比，继承下来的同样变化才能去重
-    const chain = [];
+    const chain: El[] = [];
     for (let a = root.parentElement; a && a !== document.documentElement; a = a.parentElement)
       chain.unshift(a);
     for (const a of chain) set.add(a);
     const queue = [root];
     while (queue.length && set.size < SCOPE_CAP) {
-      const el = queue.shift();
+      const el = queue.shift()!;
       if (SKIP_TAG.has(el.tagName)) continue;
       set.add(el);
-      for (const c of el.children) queue.push(c);
+      for (const c of el.children) queue.push(c as El);
     }
     const ids = (target.getAttribute("aria-controls") || "").split(/\s+/).filter(Boolean);
     if (target.control) set.add(target.control);
@@ -1540,7 +1560,7 @@
     return Array.from(set);
   }
 
-  function watchPrepare(opts) {
+  function watchPrepare(opts: Opts) {
     // 空闲期（上一个动作之后到现在）变过的元素：它们会自己变，不是这次动作的效果
     ensureObserver();
     busy = new WeakSet();
@@ -1558,30 +1578,30 @@
   // （bootstrap / antd 常见）、滚到可见触发的淡入，都是我们自己的准备动作带出来的，
   // 基线要等它们跑完再记，否则动作前后一比，过渡的后半段就被报成「动作的效果」。
   // 一直循环的（转圈）不在这里等，比较时按属性跳过（loopingProps）。
-  function finiteRunning(scope) {
+  function finiteRunning(scope: El[]) {
     const set = new Set(scope);
-    const out = [];
+    const out: { el: El; left: number }[] = [];
     try {
       for (const a of document.getAnimations()) {
-        const t = a.effect && a.effect.target;
+        const t = a.effect && (a.effect as KeyframeEffect).target as El;
         if (!t || !set.has(t) || a.playState !== "running") continue;
-        const timing = a.effect.getComputedTiming();
-        if (!isFinite(timing.endTime)) continue;
-        const left = timing.endTime - (timing.localTime || 0);
+        const timing = a.effect!.getComputedTiming();
+        if (!isFinite(timing.endTime as number)) continue;
+        const left = (timing.endTime as number) - (timing.localTime as number || 0);
         if (left > 0) out.push({ el: t, left });
       }
     } catch (e) { /* 拿不到就当没有 */ }
     return out;
   }
 
-  function watchSettling(opts) {
+  function watchSettling(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     const running = finiteRunning(scopeOf(r.el));
     return { ok: true, ms: Math.ceil(running.reduce((m, x) => Math.max(m, x.left), 0)) };
   }
 
-  function watchBaseline(opts) {
+  function watchBaseline(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     drainMutations();                       // 聚焦、滚动带出来的属性变化：丢掉
@@ -1594,7 +1614,7 @@
     return { ok: true, scope: items.length, still };
   }
 
-  function describe(el) {
+  function describe(el: El) {
     const role = roleOf(el);
     let name = nameOf(el, role);
     if (!name) name = clean(el.textContent, 40);
@@ -1609,15 +1629,15 @@
     if (!baseline || baseline.docId !== docId)
       return { ok: false, error: "没有动作前的样式基线" };
     const after = drainMutations();
-    const changed = [];
+    const changed: object[] = [];
     let busyCount = 0;
-    const seen = new Map();                 // el -> 变化签名，用来去掉继承下来的重复
+    const seen = new Map<El, string>();                 // el -> 变化签名，用来去掉继承下来的重复
     for (const it of baseline.items) {
       const el = it.el;
       if (!el.isConnected) continue;
       const now = styleOf(el);
       const loop = loopingProps(el);
-      const diffs = [];
+      const diffs: [string, string | undefined, string | undefined][] = [];
       for (const p of VISUAL_PROPS) {
         if (loop.has(p)) continue;
         if (it.st[p] === now.st[p]) continue;
@@ -1629,7 +1649,7 @@
       const keys = new Set([...Object.keys(it.pseudo), ...Object.keys(now.pseudo)]);
       for (const k of keys) {
         if ((it.pseudo[k] || "") !== (now.pseudo[k] || ""))
-          diffs.push([k.replace(/ ([a-zA-Z]+)$/, (m, p) => " " + CSS_NAME(p)), it.pseudo[k] || "(无)", now.pseudo[k] || "(无)"]);
+          diffs.push([k.replace(/ ([a-zA-Z]+)$/, (_m, p: string) => " " + CSS_NAME(p)), it.pseudo[k] || "(无)", now.pseudo[k] || "(无)"]);
       }
       if (!diffs.length) continue;
       // 现在看不见的元素：只有"被隐藏"本身算变化
@@ -1657,8 +1677,8 @@
   // 才是外层的坐标。工具层按浏览器内核那边的 frame 尺寸把 iframe 对上号（跨域的 iframe 里拿不到
   // frameElement，只能从外层量）
   function frameBoxes() {
-    const out = [];
-    document.querySelectorAll("iframe, frame").forEach((f, index) => {
+    const out: object[] = [];
+    document.querySelectorAll<El>("iframe, frame").forEach((f, index) => {
       const r = f.getBoundingClientRect();
       const cs = getComputedStyle(f);
       const pl = parseFloat(cs.paddingLeft) || 0, pt = parseFloat(cs.paddingTop) || 0;
@@ -1669,7 +1689,7 @@
     return { ok: true, frames: out, vw: innerWidth, vh: innerHeight };
   }
 
-  function revealFrame(opts) {
+  function revealFrame(opts: { index: number }) {
     const f = document.querySelectorAll("iframe, frame")[opts && opts.index];
     if (!f) return { ok: false, error: "iframe 不在了" };
     f.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -1677,7 +1697,7 @@
   }
 
   // 元素在本视口里的矩形（不滚动；拖拽的落点、局部截图用）
-  function rectOf(opts) {
+  function rectOf(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     const b = r.el.getBoundingClientRect();
@@ -1702,25 +1722,25 @@
   // 就在页面上：用页面自己的 fetch 取（带着登录状态，多半直接命中缓存）；跨源又没给 CORS 的取不到，
   // 调用方回退成截图。fetch 是异步的，runJavaScript 等不到 Promise：imageStart 起头、imagePoll 取结果
   const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
-  const imageJobs = new Map();
+  const imageJobs = new Map<string, { done: boolean; dataUrl?: string; error?: string }>();
   let imageJobSeq = 0;
 
-  function imageStart(opts) {
+  function imageStart(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     if (r.el.tagName !== "IMG") return { ok: false, notImage: true };
     const src = r.el.currentSrc || r.el.src;
     if (!src) return { ok: false, error: "这张图没有地址" };
     const id = String(++imageJobSeq);
-    const job = { done: false };
+    const job: { done: boolean; dataUrl?: string; error?: string } = { done: false };
     imageJobs.set(id, job);
     fetch(src, { credentials: "include", cache: "force-cache" })
       .then(res => { if (!res.ok) throw new Error("HTTP " + res.status); return res.blob(); })
       .then(blob => {
         if (blob.size > IMAGE_MAX_BYTES) throw new Error("图片太大（" + blob.size + " 字节）");
-        return new Promise((done, fail) => {
+        return new Promise<string>((done, fail) => {
           const fr = new FileReader();
-          fr.onload = () => done(fr.result);
+          fr.onload = () => done(fr.result as string);
           fr.onerror = () => fail(fr.error || new Error("读不出来"));
           fr.readAsDataURL(blob);
         });
@@ -1731,7 +1751,7 @@
     return { ok: true, job: id, src: String(src).slice(0, 300) };
   }
 
-  function imagePoll(opts) {
+  function imagePoll(opts: { job: string }) {
     const id = String(opts && opts.job);
     const job = imageJobs.get(id);
     if (!job) return { ok: false, error: "没有这个取图任务" };
@@ -1742,7 +1762,7 @@
   }
 
   // 按键前把焦点交给这个元素 / 这个 frame（键盘事件送给有焦点的地方）
-  function focusRef(opts) {
+  function focusRef(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     const bad = checkExpect(opts, r.el);
@@ -1760,21 +1780,21 @@
   // 按键会落在谁身上：这个文档里有焦点的元素（开放 shadow DOM 往里找）。没有焦点给 none，
   // 焦点在 iframe 里给 iframe（里面是谁要到那个 frame 里再问）
   function focusInfo() {
-    let a = document.activeElement;
-    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    let a = document.activeElement as El | null;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement as El;
     if (!a || a === document.body || a === document.documentElement) return { ok: true, none: true };
     if (a.tagName === "IFRAME" || a.tagName === "FRAME") return { ok: true, iframe: true };
     return { ok: true, info: infoOf(a) };
   }
 
   // 按键真的送到了这个文档没有（真实键盘事件 isTrusted）
-  const keyArrival = { key: null };
+  const keyArrival: { key: string | null } = { key: null };
   window.addEventListener("keydown", e => { if (e.isTrusted) keyArrival.key = e.key; }, true);
   function keyWatch() { keyArrival.key = null; return { ok: true }; }
   function keyArrived() { return { ok: true, key: keyArrival.key }; }
 
   // 截图前把 ref 滚到可见（以前主世界按 data-lxref 属性查，现在 ref 不进 DOM）
-  function reveal(opts) {
+  function reveal(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     r.el.scrollIntoView({ block: "center", inline: "center" });
@@ -1783,8 +1803,8 @@
 
   // ── 滚动（真实滚轮事件的落点 / 位置读数；wheel 本身由工具层发给 view）──────────
   // 给 ref 滚那个可滚动容器：ref 本身不能滚就往上找最近的可滚动祖先；不给滚页面。
-  function scrollableAncestor(el) {
-    for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+  function scrollableAncestor(el: Element): Element {
+    for (let n: Element | null = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
       const cs = getComputedStyle(n);
       if (/(auto|scroll|overlay)/.test(cs.overflowY + " " + cs.overflowX)
           && (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1)) return n;
@@ -1792,7 +1812,7 @@
     return document.scrollingElement || document.documentElement;
   }
 
-  function scrollTarget(opts) {
+  function scrollTarget(opts: { ref?: string }): Bad | { ok: true; el: Element } {
     if (opts && opts.ref) {
       const r = resolve(opts.ref);
       if (!r.ok) return r;
@@ -1801,7 +1821,7 @@
     return { ok: true, el: document.scrollingElement || document.documentElement };
   }
 
-  function scrollMetrics(el) {
+  function scrollMetrics(el: Element) {
     return { x: el.scrollLeft, y: el.scrollTop,
              maxX: Math.max(0, el.scrollWidth - el.clientWidth),
              maxY: Math.max(0, el.scrollHeight - el.clientHeight) };
@@ -1809,7 +1829,7 @@
 
   // 滚动前：把容器滚进视野（我们自己的副作用，要在动作前快照之前做完），给出滚轮落点
   // （容器可见部分的中心，页面 CSS 坐标）和当前位置。
-  function scrollInfo(opts) {
+  function scrollInfo(opts: { ref?: string }) {
     const t = scrollTarget(opts);
     if (!t.ok) return t;
     const el = t.el;
@@ -1825,7 +1845,7 @@
     // 先试中间和几个常见位置，再按 5×5 网格扫一遍；都压在别的滚动区域上就报 clean=false，
     // 工具层改用直接设位置（滚轮落到别的容器上会滚错地方，或被那个容器拦掉）
     let px = (l + rr) / 2, py = (tp + bb) / 2, clean = false;
-    const tries = [[.5, .5], [.5, .8], [.5, .2], [.8, .5], [.2, .5], [.8, .8], [.2, .2]];
+    const tries: [number, number][] = [[.5, .5], [.5, .8], [.5, .2], [.8, .5], [.2, .5], [.8, .8], [.2, .2]];
     for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) tries.push([.1 + .2 * i, .1 + .2 * j]);
     for (const [fx, fy] of tries) {
       const x = l + (rr - l) * fx, y = tp + (bb - tp) * fy;
@@ -1838,14 +1858,14 @@
   }
 
   // 滚动后核对位置真的变了没有（到底了 / 被页面拦了都要如实说）
-  function scrollState(opts) {
+  function scrollState(opts: { ref?: string }) {
     const t = scrollTarget(opts);
     if (!t.ok) return t;
     return { ok: true, ...scrollMetrics(t.el) };
   }
 
   // 滚轮落不到目标上时的退路：直接按像素改位置（滚动加载靠 wheel 的页面不会触发加载）
-  function scrollByPx(opts) {
+  function scrollByPx(opts: { ref?: string; dx?: number; dy?: number }) {
     const t = scrollTarget(opts);
     if (!t.ok) return t;
     t.el.scrollLeft += Number(opts.dx) || 0;
@@ -1854,7 +1874,7 @@
   }
 
   // top / bottom：直接设滚动位置（规范允许；位置照样核对）
-  function scrollSet(opts) {
+  function scrollSet(opts: { ref?: string; dir?: string }) {
     const t = scrollTarget(opts);
     if (!t.ok) return t;
     const el = t.el;
@@ -1864,14 +1884,14 @@
   }
 
   // ── 悬停送达确认：真实 MouseMove 到了目标没有（isTrusted 的 pointerover / mouseover）──
-  const hoverArrival = { el: null, over: false };
+  const hoverArrival: { el: El | null; over: boolean } = { el: null, over: false };
   for (const t of ["pointerover", "mouseover", "pointerenter"])
     window.addEventListener(t, e => {
       const el = hoverArrival.el;
       if (!el || !e.isTrusted) return;
-      if (within(e.target, el) || within(el, e.target)) hoverArrival.over = true;
+      if (within(e.target as El, el) || within(el, e.target as El)) hoverArrival.over = true;
     }, true);
-  function hoverWatch(opts) {
+  function hoverWatch(opts: Opts) {
     const r = resolve(opts && opts.ref);
     if (!r.ok) return r;
     hoverArrival.el = r.el; hoverArrival.over = false;
@@ -1881,11 +1901,11 @@
 
   // 元素还在不在页面上（等遮罩 / 弹层消失用）：脱离 DOM 或不可见（display:none 等）都算不在。
   // 自己的样式没变、被外层 display:none 藏掉的也不在了：看它有没有画出来的矩形（审查 B6）
-  function hasBox(el) {
+  function hasBox(el: Element): boolean {
     if (el.getClientRects().length) return true;
     return getComputedStyle(el).display === "contents" && Array.from(el.children).some(hasBox);
   }
-  function hasRef(opts) {
+  function hasRef(opts: Opts) {
     const r = resolve(opts && opts.ref);
     return { ok: true, present: !!(r.ok && visible(r.el) && hasBox(r.el)) };
   }
@@ -1897,7 +1917,7 @@
     frameBoxes, revealFrame, rectOf, focusRef, focusWindow, focusInfo, keyWatch, keyArrived,
     scrollInfo, scrollState, scrollSet, scrollByPx, hoverWatch, hoverArrived, hasRef,
     fillInfo, fill, imageStart, imagePoll,
-    console: (opts) => { const out = consoleBuf.slice(); if (opts && opts.clear) consoleBuf.length = 0; return { ok: true, entries: out, url: location.href, docId }; },
+    console: (opts?: { clear?: boolean }) => { const out = consoleBuf.slice(); if (opts && opts.clear) consoleBuf.length = 0; return { ok: true, entries: out, url: location.href, docId }; },
     state: () => ({ ok: true, url: location.href, title: document.title, readyState: document.readyState, generation, docId }),
   };
   return "installed";

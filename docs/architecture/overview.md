@@ -61,13 +61,12 @@ src/                     # 主代码
   tools_git.py           # git 工具：git_diff/log/status/stage/unstage/commit（写操作弹确认、无 push）
   tools_web.py           # 网络只读：fetch_url（SSRF 防护 + 重定向逐跳校验 + 默认不走代理）/ web_search（Tavily）
   tools_browser.py       # 侧栏浏览器的 9 个工具（open/snapshot/find/read_text/click/type/console/close/screenshot）：确认闸门在工具内部 + ref 签发登记（核对 docId）+ 页面文字围 untrusted + 动作前后变化行 diff（文字树没变时报操作处附近的计算样式差异）+ 截图交识别模型 + 浏览器检查证据
-  browser/               # 侧栏浏览器在 Python 这边（模型和人共用一个页面；用到才起；详见 subsystems.md「侧栏浏览器」节）。网页由 Electron 开，见 electron/browser*.js
+  browser/               # 侧栏浏览器在 Python 这边（模型和人共用一个页面；用到才起；详见 subsystems.md「侧栏浏览器」节）。网页由 Electron 开，见 electron/browser*.ts
     page.py              # 此刻怎样：开着哪些标签、哪个是当前的、谁在动它、网页要用户答的归谁、哪些来源和证书放行过
     bridge.py            # 工具从这里叫它：现在用哪个浏览器（外壳里的，或命令行那个不露面的）
     security.py          # 纯逻辑：网址规则（只许 http/https）、来源授权与动作分级、有后果动作判定（提交/POST/回车）
     tree.py              # 纯逻辑：变化行 diff、untrusted 围栏（转义伪造的结束标签）、字符上限
     shell_engine.py      # ShellBridge：动作经管道交给 Electron 做，等回话、响应停止、网页要问用户时转给界面；shell_keys.py 按键名字 → 内核要的样子
-    tree.js              # 注入到隔离世界的可访问性文字树：snapshot/find/click/type/readText/console/state/info + 动作前后的样式核对 watchPrepare/watchBaseline/watchReport，每文档一个 docId
   tools_codemap.py       # code_map（符号地图）/ find_tests / related_files
   llm_errors.py          # 模型请求错误分类（限流/上下文溢出/鉴权/瞬时）+ Retry-After 解析 + 重试策略
   run_records.py         # 运行身份（run_id/来源/终态）+ 统一 begin/finalize + inflight sidecar + 完成回执 + 待验证义务归一化 + 结果快照
@@ -104,7 +103,7 @@ src/                     # 主代码
   tools_window.py / win_windows.py   # window_screenshot：看桌面窗口；自己起的程序直接看，别的每次都问
   notebook_run.py        # 从头跑笔记本、输出写回；不需要装 Jupyter
   tools_rename.py        # rename_symbol：按真实绑定改名，一张卡、写不成就还原
-  video_frames.py        # read_image 看视频：抽几帧拼成一张标着时间的图（electron/frames.js）
+  video_frames.py        # read_image 看视频：抽几帧拼成一张标着时间的图（electron/frames.ts）
   tools_deps.py / dep_files.py   # check_dependencies：依赖有没有已知漏洞（OSV）/ 从各种锁文件里读装了哪些
   tools_schedule.py      # schedule_task：在对话里建、改、删定时任务，每次弹卡
   tools_http.py          # http_request：调接口，每个请求都问；本机地址可以记住
@@ -209,19 +208,20 @@ src/                     # 主代码
     shell_view.py        # 界面页走管道的那一头：每加载一次换一个编号，旧页面的点击不收
     shell_browser.py     # 文件面板的网页标签开关、网页露在哪；shell_site.py 一个网页标签的界面：工具条、空白页、打不开的页、网站弹的框、下载、登录、「灵犀正在操作」
     shell_files.py       # 选文件 / 选文件夹 / 另存为、用系统的程序打开：由 Electron 主进程做；shell_clipboard.py 剪贴板；desktop.py 是这些的入口
-    desktop_notify.py    # 窗口不在最前时的桌面通知（说什么在 control/notices.py，弹在 electron/outside.js）
+    desktop_notify.py    # 窗口不在最前时的桌面通知（说什么在 control/notices.py，弹在 electron/outside.ts）
     web/                 # 网页界面的构建产物（源码在仓库根的 web/，由 scripts/web_build.py 构建；加文件要同步写进 lingxi.spec）
     fonts.py / glyphs.py / helpers.py / prefs.py / _base.py   # 字体、图标和栏宽、小工具、界面偏好的旧入口、BASE_DIR / CONFIG_PATH（chat_memory 下的路径走 paths 的函数、调用时取）
 
-electron/                # 外壳（Electron 主进程）：开窗口、起后台、传话；规则都在 Python
-  main.js                #   窗口、界面页、管道、关窗和退出；where.js 东西都在哪；backend.js 后台子进程；page.js 界面页和它的协议（lx://app/，别的请求一律不放）；preload.js 界面页唯一的口子
-  outside.js             #   托盘、气泡、任务栏闪、系统确认框；place.js 窗口上次摆在哪
-  browser.js             #   侧栏浏览器：标签和操作；browser_tab.js 一个标签、browser_rules.js 网站不许做什么、browser_input.js 真鼠标键盘、browser_shot.js 截图、browser_halo.js 「灵犀正在操作」的柔光、browser_preload.js 网站页面里隔离的那层
-  print.js               #   排 PDF；headless.js 命令行 -p 用的不露面版本；drive.js 自动检查用的遥控（平时不装）
+electron/                # 外壳（Electron 主进程，TypeScript）：开窗口、起后台、传话；规则都在 Python。真跑的是编译出来的 dist/（scripts/web_build.py，一起提交）
+  main.ts                #   窗口、界面页、管道、关窗和退出；where.ts 东西都在哪；backend.ts 后台子进程；page.ts 界面页和它的协议（lx://app/，别的请求一律不放）；preload.ts 界面页唯一的口子
+  outside.ts             #   托盘、气泡、任务栏闪、系统确认框；place.ts 窗口上次摆在哪
+  browser.ts             #   侧栏浏览器：标签和操作；browser_tab.ts 一个标签、browser_rules.ts 网站不许做什么、browser_input.ts 真鼠标键盘、browser_shot.ts 截图、browser_halo.ts 「灵犀正在操作」的柔光、browser_preload.ts 网站页面里隔离的那层
+  print.ts               #   排 PDF；headless.ts 命令行 -p 用的不露面版本；drive.ts 自动检查用的遥控（平时不装）
+  tree.ts                #   注入到隔离世界的可访问性文字树：snapshot/find/click/type/readText/console/state/info + 动作前后的样式核对 watchPrepare/watchBaseline/watchReport，每文档一个 docId
 web/                     # 网页界面的 React + TypeScript 源码（见 web-ui.md）
 scripts/                 # pytest 测试套件 + conftest fixtures
   get_electron.py        #   下载 Electron（官方发布包，核对 SHA-256）到 ~/.lingxi/electron；run_shell.py 用假模型和临时数据试开外壳
-  web_build.py           #   构建网页界面；gen_web_protocol.py 由 web_protocol.py 生成 TS 类型
+  web_build.py           #   构建网页界面、编译外壳；gen_web_protocol.py 由 web_protocol.py 生成 TS 类型
   fake_shell.py          #   测试底座：真的 ShellApp、假的管道；live_page.py 真的界面页（不露面的 Electron）+ 测试进程里的窗口
   conftest.py            #   **测试默认隔离在这里、且在任何 src 导入之前**：LINGXI_DATA_DIR 把整个数据根搬进临时目录
                          #   （chat_memory 下的一切，漏开 isolated_memory 的用例也写不到用户数据），LINGXI_LOG_DIR 指向临时目录

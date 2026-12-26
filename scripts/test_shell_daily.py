@@ -25,7 +25,7 @@ STILL = "document.querySelector('#col').innerText"
 
 
 class Daily(Shell):
-    """options 见 electron/main.js 的 opts。"""
+    """options 见 electron/main.ts 的 opts。"""
 
     def __init__(self, data, env=None, closes="tray", **options):
         self.data, self.env = data, {**run_shell.prepare(data), **(env or {})}

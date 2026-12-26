@@ -86,6 +86,35 @@ def test_built_page_matches_its_sources():
     assert web_build.problem() == "", "跑一遍 python scripts/web_build.py，把产物一起提交"
 
 
+def test_the_shells_types_are_for_the_electron_we_ship():
+    """类型说明的版本和真用的 Electron 对得上：对不上的话，编译时说有的接口运行时可能没有。"""
+    import json
+
+    from src.electron_app import VERSION
+    with open(os.path.join(web_build.WEB, "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["devDependencies"]["electron"] == VERSION
+
+
+@pytest.mark.parametrize("change", ["shell source", "shell output", "left over"])
+def test_the_shells_build_is_watched_too(tmp_path, monkeypatch, change):
+    import shutil
+    monkeypatch.setattr(web_build, "SHELL", str(tmp_path / "electron"))
+    monkeypatch.setattr(web_build, "DIST", str(tmp_path / "electron" / "dist"))
+    shutil.copytree(os.path.join(web_build.ROOT, "electron"), tmp_path / "electron")
+    if change == "left over":
+        (tmp_path / "electron" / "dist" / "旧的.js").write_text("x", encoding="utf-8")
+        assert "多出来的" in web_build.problem()
+        return
+    assert web_build.problem() == ""
+    if change == "shell output":
+        with open(tmp_path / "electron" / "dist" / "main.js", "a", encoding="utf-8") as f:
+            f.write("// 手改")
+        assert "被改过" in web_build.problem()
+    else:
+        (tmp_path / "electron" / "main.ts").unlink()
+        assert "没有重新构建" in web_build.problem() or "不完整" in web_build.problem()
+
+
 @pytest.mark.parametrize("change", ["source", "output"])
 def test_stale_or_edited_build_is_reported(tmp_path, monkeypatch, change):
     import shutil
@@ -366,7 +395,7 @@ def test_every_panel_op_python_sends_fits_the_protocol(w, monkeypatch, tmp_path)
         w._render_plan_panel()
         fp.close_all()
         w.resize(1100, 760)
-    elsewhere = {"siteAddress", "siteStill"}       # 侧栏浏览器：前一个在 test_shell_site.py 核对，后一个是外壳直接给页面的（electron/main.js）
+    elsewhere = {"siteAddress", "siteStill"}       # 侧栏浏览器：前一个在 test_shell_site.py 核对，后一个是外壳直接给页面的（electron/main.ts）
     assert ops_of(P.PanelOps) - elsewhere <= sent(w), "协议里有这里没覆盖到的操作"
     assert any(op[0] == "layout" and op[-1] and op[-2] for op in w.ops)
     assert any(op[0] == "taskPanel" and op[2] is None for op in w.ops), "空状态"

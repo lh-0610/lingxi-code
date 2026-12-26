@@ -44,7 +44,7 @@ def prepare(data, config="", project="") -> dict:
 
 
 def launch(exe, data, env, **options) -> subprocess.Popen:
-    """起外壳。options 见 electron/main.js 的 opts；drive=True 时标准输入输出归自动检查用。"""
+    """起外壳。options 见 electron/main.ts 的 opts；drive=True 时标准输入输出归自动检查用。"""
     return open_shell.launch(exe, os.path.join(data, "shell"), os.path.join(data, "logs"), env, **options)
 
 

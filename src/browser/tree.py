@@ -1,6 +1,6 @@
 """文字树后处理（纯逻辑，可单测）。
 
-tree.js 在页面里算出文字树（role/name、折叠剪枝、上限），本模块做 Python 侧的收尾：
+tree.ts 在页面里算出文字树（role/name、折叠剪枝、上限），本模块做 Python 侧的收尾：
 动作前后的"变化行 diff"（§3.2，省 token 的关键）、不可信围栏（§6.3）、字符上限兜底（§3.1）。
 """
 import difflib
@@ -50,8 +50,8 @@ def compute_delta(before: str, after: str, cap: int = DELTA_DEFAULT_CHARS, *,
     只回增删行（+ 新增 / - 删除），带原缩进，不重发全树。实测点一次"添加一行"：
     diff 22 字 vs 全量 926 字（42×）。无变化时明确写 DELTA_EMPTY（文字树没变，不等于页面没变），
     防模型以为没生效反复点。交互树看不见纯内容变化（§3.6），所以 diff 必须用 all 模式算；
-    删除线 / aria 状态 tree.js 会标成 [strikethrough] / [checked] / [pressed] / [selected]。
-    before_cut / after_cut：那一份快照被截断了（tree.js 的 stats.truncated）。
+    删除线 / aria 状态 tree.ts 会标成 [strikethrough] / [checked] / [pressed] / [selected]。
+    before_cut / after_cut：那一份快照被截断了（tree.ts 的 stats.truncated）。
     """
     before_lines = _drop_cut_line((before or "").splitlines())
     after_lines = _drop_cut_line((after or "").splitlines())

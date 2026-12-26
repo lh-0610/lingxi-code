@@ -1,6 +1,6 @@
 """外壳（Electron）起的后台：python -m src.shell_main --page 编号 --scale 1.5 --size 1200 820。
 
-整个应用照跑，只是没有窗口，界面在外壳里（见 shell/app.py）。只由 electron/main.js 起；自己试用
+整个应用照跑，只是没有窗口，界面在外壳里（见 shell/app.py）。只由 electron/main.ts 起；自己试用
 scripts/run_shell.py。
 
 **外壳没了就跟着退**：管道一断，等着点的卡全按没同意处理，正在跑的停下，起过的子进程收掉。十秒还没退完就直接结束；

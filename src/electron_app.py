@@ -2,7 +2,7 @@
 
 - **用到才起**（`engine` / `printer`）：不开网页、不出 PDF 的任务一点不多花。
 - **和窗口版各过各的**：每次运行一个临时文件夹当它的数据目录，网站的数据只在内存里，看不见灵犀窗口里登录着的，也不碰用户的剪贴板
-  （electron/headless.js）。
+  （electron/headless.ts）。
 - **收尾**（`stop`）：先说一声再合上管道，等它退，删掉临时文件夹。父进程被直接杀掉时来不及说，它自己发现管道断了：收掉网页、退出，
   临时文件夹由它留的一个帮手删。连帮手也被一起杀掉的，下次起的时候扫掉（`_sweep`）。
 - **标准输出是干净的**：它说的话、内核自己打的字都走单独的管道，后一种只进灵犀的日志。
@@ -60,7 +60,7 @@ def find() -> str:
 def usable() -> str:
     """找得到、而且是核对过的版本。"""
     exe = find()
-    if not exe or sys.platform != "win32" or not os.path.isfile(os.path.join(ROOT, "electron", "headless.js")):
+    if not exe or sys.platform != "win32" or not os.path.isfile(os.path.join(ROOT, "electron", "dist", "headless.js")):
         return ""
     try:
         with open(os.path.join(os.path.dirname(exe), "version"), encoding="utf-8") as f:
@@ -84,7 +84,7 @@ class _App:
         env["LX_HEADLESS"] = json.dumps({"data": self.folder, "parent": os.getpid()})
         self._words = deque(maxlen=5)            # 内核自己打的字，最后几句。不写成文件：它留的帮手会继承那个句柄，文件夹就删不掉
         # 自己一组、没有控制台：Ctrl+C 只到我们这儿，由我们来收
-        self.p = subprocess.Popen([exe, os.path.join(ROOT, "electron", "headless.js")], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        self.p = subprocess.Popen([exe, os.path.join(ROOT, "electron", "dist", "headless.js")], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   cwd=ROOT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         for job in (self._read, self._overhear):
             threading.Thread(target=job, name="headless-electron", daemon=True).start()

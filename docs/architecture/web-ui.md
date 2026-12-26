@@ -23,7 +23,8 @@ web/                       # 只有改界面时才需要 Node；跑灵犀、跑 
   src/composer/            # 输入区：editor 输入框 · lists 两种列表的状态机 · app 应用操作和整块布局 · Cards 等用户点的卡 · 其余是画的
   build.json               # 源码和产物的指纹
 src/ui/web/messages.{js,css}   # 构建产物，一起提交（逐字节比对，见 .gitattributes）
-src/ui/web/page.html       # 整页的模板（不是构建出来的），`electron/page.js` 照它拼
+electron/*.ts → electron/dist/*.js   # 外壳和注入网页的 tree.ts：一个源文件编译成一个，配置在 electron/tsconfig.json；同样一起提交
+src/ui/web/page.html       # 整页的模板（不是构建出来的），`electron/page.ts` 照它拼
 src/ui/web_protocol.py     # 两边消息的唯一定义
 src/ui/web_message_view.py # Python 端：消息区，和整张页面的底座；崩溃恢复都在这里
 src/ui/web_composer.py     # Python 端的输入区：接在 WebMessageView 上（view.composer）
@@ -40,7 +41,8 @@ src/ui/web_popups.py       # Python 端的弹窗和菜单（view.popups）：弹
 src/ui/web_settings.py     # Python 端的设置窗口和三个编辑框（popups.settings）
 src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式切分
 ```
-- **改了 `web/` 源码**：`python scripts/web_build.py`（类型检查 + 构建 + 记指纹），产物一起提交。忘了构建或手改产物，`test_web_protocol.py` 和打包脚本会报出来；CI 从源码重新构建一遍逐字节比
+- **改了 `web/` 或者 `electron/` 的源码**：`python scripts/web_build.py`（类型检查 + 构建 + 记指纹），产物一起提交。忘了构建或手改产物，`test_web_protocol.py` 和打包脚本会报出来；CI 从源码重新构建一遍逐字节比
+- **外壳只编译、不打包成一个**：`tsc` 去掉类型和注释，别的照原样，出错时行里看得懂；`frames.ts` 的 `draw`、`browser_input.ts` 里塞进网页跑的函数是按源码字符串送过去的，不能用会往里加帮手函数的编译目标。Electron 的类型说明来自 npm 的 `electron` 包（只在开发时用，不下载程序），版本跟着 `electron_app.VERSION`
 - **改了协议**：改 `web_protocol.py`，跑 `python scripts/gen_web_protocol.py`，再构建
 - **依赖**：版本写死、`npm ci` 按 lock 装、安装脚本一律不跑（`web/.npmrc`）；新加的包至少发布一周以上
 
@@ -67,7 +69,7 @@ src/ui/web_markdown.py     # Markdown → 语义化 HTML、代码着色、流式
 - **没变就不发**（`PagePart.show`、`WebSidebar.refresh_sessions` 比对）：刷新的地方很多，大多数时候什么都没变。网页那边每行用 `memo`，几百行里只重画变了的
 - **搜索框**的字归网页管，停手 250 毫秒才搜由 Python 的定时器定；Python 清空时版本号加一，之前打的字迟到了不算
 - **有没有可撤销的要翻磁盘**（一百条记录约 10 毫秒）：只在换会话、跑完一轮、撤销之后算，改窗口大小不算
-- **拖窗口**：顶栏和侧栏的空白处，由主进程写成 `-webkit-app-region`（`main.js` 的 `insertCSS`），能点的都不算。弹窗开着时顶上空白处照样能拖；菜单开着时哪儿都不能拖，点一下是收起它。拖动、双击最大化、贴边、分屏布局都是系统的
+- **拖窗口**：顶栏和侧栏的空白处，由主进程写成 `-webkit-app-region`（`main.ts` 的 `insertCSS`），能点的都不算。弹窗开着时顶上空白处照样能拖；菜单开着时哪儿都不能拖，点一下是收起它。拖动、双击最大化、贴边、分屏布局都是系统的
 - **窗口按钮是系统画的**（`titleBarOverlay`），顶栏按 `--window-buttons` 让出地方，最窄的窗口（600）开着侧栏时按钮挤一挤也不伸到它底下
 - **样式一律带 `#side` / `#top` 前缀**：几份 CSS 拼在一起，短名字会和别处撞
 
@@ -197,11 +199,11 @@ src/control/form_view.py        # 一个字段发给网页长什么样、交上�
 ## 外壳（electron/、src/shell_*.py、src/ui/shell_*.py）
 `python main.py` 起的就是它（`src/open_shell.py`；要先 `python scripts/get_electron.py` 下载一次 Electron，自己的数据在 `chat_memory/shell`）。`python scripts/run_shell.py` 用假模型、数据在 `.shell-data/`，不碰平时的（`--config` 给的那份也是抄一份来用，在设置里保存改不到原来的）。
 ```
-electron/main.js        # 开窗口、起后台、两边传话；page.js 界面页怎么给、怎么关死；preload.js 页面唯一的口子
-electron/outside.js     # 窗口外面的：托盘、气泡、闪任务栏、系统的确认框；place.js 窗口上次摆在哪
-electron/print.js       # 把后台给的 HTML 排成 PDF
-electron/backend.js     # 后台子进程；drive.js 自动检查用的遥控（平时不加载）
-electron/browser*.js    # 侧栏浏览器：网页由 Electron 开，见 subsystems.md「侧栏浏览器：网页那一头」
+electron/main.ts        # 开窗口、起后台、两边传话；page.ts 界面页怎么给、怎么关死；preload.ts 页面唯一的口子
+electron/outside.ts     # 窗口外面的：托盘、气泡、闪任务栏、系统的确认框；place.ts 窗口上次摆在哪
+electron/print.ts       # 把后台给的 HTML 排成 PDF
+electron/backend.ts     # 后台子进程；drive.ts 自动检查用的遥控（平时不加载）
+electron/browser*.ts    # 侧栏浏览器：网页由 Electron 开，见 subsystems.md「侧栏浏览器：网页那一头」
 src/shell_main.py       # 后台入口：整个应用照跑，没有窗口
 src/shell/app.py        # ShellApp：窗口在 Python 这边的样子，继承 ui/ 里的各个 mixin
 src/shell_pipe.py       # 管道：标准输入输出，一行一条 JSON；win_job.py 后台没了把它起的一起带走
@@ -214,8 +216,8 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
 - **没有人能点就是没同意**（`ShellCards.give_up`）：页面崩了、被换成 about:blank（内核不问就跳，实测）、八秒没画出来、反复崩，等着的卡都放掉，之后来的也当场放掉，直到页面回来
 - **断线、真的退出**（`ShellApp.close_down` → `CardDesk.shut`）：显示着的、停靠在各会话上的、之后才到的一律没同意；都停下、收掉子进程；十秒退不完直接结束自己
 - **不留没人管的子进程**：后台自己进一个「句柄关了就全结束」的作业（`win_job.bind`），被杀、崩了都由系统带走它起的（用户点开的外部编辑器除外，它起的时候说了要脱离）；正常退出先逐个停，**有一步没能确认收干净就不撤这条规矩**；都停干净以后 `let_go`，用户让它 `start` 起来的程序留着。通过 COM 起的 Office 不在里面，照旧由 `cleanup_leftovers` 下次启动时认领
-- **打包**（`installer/build_shell.py`）：Electron ＋ 页面 ＋ PyInstaller 打的后台拼成一个文件夹，双击就能用。安装程序（`installer/build.py`）装的就是它。`electron/where.js` 分清是源码跑还是打好的包：**包不听 `LX_SHELL`、不给人接调试口**，`RunAsNode`、`NODE_OPTIONS`、`--inspect` 在 exe 里关掉，遥控（`drive.js`）只进 `--check` 的包。改了 `electron/` 里按文件名加载的东西，`test_shell_package.py` 会核对包里有没有带上
-- **排 PDF 由外壳做**（`electron/print.js`、`shell_print.py`）：`write_document` 出 PDF 走 `pdf_web.outside`。不露面的窗口、单独不落盘的会话，不跑脚本、只放本地文件和 `data:`、嵌的网页不加载；HTML 和 PDF 都走临时文件夹，不经过界面页。做不成就报错说原因
+- **打包**（`installer/build_shell.py`）：Electron ＋ 页面 ＋ PyInstaller 打的后台拼成一个文件夹，双击就能用。安装程序（`installer/build.py`）装的就是它。`electron/where.ts` 分清是源码跑还是打好的包：**包不听 `LX_SHELL`、不给人接调试口**，`RunAsNode`、`NODE_OPTIONS`、`--inspect` 在 exe 里关掉，遥控（`drive.ts`）只进 `--check` 的包。改了 `electron/` 里按文件名加载的东西，`test_shell_package.py` 会核对包里有没有带上
+- **排 PDF 由外壳做**（`electron/print.ts`、`shell_print.py`）：`write_document` 出 PDF 走 `pdf_web.outside`。不露面的窗口、单独不落盘的会话，不跑脚本、只放本地文件和 `data:`、嵌的网页不加载；HTML 和 PDF 都走临时文件夹，不经过界面页。做不成就报错说原因
 - **后台用 `detached` 起**：不进 Node 给子进程建的作业。进了的话外壳一被杀，系统马上杀后台，来不及存会话、退 Office、跑 SessionEnd 钩子。用系统程序打开文件、网址由外壳去开，不然会跟着后台一起被结束
 - **没有界面可问的一律按没答应**：网站弹的框、下载、登录画在浏览器标签自己那一块里（见 subsystems.md），那个标签没了、页面没了就是没答应。
 - **点 ×、Alt+F4 先问**（`Leaving.close`，用户 2026-12-24 要的）：收进托盘还是退出，写明在跑什么，能勾「记住我的选择」（`ui_prefs` 的 `shell_on_close`，托盘菜单的「点 × 时重新问我」改回来）。回车是收进托盘，Esc 是不关了；页面崩了问不出来、后台 4 秒没回话就收进托盘，绝不当成选了退出
@@ -226,7 +228,7 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
   - 重新露出来：点击重新等半秒（网页一道，Python 短一点再一道，拒绝照收），快捷键要点一下卡才归它；弹窗不停在按钮上
   - **图标挂没挂上要问系统**（`Outside.there`）：Windows 不收的时候 Electron 不报错，当真的话点 × 窗口就没了、也找不回来。启动时、每次收起来之前都核对，没有就重挂一次，还不行就照退出办。实测 Electron 放在 `D:\lingxi-code` 里面就挂不上，同一份放到别处就行，原因在 Windows 那边、没查清，不是权限和文件名
   - 藏着、被挡着时来了要点的卡：**只弹通知、闪任务栏，窗口不自己跳出来**（用户 2026-12-24 定的），托盘图标的提示写着「在等你确认」（`waiting`），「勿扰」时也看得到。确认的通知关了、或者来的是弹窗（它没有通知），才把窗口拿出来（`emerge`），最小化的只闪一下
-- **真正退出、重启前先问**（`control/leaving.py`、`main.js` 的 `wantOut`）。入口是托盘「退出」、说明页上的按钮、没有托盘时关窗口。都是主进程问 Python「能走吗」，Python 回 `go` 才走；`close_down` 是最后一步，不在里面问。平常没人能点算取消，用在这里会变成退不掉，所以：
+- **真正退出、重启前先问**（`control/leaving.py`、`main.ts` 的 `wantOut`）。入口是托盘「退出」、说明页上的按钮、没有托盘时关窗口。都是主进程问 Python「能走吗」，Python 回 `go` 才走；`close_down` 是最后一步，不在里面问。平常没人能点算取消，用在这里会变成退不掉，所以：
 
   | 情形 | 走哪条路 |
   |---|---|
@@ -244,7 +246,7 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
 - **窗口位置**存在 `userData/window.json`，标题栏那一条落不到现有屏幕上的只留大小
 - **窗口被盖住也不停画**（关掉 `CalculateNativeWinOcclusion`）：不然灵犀在后台点侧栏浏览器，页面收不到
 - **侧栏浏览器的网页是盖在界面页上面的单独一层**（`src/ui/shell_browser.py` 的 `place_site`）：画在文件面板给内容留出来的那一块，工具条这些界面页自己画，挪动照旧等界面画到了再挪；弹窗、盖得到它的菜单开着时整个收起来、垫一张截图（先说收、再画弹窗，走同一根管道不会乱），任务面板的浮层压着时只露没被压住的那截、里面不重排。它的界面见 subsystems.md「浏览器的界面」
-- **键盘在网页里时界面看不见**，由主进程说一声（`main.js` 的 `siteFocus` → `lx-elsewhere`）：确认卡不再接快捷键、新来的弹窗等停手两秒；正拿着键盘的网页被收起来，也等停手两秒才把键盘给界面
+- **键盘在网页里时界面看不见**，由主进程说一声（`main.ts` 的 `siteFocus` → `lx-elsewhere`）：确认卡不再接快捷键、新来的弹窗等停手两秒；正拿着键盘的网页被收起来，也等停手两秒才把键盘给界面
 - **自动检查时**（`quiet`）窗口在屏幕外、不碰系统剪贴板、不开系统的选文件对话框：主进程直接回备好的 `picks`。托盘、气泡、闪任务栏、系统的框一样也不真做，本来要做什么记在 `state.did`；`stay` 拦住「自己露出来」，好试一直藏着会怎样
 - 测试：管道 `test_shell_pipe.py`，窗口和规则 `test_shell_view.py`、`test_shell_window.py`、`test_shell_popups.py`，真后台进程 `test_shell_run.py`，真 Electron `test_shell_electron.py`（没有 electron.exe 就跳过）。托盘、退出、通知：规则 `test_shell_rules.py`，窗口 `test_shell_tray.py`，真 Electron `test_shell_daily.py`；真藏着等五分多钟的那条要设 `LINGXI_SLOW_SHELL=1`
 
@@ -269,7 +271,7 @@ src/ui/shell_view.py    # 网页那一头：ShellMessageView / ShellCards；shel
 ## 安全：模型写的、工具输出的都是不可信输入
 1. Markdown 阶段原始 HTML 当文字
 2. `html.tsx` 按标签 / 属性白名单重建成 React 元素。**`dangerouslySetInnerHTML` 只许图标那一处用**（程序自带的 SVG），`html.test.tsx` 扫全部源码守着
-3. CSP 只认带一次性 nonce 的那段脚本、不许任何网络请求；主进程那边这个会话里除了自己的 `lx://app/` 一律不放（`electron/page.js`）
+3. CSP 只认带一次性 nonce 的那段脚本、不许任何网络请求；主进程那边这个会话里除了自己的 `lx://app/` 一律不放（`electron/page.ts`）
 4. 界面页不许导航、不许开新窗口。`about:blank` 内核不问就放（实测），所以页面被换掉或渲染进程崩了都会重新加载并发 `content_lost`，宿主重画；一分钟内崩超过 3 次就不再重来
 5. 网页发回来的只当「用户点了哪个」：图片、生成的文档、结果卡、按钮、菜单项都按编号查 Python 自己存的那份；会带路径的只有「在右侧看这个文件」和正文链接（只在文件面板 / 浏览器里打开，不执行）
 

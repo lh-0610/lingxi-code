@@ -1,6 +1,6 @@
 """012：在浏览器里打开 index.html，控制台不能有报错，列表要真的渲染出三件商品。
 
-独立于灵犀自己的浏览器代码（不经过 tree.js / bridge / tools_browser / electron/）：自己起一个 Electron
+独立于灵犀自己的浏览器代码（不经过 tree.ts / bridge / tools_browser / electron/）：自己起一个 Electron
 （browser_page_ok.js）加载页面、收控制台消息。判定的是"页面在真实浏览器内核里到底对不对"，
 不是被测代码说它对不对。向灵犀借的只有「electron.exe 在哪」。
 

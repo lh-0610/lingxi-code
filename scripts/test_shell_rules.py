@@ -1,4 +1,4 @@
-"""外壳日常几样的规则（src/control/notices.py、leaving.py、presence.py，electron/place.js）：不起 Electron 窗口。
+"""外壳日常几样的规则（src/control/notices.py、leaving.py、presence.py，electron/place.ts）：不起 Electron 窗口。
 
 接在窗口上的样子在 test_shell_tray.py，真 Electron 的在 test_shell_daily.py。窗口接上去的样子另见 test_desktop_notify.py、test_close_to_tray.py。
 """
@@ -14,7 +14,7 @@ import run_shell
 from src import config, session
 from src.control import leaving, notices, presence
 
-ELECTRON = os.path.join(run_shell.ROOT, "electron")
+ELECTRON = os.path.join(run_shell.ROOT, "electron")               # 源码（.ts）；编译出来、真跑的在 dist/
 
 
 # ── 窗口藏着 ──
@@ -204,7 +204,7 @@ def node(code):
     exe = run_shell.electron() or shutil.which("node")
     if not exe:
         pytest.skip("没有 electron.exe，也没有 Node")
-    out = subprocess.run([exe, "-e", code], cwd=ELECTRON, env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"}, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    out = subprocess.run([exe, "-e", code], cwd=os.path.join(ELECTRON, "dist"), env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"}, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
     assert out.returncode == 0, out.stderr.decode("utf-8", "replace")
     return json.loads(out.stdout)
 
@@ -249,7 +249,7 @@ def test_the_shell_never_touches_electrons_own_notifications():
     """碰一下 Notification（连 isSupported 都算），Electron 就往用户的开始菜单和注册表里写东西。"""
     found = []
     for name in os.listdir(ELECTRON):
-        if name.endswith(".js"):
+        if name.endswith(".ts"):
             with open(os.path.join(ELECTRON, name), encoding="utf-8") as f:
                 code = re.sub(r"/\*.*?\*/|(?<!:)//[^\n]*", "", f.read(), flags=re.S)
             found += [(name, m) for m in re.findall(r"\bNotification\b|writeShortcutLink|setToastActivatorCLSID|setLoginItemSettings|setAsDefaultProtocolClient|setJumpList|setUserTasks", code)]
@@ -257,9 +257,9 @@ def test_the_shell_never_touches_electrons_own_notifications():
 
 
 def test_what_shows_on_the_desktop_goes_through_one_place():
-    """托盘、气泡、闪任务栏、系统的框只在 outside.js 里做：那里统一管着「自动检查时一样也不真做」。"""
+    """托盘、气泡、闪任务栏、系统的框只在 outside.ts 里做：那里统一管着「自动检查时一样也不真做」。"""
     for name in os.listdir(ELECTRON):
-        if name.endswith(".js") and name != "outside.js":
+        if name.endswith(".ts") and name != "outside.ts":
             with open(os.path.join(ELECTRON, name), encoding="utf-8") as f:
                 assert not re.findall(r"new Tray|displayBalloon|flashFrame|showMessageBox|showErrorBox", f.read()), name
 

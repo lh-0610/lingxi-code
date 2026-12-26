@@ -1,4 +1,4 @@
-/** 和 Python 的通道，不开本机端口：electron/preload.js 露出来的 lxShell。来回的消息见 protocol.gen.ts。 */
+/** 和 Python 的通道，不开本机端口：electron/preload.ts 露出来的 lxShell。来回的消息见 protocol.gen.ts。 */
 import type {
   CardEvent, CardOp, ComposerEvent, ComposerOp, HeaderEvent, HeaderOp, HostEvent, OuterEvent, OuterOp, PageOp, PanelEvent, PanelOp, ShellOp,
   SideEvent, SideOp,

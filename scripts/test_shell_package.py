@@ -76,10 +76,10 @@ def test_what_is_in_the_package(parts, tmp_path):
     out = tmp_path / "成品 1"
     parts(out)
     have = files(out)
-    assert {"灵犀Code.exe", "backend/灵犀后台.exe", "backend/_internal/x.dll", "ffmpeg.dll", "LICENSE", "locales/zh-CN.pak", "resources/app/electron/main.js",
-            "resources/app/electron/print.js", "resources/app/electron/preload.js", "resources/app/src/ui/web/page.html", "resources/app/src/browser/tree.js"} <= have
+    assert {"灵犀Code.exe", "backend/灵犀后台.exe", "backend/_internal/x.dll", "ffmpeg.dll", "LICENSE", "locales/zh-CN.pak", "resources/app/electron/dist/main.js",
+            "resources/app/electron/dist/print.js", "resources/app/electron/dist/preload.js", "resources/app/src/ui/web/page.html", "resources/app/electron/dist/tree.js"} <= have
     assert not have & {"electron.exe", "locales/fr.pak", "resources/default_app.asar", "backend/灵犀Code.exe"}
-    assert "resources/app/electron/drive.js" not in have and "resources/app/check.json" not in have, "给人用的包里没有遥控"
+    assert "resources/app/electron/dist/drive.js" not in have and "resources/app/check.json" not in have, "给人用的包里没有遥控"
     app = json.loads((out / "resources" / "app" / "package.json").read_text(encoding="utf-8"))
     assert app["version"] == "1.2.3" and os.path.isfile(out / "resources" / "app" / app["main"])
 
@@ -89,13 +89,15 @@ def test_everything_the_scripts_load_is_there(parts, tmp_path):
     import re
     parts(tmp_path / "out")
     app = tmp_path / "out" / "resources" / "app"
-    for script in (app / "electron").glob("*.js"):
+    scripts = list((app / "electron" / "dist").glob("*.js"))
+    assert len(scripts) > 15
+    for script in scripts:
         text = script.read_text(encoding="utf-8")
-        for name in re.findall(r"require\('(\./[^']+)'\)", text):
-            assert name == "./drive" or (app / "electron" / f"{name[2:]}.js").is_file(), (script.name, name)
-        for words in re.findall(r"join\((?:root|__dirname), ((?:'[^']+'(?:, )?)+)\)", text):
+        for name in re.findall(r"""require\(['"](\./[^'"]+)['"]\)""", text):
+            assert name == "./drive" or (app / "electron" / "dist" / f"{name[2:]}.js").is_file(), (script.name, name)
+        for words in re.findall(r"join\)?\((?:root|__dirname), ((?:'[^']+'(?:, )?)+)\)", text):
             path = [w.strip("' ") for w in words.split(",")]
-            assert (app / ("electron" if "__dirname, " + words in text else "") / os.path.join(*path)).exists() or path in ([".."], ["check.json"]), (script.name, path)
+            assert (app / ("electron/dist" if "__dirname, " + words in text else "") / os.path.join(*path)).exists() or path in (["..", ".."], ["check.json"]), (script.name, path)
 
 
 def test_it_only_clears_what_it_made(parts, tmp_path):
@@ -114,7 +116,7 @@ def test_it_only_clears_what_it_made(parts, tmp_path):
 def test_the_check_build_is_the_only_one_that_listens(parts, tmp_path):
     parts(tmp_path / "check", check=True)
     app = tmp_path / "check" / "resources" / "app"
-    assert (app / "electron" / "drive.js").is_file() and json.loads((app / "check.json").read_text())["quiet"] is True
+    assert (app / "electron" / "dist" / "drive.js").is_file() and json.loads((app / "check.json").read_text())["quiet"] is True
 
 
 # ── 真的包 ──
@@ -178,7 +180,7 @@ def test_the_package_works_without_python(packed):
 
 @real
 def test_a_site_and_the_settings_in_the_package(packed):
-    """侧栏浏览器（tree.js、preload 都从包里拿）、设置窗口。"""
+    """侧栏浏览器（tree.ts、preload 都从包里拿）、设置窗口。"""
     class Site(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             body = "<!doctype html><meta charset=utf-8><title>包里的网页</title><button onclick=\"document.title='点到了'\">确定</button><p>正文在这里</p>".encode()

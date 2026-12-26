@@ -12,7 +12,7 @@
 
 安全：回复正文是模型写的，等于不可信输入，进了网页就多了脚本注入这条路。四层挡着——
 Markdown 阶段原始 HTML 当文字；网页端按标签 / 属性白名单重建；CSP 只放行带 nonce 的那一段脚本、
-不许任何网络请求；页面本身禁止导航和开新窗口，网络请求一律拦掉（electron/page.js）。
+不许任何网络请求；页面本身禁止导航和开新窗口，网络请求一律拦掉（electron/page.ts）。
 """
 import functools
 import json

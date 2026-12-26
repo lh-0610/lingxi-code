@@ -1,29 +1,33 @@
 /** 截图：看得见的那块、元素附近一块、整页。交出去的都是页面像素（CSS 像素）大小。 */
-const { wait } = require('./browser_tab');
+import type { NativeImage } from 'electron';
+import { wait, type Tab } from './browser_tab';
+import type { Job } from './browser';
+import type { Size } from './types';
 
 const SURFACE = 16000;                               // 显卡一张画布最多这么长（物理像素）
 const SPREAD = 6;                                    // 每种颜色最大最小差不到这么多，算一片空白
 
 /** 几乎一个颜色：页面还没画出来。拿去问模型只会照着空白编。一行小字也算有内容，所以逐个像素看。 */
-function blank(image) {
+function blank(image: NativeImage) {
   const { width, height } = image.getSize();
   if (width < 2 || height < 2) return true;
-  const all = image.toBitmap(), lo = [255, 255, 255], hi = [0, 0, 0];
+  const all = image.toBitmap(), lo = [255, 255, 255] as number[], hi = [0, 0, 0] as number[];
   for (let i = 0; i < all.length; i += 4) {
     for (let k = 0; k < 3; k += 1) {
-      const v = all[i + k];
-      if (v < lo[k]) lo[k] = v;
-      if (v > hi[k]) hi[k] = v;
-      if (hi[k] - lo[k] > SPREAD) return false;
+      const v = all[i + k]!;
+      if (v < lo[k]!) lo[k] = v;
+      if (v > hi[k]!) hi[k] = v;
+      if (hi[k]! - lo[k]! > SPREAD) return false;
     }
   }
   return true;
 }
 
-const png = image => image.toPNG().toString('base64');
+const png = (image: NativeImage) => image.toPNG().toString('base64');
 
 /** crop：只要这一块（页面像素），小块放大一些，小字才看得清。回的 cssX / cssY / cssPerPx 是图上像素换回页面坐标用的。 */
-async function grab(tab, { max_width: most = 1280, crop }) {
+export interface Grab { max_width?: number; crop?: { x: number; y: number; w: number; h: number } | null }
+export async function grab(tab: Tab, { max_width: most = 1280, crop }: Grab) {
   await tab.painted();
   let image = await tab.web.capturePage();
   if (image.isEmpty()) return { ok: false, error: '截图失败（拿到空图）' };
@@ -48,18 +52,20 @@ async function grab(tab, { max_width: most = 1280, crop }) {
 /** 整页：先把横着滚的框展开，视口临时拉到整页那么大，截完原样收回。露着的时候画面会闪一下，不到一秒。
     js 是展开、收回、量高度那几段脚本；max 整页最多截多大，piece 切成的每段多大，settle 视口拉大以后等页面排好、懒加载的图片到。
     都由后台给。 */
-async function grabFull(tab, { js, max: FULL, piece: PIECE, settle: SETTLE_MS }, job) {
+export interface GrabFull { js: { unfold: string; height: string; refold: string }; max: Size; piece: Size; settle: number }
+interface Found { unfolded: number; fullWidth: number; cappedWidth: boolean; left: number; top: number; fullHeight?: number }
+export async function grabFull(tab: Tab, { js, max: FULL, piece: PIECE, settle: SETTLE_MS }: GrabFull, job: Job) {
   await tab.painted();
-  const run = async code => (await tab.ask(tab.frame(), 'js', { code })).value;
+  const run = async (code: string) => (await tab.ask(tab.frame(), 'js', { code })).value;
   const view = tab.view.getBounds(), zoom = await tab.scale(), dpr = await run('devicePixelRatio') / tab.web.getZoomFactor();
-  let shot, info;
+  let shot: NativeImage, info: Found | undefined;
   try {
     const [boxes, wide, , left, top, inner] = JSON.parse(await run(js.unfold));
     info = { unfolded: boxes, fullWidth: Math.trunc(wide), cappedWidth: wide > FULL.width, left, top };
     // 宽度只往大里拉；拉宽以后会变高变矮，按新宽度再量一次
     // 手机版不拉宽：没为手机写的网页本来就整页缩在一屏宽里，视口一变宽它又不缩了
     const width = wide > inner + 1 && !tab.phone ? Math.round(view.width + (Math.min(wide, FULL.width) - inner) * zoom) : view.width;
-    const size = async high => {
+    const size = async (high: number) => {
       const height = Math.max(view.height, Math.round(Math.min(high, FULL.height) * zoom));
       await tab.screen({ width, height, deviceScaleFactor: Math.min(dpr, SURFACE / height) });
       return height;
@@ -96,5 +102,3 @@ async function grabFull(tab, { js, max: FULL, piece: PIECE, settle: SETTLE_MS },
     unfolded: info.unfolded, fullWidth: info.fullWidth, cappedWidth: info.cappedWidth, fullHeight: info.fullHeight,
   };
 }
-
-module.exports = { grab, grabFull };

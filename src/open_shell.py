@@ -10,7 +10,7 @@ ROOT = electron_app.ROOT
 
 
 def launch(exe, data, logs, env=None, switches=(), **options) -> subprocess.Popen:
-    """data：外壳自己的数据（登录、窗口位置）放哪；logs：后台没起来时去哪找日志；switches：给内核的命令行开关。options 见 electron/main.js 的 opts；
+    """data：外壳自己的数据（登录、窗口位置）放哪；logs：后台没起来时去哪找日志；switches：给内核的命令行开关。options 见 electron/main.ts 的 opts；
     drive=True 时标准输入输出归自动检查用。"""
     python = sys.executable                      # 用 pythonw 起的：后台要用有标准输入输出的那个，窗口由外壳藏着
     if os.path.basename(python).lower() == "pythonw.exe" and os.path.isfile(beside := os.path.join(os.path.dirname(python), "python.exe")):

@@ -1,4 +1,4 @@
-"""外壳里排 PDF（src/shell_print.py、electron/print.js）：真 Electron 打印，和不起 Electron 的那半。
+"""外壳里排 PDF（src/shell_print.py、electron/print.ts）：真 Electron 打印，和不起 Electron 的那半。
 
 HTML 怎么拼、@page 怎么读在 test_pdf_web.py。
 """
@@ -163,7 +163,7 @@ def printed(tmp_path, *pages, **more):
         setup = pdf_web.page_setup(pdf_web.DEFAULT_CSS + css)
         jobs.append({"id": str(i), "html": str(html), "to": str(tmp_path / f"{i}.pdf"), "paper": [mm / 25.4 for mm in pdf_web._PAPER_MM[setup["size"]]],
                      "landscape": setup["landscape"], "margins": [mm / 25.4 for mm in setup["margins_mm"]], "ms": 20000} | more)
-    env = os.environ | {"LX_PRINT": os.path.join(run_shell.ROOT, "electron", "print.js"), "LX_DATA": str(tmp_path / "data"), "LX_JOBS": json.dumps(jobs), "LX_OUT": str(tmp_path / "out.json")}
+    env = os.environ | {"LX_PRINT": os.path.join(run_shell.ROOT, "electron", "dist", "print.js"), "LX_DATA": str(tmp_path / "data"), "LX_JOBS": json.dumps(jobs), "LX_OUT": str(tmp_path / "out.json")}
     env.pop("ELECTRON_RUN_AS_NODE", None)
     done = subprocess.run([EXE, str(tmp_path / "app")], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr[-1500:]

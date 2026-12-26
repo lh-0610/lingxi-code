@@ -1,4 +1,4 @@
-"""PDF 用浏览器排版：Markdown → HTML + CSS → 外壳的内核（Chromium，electron/print.js）打印成 PDF。
+"""PDF 用浏览器排版：Markdown → HTML + CSS → 外壳的内核（Chromium，electron/print.ts）打印成 PDF。
 
 完整 CSS 都能用：默认一套文档样式，模型可以再给 CSS
 （配合 Markdown 里直接写的 HTML 标签做版式），`@page` 的 size / margin 交给打印参数（Chromium 打印时
