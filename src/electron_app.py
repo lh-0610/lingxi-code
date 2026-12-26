@@ -21,6 +21,7 @@ import time
 from collections import deque
 
 from .paths import logger
+from .win_job import alive
 
 VERSION = "45.8.0"               # 核对过的版本（installer/build_shell.py 另核对 exe 的校验值）
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -259,18 +260,5 @@ def _sweep():
     for name in os.listdir(root):
         if name.startswith(_PREFIX):
             pid = name.removeprefix(_PREFIX).partition("_")[0]
-            if pid.isdigit() and not _alive(int(pid)):
+            if pid.isdigit() and not alive(int(pid)):
                 shutil.rmtree(os.path.join(root, name), ignore_errors=True)
-
-
-def _alive(pid) -> bool:
-    import ctypes
-    k = ctypes.windll.kernel32
-    k.OpenProcess.restype, k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
-    h = k.OpenProcess(0x1000, False, pid)
-    if not h:
-        return False
-    code = ctypes.c_ulong()
-    k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-    k.CloseHandle(h)
-    return code.value == 259

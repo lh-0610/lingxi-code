@@ -2,7 +2,6 @@
 
 撤销、开关、删除当场生效，不等「保存」。含义都在各自的模块里（permission_rules / slash_commands / hooks），这里只是列出来和转一手。
 """
-import json
 import os
 import re
 import time
@@ -142,7 +141,7 @@ def server_call(cfg) -> str:
     """一个 MCP 服务要起什么、连哪里，写全：参数、环境变量、在哪个文件夹里跑。"""
     call = cfg["url"] if "url" in cfg else hooks.shown_call(cfg["command"], [str(a) for a in cfg.get("args") or []])
     env = " ".join(f"{k}={v}" for k, v in (cfg.get("env") or {}).items())
-    return call + (f"　环境变量 {env}" if env else "") + (f"　在 {cfg['cwd']} 里" if cfg.get("cwd") else "")
+    return plain(call) + (f"　环境变量 {plain(env)}" if env else "") + (f"　在 {plain(cfg['cwd'])} 里" if cfg.get("cwd") else "")
 
 
 def plugin_detail(p) -> str:
@@ -152,7 +151,7 @@ def plugin_detail(p) -> str:
         how = lambda h: "（PowerShell）" * (h.raw.get("shell") == "powershell") + "（在后台）" * (h.raw.get("async") is True)       # noqa: E731
         out += ["会自己运行的钩子：", *(f"  {hooks.EVENT_LABELS[h.event]}{f'（{plain(chr(124).join(h.match))}）' if h.match else ''}{how(h)}　{plain(h.run)}" for h in p.hooks), ""]
     if p.servers:
-        out += ["会启动的 MCP 服务：", *(f"  {plain(name)}　{plain(server_call(cfg))}" for name, cfg in p.servers.items()), ""]
+        out += ["会启动的 MCP 服务：", *(f"  {plain(name)}　{server_call(cfg)}" for name, cfg in p.servers.items()), ""]
     if p.commands:
         out += ["命令：" + "、".join(f"/{p.name}:{name}" for name, *_ in p.commands), ""]
     if p.skills:

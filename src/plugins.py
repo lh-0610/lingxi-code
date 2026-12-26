@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import threading
 import time
 import uuid
@@ -32,6 +33,7 @@ from . import hooks as _hooks
 from . import paths
 from .paths import logger
 from .slash_commands import NAME_RE
+from .win_job import alive
 
 MANIFESTS = (".lingxi-plugin", ".claude-plugin")
 MARK = ".installed.json"
@@ -62,6 +64,7 @@ class Plugin:
     enabled: bool = True
     source: str = ""             # 从哪个文件夹装的
     problem: str = ""            # 装过，可是现在读不了
+    written: str = ""            # 会自己跑的那几处，文件里原样写的内容的指纹
 
     @property
     def runs(self) -> bool:
@@ -75,7 +78,7 @@ class Plugin:
 
     def digest(self) -> str:
         """会自己跑的那些的指纹。"""
-        return hashlib.sha256(json.dumps([[(h.event, h.match, h.raw) for h in self.hooks], self.servers], sort_keys=True).encode()).hexdigest()
+        return _sum([[(h.event, h.match, h.raw) for h in self.hooks], self.servers])
 
 
 def home() -> str:
@@ -185,9 +188,13 @@ def _parts(root, manifest, key, default, wrap, unused):
             yield one[wrap] if isinstance(one.get(wrap), dict) else one
 
 
-def _read_hooks(root, name, manifest, unused) -> list:
+def _sum(thing) -> str:
+    return hashlib.sha256(json.dumps(thing, sort_keys=True).encode()).hexdigest()
+
+
+def _read_hooks(root, name, parts, unused) -> list:
     out = []
-    for data in _parts(root, manifest, "hooks", os.path.join("hooks", "hooks.json"), "hooks", unused):
+    for data in parts:
         found, errors = _hooks.parse({k: v for k, v in data.items() if k not in ("description", "$schema", "modules")}, _hooks.SCOPE_PLUGIN, root)
         unused += [e.partition("（只有")[0] for e in errors]
         for h in found:
@@ -218,9 +225,9 @@ def _server_problem(name, cfg) -> str:
         "要知道是哪个项目，灵犀的服务是所有项目共用的" if "${" + PROJECT in words else ""
 
 
-def _read_servers(root, manifest, unused) -> dict:
+def _read_servers(parts, unused) -> dict:
     out = {}
-    for data in _parts(root, manifest, "mcpServers", ".mcp.json", "mcpServers", unused):
+    for data in parts:
         for name, cfg in data.items():
             if name.startswith("$"):
                 continue
@@ -234,13 +241,6 @@ def _read_servers(root, manifest, unused) -> dict:
 
 def read(folder, name="") -> Plugin:
     """一个文件夹里有哪些东西。name：没写名字时叫什么（默认是文件夹名）。不像插件的抛 ValueError，话能直接给用户看；读不了抛 OSError。"""
-    try:
-        return _look(folder, name)
-    except RecursionError as e:
-        raise ValueError("里面的配置套得太深了") from e
-
-
-def _look(folder, name) -> Plugin:
     root = os.path.realpath(folder)
     if not os.path.isdir(root):
         raise ValueError("这个文件夹不在了")
@@ -249,9 +249,10 @@ def _look(folder, name) -> Plugin:
     if not NAME_RE.match(name):
         raise ValueError(f"插件的名字「{name[:60]}」不能用：只能有字母、数字、汉字、- 和 _，不超过 40 个字")
     unused = [f"{word}" for key, file, word in _UNUSED if key and manifest.get(key) or file and os.path.exists(os.path.join(root, file))]
-    commands, servers = _commands(root, manifest, unused), _read_servers(root, manifest, unused)
+    parts = [list(_parts(root, manifest, *which, unused)) for which in (("hooks", os.path.join("hooks", "hooks.json"), "hooks"), ("mcpServers", ".mcp.json", "mcpServers"))]
+    commands, servers = _commands(root, manifest, unused), _read_servers(parts[1], unused)
     agents = _md_files(root, _paths(manifest["agents"]) if manifest.get("agents") is not None else ["agents"], unused)
-    skills, found = _skills(root, manifest), _read_hooks(root, name, manifest, unused)
+    skills, found = _skills(root, manifest), _read_hooks(root, name, parts[0], unused)
     if wants := manifest.get("dependencies"):
         unused.append("它还要别的插件，要用得自己装：" + "、".join(str(d.get("name", d) if isinstance(d, dict) else d)[:60] for d in (wants if isinstance(wants, (list, dict)) else [wants])))
     if not (commands or agents or skills or found or servers):
@@ -263,7 +264,7 @@ def _look(folder, name) -> Plugin:
             unused.append(f"{word}太多了，只用前 {MAX_EACH} 个")
     line = lambda key, size: " ".join(str(manifest.get(key) or "").split())[:size]                                       # noqa: E731
     return Plugin(name, root, line("displayName", 60), line("version", 30), line("description", 300), tuple(commands[:MAX_EACH]), tuple(agents[:MAX_EACH]),
-                  tuple(skills[:MAX_EACH]), tuple(found), servers, tuple(dict.fromkeys(unused)), manifest.get("defaultEnabled") is not False)
+                  tuple(skills[:MAX_EACH]), tuple(found), servers, tuple(dict.fromkeys(unused)), manifest.get("defaultEnabled") is not False, written=_sum(parts))
 
 
 def _not_one(root) -> str:
@@ -284,11 +285,13 @@ def _not_one(root) -> str:
 
 # ── 装了哪些 ──
 
+_moves = [0]                             # 这次启动里挪过几回文件夹，算进下面的「时间和大小」：读到一半被挪走、又原样放回来的，要重读
+_switched: dict = {}                     # 装着的文件夹 → 上次点成了开还是关
 _seen: dict = {}                         # 装着的文件夹 → (那几个文件的时间和大小, 读出来的)：每次调工具都要问有没有钩子，不能回回重读
 
 
 def _stamp(folder) -> tuple:
-    out = []
+    out = [_moves[0]]
     for f in (MARK, *(os.path.join(d, "plugin.json") for d in MANIFESTS), os.path.join("hooks", "hooks.json"), ".mcp.json", "commands", "agents", "skills"):
         try:
             st = os.stat(os.path.join(folder, f))
@@ -309,10 +312,13 @@ def _one(name, folder) -> tuple:
         on, source = mark.get("enabled") is True, str(mark.get("from") or "")
         p = replace(read(folder, name), name=name, enabled=on, source=source)
         if mark.get("runs") != p.digest():
-            raise ValueError("装好以后，里面要自己运行的东西被改过，先停着。点「更新」重新看一遍，或者删掉")
+            raise ValueError("这一版灵犀会多运行它里面的一些东西，先停着。点「更新」看一遍" if mark.get("written") == p.written else
+                             "装好以后，里面要自己运行的东西被改过，先停着。点「更新」重新看一遍，或者删掉")
         return p, True
     except OSError as e:                                 # 正被别的程序占着：接着用上次读到的（开关照现在的），下回再读
-        return (replace(old, enabled=old.enabled if on is None else on) if old and not old.problem else Plugin(name, folder, enabled=bool(on), source=source, problem=f"现在读不了：{e}")), False
+        if on is None:                                   # 连开没开都读不了：照上次点的
+            on = _switched.get(folder, old is not None and old.enabled)
+        return (replace(old, enabled=on) if old and not old.problem else Plugin(name, folder, enabled=bool(on), source=source, problem=f"现在读不了：{e}")), False
     except ValueError as e:
         return Plugin(name, folder, enabled=bool(on), source=source, problem=str(e)), True
     except Exception as e:
@@ -491,35 +497,49 @@ _ours: set = set()                       # 这次启动里自己造的中转文�
 
 
 def _spare(kind, name) -> str:
-    """中转的文件夹：new 抄到一半的，old 换下来的，gone 要删的。"""
-    path = os.path.join(home(), f".{kind}-{int(time.time())}-{uuid.uuid4().hex[:6]}-{name}")
+    """中转的文件夹：new 抄到一半的，old 换下来的，gone 要删的。名字里有谁造的、什么时候造的。"""
+    path = os.path.join(home(), f".{kind}-{os.getpid()}-{int(time.time())}-{uuid.uuid4().hex[:6]}-{name}")
     _ours.add(path)
     return path
 
 
+def _spares() -> list:
+    """[(路径, 哪种, 装着的话叫什么, 能不能动)]。别的灵犀造的、它还开着、又是刚造的，可能正用着，不能动。"""
+    try:
+        found = [(n, m) for n in os.listdir(home()) if (m := re.fullmatch(r"\.(old|new|gone)-(\d+)-(\d+)-[0-9a-f]{6}-(.+)", n))]
+    except OSError:
+        return []
+    return [(path := os.path.join(home(), n), m[1], m[4], path in _ours or time.time() - int(m[3]) > 600 or not alive(int(m[2]))) for n, m in found]
+
+
 def tidy() -> None:
-    """上次没做完的收拾好：换到一半的放回去，别的删掉。别人（另一个灵犀）刚造的可能正用着，过一阵再说。"""
+    """上次没做完的收拾好：换到一半的放回去，别的删掉。"""
     with _lock:
-        try:
-            left = [(n, m) for n in os.listdir(home()) if (m := re.fullmatch(r"\.(old|new|gone)-(\d+)-[0-9a-f]{6}-(.+)", n))]
-        except OSError:
-            return
-        for n, m in left:
-            path, back = os.path.join(home(), n), os.path.join(home(), m[3])
-            if path not in _ours and time.time() - int(m[2]) < 600:
+        for path, kind, name, free in _spares():
+            back = os.path.join(home(), name)
+            if not free:
                 continue
-            if m[1] == "old" and os.path.isfile(os.path.join(path, MARK)) and not os.path.exists(back):
+            if kind == "old" and os.path.isfile(os.path.join(path, MARK)) and not os.path.exists(back):
                 try:
                     _shift(path, back, 3)
                 except OSError as e:
-                    logger.warning(f"插件「{m[3]}」没放回去：{e}")
-            else:
-                _wipe(path)
+                    logger.warning(f"插件「{name}」没放回去：{e}")
+                continue
+            if kind == "gone" and os.path.isfile(os.path.join(path, MARK)) and not os.path.exists(back):
+                _wipe(data_dir(name))                    # 删到一半：它存的东西还没来得及删
+            _wipe(path)
+
+
+def running(name) -> bool:
+    """它的 MCP 服务这会儿连着没有。不看清单：清单被改坏了，先前起的照样在跑。"""
+    mcp = sys.modules.get(__package__ + ".mcp_client")
+    return any(isinstance(cfg, dict) and cfg.get("plugin", ("",))[0] == name for cfg in list(getattr(mcp, "_configured", {}).values()))
 
 
 def _shift(src, dst, tries=20) -> None:
     """改名。有人正开着里面的文件（灵犀自己在读也算）就改不了，等一等再试。"""
     for left in range(tries, 0, -1):
+        _moves[0] += 1
         try:
             os.replace(src, dst) if os.path.isfile(src) else os.rename(src, dst)
             return
@@ -539,17 +559,17 @@ def _mark(folder, **values) -> None:
 
 @contextlib.contextmanager
 def _let_go(p, release):
-    """它开着的 MCP 服务占着它的文件夹：叫 release 不带它重连一遍，里面的事做完再说。没做成就再连一遍，带上它。"""
-    if release is None or not (p.enabled and p.servers):
-        yield
-        return
+    """要动它的文件夹：这一会儿当它关着。它的 MCP 服务连着就叫 release 不带它重连一遍；没做成再连一遍，带上它。"""
+    held = release is not None and (running(p.name) or p.enabled and bool(p.servers))
     _going.add(p.name)
     try:
-        release()
+        if held:
+            release()
         yield
     except BaseException:
         _going.discard(p.name)
-        release()
+        if held:
+            release()
         raise
     finally:
         _going.discard(p.name)
@@ -562,7 +582,7 @@ def install(folder, seen: Plugin, release=None) -> Plugin:
         raise ValueError("这个文件夹在灵犀自己的数据里，选插件原来的那个文件夹")
     with _lock:
         tidy()
-        old, fresh, away = find(seen.name), _spare("new", seen.name), ""
+        old, fresh = find(seen.name), _spare("new", seen.name)
         dest = old.folder if old else os.path.join(home(), seen.name)
         try:
             os.makedirs(fresh)
@@ -570,29 +590,48 @@ def install(folder, seen: Plugin, release=None) -> Plugin:
             made = read(fresh, seen.name)
             if made.what() != seen.what():
                 raise ValueError("装的时候里面的东西变了，和你刚才看的不一样，没有装。再选一次，重新看看。")
-            _mark(fresh, **{"from": os.path.realpath(folder), "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "enabled": old.enabled if old else seen.start_on, "runs": made.digest()})
+            _mark(fresh, **{"from": os.path.realpath(folder), "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "enabled": old.enabled if old else seen.start_on, "runs": made.digest(), "written": made.written})
             if not old and os.path.exists(dest):
                 raise ValueError(f"{dest} 已经在了，可它不是装上去的，灵犀不动它。先把它挪走。")
-            if old:
-                away = _spare("old", old.name)
-                try:
-                    _shift(dest, away, 5)
-                except OSError:
-                    with _let_go(old, release):
-                        _shift(dest, away)
-            try:
+            if not old:
                 _shift(fresh, dest)
-            except OSError:
-                if away:
-                    _shift(away, dest)
-                raise
-            if away:
-                _wipe(away)
+            else:
+                try:
+                    _swap(fresh, dest, old.name, 5)
+                except OSError:
+                    with _let_go(old, release):          # 整个换完才算：换到一半不成，放回旧的，服务也接着连旧的
+                        _swap(fresh, dest, old.name, 20)
+            _switched.pop(dest, None)
         finally:
             if os.path.isdir(fresh):
                 _wipe(fresh)
     logger.info(f"插件「{seen.name}」装好了")
     return find(seen.name)
+
+
+def _swap(fresh, dest, name, tries) -> None:
+    """旧的挪开、新的换上。不成就把旧的放回去，抛 OSError。"""
+    away = _spare("old", name)
+    _shift(dest, away, tries)
+    try:
+        _shift(fresh, dest, tries)
+    except OSError:
+        _shift(away, dest)
+        raise
+    _drop_old(name)
+
+
+def _drop_old(name) -> None:
+    """换下来的旧版本：先改名成要删的再删。删到一半退出，下次收拾时不会当成「换到一半」放回来。"""
+    for path, kind, whose, _free in _spares():
+        if kind == "old" and whose.casefold() == name.casefold():
+            gone = _spare("gone", whose)
+            try:
+                _shift(path, gone, 3)
+                path = gone
+            except OSError:
+                pass
+            _wipe(path)
 
 
 def switch(name, on: bool) -> None:
@@ -601,6 +640,7 @@ def switch(name, on: bool) -> None:
         if p is None:
             raise ValueError("这个插件已经不在了")
         _mark(p.folder, enabled=bool(on))
+        _switched[p.folder] = bool(on)
 
 
 def remove(name, release=None) -> None:
@@ -612,14 +652,16 @@ def remove(name, release=None) -> None:
             return
         gone, data, kept = _spare("gone", p.name), _spare("gone", p.name), data_dir(p.name)
         with _let_go(p, release):
-            if os.path.isdir(kept):
-                _shift(kept, data)
+            _shift(p.folder, gone)                       # 先挪它自己：挪开了就没有钩子再往数据文件夹里写
             try:
-                _shift(p.folder, gone)
+                if os.path.isdir(kept):
+                    _shift(kept, data)
             except OSError:
-                if os.path.isdir(data):
-                    _shift(data, kept)
+                _shift(gone, p.folder)
                 raise
-        _wipe(gone)
+        _switched.pop(p.folder, None)
+        _drop_old(p.name)
         _wipe(data)
+        _wipe(kept)                                      # 还在跑的钩子又建出来的空文件夹
+        _wipe(gone)
     logger.info(f"插件「{name}」删掉了")

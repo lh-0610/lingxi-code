@@ -37,8 +37,52 @@ def _kernel():
     k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     k.GetCurrentProcess.restype = wintypes.HANDLE
-    k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k.TerminateProcess.argtypes = k.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
     return k
+
+
+class Group:
+    """一个刚起的子进程和它以后起的全部，要结束就一起结束。照父子关系找（taskkill /T）会漏：Git 的 bash 中间多一层进程，那层先退了，
+    后面的就断了线。自己跑完的不管它留下什么。"""
+
+    def __init__(self, proc):
+        self._job = None
+        if sys.platform == "win32":
+            k = _kernel()
+            self._job = k.CreateJobObjectW(None, None)
+            if self._job and not k.AssignProcessToJobObject(self._job, int(proc._handle)):
+                self.close()
+
+    def end(self):
+        if self._job:
+            _kernel().TerminateJobObject(self._job, 1)
+
+    def close(self):
+        if self._job:
+            _kernel().CloseHandle(self._job)
+            self._job = None
+
+
+def alive(pid) -> bool:
+    """这个编号的进程还在不在。"""
+    if sys.platform != "win32":
+        import os
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.OpenProcess.argtypes = wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.GetExitCodeProcess.argtypes, k.CloseHandle.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)], [wintypes.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)
+    if not h:
+        return False
+    code = wintypes.DWORD()
+    k.GetExitCodeProcess(h, ctypes.byref(code))
+    k.CloseHandle(h)
+    return code.value == 259
 
 
 def _limit(k, flags) -> bool:

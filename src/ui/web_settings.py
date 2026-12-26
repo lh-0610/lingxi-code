@@ -305,7 +305,8 @@ class SettingsWindow(Form):
                 return
             old = plugins.find(new.name)
             if dialogs.confirm_danger(self._w, **lists.install_words(new, old)):
-                self._in_back("正在装…", lambda: plugins.install(folder, new, config_apply.restart_mcp), self._plugin_done("没装上"), new.servers or old and old.servers)
+                self._in_back("正在装…", lambda: plugins.install(folder, new, config_apply.restart_mcp), self._plugin_done("没装上"),
+                              new.servers or old and (old.servers or plugins.running(old.name)))
         self._in_back("正在看里面有什么…", look, ask)
 
     def _do_deletePlugin(self, key):
@@ -323,7 +324,7 @@ class SettingsWindow(Form):
     def _switch_plugin(self, name, on):
         p = plugins.find(name)
         if p is not None and self._plugin_free():
-            self._in_back("", lambda: plugins.switch(name, on), self._plugin_done("没改成"), p.servers)
+            self._in_back("", lambda: plugins.switch(name, on), self._plugin_done("没改成"), p.servers or plugins.running(p.name))
         else:
             self._relist("plugins")
 

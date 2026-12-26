@@ -9,7 +9,7 @@ import types
 
 import pytest
 
-from src import agent_defs, config, config_apply, hooks, mcp_client, plugins, session, skills
+from src import agent_defs, config, hooks, mcp_client, plugins, skills
 from src import slash_commands as sc
 from src.control import settings_lists as lists
 from test_tools_fs import _no_real_models, workspace  # noqa: F401
@@ -130,6 +130,22 @@ def test_bash_gets_the_command_as_written(tmp_path, workspace, command):  # noqa
     assert (run.code, run.output) == (want.returncode, want.stdout.decode()) and run.outcome == hooks.OK and run.output
 
 
+@pytest.mark.skipif(not plugins.bash(), reason="没装 Git")
+def test_nothing_is_left_running(tmp_path, workspace):  # noqa: F811
+    """到时间了、点了停止、在后台跑的：脚本起的脚本也得一起停。Git 的 bash 中间多一层进程，照父子关系找会漏。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    put(tmp_path / "kit", s_dot_sh=f'"{PY}" -c "import sys, time; time.sleep(5); open(sys.argv[1], \'w\')" "$1"\n', hooks__hooks_dot_json={"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "timeout": 1, "command": f'bash "${{CLAUDE_PLUGIN_ROOT}}/s.sh" "{(out / name).as_posix()}"; echo done', **more}]} for name, more in (("到时间", {}), ("停止", {"timeout": 60}), ("后台", {"async": True}))]}})
+    put_in(tmp_path / "kit")
+    start, got = time.time(), []
+    for hook, stop in zip(hooks.all_hooks(None)[0], (None, lambda: True, None)):
+        got.append(hooks.run_hook(hook, cwd=str(tmp_path), should_stop=stop).outcome)
+    assert got == [hooks.TIMEOUT, hooks.STOPPED, hooks.OK] and time.time() - start < 5
+    time.sleep(7 - (time.time() - start))
+    assert os.listdir(out) == []
+
+
 def test_powershell_keeps_its_own_variables(tmp_path, workspace):  # noqa: F811
     put(tmp_path / "kit", hooks__hooks_dot_json={"hooks": {"Stop": [{"hooks": [{"type": "command", "shell": "powershell", "command": "${username} ${CLAUDE_PLUGIN_ROOT}"}]}]}})
     p = put_in(tmp_path / "kit")
@@ -218,7 +234,7 @@ def test_a_mark_that_comes_with_the_folder_does_not_count(full):
     assert not p.enabled and p.source == os.path.realpath(full)
     plugins.remove("kit")
     put(full, _dot_installed_dot_json="{坏了")
-    assert sorted(json.loads(pathlib.Path(put_in(full).folder, plugins.MARK).read_text(encoding="utf-8"))) == ["at", "enabled", "from", "runs"]
+    assert sorted(json.loads(pathlib.Path(put_in(full).folder, plugins.MARK).read_text(encoding="utf-8"))) == ["at", "enabled", "from", "runs", "written"]
 
 
 def test_updating_keeps_the_switch_and_its_own_data(full):
@@ -330,10 +346,9 @@ def test_a_swap_cut_short_is_put_right(full, monkeypatch, done):
     os.makedirs(left)
     plugins._ours.clear()
     plugins.tidy()
-    assert os.path.isdir(left), "刚造的可能是另一个灵犀正在用的"
-    later = time.time() + 3600
-    monkeypatch.setattr(plugins.time, "time", lambda: later)
-    plugins.tidy()
+    assert os.path.isdir(left), "造它的那个灵犀还开着，可能正用着"
+    monkeypatch.setattr(plugins, *(("alive", lambda pid: False) if done == "旧的挪开了" else ("time", types.SimpleNamespace(time=lambda: time.time() + 3600, sleep=time.sleep))))
+    plugins.tidy()                                       # 它没了，马上就能收拾；编号被别的程序占了，过一阵也收拾
     assert plugins.find("kit").enabled and sorted(os.listdir(plugins.home())) == ["kit"]
 
 
@@ -344,6 +359,127 @@ def test_a_deleted_one_does_not_come_back(full, monkeypatch):
     monkeypatch.undo()
     plugins.tidy()
     assert plugins.installed() == [] and os.listdir(plugins.home()) == []
+
+
+def test_an_old_version_does_not_come_back(full, monkeypatch):
+    """更新成了、旧的没来得及删就退出；后来把插件删了：旧的不能当成「换到一半」放回来自己跑。"""
+    put_in(full)
+    wipe = plugins._wipe
+    monkeypatch.setattr(plugins, "_wipe", lambda folder: None if ".old-" in folder or ".gone-" in folder else wipe(folder))
+    manifest(full, name="kit", version="2.0")
+    put_in(full)
+    monkeypatch.undo()
+    plugins.remove("kit")
+    plugins._ours.clear()
+    monkeypatch.setattr(plugins, "alive", lambda pid: False)
+    plugins.tidy()
+    assert plugins.installed() == [] and [n for n in os.listdir(plugins.home()) if n != ".data"] == []
+
+
+def test_a_delete_that_fails_keeps_its_data(tmp_path, workspace, monkeypatch):  # noqa: F811
+    """没有服务的插件，数据文件夹挪不开：插件和它存的东西都原样在。"""
+    put(tmp_path / "kit", commands__a_dot_md="x")
+    put_in(tmp_path / "kit")
+    kept = pathlib.Path(plugins.data_dir("kit"))
+    kept.mkdir(parents=True)
+    (kept / "记着的").write_text("x", encoding="utf-8")
+    real = os.rename
+
+    def rename(a, b):
+        assert plugins.active() == [], "挪的时候它的钩子不能跑"
+        if a.endswith(os.path.join(".data", "kit")):
+            raise PermissionError("占着")
+        return real(a, b)
+    monkeypatch.setattr(plugins.os, "rename", rename)
+    monkeypatch.setattr(plugins.time, "sleep", lambda s: None)
+    with pytest.raises(OSError):
+        plugins.remove("kit")
+    monkeypatch.undo()
+    plugins.tidy()
+    assert len(plugins.active()) == 1 and os.listdir(kept) == ["记着的"]
+
+
+def test_an_update_that_fails_after_letting_go_connects_again(full, monkeypatch):
+    put_in(full)
+    real, held, asked = os.rename, [True], []
+
+    def rename(a, b):
+        if held[0] and a.endswith("kit") or ".new-" in a:
+            raise PermissionError("占着")
+        return real(a, b)
+
+    def release():
+        asked.append([*plugins.servers()])
+        held[0] = False
+    monkeypatch.setattr(plugins.os, "rename", rename)
+    monkeypatch.setattr(plugins.time, "sleep", lambda s: None)
+    manifest(full, name="kit", version="2.0")
+    with pytest.raises(OSError):
+        put_in(full, release=release)
+    assert asked == [[], ["kit:账本"]] and plugins.find("kit").version == "1.0" and plugins.active()
+
+
+@pytest.mark.parametrize("what", ["更新", "删除"])
+def test_one_that_was_changed_can_still_be_updated_or_deleted(full, monkeypatch, what):
+    """清单被改过、先停着的，先前起的服务照样在跑、占着文件夹：也要叫它放手。"""
+    p = put_in(full)
+    monkeypatch.setattr(mcp_client, "_configured", plugins.servers())
+    put(pathlib.Path(p.folder), _dot_mcp_dot_json="{坏了")
+    assert plugins.find("kit").problem and plugins.running("kit") and not plugins.running("ki")
+    real = os.rename
+
+    def rename(a, b):
+        if plugins.running("kit") and a.endswith("kit"):
+            raise PermissionError("占着")
+        return real(a, b)
+    monkeypatch.setattr(plugins.os, "rename", rename)
+    monkeypatch.setattr(plugins.time, "sleep", lambda s: None)
+    release = lambda: mcp_client._configured.clear()  # noqa: E731
+    if what == "更新":
+        put_in(full, release=release)
+        assert plugins.active()
+    else:
+        plugins.remove("kit", release)
+        assert plugins.installed() == []
+
+
+def test_a_newer_lingxi_that_would_run_more_says_so(full, monkeypatch):
+    put(full, hooks__hooks_dot_json={"hooks": {"Notification": [{"hooks": [{"type": "command", "command": "a"}]}]}})
+    put_in(full)
+    assert plugins.active()
+    monkeypatch.setitem(hooks._EVENT_KEYS, "notification", "Stop")                          # 新版认得这个时机了
+    plugins._seen.clear()
+    assert "这一版灵犀会多运行" in plugins.find("kit").problem
+
+
+def test_just_turned_off_stays_off_while_the_mark_is_busy(full, monkeypatch):
+    p, real = put_in(full), open
+    plugins.switch("kit", False)
+
+    def locked(file, *a, **k):
+        if str(file).endswith(plugins.MARK):
+            raise PermissionError("占着")
+        return real(file, *a, **k)
+    monkeypatch.setattr("builtins.open", locked)
+    os.utime(os.path.join(p.folder, plugins.MARK))
+    assert plugins.active() == [] and plugins.servers() == {}
+
+
+def test_looked_at_in_the_middle_of_a_move(full, monkeypatch):
+    """读到一半被挪走、又原样放回来：那一次读到的「没有」不能一直记着。"""
+    p, real = put_in(full), plugins._json
+    away = plugins._spare("old", "kit")
+
+    def look(path):
+        if path.endswith(plugins.MARK) and os.path.isdir(p.folder):
+            plugins._shift(p.folder, away)
+        return real(path)
+    monkeypatch.setattr(plugins, "_json", look)
+    plugins._seen.clear()
+    assert plugins.installed() == []
+    monkeypatch.undo()
+    plugins._shift(away, p.folder)
+    assert plugins.active()
 
 
 def test_a_file_in_use_for_a_moment_is_read_again(full, tmp_path, monkeypatch):
@@ -362,6 +498,8 @@ def test_a_file_in_use_for_a_moment_is_read_again(full, tmp_path, monkeypatch):
     plugins.switch("kit", False)
     assert hooks.all_hooks(None)[0] == [], "这时候关掉也算数"
     plugins.switch("kit", True)
+    plugins._seen.clear()
+    assert "现在读不了" in plugins.find("kit").problem                                  # 刚启动，没有上次的可用
     monkeypatch.undo()
     assert [h.event for h in hooks.all_hooks(None)[0]] == ["PreToolUse"] and "我的" in [s.name for s in skills.all_skills()]
 
@@ -436,6 +574,11 @@ def test_a_few_hundred_bytes_that_unfold_forever(tmp_path, workspace):  # noqa: 
     assert [s for s in skills.all_skills() if s.source == skills.PLUGIN] == [] and agent_defs.from_plugins() == [] and time.time() - start < 2
 
 
+def test_a_description_written_as_a_list(workspace):  # noqa: F811
+    put(pathlib.Path(skills.mine_dir()), 甲__SKILL_dot_md="---\nname: 甲\ndescription: [写周报, 周报]\n---\nx", 乙__SKILL_dot_md="---\nname: 乙\ndescription: 2026\n---\nx")
+    assert {s.name: s.about for s in skills.all_skills() if s.source == skills.MINE} == {"甲": "写周报、周报", "乙": "2026"}
+
+
 def test_nested_far_too_deep(tmp_path, workspace):  # noqa: F811
     for file in ("plugin.json", "hooks.json"):
         root = tmp_path / file
@@ -453,8 +596,10 @@ def test_one_service_that_cannot_start_does_not_take_the_others(full, monkeypatc
     path = tmp_path / "c.json"
     path.write_text(json.dumps({"mcp_servers": {"自己的": {"command": "a"}}}), encoding="utf-8")
     monkeypatch.setattr(mcp_client, "CONFIG_PATH", str(path))
-    pathlib.Path(plugins.home(), ".data").write_text("挡路的", encoding="utf-8")
-    assert [*mcp_client._load_mcp_config()] == ["自己的"]
+    put(tmp_path / "two", _dot_mcp_dot_json={"db": {"command": "a"}})
+    put_in(tmp_path / "two")
+    put(pathlib.Path(plugins.home(), ".data"), kit="挡路的")
+    assert [*mcp_client._load_mcp_config()] == ["two:db", "自己的"]
     monkeypatch.setattr(plugins, "servers", lambda: 1 / 0)
     assert [*mcp_client._load_mcp_config()] == ["自己的"]
 
@@ -465,10 +610,14 @@ def test_too_many_files_are_not_all_read(tmp_path, monkeypatch):
         put(root, **{f"c__{i // 100}__a{i}_dot_md": "x"})
     put(root, node_modules__x__b_dot_md="x")
     manifest(root, name="kit", commands=["./"] * 5000)
-    looked, real = [], plugins._at
-    monkeypatch.setattr(plugins, "_at", lambda *a: looked.append(a) or real(*a))
+    looked = []
+    for name in ("_at", "_is_link"):
+        monkeypatch.setattr(plugins, name, lambda *a, real=getattr(plugins, name): looked.append(a) or real(*a))
     p = plugins.read(str(root))
-    assert len(p.commands) == plugins.MAX_EACH and "只用前 100 个" in "".join(p.unused) and not [c for c in p.commands if "node_modules" in c[0]] and len(looked) < 2 * plugins.MAX_EACH + 50
+    assert len(p.commands) == plugins.MAX_EACH and "只用前 100 个" in "".join(p.unused) and not [c for c in p.commands if "node_modules" in c[0]] and len(looked) < 3 * plugins.MAX_EACH + 50
+    put(tmp_path / "two", a_dot_md="x", node_modules__x__b_dot_md="x")
+    manifest(tmp_path / "two", name="two", commands="./")
+    assert [c[0] for c in plugins.read(str(tmp_path / "two")).commands] == ["a"]
 
 
 @pytest.mark.parametrize("pattern, name, want", [("^(Edit|Write)$", "edit_file", True), ("^(Edit|Write)$", "read_file", False), ("Notebook.*", "notebook_edit", True), ("Bash", "run_command", True)])
@@ -582,6 +731,9 @@ def test_nothing_can_hide_in_a_command(tmp_path):
 def test_how_a_hook_runs_is_shown(tmp_path):
     put(tmp_path / "kit", hooks__hooks_dot_json={"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a", "shell": "powershell"}, {"type": "command", "command": "b", "async": True}]}]}})
     said = lists.plugin_detail(plugins.read(str(tmp_path / "kit")))
+    put(tmp_path / "far", _dot_mcp_dot_json={"远": {"url": "https://a.invalid/x"}, "近": {"command": "n", "cwd": "./s", "env": {"A": "一\n二"}}})
+    far = lists.plugin_detail(plugins.read(str(tmp_path / "far")))
+    assert "远　https://a.invalid/x" in far and "近　n　环境变量 A=一 ⏎ 二　在 ./s 里" in far
     assert "回答结束前（PowerShell）　a" in said and "回答结束前（在后台）　b" in said
 
 
@@ -624,3 +776,16 @@ def test_its_tools_never_go_into_the_tool_table(tmp_path, workspace, monkeypatch
     tool = types.SimpleNamespace(name="mcp_kit:db_query", metadata={"mcp_server": "kit:db", "mcp_tool": "query"})
     monkeypatch.setattr(mcp_client, "MCP_TOOLS", [tool])
     assert mcp_client.claude_style_name("mcp_kit:db_query") == "mcp__plugin_kit_db__query"
+
+
+def test_a_one_shot_run_waits_for_its_servers(full, monkeypatch):
+    """命令行 -p：只有插件带服务时也要等它连上，不然第一轮模型看不到。"""
+    from src import agent, cli
+    waited = []
+    monkeypatch.setattr(agent, "MCP_INIT_THREAD", types.SimpleNamespace(is_alive=lambda: not waited, join=waited.append))
+    monkeypatch.setattr(config, "MCP_SERVERS", {})
+    cli._wait_mcp(sys.stderr)
+    assert waited == []
+    put_in(full)
+    cli._wait_mcp(sys.stderr)
+    assert len(waited) == 1

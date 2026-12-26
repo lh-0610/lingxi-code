@@ -811,7 +811,9 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _kill_tree(proc) -> None:
+def _kill_tree(proc, group=None) -> None:
+    if group is not None:
+        group.end()                  # 起它的那层先退了，后面的也还在组里
     if proc.poll() is not None:
         return
     try:
@@ -915,6 +917,8 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
         run.outcome, run.reason = ERROR, f"起不来：{e}"
         run.duration = time.monotonic() - t0
         return _remember(hook, run)
+    from .win_job import Group
+    group = Group(proc)
     box = {}
 
     def _talk():
@@ -930,7 +934,9 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
     if hook.plugin and hook.raw.get("async") is True:    # 作者写明不用等：到时间没完照样结束它，结果不看
         def _reap():
             talker.join(limit)
-            _kill_tree(proc)
+            if talker.is_alive():
+                _kill_tree(proc, group)
+            group.close()
         threading.Thread(target=_reap, daemon=True).start()
         run.note = "在后台跑"
         return _remember(hook, run)
@@ -944,9 +950,10 @@ def run_hook(hook: Hook, *, cwd: str, file: str = "", command: str = "", extra: 
         elif time.monotonic() >= deadline:
             timed_out = True
         if stopped or timed_out:
-            _kill_tree(proc)
+            _kill_tree(proc, group)
             talker.join(5)
             break
+    group.close()
     run.duration = time.monotonic() - t0
     run.output = _decode(box.get("out") or b"")
     run.reason = _decode(box.get("err") or b"")

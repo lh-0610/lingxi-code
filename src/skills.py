@@ -81,8 +81,10 @@ def split_head(text, file="") -> tuple:
 
 
 def words(value) -> str:
-    """开头里的一项 → 一行字。列表、字典不算（几百字节的 YAML 能展开成几个 G）；半个表情换掉，不然每条消息都发不出去。"""
-    return "" if value is None or isinstance(value, (list, dict, set, tuple)) else " ".join(str(value).split()).encode("utf-8", "replace").decode()
+    """开头里的一项 → 一行字；一层的列表接起来。套着的列表、字典不算（几百字节的 YAML 能展开成几个 G）；半个表情换掉，不然每条消息都发不出去。"""
+    if isinstance(value, list):
+        return "、".join(w for v in value[:50] if not isinstance(v, list) and (w := words(v)))
+    return "" if value is None or isinstance(value, (dict, set, tuple)) else " ".join(str(value).split()).encode("utf-8", "replace").decode()
 
 
 def _read(folder, source):

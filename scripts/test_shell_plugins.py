@@ -4,6 +4,7 @@
 """
 import os
 import pathlib
+import threading
 
 import pytest
 
@@ -81,6 +82,17 @@ def test_not_agreeing_copies_nothing(ui, opened, kit, again):  # noqa: F811
     for no in (click(ui, "取消"), close(ui)):
         opened(do(ui, "installPlugin"), then(no, back(ui, close(ui))))
     assert not os.path.exists(plugins.home()) and again == [] and not ui.web_popups.settings.plugin_busy
+
+
+def test_closing_settings_while_it_looks(ui, opened, kit, again, monkeypatch):  # noqa: F811
+    """看文件夹的时候把设置关了：不再弹出来问，也不装。"""
+    real, go = plugins.read, threading.Event()
+    monkeypatch.setattr(plugins, "read", lambda *a: go.wait(10) and real(*a))
+    opened(then(do(ui, "installPlugin"), lambda p: Timer.singleShot(60, ui, lambda: close(ui)(p))))
+    assert ui.web_popups.settings.plugin_busy
+    go.set()
+    spin(lambda: not ui.web_popups.settings.plugin_busy, what="看完")
+    assert ui.web_popups.desk.top is None and not os.path.exists(plugins.home())
 
 
 def test_choosing_nothing_or_something_else(ui, opened, kit, again, monkeypatch, tmp_path):  # noqa: F811

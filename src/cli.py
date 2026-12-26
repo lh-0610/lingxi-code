@@ -104,8 +104,8 @@ def _pick_model(hint: str):
 def _wait_mcp(err):
     """配了 MCP 服务就等它连上（最多 _MCP_WAIT_S 秒）：agent 启动时在后台连，不等的话第一轮
     模型看不到 MCP 工具（界面上用户打字的工夫通常已经连上了）。"""
-    from src import agent, config
-    if not (getattr(config, "MCP_ENABLED", True) and getattr(config, "MCP_SERVERS", None)):
+    from src import agent, config, plugins
+    if not (getattr(config, "MCP_ENABLED", True) and (getattr(config, "MCP_SERVERS", None) or any(p.servers for p in plugins.active()))):
         return
     thread = getattr(agent, "MCP_INIT_THREAD", None)
     if thread is not None and thread.is_alive():
