@@ -122,3 +122,34 @@ def test_quitting_leaves_no_command_running(tmp_path, how, said):
     k.CloseHandle(h)
     assert out.decode("utf-8").strip().endswith(said), err.decode("utf-8", "replace")[-800:]
     assert not left, "命令还在跑"
+
+
+def test_a_start_that_cannot_resume_leaves_nothing_behind(monkeypatch):
+    """挂起着起的进程放不了行：进程结束掉，作业的句柄和几条管道也收掉——调用的人拿不到它们，不收就每失败一次漏一份。"""
+    import ctypes
+
+    from src import win_job
+
+    class _Resume:
+        argtypes = restype = None
+
+        def __call__(self, handle):
+            return 1                                     # 不是 0：没放成
+
+    class _Nt:
+        NtResumeProcess = _Resume()
+
+    real_dll, real_close, seen, closed = ctypes.WinDLL, win_job.Group.close, {}, []
+    monkeypatch.setattr(win_job.ctypes, "WinDLL", lambda name, *a, **k: _Nt() if name == "ntdll" else real_dll(name, *a, **k))
+    monkeypatch.setattr(win_job.Group, "close", lambda self: closed.append(self) or real_close(self))
+
+    def popen(*a, **k):
+        seen["proc"] = subprocess.Popen(*a, **k)
+        return seen["proc"]
+
+    with pytest.raises(OSError, match="没能放行"):
+        win_job.Group.start(popen, [sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = seen["proc"]
+    assert proc.wait(10) is not None, "不留一个永远挂着的进程"
+    assert proc.stdout.closed and proc.stderr.closed and closed and closed[0]._job is None
+

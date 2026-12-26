@@ -1186,8 +1186,14 @@ class TestGitShowAfterReview:
         assert all(env.get("GIT_NO_LAZY_FETCH") == "1" and env.get("GIT_TERMINAL_PROMPT") == "0" for _cmd, env in seen), "问版本号的那几条也不许去连远端"
         for cmd, _env in seen:                               # 每一条都不验签名、不问 fsmonitor
             assert cmd[cmd.index("log.showSignature=false") - 1] == "-c" and cmd[cmd.index("core.fsmonitor=false") - 1] == "-c", cmd
-        last = [cmd for cmd, _env in seen if "rev-parse" not in cmd and "merge-base" not in cmd]
+        import re
+        last = [cmd for cmd, _env in seen if not {"rev-parse", "merge-base", "ls-tree"} & set(cmd)]
         assert len(last) == 5 and len(seen) > 5
+        for cmd, _env in seen:                               # 中间那几条：剥到提交的只拿 hash；找文件的是「hash -- ./项目里的路径」，照字面
+            if "ls-tree" in cmd:
+                assert cmd[cmd.index("ls-tree") + 1:] == ["-z", head, "--", "./a.py"], cmd
+            if "rev-parse" in cmd and "--verify" not in cmd:
+                assert all(re.fullmatch(r"[0-9a-f]{40}\^\{commit\}", a) for a in cmd[cmd.index("rev-parse") + 1:]), cmd
         file_at_head = _git(history, "rev-parse", "HEAD:a.py")
         # 交给 show / diff 的一律是 hash（文件也是它那个对象的 hash），后面总跟一个 --：模型写的字一个都到不了这里
         for cmd, (revs, path) in zip(last, (([head], ""), ([main, head], ""), ([file_at_head], ""), ([head], "a.py"), ([main, head], ""))):
@@ -1330,7 +1336,9 @@ class TestGitShowAfterSecondReview:
 
     def test_other_ways_to_name_a_version_still_work(self, history):
         assert "加上 b" in git_show.func(":/加上")                          # 按提交说明找
-        assert "b.py" in git_show.func("HEAD^{tree}") and "+y = 3" in git_show.func("feature")
+        assert "+y = 3" in git_show.func("feature")
+        # 一棵树不是版本（项目是仓库的子目录时，HEAD^{tree} 列的是仓库根）；列项目根写「HEAD:」
+        assert git_show.func("HEAD^{tree}").startswith("失败：") and "b.py" in git_show.func("HEAD:")
         (history / "a.py").write_text("x = 5  # 暂存了\n", encoding="utf-8")
         _git(history, "add", "a.py")
         assert git_show.func(":a.py").strip() == "x = 5  # 暂存了"           # 暂存区里的那份
@@ -1372,8 +1380,10 @@ class TestGitShowAfterThirdReview:
     def test_a_range_hidden_in_the_file_part_shows_nothing_from_outside(self, nested, rev):
         """「版本:文件」的文件那半截里写范围：以前原样拼给 git show，被拆成「整段历史带补丁」，项目外的文件也在里面。"""
         out = git_show.func(rev, max_chars=60000)
-        assert "TOP-SECRET" not in out and "REPO_ROOT_FILE" not in out and "secret/outside" not in out, out[:300]
-        assert out.startswith("失败：") and "path" in out, "告诉模型比两个版本该怎么写"
+        assert "TOP-SECRET" not in out and "REPO_ROOT_FILE" not in out and "secret/outside" not in out and "diff --git" not in out, out[:300]
+        # 名字里带 .. 的文件是有的（[...slug]），所以先去认；认不出才告诉模型比两个版本该怎么写。
+        # 「a.py..」在 Windows 上就是 a.py（系统自己去掉末尾的点），给的是项目里这个文件
+        assert "path" in out or out.strip() == "inside = 1", out[:300]
 
     def test_what_show_gets_for_a_file_is_the_hash_of_that_file(self, nested, monkeypatch):
         from src import tools_git
@@ -1462,4 +1472,228 @@ class TestGitShowAfterThirdReview:
             time.sleep(0.1)
         time.sleep(0.5)
         assert not alive(int(note.read_text())), "它起的那个也结束了"
+
+
+# ── git_show：第四轮评审（只审第三轮的修复，2026-12-27）真跑出来的 ──
+
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+@pytest.fixture
+def twin(nested):
+    """仓库别处有个文件夹（legacy），里面也有一个和项目同名的子目录：legacy/proj/。"""
+    repo = nested.parent
+    (repo / "legacy" / "proj").mkdir(parents=True)
+    (repo / "legacy" / "proj" / "credentials.env").write_text("TOP-SECRET-TWIN\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "legacy")
+    return nested
+
+
+class TestGitShowAfterFourthReview:
+    """最重的一条是第三轮的修复自己带进来的：范围的两头从「必须是提交」放成了「认得出就行」。"""
+
+    @pytest.mark.parametrize("rev", ["HEAD..HEAD:legacy", "HEAD~1..HEAD:legacy", "HEAD...HEAD:legacy", EMPTY_TREE + "..HEAD:legacy",
+                                     "HEAD..HEAD^{tree}", "HEAD^{tree}..HEAD", "HEAD^{tree}", EMPTY_TREE + "..HEAD^{tree}"])
+    def test_a_version_has_to_be_a_commit(self, twin, rev):
+        """范围的一头写成一棵树：--relative 只按「proj/」这个名字筛，legacy 那棵树里 proj/ 下面的文件就当成项目里的给出来了。"""
+        out = git_show.func(rev, max_chars=60000)
+        assert "TOP-SECRET" not in out and "credentials" not in out and "outside.txt" not in out and "diff --git" not in out, out[:300]
+        assert out.startswith("失败："), out[:200]
+
+    def test_an_object_that_is_not_a_commit_is_not_shown_by_its_hash(self, twin):
+        """直接给一个文件、一棵树的 hash（别的输出里的 index abc..def 就有）：以前照样给内容，项目外的也给。"""
+        repo = twin.parent
+        blob, tree = _git(repo, "rev-parse", "HEAD:legacy/proj/credentials.env"), _git(repo, "rev-parse", "HEAD:legacy")
+        for rev in (blob, blob[:8], tree, f"{EMPTY_TREE}..{tree}", f"{tree}:proj/credentials.env", f"{tree}:credentials.env"):
+            out = git_show.func(rev, max_chars=60000)
+            assert "TOP-SECRET" not in out and "credentials.env |" not in out and "diff --git" not in out, (rev, out[:300])
+            assert "不是一个提交" in out, (rev, out[:200])
+        assert "inside = 1" in git_show.func("HEAD:src/a.py"), "正常的还看得了"
+
+    def test_a_range_end_written_as_a_file_is_refused_without_asking_git(self, twin, monkeypatch):
+        """「版本:路径」当范围的一头：路径是从仓库根算的，去认它就等于告诉模型项目外面有没有这个文件。"""
+        from src import tools_git
+        monkeypatch.setattr(tools_git, "_git_capture", lambda *a, **k: pytest.fail("不该去问 git"))
+        for rev in ("HEAD~1..HEAD:secret/outside.txt", "HEAD~1..HEAD:secret/没有这个.txt", "main...HEAD:secret/outside.txt", "HEAD~1:src/a.py..HEAD:src/a.py"):
+            assert git_show.func(rev).startswith("失败："), rev
+
+    def test_a_tag_with_a_message_is_still_a_version(self, history):
+        _git(history, "tag", "-a", "v1", "-m", "第一版", "main")
+        out = git_show.func("v1")
+        assert "把 x 改成 2" in out and "+x = 2" in out
+        assert "+y = 3" in git_show.func("v1..HEAD") and "+y = 3" in git_show.func("v1...HEAD")
+        assert git_show.func("v1:a.py").strip() == "x = 2"
+
+    def test_a_submodule_entry_is_not_shown_as_the_commit_it_points_at(self, nested):
+        """项目里一条子模块的记号，指着的提交正好在本仓库里：「版本:那个路径」换出来的是一个提交，交给 show 就是它的整个补丁，
+        不分项目内外。指着别处的提交（平常的子模块）也说是子模块，不说「内容读不出来」。"""
+        repo = nested.parent
+        _git(repo, "update-index", "--add", "--cacheinfo", "160000," + _git(repo, "rev-parse", "HEAD") + ",proj/linked")
+        _git(repo, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",proj/vendor")
+        for rev in (":linked", ":vendor"):                    # 暂存区里的
+            assert "子模块" in git_show.func(rev), rev
+        _git(repo, "commit", "-q", "-m", "两条子模块的记号")
+        for rev in ("HEAD:linked", "HEAD:vendor"):
+            out = git_show.func(rev, max_chars=60000)
+            assert "子模块" in out and "TOP-SECRET" not in out and "outside.txt" not in out and "diff --git" not in out, (rev, out[:300])
+
+    def test_a_file_with_two_dots_in_its_name_can_be_read(self, history):
+        """Next.js 的 [...slug]、「v1..v2 的区别.md」：文件那半截已经先换成 hash 了，名字里有 .. 不用拦。"""
+        (history / "app" / "[...slug]").mkdir(parents=True)
+        (history / "app" / "[...slug]" / "page.tsx").write_text("catch-all\n", encoding="utf-8")
+        (history / "app" / "[[...all]]").mkdir()
+        (history / "app" / "[[...all]]" / "page.tsx").write_text("optional\n", encoding="utf-8")
+        (history / "v1..v2 的区别.md").write_text("两个版本\n", encoding="utf-8")
+        _git(history, "add", "-A")
+        _git(history, "commit", "-q", "-m", "名字里有两个点的")
+        assert git_show.func("HEAD:app/[...slug]/page.tsx").strip() == "catch-all"
+        assert git_show.func(":app/[[...all]]/page.tsx").strip() == "optional"
+        assert git_show.func("HEAD:v1..v2 的区别.md").strip() == "两个版本"
+        assert "没有" in git_show.func("HEAD~1:app/[...slug]/page.tsx")
+        out = git_show.func("HEAD:a.py..HEAD~1")              # 没有这个文件的才提示怎么比两个版本
+        assert "没有「a.py..HEAD~1」这个文件" in out and "path" in out and "diff --git" not in out
+        (history / "a.py..HEAD~1").write_text("真叫这个名字\n", encoding="utf-8")      # 照字面找：真有这么个文件就给它，不当成范围
+        _git(history, "add", "-A")
+        _git(history, "commit", "-q", "-m", "名字像范围的")
+        assert git_show.func("HEAD:a.py..HEAD~1").strip() == "真叫这个名字"
+
+    def test_a_path_that_climbs_out_is_not_looked_up(self, twin):
+        """找文件用的 ls-tree 对「./../别处」照找不误：往上走的写法到不了它手里，到了也不认。"""
+        from src import tools_git
+        at = _git(twin.parent, "rev-parse", "HEAD")
+        assert tools_git._entry(str(twin), at, "src/a.py", 10)[1] == "blob" and tools_git._entry(str(twin), at, "src", 10)[1] == "tree"
+        for spelling in ("../legacy/proj/credentials.env", "src/../../secret/outside.txt", "..", "*.md", ":(top)secret/outside.txt", str(twin.parent / "secret" / "outside.txt")):
+            assert tools_git._entry(str(twin), at, spelling, 10) == ("", ""), spelling
+            assert tools_git._entry(str(twin), "", spelling, 10) == ("", ""), spelling
+        assert tools_git._entry(str(twin), "", "src/a.py", 10)[1] == "blob" and tools_git._entry(str(twin), "", "src", 10) == ("", "")
+
+    def _empty(self, repo, rev):
+        """把一个对象的文件截成空的（断电、磁盘坏了常见）。"""
+        h = _git(repo, "rev-parse", rev)
+        obj = repo / ".git" / "objects" / h[:2] / h[2:]
+        os.chmod(obj, 0o666)
+        obj.write_bytes(b"")
+
+    def test_a_broken_object_is_an_error_not_a_missing_version(self, history):
+        """rev-parse 不管为什么失败，最后一句几乎都是 Needed a single revision；前面的 error: 才是原因。"""
+        self._empty(history, "HEAD^{tree}")
+        for rev in ("HEAD:a.py", "HEAD:b.py", "HEAD"):
+            out = git_show.func(rev)
+            assert "git 执行出错" in out and "找不到" not in out and "那个版本里没有" not in out, (rev, out[:300])
+        self._empty(history, "HEAD")
+        for rev in ("HEAD~1", "HEAD~1..HEAD", "HEAD^", "HEAD:a.py"):
+            out = git_show.func(rev)
+            assert "git 执行出错" in out and "is empty" in out and "找不到" not in out, (rev, out[:300])
+
+    def test_a_broken_branch_file_and_a_broken_file_object(self, history):
+        (history / ".git" / "refs" / "heads" / "main").write_text("garbage\n", encoding="utf-8")
+        out = git_show.func("main")
+        assert "git 执行出错" in out and "broken ref" in out and "找不到" not in out
+        self._empty(history, "HEAD:a.py")
+        out = git_show.func("HEAD:a.py")
+        assert "git 执行出错" in out and "is empty" in out and "子模块" not in out and "没有「a.py」" not in out, out[:300]
+
+    def test_a_full_hash_that_does_not_exist_is_a_missing_version(self, history):
+        """rev-parse 对一个写全了的 hash 不看它在不在；下一步才发现没有。说的得是「找不到」，不是一句 git 的 bad object。"""
+        for rev in ("1234567890abcdef1234567890abcdef12345678", "1234567890abcdef1234567890abcdef12345678..HEAD", "1234567890abcdef1234567890abcdef12345678:a.py", "1234567"):
+            assert git_show.func(rev).startswith("找不到"), rev
+
+    @pytest.mark.parametrize("folder", ["blog for mom", "this repo only has docs", "plain"])
+    def test_words_in_a_folder_name_do_not_turn_an_error_into_a_missing_version(self, tmp_path, monkeypatch, folder):
+        """认不出版本的那几句按一行的开头认。按「里面有没有 log for / only has」认的话，报错里带着完整路径，文件夹叫这种名字
+        时配置坏了也成了「找不到这个版本」。在 worktree 里报错才带完整路径（主仓库的配置）。"""
+        from src import session as _session, state
+        repo, wt = tmp_path / folder / "repo", tmp_path / folder / "wt"
+        repo.mkdir(parents=True)
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.email", "t@example.com")
+        _git(repo, "config", "user.name", "测试")
+        (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "c1")
+        _git(repo, "worktree", "add", "-q", str(wt))
+        with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
+            f.write("\n[这不是合法的一节\n")
+        monkeypatch.setattr(state, "current_project", str(wt))
+        _session.get_active().project = str(wt)
+        out = git_show.func("HEAD")
+        assert out.startswith("git 执行出错") and folder in out and "找不到" not in out, out[:300]
+
+    def test_a_path_far_too_long_is_refused_as_that(self, history):
+        """四万字的路径：系统说「文件名太长」，以前被当成「git 未安装」。"""
+        for args in ({"rev": "HEAD:" + "a/" * 20000 + "x.py"}, {"rev": "HEAD", "path": "b" * 5000}):
+            out = git_show.func(**args)
+            assert out.startswith("失败：路径太长") and "未安装" not in out, out[:100]
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """系统里真正去打开路径的那几个入口换成记录器：碰到网络路径只记下来、当作找不到，不往下走（所以这条测试不联网）。"""
+    import ntpath
+    seen = []
+
+    def unc(path):
+        try:
+            text = os.fspath(path)
+        except TypeError:
+            return False
+        text = (text.decode("utf-8", "replace") if isinstance(text, bytes) else text).replace("/", "\\")
+        return text.startswith("\\\\") and text[2:4] not in ("?\\", ".\\") or text[4:8].upper() == "UNC\\"
+
+    def guard(owner, name, answer):
+        real = getattr(owner, name, None)
+        if real is None:
+            return
+
+        def wrapped(path, *a, **k):
+            if unc(path):
+                seen.append((name, os.fspath(path)))
+                return answer()
+            return real(path, *a, **k)
+        monkeypatch.setattr(owner, name, wrapped)
+
+    def missing():
+        raise OSError(2, "网络路径，没有去连", None, 53)
+
+    for owner, name, answer in ((ntpath, "_getfinalpathname", missing), (ntpath, "_nt_readlink", missing), (os, "stat", missing), (os, "lstat", missing),
+                                (ntpath, "exists", lambda: False), (ntpath, "lexists", lambda: False), (ntpath, "isdir", lambda: False), (ntpath, "isfile", lambda: False)):
+        guard(owner, name, answer)
+    return seen
+
+
+@pytest.mark.skipif(os.name != "nt", reason="网络路径（\\\\主机\\共享）是 Windows 的写法")
+class TestPathsOnAnotherHost:
+    """模型在路径里写 \\\\主机\\共享\\…：拒绝之前不能先让系统去连那台主机（一连就带着登录凭据去认证，对方不通还要等超时）。"""
+
+    def test_the_git_tools_refuse_it_without_touching_it(self, history, no_network):
+        for tool, args in ((git_show, {"rev": "HEAD://127.0.0.1/lingxi-test-nosuch/x.py"}), (git_show, {"rev": "HEAD", "path": "\\\\127.0.0.1\\lingxi-test-nosuch\\x.py"}),
+                           (git_show, {"rev": "HEAD", "path": "\\\\?\\UNC\\127.0.0.1\\lingxi-test-nosuch\\x.py"}), (git_log, {"path": "//127.0.0.1/lingxi-test-nosuch/x.py"}),
+                           (git_diff, {"path": "//127.0.0.1/lingxi-test-nosuch/x.py"}), (git_diff, {"path": "//127.0.0.1/lingxi-test-nosuch/中文 A/x.py"})):
+            no_network.clear()
+            out = tool.func(**args)
+            assert "超出项目范围" in out, (args, out[:200])
+            assert not no_network, (args, no_network[:3])
+        assert git_show.func("HEAD:a.py").strip() == "x = 2", "项目里的照常"
+
+    def test_with_files_changed_outside_the_project_it_still_is_not_touched(self, history, no_network, tmp_path_factory):
+        """这一轮改过项目外的文件时，git_diff 要拿路径和它们比一比：比的时候也不去问系统那个网络路径实际在哪。"""
+        from src import session as _session
+        outside = tmp_path_factory.mktemp("else") / "note.txt"
+        outside.write_text("改过\n", encoding="utf-8")
+        _session.get_verification()["outside_files"] = [str(outside)]
+        out = git_diff.func(path="//127.0.0.1/lingxi-test-nosuch/x.py")
+        assert "超出项目范围" in out and not no_network, no_network[:3]
+
+    def test_what_counts_as_another_host(self, tmp_path):
+        from src.tools_common import _path_inside, _reaches_elsewhere
+        here = str(tmp_path)
+        for path in ("\\\\srv\\share\\a.py", "//srv/share/a.py", "\\\\?\\UNC\\srv\\share\\a.py", "\\\\.\\UNC\\srv\\share\\a.py", "\\\\?\\GLOBALROOT\\Device\\Mup\\srv\\share\\a.py", "\\\\.\\pipe\\x"):
+            assert _reaches_elsewhere(path, here), path
+        for path in (here, os.path.join(here, "a.py"), "a.py", "C:\\x\\a.py", "\\\\?\\C:\\x\\a.py", "\\\\?\\Volume{1b3b1146-4076-11e1-84aa-806e6f6e6963}\\x", ""):
+            assert not _reaches_elsewhere(path, here), path
+        # 项目自己就在那个共享上的不算；别的共享、别的主机算
+        assert not _reaches_elsewhere("\\\\srv\\share\\proj\\a.py", "\\\\SRV\\Share\\proj") and not _reaches_elsewhere("//srv/share/proj/a.py", "Z:\\proj", "\\\\srv\\share\\proj")
+        assert _reaches_elsewhere("\\\\srv\\other\\a.py", "\\\\srv\\share\\proj") and _reaches_elsewhere("\\\\evil\\share\\proj\\a.py", "\\\\srv\\share\\proj")
+        assert _path_inside(os.path.join(here, "sub", "a.py"), here) and not _path_inside(os.path.join(here, "..", "x"), here)
 

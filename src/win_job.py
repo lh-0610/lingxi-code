@@ -64,6 +64,7 @@ class Group:
             proc = popen(*args, **kw)
             return proc, cls(proc)
         proc = popen(*args, **{**kw, "creationflags": kw.get("creationflags", 0) | 0x4})       # CREATE_SUSPENDED
+        group = None
         try:
             group = cls(proc)
             nt = ctypes.WinDLL("ntdll")
@@ -72,6 +73,14 @@ class Group:
                 raise OSError("挂起着起的进程没能放行")
         except BaseException:
             proc.kill()                  # 放不了行就别留着一个永远挂起的进程
+            if group is not None:        # 调用的人拿不到这个组和这几条管道了：在这里收掉，不然每失败一次漏一个句柄
+                group.close()
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except OSError:
+                    pass
             raise
         return proc, group
 

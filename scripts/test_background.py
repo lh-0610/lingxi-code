@@ -714,14 +714,58 @@ class TestWaitForOutputAfterThirdReview:
             out = read_background_output.func(bg_id, wait_for="never-printed", timeout=60)
             assert "可 2 秒没有新输出了" in out and time.monotonic() - start < 1.5
 
-    def test_a_short_wait_does_not_claim_it_is_still_writing(self, bg_env, tmp_path):
-        """timeout 比「静多久算数」短：到时间说的得是实情——它没在写，别劝模型再调一次。"""
+    def test_a_short_wait_does_not_claim_it_is_still_writing(self, bg_env, tmp_path, monkeypatch):
+        """timeout 比「静多久算数」短：到时间说的得是实情——它没在写。等不等得到这时候还说不准（没静够），再调一次会自己回来。"""
+        from src import tools_exec
+        monkeypatch.setattr(tools_exec, "_BG_WAIT_QUIET_S", 4)
         bg_id = self._holder(tmp_path)
         assert _wait_until_snap(bg_id, lambda s: s["output_idle_s"] > 1.5)
         out = read_background_output.func(bg_id, wait_for="never-printed", timeout=1)
         first = out.split("\n")[3]
-        assert "命令自己已经退出，它起的程序还开着输出，可已经" in first and "秒没有新输出了" in first and "多半等不到了" in first
-        assert "还在往这里写" not in first and "要接着等就再调一次" not in first
+        assert "命令自己已经退出，它起的程序还开着输出，可已经" in first and "秒没有新输出了" in first and "到 4 秒就不等了" in first
+        assert "还在往这里写" not in first and "多半" not in first
+        start = time.monotonic()
+        again = read_background_output.func(bg_id, wait_for="never-printed", timeout=60)
+        assert "可 4 秒没有新输出了" in again and time.monotonic() - start < 6, "再调一次，静够了就自己回来，不等满 60 秒"
+
+    def test_a_shell_that_worked_in_silence_and_then_left_is_still_waited_for(self, bg_env, tmp_path, monkeypatch):
+        """外壳一声不出地忙了一阵（装依赖、编译），起了服务就退，服务过几秒才说「起好了」。「安静了多久」只从最后一次输出算的话，
+        外壳一退就已经静够了，当场回「没有新输出」——服务这时候才刚起来。要从「最后一次输出」和「命令退出」里晚的那个算。"""
+        from src import tools_exec
+        monkeypatch.setattr(tools_exec, "_BG_WAIT_QUIET_S", 3)
+        service, launcher = tmp_path / "service.py", tmp_path / "launcher.py"
+        service.write_text("import time\ntime.sleep(2)\nprint('SERVER READY', flush=True)\ntime.sleep(40)\n", encoding="utf-8")
+        launcher.write_text("import subprocess, sys, time\nprint('preparing', flush=True)\ntime.sleep(5)\n"
+                            f"subprocess.Popen([sys.executable, '-u', {str(service)!r}])\n", encoding="utf-8")
+        bg_id = _bg_id_from(run_command.func(f'"{sys.executable}" -u "{launcher}"', background=True))
+        assert get_snapshot(bg_id)["exit_idle_s"] is None, "还在跑的时候没有「退出多久了」"
+        out = read_background_output.func(bg_id, wait_for="SERVER READY", timeout=40)         # 外壳还在忙的时候就开始等
+        assert "等到了「SERVER READY」" in out, out[:400]
+        snap = get_snapshot(bg_id)
+        assert snap["running"] is False and 0 <= snap["exit_idle_s"] < 30
+
+    def test_output_fed_from_outside_counts_as_output_too(self, bg_env, tmp_path):
+        """前台跑测试登记的任务：管道由调用方自己读、一行一行喂进来。「多久没有新输出了」也从最后一次喂的时候算，不是一直从启动算。"""
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        bg_id = background.start("sleep", proc, cwd=str(tmp_path), project=str(tmp_path), spawn_reader=False, external_output=True,
+                                 **background.capture_session_identity(session.current_session()))
+        time.sleep(1.2)
+        assert get_snapshot(bg_id)["output_idle_s"] > 1.0
+        background.append_output(bg_id, "跑完一条\n")
+        assert get_snapshot(bg_id)["output_idle_s"] < 0.8 and get_snapshot(bg_id)["output_total_lines"] == 1
+
+    def test_waiting_starts_after_the_shell_has_already_left(self, bg_env, tmp_path, monkeypatch):
+        """同一种命令，等外壳退了才开始等：它退之前静了 5 秒不算数，从退出那一刻起再给服务 3 秒。"""
+        from src import tools_exec
+        monkeypatch.setattr(tools_exec, "_BG_WAIT_QUIET_S", 3)
+        service, launcher = tmp_path / "service.py", tmp_path / "launcher.py"
+        service.write_text("import time\ntime.sleep(2)\nprint('SERVER READY', flush=True)\ntime.sleep(40)\n", encoding="utf-8")
+        launcher.write_text("import subprocess, sys, time\nprint('preparing', flush=True)\ntime.sleep(5)\n"
+                            f"subprocess.Popen([sys.executable, '-u', {str(service)!r}])\n", encoding="utf-8")
+        bg_id = _bg_id_from(run_command.func(f'"{sys.executable}" -u "{launcher}"', background=True))
+        assert _wait_until_snap(bg_id, lambda s: s["running"] is False)
+        out = read_background_output.func(bg_id, wait_for="SERVER READY", timeout=40)
+        assert "等到了「SERVER READY」" in out, out[:400]
 
     def test_the_snapshot_says_how_long_it_has_been_quiet(self, bg_env):
         bg_id = _bg_id_from(run_command.func(f'"{sys.executable}" -u -c "import time; print(1, flush=True); time.sleep(3); print(2, flush=True); time.sleep(30)"', background=True))

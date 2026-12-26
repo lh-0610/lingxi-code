@@ -177,7 +177,7 @@ def _spaced(full: str) -> str:
     """有的模型（qwen）写路径时爱在中文和英文之间加个空格：「拼PDF」写成「拼 PDF」。路上哪个文件夹没有、去掉这种空格正好有，就是它。
     只认文件夹，不认最后那个文件：新建「报告 V2.docx」不能变成盖掉「报告V2.docx」。"""
     folder, name = os.path.split(full)
-    if not _EDGE.search(folder) or os.path.isdir(folder):
+    if not _EDGE.search(folder) or _reaches_elsewhere(full, _project_cwd()) or os.path.isdir(folder):
         return full
     parts = os.path.normpath(folder).split(os.sep)
     here = parts[0] + os.sep
@@ -189,12 +189,37 @@ def _spaced(full: str) -> str:
     return os.path.join(here, name) if os.path.isdir(here) else full
 
 
+def _share(path: str) -> str:
+    """网络路径的「主机\\共享」那一截（小写）；不是网络路径是空串。"""
+    text = path.replace("/", "\\")
+    if text[:4] in ("\\\\?\\", "\\\\.\\") and text[4:8].upper() == "UNC\\":
+        text = "\\\\" + text[8:]
+    if not text.startswith("\\\\") or text[:4] in ("\\\\?\\", "\\\\.\\"):
+        return ""
+    return "\\".join(text[2:].split("\\")[:2]).casefold()
+
+
+def _reaches_elsewhere(path: str, *roots: str) -> bool:
+    """path 指到别的主机上去了（\\\\主机\\共享\\…，roots 都不在那个共享上），或者是设备路径（\\\\.\\、\\\\?\\ 开头又不是「盘符:\\」）。
+
+    这种路径不能拿去问系统「它实际在哪」：系统一去连那台主机，就带着登录凭据去认证，对方不通还要等网络超时——模型写一个
+    路径就能让这台电脑去连别人的机器。它们本来也不会在项目里。"""
+    text = path.replace("/", "\\")
+    if text[:4] in ("\\\\?\\", "\\\\.\\") and text[4:8].upper() != "UNC\\":
+        return not (len(text) > 6 and text[4].isalpha() and text[5:7] == ":\\" or text[4:11].casefold() == "volume{")     # 本机的盘：盘符、没有盘符的卷
+    share = _share(text)
+    return bool(share) and all(share != _share(root) for root in roots)
+
+
 def _path_inside(path: str, root: str) -> bool:
     if not path or not root:
         return False
     try:
+        root_abs = os.path.abspath(root)
+        root_real = os.path.normcase(os.path.realpath(root_abs))
+        if _reaches_elsewhere(os.path.abspath(path), root_abs, root_real):       # 先看 root（项目自己的地方），path 指到别处的就不去碰
+            return False
         path_real = os.path.normcase(os.path.realpath(os.path.abspath(path)))
-        root_real = os.path.normcase(os.path.realpath(os.path.abspath(root)))
         return os.path.commonpath([path_real, root_real]) == root_real
     except (OSError, ValueError):
         return False

@@ -444,7 +444,9 @@ def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
             return None, ""
         partial = snap["output_partial"] or ""
         mark = (snap["output_total_chars"], len(partial))
-        fresh = time.monotonic() - snap.get("output_idle_s", 0.0)        # 最后一次有输出的时刻：这次调用之前就静了多久也算在内
+        silent, left = snap.get("output_idle_s", 0.0), snap.get("exit_idle_s")      # 多久没写了（这次调用之前的也算）；命令自己退出多久了
+        # 「安静」从这两个时刻里晚的那个算：外壳一声不出地忙了十几秒、起了服务就退，服务这时候才刚起来——只看「多久没写」的话当场就回了
+        fresh = time.monotonic() - (silent if left is None else min(silent, left))
         if mark != seen:                                 # 有新输出才重新找：缓冲可能有几十万字
             seen = mark
             if needle in flat("".join(snap["output_tail"]) + partial):
@@ -463,9 +465,10 @@ def _wait_for_output(bg_id, owner_id, want: str, seconds) -> tuple:
             return snap, "（用户按了停止，没有接着等）"
         if time.monotonic() - start >= limit:
             if snap["running"] is False:             # 命令自己退了：看这段时间它起的程序到底写没写，别把占着管道不出声的说成「还在写」
-                quiet = int(time.monotonic() - fresh)
-                still = (f"命令自己已经退出，它起的程序还开着输出，可已经 {quiet} 秒没有新输出了" if quiet >= limit else "命令自己已经退出，它起的程序还在往这里写")
-                return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，{still}。" + (lost or ("要接着等就再调一次" if quiet < limit else "多半等不到了")) + "）"
+                still = (f"命令自己已经退出，它起的程序还开着输出，可已经 {int(silent)} 秒没有新输出了" if silent >= limit else "命令自己已经退出，它起的程序还在往这里写")
+                # 走到这里，离它退出或者上一次输出还不到 _BG_WAIT_QUIET_S 秒（到了的话上面已经回了）：等不等得到现在说不准，
+                # 再调一次的话，一直没动静到那时候就自己回来
+                return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，{still}。" + (lost or f"要接着等就再调一次（一直没动静的话，到 {_BG_WAIT_QUIET_S} 秒就不等了）") + "）"
             return snap, f"（等了 {limit} 秒，输出里还没有「{shown}」，命令还在跑。" + (f"{lost}" if lost else "要接着等就再调一次") + "）"
         time.sleep(_BG_WAIT_POLL_S)
 

@@ -304,6 +304,8 @@ def append_output(bg_id, text):
     with _LOCK:
         task = _tasks.get(bg_id)
         if task is not None:
+            if text:
+                task.last_output_mono = time.monotonic()         # 和自己读管道的任务一样记着：「多久没有新输出了」不能一直从启动算
             _append_output_locked(task, text)
 
 
@@ -360,6 +362,8 @@ def _snapshot_locked(task):
         "read_error": task.read_error, "output_complete": task.reader_done.is_set(),
         "output_partial": _decode_chunk(task.partial), "accepts_input": _input_of(task.proc) is not None,
         "output_idle_s": max(0.0, time.monotonic() - task.last_output_mono),      # 多久没有新输出了
+        # 命令自己退出多久了（还在跑是 None）。它退了、它起的程序还开着输出时，「安静了多久」要从这两个时刻里晚的那个算
+        "exit_idle_s": None if ended is None else max(0.0, time.monotonic() - task.started_mono - (task.elapsed_final or 0.0)),
         "output_tail": list(task.output), "output_chars": task.output_chars,
         "output_total_lines": task.output_total_lines,
         "output_total_chars": task.output_total_chars,

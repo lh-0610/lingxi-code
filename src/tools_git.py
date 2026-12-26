@@ -10,7 +10,7 @@ from langchain_core.tools import tool
 
 from . import win_rights
 from .limits import GIT_DIFF_OVERVIEW_MAX_CHARS
-from .tools_common import _project_cwd, _resolve_path, _shown_path, confined, seen_from, work_root
+from .tools_common import _project_cwd, _reaches_elsewhere, _resolve_path, _shown_path, confined, seen_from, work_root
 from .verification import covers as _v_covers
 from .verification import mark_diff_reviewed as _v_mark_diff_reviewed
 from .verification import record_diff_files as _v_record_diff_files
@@ -139,10 +139,15 @@ def _changed_outside_project(resolved: str) -> bool:
     try:
         from . import session as _session
         v = _session.get_verification()
+        outside, located = v.get("outside_files") or [], v.get("dirty_abs") or {}
+        if not outside:
+            return False
+        if _reaches_elsewhere(resolved, _project_cwd()):
+            # 指到别的主机上的：只按写法比，不去问系统它实际在哪——那要去连那台主机，而这个路径是模型写的
+            plain = os.path.normcase(os.path.abspath(resolved))
+            return any(os.path.normcase(os.path.abspath(located.get(f) or f)) == plain for f in outside)
         real = os.path.normcase(os.path.realpath(resolved))
-        located = v.get("dirty_abs") or {}
-        return any(os.path.normcase(os.path.realpath(located.get(f) or f)) == real
-                   for f in (v.get("outside_files") or []))
+        return any(os.path.normcase(os.path.realpath(located.get(f) or f)) == real for f in outside)
     except Exception:
         return False
 
@@ -394,7 +399,8 @@ def _diff_char_limit(path: str, max_chars) -> tuple[int, bool]:
         limit = max(1000, int(max_chars))
     except (TypeError, ValueError):
         limit = GIT_DIFF_OVERVIEW_MAX_CHARS
-    single = bool(path) and not os.path.isdir(_resolve_path(path))
+    full = _resolve_path(path) if path else ""
+    single = bool(path) and (_reaches_elsewhere(full, _project_cwd()) or not os.path.isdir(full))          # 指到别的主机上的不去碰，反正看不了
     return (limit if single else min(limit, GIT_DIFF_OVERVIEW_MAX_CHARS)), single
 
 
@@ -867,18 +873,81 @@ def _shown_text(raw: bytes, cut: bool = False) -> str:
 _PARTIAL_CLONE = "这个仓库是部分克隆的（克隆时带了 --filter），要看的内容还没取到本机。这个工具不会自己联网去取；要看就用 run_command 跑 git show / git diff，会先问用户。"
 # git_show 起的每一条 git 都带着：不验签名（gpg）、不问 fsmonitor（看暂存区的那份文件时会去起它配的程序）
 _SHOW_GIT = (*_GIT, "-c", "log.showSignature=false", "-c", "core.fsmonitor=false")
-_NO_SUCH_REV = ("unknown revision", "bad revision", "ambiguous argument", "needed a single revision", "not a valid object name", "invalid object name",
-                "does not exist in", "exists on disk, but not in", "no such ref", "log for ", "only has ", "no upstream", "no such branch", "not a valid ref")
+# rev-parse 说「认不出这个版本」的那几句，按一行的开头认（小写）。不按「里面有没有这个词」认：别的报错里带着完整路径，
+# 文件夹叫 blog for mom、this repo only has docs 的时候，配置坏了也成了「找不到这个版本」
+_NO_SUCH_REV = ("fatal: needed a single revision", "fatal: ambiguous argument '", "fatal: bad revision '", "fatal: not a valid object name", "fatal: invalid object name",
+                "fatal: path '", "fatal: no such ref", "fatal: log for '", "fatal: no upstream configured for branch", "fatal: no such branch",
+                "fatal: head does not point to a branch", "fatal: upstream branch '")
+_HASH = r"[0-9a-f]{40,64}"
+_PATH_MAX_CHARS = 1000
 
 
 class _ShowFailed(Exception):
     """git_show 做不下去了，str() 就是回给模型的那句话。"""
 
 
+def _took_too_long(what: str) -> _ShowFailed:
+    return _ShowFailed(f"git 执行超时（{_SHOW_TIMEOUT_S}s）：{what}。")
+
+
 def _is_partial_clone(cwd, seconds) -> bool:
     """是不是部分克隆：看仓库配置，不看报错里有没有 promisor 这个词（文件名里也可能有）。"""
     raw, _whole, code, _err, _late = _git_capture([*_SHOW_GIT, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], cwd, 2000, seconds)
     return code == 0 and bool(raw.strip())
+
+
+def _kind(cwd, obj, seconds) -> tuple:
+    """(这个对象是什么：commit / tree / blob / tag；仓库里没有、读不出来是空串, git 的原话)。obj 是换出来的 hash。"""
+    raw, _whole, code, err, late = _git_capture([*_SHOW_GIT, "cat-file", "-t", obj], cwd, 40, seconds)
+    if late:
+        raise _took_too_long("看一个对象是什么用了太久")
+    kind = raw.decode("ascii", "replace").strip()
+    return (kind if code == 0 and kind in ("commit", "tree", "blob", "tag") else ""), err.strip()
+
+
+def _commits(cwd, hashes, seconds) -> list | None:
+    """这几个 hash 各自指着的提交（带说明的标签剥到它标的提交）；有一个不是提交就是 None。
+
+    交给 show / diff 的「版本」只能是提交。给它一棵树，--relative 只按「项目目录的名字」筛：仓库别处有个同名的子目录，里面的文件
+    就当成项目里的给出来了；给它一个文件的对象，给的就是那个文件——项目外的也一样。"""
+    import re
+    if not all(re.fullmatch(_HASH, h) for h in hashes):
+        return None
+    raw, _whole, code, _err, late = _git_capture([*_SHOW_GIT, "rev-parse", *(h + "^{commit}" for h in hashes)], cwd, 200 * len(hashes), seconds)
+    if late:
+        raise _took_too_long("认这几个版本用了太久")
+    found = raw.decode("ascii", "replace").split()
+    return found if code == 0 and len(found) == len(hashes) and all(re.fullmatch(_HASH, f) for f in found) else None
+
+
+def _entry(cwd, at, spelling, seconds) -> tuple:
+    """那个版本里（at 是提交的 hash；空串是暂存区），项目根下 spelling 这个路径记着什么：(对象的 hash, blob / tree / commit)；没有是 ("", "")。
+    commit 是子模块的记号：上层仓库只记着子模块停在哪个提交。
+
+    路径照字面找（ls-tree / ls-files，不认通配符）。交给 rev-parse 的话，名字里的 .. 会被它拆成一个范围去认——[...slug] 这种文件就看不了。
+    只认「回来的名字和要找的一字不差」的那一条：写了往上走的路径（../）它也照找，那就出了项目。"""
+    import re
+    if not spelling:                                     # 项目根自己。暂存区里没有「目录」这种东西
+        found = _rev_hash(cwd, f"{at}:./", seconds) if at else ""
+        return (found, "tree") if found else ("", "")
+    if os.path.isabs(spelling) or ".." in spelling.replace("\\", "/").split("/"):
+        return "", ""
+    cmd = [*_SHOW_GIT, "ls-tree", "-z", at, "--", "./" + spelling] if at else [*_SHOW_GIT, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", "./" + spelling]
+    raw, whole, code, err, late = _git_capture(cmd, cwd, 200000, seconds)
+    if late:
+        raise _took_too_long("在那个版本里找这个文件用了太久")
+    if whole and code != 0:                              # 那个版本的目录读不出来：部分克隆里没取到，或者对象坏了
+        raise _ShowFailed(_PARTIAL_CLONE if _is_partial_clone(cwd, seconds) else f"git 执行出错: {err.strip()[:2000] or '未知错误'}")
+    for record in raw.decode("utf-8", "replace").split("\0"):
+        meta, tab, name = record.partition("\t")
+        fields = meta.split(" ")
+        if not tab or name != spelling or len(fields) != 3:
+            continue
+        if at and re.fullmatch(_HASH, fields[2]) and fields[1] in ("blob", "tree", "commit"):
+            return fields[2], fields[1]
+        if not at and fields[2] == "0" and re.fullmatch(_HASH, fields[1]):          # 模式 hash 第几份：只要没冲突的那一份
+            return fields[1], "commit" if fields[0] == "160000" else "blob"
+    return "", ""
 
 
 def _rev_hash(cwd, rev, seconds=10.0) -> str:
@@ -891,14 +960,16 @@ def _rev_hash(cwd, rev, seconds=10.0) -> str:
     import re
     raw, _whole, code, stderr, late = _git_capture([*_SHOW_GIT, "rev-parse", "--verify", "--end-of-options", rev], cwd, 200, seconds)
     found = raw.decode("ascii", "replace").strip()
-    if code == 0 and re.fullmatch(r"[0-9a-f]{40,64}", found):
+    if code == 0 and re.fullmatch(_HASH, found):
         return found
-    low = stderr.lower()
     if late:
-        raise _ShowFailed(f"git 执行超时（{_SHOW_TIMEOUT_S}s）：「{rev[:60]}」认了这么久还没认出来。写成 hash 或者分支名再试。")
-    if "not a git repository" in low:
+        raise _took_too_long(f"「{rev[:60]}」认了这么久还没认出来。写成 hash 或者分支名再试")
+    if "not a git repository" in stderr.lower():
         raise _ShowFailed("当前项目不是 git 仓库。")
-    if stderr.strip() and not any(w in low for w in _NO_SUCH_REV):
+    # 认不出的时候 git 只说那一句。还说了别的（error: 对象文件是空的、warning: 分支文件坏了、配置读不了……），那就是出错了：
+    # 最后一句照样是「Needed a single revision」，只看它的话仓库坏了也成了「没有这个版本」
+    said = [line.strip() for line in stderr.splitlines() if line.strip() and not line.lstrip().lower().startswith("hint:")]
+    if any(not line.lower().startswith(_NO_SUCH_REV) for line in said):
         raise _ShowFailed(f"git 执行出错: {stderr.strip()[:2000]}")
     return ""
 
@@ -942,8 +1013,10 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
         if blob and path:
             return "失败：rev 写成「版本:文件」时已经点名了文件，path 留空。"
         rest = inside[2:] if len(inside) > 2 and inside[0].isalpha() and inside[1] == ":" and inside[2] in "\\/" else inside      # 盘符的冒号不算
-        if blob and (":" in rest or any(".." in part and part != ".." for part in rest.replace("\\", "/").split("/"))):
+        if blob and ":" in rest:
             return "失败：「版本:文件」只能看一个版本里的一个文件。要比一个文件的两个版本，rev 写范围（如 HEAD~2..HEAD），文件写在 path 里。"
+        if len(inside if blob else path or "") > _PATH_MAX_CHARS:
+            return f"失败：路径太长（超过 {_PATH_MAX_CHARS} 字）。"
         path = _shown_path(inside if blob else path)
         resolved, cwd = confined(path)
         if not cwd:
@@ -954,22 +1027,45 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
         left = lambda: max(0.5, deadline - time.monotonic())                                                              # noqa: E731
         known = lambda one: _rev_hash(cwd, one, left())                                                                   # noqa: E731
 
+        def commits(*written) -> list:
+            """模型写的这几个版本各自指着哪个提交。认不出、或者认出来的不是提交（一棵树、一个文件的对象），都到此为止。"""
+            found = [known(one) for one in written]
+            if not all(found):
+                raise _ShowFailed(gone)
+            if peeled := _commits(cwd, found, left()):
+                return peeled
+            for one, obj in zip(written, found):
+                kind, said = _kind(cwd, obj, left())
+                if not kind and any(line.lstrip().lower().startswith("error:") for line in said.splitlines()):
+                    raise _ShowFailed(f"git 执行出错: {said[:2000]}")       # 对象在，可是坏了（文件是空的、解不开）：不是「没有这个版本」
+                if not kind:                             # 写了一个完整的 hash，仓库里没有这个对象
+                    raise _ShowFailed(gone)
+                if kind != "commit":
+                    what = {"tree": "一个目录", "blob": "一个文件的内容"}.get(kind, "别的东西")
+                    raise _ShowFailed(f"失败：「{one}」不是一个提交，是{what}。版本要写提交（hash、分支名、标签、HEAD~1）；"
+                                      "看某个版本里的文件或目录，rev 写成「版本:路径」（如 HEAD~1:src/a.py）。")
+            raise _ShowFailed(f"git 执行出错: 认不出「{rev[:60]}」指着哪个提交。")
+
         # 不跑仓库配置里的外部程序（diff 驱动、textconv、子模块里的 diff 驱动；gpg 和 fsmonitor 在 _SHOW_GIT 里关了）：这个工具不问就执行
         plain = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short"]
         if blob:
-            at = known(version) if version else ""
-            if version and not at:
-                return gone
+            at = commits(version)[0] if version else ""
             # 文件也先换成对象的 hash 再去看：到 show 手里的没有一个字是模型写的
-            thing = next((found for spelling in _blob_spellings(cwd, path, resolved) if (found := known(f"{at}:./{spelling}"))), "")
+            thing, kind = next((found for s in _blob_spellings(cwd, path, resolved) if (found := _entry(cwd, at, s, left()))[0]), ("", ""))
             if not thing:
-                return f"「{version or '暂存区'}」那个版本里没有「{path}」这个文件（路径从项目根算）。"
+                two = any(".." in part and part != ".." for part in path.replace("\\", "/").split("/"))
+                return (f"「{version or '暂存区'}」那个版本里没有「{path}」这个文件（路径从项目根算）。"
+                        + ("要比一个文件的两个版本，rev 写范围（如 HEAD~2..HEAD），文件写在 path 里。" if two else ""))
+            # 那一项是子模块的记号时，它记着的是一个提交：把它交给 show，出来的是那个提交的整个补丁，不分项目内外
+            if kind == "commit":
+                return f"「{path}」在那个版本里是个子模块：上层仓库只记着它停在哪个提交，文件在子模块自己的仓库里，这里看不了。"
             cmd = [*_SHOW_GIT, "show", *plain, "--end-of-options", thing]
         elif ranged:
             left_end, dots, right_end = rev.partition("...") if "..." in rev else rev.partition("..")
-            ends = [known(one or "HEAD") for one in (left_end, right_end)]
-            if not all(ends):
-                return gone
+            # 「版本:路径」不去认：那是从仓库根算的路径，认了就等于告诉模型项目外面有没有这个文件
+            if any(":" in one and not one.startswith(":/") for one in (left_end, right_end)):
+                return "失败：范围的两头要写提交（hash、分支名、标签、HEAD~1），不能是「版本:文件」。要比一个文件的两个版本，rev 写范围（如 HEAD~2..HEAD），文件写在 path 里。"
+            ends = commits(left_end or "HEAD", right_end or "HEAD")
             if dots == "...":                            # 从分叉的地方算起：自己找出那个分叉点，交给 diff 的还是两个 hash
                 raw, _whole, code, err, late = _git_capture([*_SHOW_GIT, "merge-base", "--end-of-options", *ends], cwd, 200, left())
                 if code == 1 and not late:
@@ -979,9 +1075,7 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
                 ends[0] = raw.decode("ascii", "replace").strip()
             cmd = [*_SHOW_GIT, "diff", "--relative", "--stat", "--patch", *plain, "--end-of-options", *ends]
         else:
-            at = known(rev)
-            if not at:
-                return gone
+            at = commits(rev)[0]
             cmd = [*_SHOW_GIT, "show", "--relative", "--stat", "--patch", *plain, "--date=short", "--format=%h %an %ad%n%s%n%b", "--end-of-options", at]
         cmd.append("--")
         if path and not blob:
@@ -997,12 +1091,10 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
             low = stderr.lower()
             if "not a git repository" in low:
                 return "当前项目不是 git 仓库。"
-            # 版本和文件都认得、内容却拿不出来：部分克隆里没取到本机；不是部分克隆，那它就不是这个仓库里的东西（子模块在上层只记着一个提交号）
-            if any(w in low for w in ("bad object", "could not get object info", "unable to read", "missing blob", "could not fetch", "lazy fetching disabled")):
-                if _is_partial_clone(cwd, left()):
-                    return _PARTIAL_CLONE
-                if blob:
-                    return f"「{rev}」的内容不在这个仓库里（它多半是个子模块：上层仓库只记着它在哪个提交，文件在子模块自己的仓库里）。"
+            # 版本都认得、内容却拿不出来：部分克隆里没取到本机（是不是子模块，上面换出 hash 的时候已经看过了）
+            if any(w in low for w in ("bad object", "could not get object info", "unable to read", "missing blob", "could not fetch", "lazy fetching disabled")) \
+                    and _is_partial_clone(cwd, left()):
+                return _PARTIAL_CLONE
             return f"git 执行出错: {stderr.strip()[:2000] or '未知错误'}"
         if blob and b"\0" in raw[:8192]:
             return f"「{rev}」是二进制文件，不显示内容。"

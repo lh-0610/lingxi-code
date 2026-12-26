@@ -38,27 +38,39 @@ def _called(history) -> dict:
     return out
 
 
-def _as_sent(sess, history) -> tuple:
-    """(现在真正要发的那一份, 是不是压缩过, 还在发的里面折着几条工具结果, 涨过多少会再折一批——只算消息；算不出是 0)。
+def _as_sent(sess, history) -> dict:
+    """现在真正要发的那一份，和算它时顺带知道的几样：
+    sent 要发的消息；compacted 是不是压缩过；folded 还在发的里面折着几条工具结果；line 涨过多少会再折一批（只算消息，算不出是 0）；
+    more 现在就发的话还会再折几条；tools / count 工具说明占多少、有几个工具。
 
-    发送那几步读的是「这条线程现在绑着的会话」的摘要、折过的名单和模型：先把线程绑到 sess 上再算，算完放回去——
-    不然前台是另一个会话时，算出来的是那一个的。"""
+    发送那几步读的是「这条线程现在绑着的会话」的摘要、折过的名单、模型和工具表：先把线程绑到 sess 上再算，算完放回去——
+    不然前台是另一个会话时，算出来的是那一个的。工具说明也在这里面算：知识库会话只带一个工具，和普通会话差两万多。"""
     from .. import session as _session
     from .. import state, streaming
+    out = {"sent": list(history), "compacted": False, "folded": 0, "line": 0, "more": 0, "tools": 0, "count": 0}
     before = _session.get_bound()
     _session.bind_thread(sess)
     try:
+        out["tools"] = streaming._tools_overhead_tokens()
+        try:
+            out["count"] = len(streaming._bound_tools())
+        except Exception:
+            pass
         budget = streaming._current_history_budget()
         covered = streaming._summary_in_use(history, budget)
         unfolded = streaming._with_summary(history, covered) if covered else list(history)
         going = {getattr(m, "tool_call_id", None) for m in unfolded}
         folded = [i for i in (getattr(state, "evicted_tool_results", None) or []) if i in going]      # 被摘要盖住的那些不再发，不算
         sent = streaming._trim_tool_results(unfolded, list(folded), high=float("inf"), low=0)[0] if folded else unfolded
-        return list(sent), bool(covered), len(folded), int(streaming._trim_watermarks(budget)[0])
+        high, low = streaming._trim_watermarks(budget)
+        # 过了线不等于折得动：占地方的是用户贴的字、最近几条结果时一条都折不了。拿一份副本照发送时的办法试一遍，折得动才说会折
+        more = streaming._trim_tool_results(unfolded, list(folded), high=high, low=low, hard_limit=budget)[1]
+        out.update(sent=list(sent), compacted=bool(covered), folded=len(folded), line=int(high), more=int(more))
     except Exception:                                    # 算不出来就按完整的记录给，总比报错强
-        return list(history), False, 0, 0
+        pass
     finally:
         _session.restore_bound(before)
+    return out
 
 
 def breakdown(sess) -> dict:
@@ -67,7 +79,8 @@ def breakdown(sess) -> dict:
 
     from .. import streaming
     whole = list(getattr(sess, "chat_history", None) or [])
-    history, compacted, folded, line = _as_sent(sess, whole)
+    seen = _as_sent(sess, whole)
+    history, compacted, folded, line, tools, count = (seen[k] for k in ("sent", "compacted", "folded", "line", "tools", "count"))
     est = lambda msgs: streaming._estimate_tokens(msgs)                                                                    # noqa: E731
     lead = history[:1] if history and isinstance(history[0], SystemMessage) else []
     rest = history[len(lead):]
@@ -79,18 +92,13 @@ def breakdown(sess) -> dict:
     pictures = sum(_images(m) for m in rest)
     names = _called(whole)
     each = sorted(((est([m]) - 1000 * _images(m), names.get(getattr(m, "tool_call_id", ""), "工具结果")) for m in results), reverse=True)
-    tools = streaming._tools_overhead_tokens()
-    try:
-        count = len(streaming._bound_tools())
-    except Exception:
-        count = 0
     parts = [("系统提示（含项目说明、记忆、手册目录）", est(lead), 0), (f"工具说明（{count} 个工具）" if count else "工具说明", tools, 0),
              ("你说的", est(mine) - 1000 * sum(_images(m) for m in mine), len(mine)), ("灵犀说的（含思考和调用工具的参数）", est(said), len(said)),
              ("工具结果", sum(t for t, _name in each), len(results)), ("图片", 1000 * pictures, pictures),
              ("摘要和内部提示", est(other) - 1000 * sum(_images(m) for m in other), len(other))]
     parts = [(what, max(0, int(n)), many) for what, n, many in parts]
     total = sum(n for _what, n, _many in parts)
-    return {"total": total, "window": context_window_of(sess), "line": line + tools if line else 0, "compacted": compacted, "folded": folded,
+    return {"total": total, "window": context_window_of(sess), "line": line + tools if line else 0, "more": seen["more"], "compacted": compacted, "folded": folded,
             "record": tools + est(whole) if compacted or folded else total,      # 完整的对话记录有多大（没压、没折过时就是 total）
             "parts": [p for p in sorted(parts, key=lambda p: -p[1]) if p[1] or p[2]], "biggest": [(name, n) for n, name in each[:BIGGEST] if n > 0]}
 
@@ -102,8 +110,10 @@ def text(sess) -> str:
     head = f"上下文（估算）：现在发给模型的约 {_short(total)}"
     if window:
         head += f"，是模型窗口 {_short_window(window)} 的 {max(1, round(total * 100 / window)) if total else 0}%"
-    if b["line"] and total > b["line"]:                  # 已经过线了：这个数不会原样发出去，下一次发送前就会再折
-        head += f"；已经超过约 {_short(b['line'])} 的回收线，下一次发送前会再把一批较早的大工具结果折成一行"
+    if b["line"] and total > b["line"] and b["more"]:    # 已经过线了：这个数不会原样发出去，下一次发送前就会再折
+        head += f"；已经超过约 {_short(b['line'])} 的回收线，下一次发送前会再把 {b['more']} 条较早的大工具结果折成一行"
+    elif b["line"] and total > b["line"]:                # 过了线，可没有折得动的（占地方的是你说的话、最近几条结果）：别说会折
+        head += f"；已经超过约 {_short(b['line'])} 的回收线，可是没有能再折的较早的大工具结果了"
     elif b["line"]:
         head += f"；涨过约 {_short(b['line'])} 会自动把较早的大工具结果折成一行"
     lines = [head + "。"]

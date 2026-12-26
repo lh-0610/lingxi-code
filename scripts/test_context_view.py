@@ -177,5 +177,56 @@ def test_above_the_trim_line_it_does_not_say_this_is_what_will_be_sent(monkeypat
     session.set_active(s)
     s.chat_history = _long(60)
     first = context_view.text(s).splitlines()[0]
-    assert "已经超过约" in first and "下一次发送前会再把一批" in first and "涨过约" not in first
+    assert "已经超过约" in first and "下一次发送前会再把" in first and "涨过约" not in first
+
+
+# ── 第四轮评审（2026-12-27）──
+
+def test_the_fold_it_promises_is_the_one_sending_would_do(monkeypatch):
+    """说「下一次发送前会再折 N 条」，N 是照发送时的办法在副本上试出来的，和真发的时候折的一样多；试折不记进会话。"""
+    _setup(monkeypatch, window=400_000, budget=100_000)
+    s = session.Session()
+    session.set_active(s)
+    s.chat_history = _long(60)
+    b = context_view.breakdown(s)
+    high, low = streaming._trim_watermarks(100_000)
+    real = streaming._trim_tool_results(list(s.chat_history), [], high=high, low=low, hard_limit=100_000)[1]
+    assert real > 0 and b["more"] == real and f"下一次发送前会再把 {real} 条" in context_view.text(s).splitlines()[0]
+    assert not s.evicted_tool_results, "只是试一遍"
+
+
+def test_above_the_line_with_nothing_to_fold_it_does_not_promise_a_fold(monkeypatch):
+    """过了回收线不等于折得动：占地方的是用户贴的字，真去折是 0 条。那就不能说「下一次发送前会再折一批」。"""
+    _setup(monkeypatch, window=400_000, budget=100_000)
+    s = session.Session()
+    session.set_active(s)
+    s.chat_history = [SystemMessage(content="s"), HumanMessage(content="贴进来的日志 " * 60_000), AIMessage(content="看过了。")]
+    high, low = streaming._trim_watermarks(100_000)
+    assert streaming._trim_tool_results(list(s.chat_history), [], high=high, low=low, hard_limit=100_000)[1] == 0
+    b = context_view.breakdown(s)
+    first = context_view.text(s).splitlines()[0]
+    assert b["total"] > b["line"] > 0 and b["more"] == 0
+    assert "已经超过约" in first and "没有能再折的" in first and "下一次发送前" not in first and "涨过约" not in first
+
+
+def test_the_tools_counted_are_those_of_the_conversation_it_was_given(monkeypatch):
+    """工具说明也按给它的那个会话算：前台是知识库会话（只带查资料的工具）时去看另一个会话，不能拿前台的工具表。
+    这里不把算工具的两个函数换成常数——换了就看不出它们读的是哪个会话。"""
+    from src import tools
+    monkeypatch.setattr(streaming, "_current_history_budget", lambda: 180_000)
+    monkeypatch.setattr(context_view, "context_window_of", lambda sess: 200_000)
+    front, other = session.Session(), session.Session()
+    front.rag_mode = True
+    front.chat_history = [SystemMessage(content="s"), HumanMessage(content="你好")]
+    other.chat_history = [SystemMessage(content="s"), HumanMessage(content="你好")]
+    session.set_active(front)
+
+    def tools_line(sess):
+        return next((what, n) for what, n, _many in context_view.breakdown(sess)["parts"] if what.startswith("工具说明"))
+
+    few, many = len(tools.build_rag_tools()), len(tools.build_all_tools())
+    assert few < many
+    assert tools_line(other)[0] == f"工具说明（{many} 个工具）" and tools_line(front)[0] == f"工具说明（{few} 个工具）"
+    assert tools_line(other)[1] > tools_line(front)[1] * 3
+    assert session.get_active() is front and session.get_bound() is None
 
