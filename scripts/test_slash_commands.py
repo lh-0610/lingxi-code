@@ -597,3 +597,25 @@ def test_shipped_ones_name_agents_that_exist(dirs):
             continue
         [name] = set(re.findall(r"agent 写「(.+?)」", c.body))
         assert agent_defs.find(name).source == agent_defs.BUILTIN
+
+
+def test_shipped_ones_only_name_tools_that_exist(dirs):
+    """自带的几段话里点名的工具都得真有：工具改了名、去掉了，这里的话就成了让模型去调一个没有的东西。"""
+    import re
+    from src.tools import ALL_TOOLS
+    have = {t.name for t in ALL_TOOLS} | {"explore"}
+    for c in sc.SHIPPED:
+        named = set(re.findall(r"(?<![\w./-])[a-z]+(?:_[a-z]+)+(?![\w.-])", c.body))
+        assert named <= have, (c.name, named - have)
+    assert {"get_project_instructions", "code_map"} <= set(re.findall(r"[a-z_]+", sc.find("init").body))
+
+
+def test_init_writes_the_project_guide(dirs):
+    """/init：没有项目说明就新建 AGENTS.md，有就在那一份上改；后面带的话是特别要写进去的。"""
+    mine, proj, project = dirs
+    kind, full, label = sc.resolve("/init 重点写怎么跑测试")
+    assert (kind, label) == ("custom", "/init 重点写怎么跑测试") and "特别要写进去的：重点写怎么跑测试\n" in full and sc.ARGS_TOKEN not in full
+    assert "AGENTS.md" in full and "CLAUDE.md" in full and ".lingxirules" in full and "不另起一份" in full
+    assert "特别要写进去的：\n（上面空着" in sc.resolve("/init")[1]
+    assert "/init　读一遍这个项目" in sc.help_text(project)
+

@@ -91,6 +91,20 @@ issue：$ARGUMENTS
 
 最后给我 PR 的地址，和你拿不准的地方。"""
 
+_INIT = """给这个项目写一份项目说明（已经有就更新它）。以后在这个项目里的每次对话都会带上它。
+特别要写进去的：$ARGUMENTS
+（上面空着：照下面的来。）
+
+1. 先用 get_project_instructions 看有没有现成的（项目根的 AGENTS.md、CLAUDE.md、.lingxirules）。有就在那一份上改，不另起一份；都没有就新建 AGENTS.md（Codex、Claude Code 这些别的工具也认这个名字）。
+2. 把项目弄清楚，要读的多就派 explore：README、构建和依赖文件（package.json、pyproject.toml、Makefile、CI 配置……）、目录结构（code_map）。项目里有别的工具的规则（.cursorrules、.cursor/rules、.github/copilot-instructions.md），有用的并进来。
+3. 只写**不看这份就会做错、又没法从代码里一眼看出来**的：
+   - 怎么装、怎么跑、怎么跑测试（单独跑一条怎么跑）、怎么查格式：写能直接复制的命令，自己核对过存在的才写；
+   - 大的结构：分哪几块、各管什么、要读好几个文件才看得明白的关系；
+   - 这个项目自己的约定和坑：和通常的做法不一样的地方。
+   不写：谁都知道的话（「写干净的代码」「注意安全」）、每个文件的清单、打开代码就看得到的、猜的。拿不准的问我，不要编。密钥、令牌、个人信息不写。
+4. 写短，一两屏以内：它每次对话都要带上，长了占地方，重点也淹没了。
+5. 已经有一份的，先告诉我打算改哪几处，我同意了再改；新建的直接写。写完告诉我文件在哪、里面有哪几块。"""
+
 SHIPPED = (
     Command("review", "派一个没参与的子 Agent 审查改动，核实后列出真问题", SOURCE_BUILTIN,
             _review("审查代码", "审查一段改动，找会真正出错的地方。", "在哪个文件第几行、什么情况下出错、怎么改")),
@@ -100,6 +114,7 @@ SHIPPED = (
     Command("issue", "解决一个 GitHub issue，做到开出 PR", SOURCE_BUILTIN, _ISSUE),
     Command("save-skill", "把刚才走通的做法存成操作手册，下次照着做", SOURCE_BUILTIN, _SAVE),
     Command("second-opinion", "让另一个模型独立看一遍，核实分歧", SOURCE_BUILTIN, _SECOND),
+    Command("init", "读一遍这个项目，写一份项目说明（AGENTS.md），以后每次对话都带上", SOURCE_BUILTIN, _INIT),
 )
 
 
