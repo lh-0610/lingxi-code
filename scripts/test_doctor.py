@@ -24,6 +24,14 @@ def test_the_report_puts_what_needs_doing_first(workspace, monkeypatch):  # noqa
     assert "openpyxl" in rest and "python-pptx" not in rest and "只看不改" in rest
 
 
+def test_the_packed_program_does_not_say_pip(workspace, monkeypatch):  # noqa: F811
+    """安装包里的 Python 是打进去的，没有 pip。"""
+    monkeypatch.setattr(doctor.importlib.util, "find_spec", lambda name: None if name == "pptx" else object())
+    monkeypatch.setattr(doctor.sys, "frozen", True, raising=False)
+    [missing] = [c for c in doctor._libraries() if c.level == doctor.MISSING]
+    assert "pip" not in missing.note and "安装包里没带" in missing.note and "生成和修改 PPT" in missing.note
+
+
 def test_everything_fine_is_one_short_line(workspace, monkeypatch):  # noqa: F811
     monkeypatch.setattr(doctor, "checks", lambda project=None: [("基本", [doctor.Check(doctor.OK, "灵犀", "1.0")])])
     assert doctor.report(None).splitlines()[0] == "环境自检：1 项都正常。" and "要处理的" not in doctor.report(None)

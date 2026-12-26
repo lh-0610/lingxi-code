@@ -114,7 +114,9 @@ def _libraries() -> list:
             found = importlib.util.find_spec(module) is not None
         except (ImportError, ValueError):
             found = False
-        out.append(Check(OK, name, "") if found else Check(MISSING, f"没装 {name}", f"少了：{loses}。装：{how}"))
+        # 安装包里的 Python 是打进去的，没有 pip：说「装」只会让人白找
+        fix = "这个安装包里没带它，要用得从源码运行" if getattr(sys, "frozen", False) else f"装：{how}"
+        out.append(Check(OK, name, "") if found else Check(MISSING, f"没装 {name}", f"少了：{loses}。{fix}"))
     return out
 
 
