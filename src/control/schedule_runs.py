@@ -4,16 +4,19 @@
 - 跑在一个自己的后台会话里，和用户正看着的会话互不影响；结果就是那个会话，在左侧它的项目下面。
 - 没跑成也要说出来：静悄悄地没跑，用户会以为跑过了。
 """
+import contextlib
 import os
+import threading
 import time
 from datetime import datetime
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from .. import agent, models, projects, roles, schedules, unattended
+from .. import agent, models, paths, projects, roles, schedules, unattended, watches
 from .. import session as _session
 from .. import task_state as _ts
 from ..paths import logger
+from ..tools_common import fence
 from .message_text import strip_emoji
 from .notices import one_line
 
@@ -26,6 +29,7 @@ _STATUS = {"completed": schedules.DONE, "cancelled": schedules.STOPPED, "unverif
 class _Run:
     def __init__(self, task, sess, last):
         self.id, self.name, self.sess, self.last = task["id"], task["name"], sess, last
+        self.stirs = task["when"]["repeat"] == watches.FILES and task["access"] != schedules.READ         # 自己可能动过看着的那个文件夹
         self.marks = sess.unattended                 # 跑完标记就摘了，拒绝过几步、怎么结束的还要看
         self.seen, self.spent, self.overtime, self.told = time.monotonic(), 0.0, False, False
 
@@ -79,6 +83,7 @@ class ScheduleControl:
             self.ui.toast(schedules.set_aside, 8000)
         for task in run + [t for t in missed if t.get("late")]:
             self.line_up_schedule(task["id"])
+        self._look_around()
         for task_id, last in list(self.schedule_unsaved.items()):
             self._write_down(task_id, last)
         self._watch_the_clock()
@@ -86,6 +91,28 @@ class ScheduleControl:
         if missed:
             self.ui.schedules_changed()
         self._ask_about_missed()
+
+    def _look_around(self):
+        """有事就跑的那几个：看在后台线程里看（网络盘会卡住），这里收上一眼的结果、再放出去看下一眼。"""
+        if self._watcher is not None and self._watcher.is_alive():
+            return
+        while self.schedule_news:
+            self.line_up_schedule(self.schedule_news.popleft())
+        busy = {*self.schedule_queue, *([self.schedule_run.id] if self.schedule_run else [])}
+        settle, root = set(self.schedule_settle), paths.get_data_dir()
+
+        def look():
+            paths.set_data_dir(root)
+            try:
+                got, settled = schedules.noticed(busy, settle)
+                self.schedule_news.extend(got)
+                self.schedule_settle -= settled
+            except Exception:
+                logger.exception("看有没有新提交、新文件时出错了")
+            finally:
+                paths.set_data_dir(None)
+        self._watcher = threading.Thread(target=look, daemon=True, name="schedule-watch")
+        self._watcher.start()
 
     def _watch_the_clock(self):
         now = self.schedule_run
@@ -161,7 +188,9 @@ class ScheduleControl:
         was = _session.get_bound()
         _session.bind_thread(sess)
         try:
-            sess.chat_history = [SystemMessage(content=roles.get_system_prompt()), _ts.tag_user_message(HumanMessage(content=task["prompt"]))]
+            why = task.get("why")                                # 文件名是别人起的：围起来当资料
+            asked = task["prompt"] + (f"\n\n这次是因为：\n{fence('trigger', why)}" if why else "")
+            sess.chat_history = [SystemMessage(content=roles.get_system_prompt()), _ts.tag_user_message(HumanMessage(content=asked))]
             _ts.sync_user_requests(sess)
         finally:
             _session.restore_bound(was)
@@ -174,6 +203,9 @@ class ScheduleControl:
             agent.save_session(session=sess)                 # 马上出现在左侧，能点进去看着它跑
         except Exception as e:
             logger.warning(f"定时任务的会话先没存上，跑完再存: {e}")
+        if why:                                              # 这个由头用过了；没写成下次多说一遍，不碍事
+            with contextlib.suppress(OSError, schedules.Unreadable):
+                schedules.update(task["id"], why="")
         if self.schedule_run is not None:
             self.schedule_run.last["session"] = sess.current_session_id or ""
             self._write_down(task["id"], self.schedule_run.last)
@@ -199,6 +231,8 @@ class ScheduleControl:
         if run is None or run.sess is not sess:
             return False
         self.schedule_run = None
+        if run.stirs:
+            self.schedule_settle.add(run.id)
         result, denied = run.marks["result"], len(run.marks["denied"])
         status = _STATUS.get(getattr(result, "status", ""), schedules.FAILED)
         notes = [f"跑满 {LIMIT_S // 60} 分钟停下了"] if run.overtime else []

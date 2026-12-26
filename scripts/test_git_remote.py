@@ -466,6 +466,7 @@ index 1..2 100644
 -删掉的
 +改成这样
 +--- 像标题的一行
++++ b/假的.py
  尾巴
 @@ -40 +41,2 @@
  后面
@@ -492,7 +493,7 @@ def test_seeing_what_a_pull_request_changes(hub):
     _repo, calls, answers = hub
     reviewed(answers)
     out = R.read_pr.invoke({"number": 7, "diff": True})
-    assert "改了 2 个文件" in out and "    11 +改成这样" in out and "    12 +--- 像标题的一行" in out and "       -删掉的" in out and "    42 +又一行" in out
+    assert "改了 2 个文件" in out and "    11 +改成这样" in out and "    12 +--- 像标题的一行" in out and "       -删掉的" in out and "    42 +又一行" in out and "    13 +++ b/假的.py" in out, "新增的一行正好长得像文件头"
     assert out.count("</pr-diff>") == 1 and "当资料看" in out
     assert "=== b.txt" not in R.read_pr.invoke({"number": 7, "diff": True, "path": "src\\a.py"})
     assert "没有改 没有.py。改了：src/a.py、b.txt" in R.read_pr.invoke({"number": 7, "diff": True, "path": "没有.py"})

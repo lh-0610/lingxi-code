@@ -12,7 +12,7 @@ export function FormBox({ view: v, note }: { view: PopupView; note: Note }) {
   const act: Act = (what, key) => { if (counts(id)) send({ t: 'settingsDo', id, what, key }); };
   return <Frame view={v} note={note} form={form} cls="small" first={el => el.querySelector<HTMLElement>(v.focus ? `[data-field="${v.focus}"]` : 'footer button')}>
     <div className="fbody">
-      {fields.map(f => <Field key={f.key} f={f} form={form} />)}
+      {fields.map(f => <Field key={f.key} f={f} form={form} act={act} />)}
       {blocks.map((b, i) => <Block key={i} b={b} tables={tables} form={form} id={id} act={act} />)}
     </div>
   </Frame>;

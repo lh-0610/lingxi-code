@@ -5,7 +5,7 @@
 import os
 from datetime import datetime
 
-from .. import hooks, models, projects, schedules
+from .. import hooks, models, projects, schedules, watches
 from .. import slash_commands as sc
 from . import form_view as fv
 from .settings_form import PROTOCOLS, build_model
@@ -148,13 +148,22 @@ _ACCESS_NOTES = {
 }
 _ACCESS_PICKS = [("只读", schedules.READ), ("可以改文件", schedules.EDIT), ("还可以跑命令", schedules.RUN)]
 _REPEATS = [("每天", schedules.DAILY), ("周一到周五（不管节假日）", schedules.WEEKDAYS), ("每周一次", schedules.WEEKLY), ("每月一次", schedules.MONTHLY),
-            ("只一次", schedules.ONCE)]
+            ("只一次", schedules.ONCE), ("项目有新提交时", watches.COMMIT), ("文件夹里有新文件时", watches.FILES)]
 _DAY_LABELS = {schedules.MONTHLY: ("每月几号（没有这一天的月份算最后一天）", "1"), schedules.ONCE: ("哪一天", "2026-12-31")}
 
 
 def _day_patch(repeat) -> dict:
     label, hint = _DAY_LABELS.get(repeat, ("哪一天", ""))
     return {"label": label, "hint": hint, "gone": repeat not in _DAY_LABELS}
+
+
+def _when_patches(repeat) -> dict:
+    """选了多久一次以后，下面留哪几个框。"""
+    watching = repeat in watches.KINDS
+    note = {watches.COMMIT: "看上面那个项目现在的分支", watches.FILES: "新增的、改过的都算；只看这一层，不看里面的文件夹"}.get(repeat, "")
+    return {"repeat": {"note": note + ("。隔几十秒看一次，两次之间至少隔 5 分钟；每跑一次都要花模型的钱" if watching else "")},
+            "weekday": {"gone": repeat != schedules.WEEKLY}, "day": _day_patch(repeat), "at": {"gone": watching}, "late": {"gone": watching},
+            "folder": {"gone": repeat != watches.FILES}, "match": {"gone": repeat != watches.FILES}}
 
 
 def schedule_fields(project, editing) -> tuple[list, dict]:
@@ -167,27 +176,30 @@ def schedule_fields(project, editing) -> tuple[list, dict]:
     can = [name for name, kind, _id, _think in models.MODEL_LIST if kind != "claude-code"]          # 它有自己的一套权限，管不住
     if t["model"] and t["model"] not in can:
         can.append(t["model"])
+    shown = _when_patches(when["repeat"])
     fields = [
         fv.text("name", "名字", t["name"], "每周周报"),
         fv.lines("prompt", "到点做什么（写清楚：那时候没有人能回答它）", t["prompt"], "看这一周的 Git 提交，按模块写一份周报：做了什么、还剩什么。", 120),
         fv.pick("project", "在哪个项目里", t["project"] or "", [("无项目", ""), *places]),
         fv.pick("access", "准它做什么", t["access"], _ACCESS_PICKS, note=_ACCESS_NOTES[t["access"]]),
-        fv.pick("repeat", "多久一次", when["repeat"], _REPEATS),
+        fv.pick("repeat", "什么时候跑", when["repeat"], _REPEATS, **shown["repeat"]),
+        {**fv.text("folder", "看哪个文件夹", when.get("folder", ""), "C:\\Users\\我\\Downloads", **shown["folder"]), "kind": "folder"},
+        fv.text("match", "只看这些文件（空着 = 全部；多个用 | 隔开）", when.get("match", ""), "*.pdf | *.xlsx", mono=True, **shown["match"]),
         fv.pick("weekday", "星期几", str(when.get("weekday", now.weekday())), [(f"星期{w}", str(i)) for i, w in enumerate(schedules.WEEK)],
-                gone=when["repeat"] != schedules.WEEKLY),
-        {**fv.text("day", "", str(when.get("day") or when.get("date") or "")), **_day_patch(when["repeat"])},
-        fv.text("at", "几点（24 小时制）", when["at"], "09:00"),
-        fv.pick("late", "到点时没开着", "run" if t["late"] else "ask", [("下次打开时问我", "ask"), ("下次打开时直接补跑一次", "run")]),
+                **shown["weekday"]),
+        {**fv.text("day", "", str(when.get("day") or when.get("date") or "")), **shown["day"]},
+        fv.text("at", "几点（24 小时制）", when.get("at", "09:00"), "09:00", **shown["at"]),
+        fv.pick("late", "到点时没开着", "run" if t["late"] else "ask", [("下次打开时问我", "ask"), ("下次打开时直接补跑一次", "run")], **shown["late"]),
         fv.pick("model", "用哪个模型", t["model"], [("跟着上次用的", ""), *((n, n) for n in can)]),
     ]
     swaps = {"access": {a: {"access": {"note": note}} for a, note in _ACCESS_NOTES.items()},
-             "repeat": {r: {"weekday": {"gone": r != schedules.WEEKLY}, "day": _day_patch(r)} for _text, r in _REPEATS}}
+             "repeat": {r: _when_patches(r) for _text, r in _REPEATS}}
     return fields, swaps
 
 
 def save_schedule(values, editing) -> str:
     v = values
-    when = schedules.make_when(v["repeat"], v["at"], weekday=v["weekday"], day=v["day"])
+    when = schedules.make_when(v["repeat"], v["at"], weekday=v["weekday"], day=v["day"], folder=v["folder"], match=v["match"])
     return schedules.put(name=v["name"], prompt=v["prompt"], project=v["project"], access=v["access"], model=v["model"], when=when,
                          late=v["late"] == "run", editing=editing["id"] if editing else None)
 

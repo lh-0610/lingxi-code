@@ -5,12 +5,13 @@
 import json
 import os
 import socket
+import subprocess
 import typing
 from datetime import datetime, timedelta
 
 import pytest
 
-from src import agent, config, memory, models, paths, permission_rules, projects, schedules, session, state, unattended
+from src import agent, config, memory, models, paths, permission_rules, projects, schedules, session, state, unattended, watches
 from src.control import ChatControl, schedule_runs
 from src.control import edit_forms as ef
 from src.ui.control_host import control_of
@@ -254,6 +255,116 @@ def test_editing_keeps_the_last_result_and_wakes_a_finished_once():
     assert (t["enabled"], t["name"], t["last"]["status"], len(schedules.listed())) == (True, "改名", "done", 1)
 
 
+# ── 有事了就跑 ──
+
+def repo(at):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(at)], check=True, stdin=subprocess.DEVNULL)
+    return at
+
+
+def commit(at, *words):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x", *words], cwd=at, check=True, stdin=subprocess.DEVNULL)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=at, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_reading_where_a_branch_is(tmp_path):
+    """不起 git，自己读：平常的、打包过的、worktree、子文件夹、没有提交的、不在分支上的。"""
+    at, look = repo(tmp_path / "a"), lambda p: watches.look({"repeat": "commit"}, str(p))
+    assert look(at) == ["refs/heads/main", ""] and look(tmp_path) is None
+    first = commit(at)
+    (at / "sub").mkdir()
+    assert look(at) == ["refs/heads/main", first] == look(at / "sub")
+    subprocess.run(["git", "pack-refs", "--all"], cwd=at, check=True)
+    assert not (at / ".git/refs/heads/main").exists() and look(at) == ["refs/heads/main", first]
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "feat/甲", str(tmp_path / "b")], cwd=at, check=True, capture_output=True)
+    assert look(tmp_path / "b") == ["refs/heads/feat/甲", first]
+    second = commit(tmp_path / "b")
+    assert look(tmp_path / "b")[1] == second and look(at)[1] == first
+    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=at, check=True)
+    assert look(at) == ["", first]
+
+
+def test_new_commits(tmp_path):
+    at = repo(tmp_path / "a")
+    old = commit(at)
+    task = put(repeat="commit", project=str(at))
+    t0 = NOON
+    assert schedules.noticed(now=t0) == ([], {task}), "刚建的先记下现在的样子"
+    new = commit(at)
+    assert schedules.noticed(now=t0) == ([], set()), "连着两眼一样才算数"
+    assert schedules.noticed(now=t0) == ([task], set()) and f"{old[:10]} → {new[:10]}" in schedules.get(task)["why"]
+    assert schedules.noticed(now=t0) == ([], set())
+    commit(at)
+    for minutes in (1, 4):
+        assert schedules.noticed(now=t0 + timedelta(minutes=minutes)) == ([], set()), "刚跑过，歇五分钟"
+    later = t0 + timedelta(minutes=6)
+    schedules.noticed(now=later)
+    assert schedules.noticed(now=later)[0] == [task]
+    subprocess.run(["git", "switch", "-q", "-c", "别的"], cwd=at, check=True)
+    commit(at)
+    later += timedelta(minutes=6)
+    schedules.noticed(now=later)
+    assert schedules.noticed(now=later)[0] == [], "换了分支不算有新提交"
+    assert schedules.due(datetime(2030, 1, 1)) == ([], []) and schedules.get(task)["enabled"], "不看钟"
+
+
+def test_new_files(tmp_path):
+    folder = tmp_path / "下载"
+    folder.mkdir()
+    (folder / "旧.pdf").write_text("1")
+    task = put(repeat="files", folder=str(folder), match="*.pdf | *.XLSX")
+
+    def look(times=2, **how):
+        return [schedules.noticed(now=NOON, **how)[0] for _ in range(times)][-1]
+    assert look() == []
+    for name in ("b.txt", "~$a.xlsx", "c.pdf.crdownload", ".藏着.pdf"):
+        (folder / name).write_text("x")
+    (folder / "里面").mkdir()
+    (folder / "里面" / "d.pdf").write_text("x")
+    assert look() == [], "别的类型、没下完的、里面文件夹的，都不算"
+    (folder / "新.pdf").write_text("x")
+    (folder / "表.xlsx").write_text("x")
+    assert look(1) == []
+    (folder / "新.pdf").write_text("还在往里写")
+    assert look(1) == [] and look(1) == [task], "还在变就再等一眼"
+    why = schedules.get(task)["why"]
+    assert "2 个文件" in why and "新.pdf" in why and "表.xlsx" in why and "旧.pdf" not in why
+    schedules.update(task, ran=None)
+    (folder / "旧.pdf").unlink()
+    assert look() == [], "只是删了一个"
+    (folder / "又一个.pdf").write_text("x")
+    assert look(busy={task}) == [], "正在跑的先不看"
+    assert schedules.noticed(now=NOON, settle={task}) == ([], {task}) and look() == [], "它自己动过的，重新记一遍"
+
+
+def test_watching_what_is_not_there(tmp_path, monkeypatch):
+    for bad, said in (({"repeat": "commit"}, "选一个项目"), ({"repeat": "commit", "project": str(tmp_path)}, "不是 Git 仓库"), ({"repeat": "files", "folder": "下载"}, "哪个文件夹"),
+                      ({"repeat": "files", "folder": str(tmp_path / "没有")}, "看不了这个文件夹")):
+        with pytest.raises(ValueError, match=said):
+            put(**bad)
+    folder = tmp_path / "a"
+    folder.mkdir()
+    task = put(repeat="files", folder=str(folder))
+    schedules.noticed(now=NOON)
+    (folder / "x.txt").write_text("1")
+    os.rename(folder, tmp_path / "搬走")
+    assert [schedules.noticed(now=NOON)[0] for _ in range(3)] == [[], [], []] and schedules.get(task)["seen"] == {}, "看不了不等于空了"
+    os.rename(tmp_path / "搬走", folder)
+    monkeypatch.setattr(schedules, "_save", lambda tasks: (_ for _ in ()).throw(OSError("满了")))
+    assert [schedules.noticed(now=NOON)[0] for _ in range(4)] == [[]] * 4, "记不住看到哪儿了就不跑，不然每看一眼都跑"
+
+
+def test_switching_it_back_on_starts_from_now(tmp_path):
+    task = put(repeat="files", folder=str(tmp_path))
+    schedules.noticed(now=NOON)
+    schedules.switch(task, False)
+    (tmp_path / "a.txt").write_text("1")
+    schedules.switch(task, True)
+    assert [schedules.noticed(now=NOON)[0] for _ in range(3)][-1] == [] and schedules.get(task)["enabled"]
+    schedules.update(task, last={"at": "2026-12-25T09:00", "status": "queued", "note": "", "session": ""})
+    assert schedules.after_restart() == [task] and schedules.unasked() == [], "没轮到就关了：文件还在那儿，直接补上"
+
+
 # ── 没人看着的时候准做什么 ──
 
 ALL = [t.name for t in __import__("src.tools", fromlist=["ALL_TOOLS"]).ALL_TOOLS]
@@ -404,7 +515,8 @@ def desk(ui, tmp_path, monkeypatch):  # noqa: F811  夹具，不是重复定义
             return schedules.get(task)["last"]
     projects.add_project(str(project))
     c = control_of(ui)                                    # 窗口是整个文件共用的：上一条剩下的清掉
-    c.schedule_queue, c.schedule_unsaved, c.schedules_tidy = [], {}, True
+    c.schedule_queue, c.schedule_unsaved, c.schedules_tidy, c.schedule_settle = [], {}, True, set()
+    c.schedule_news.clear()
     ui._notices.told.clear()
     yield Desk()
     if (left := control_of(ui).schedule_run) is not None:
@@ -531,6 +643,27 @@ def test_untrusted_project_hooks_do_not_run_and_do_not_wait(desk):
     desk.model([say("好。")])
     desk.go(task)
     assert not (desk.home / "跑了.txt").exists() and desk.last(task)["status"] == "done"
+
+
+def test_a_new_file_starts_a_run_that_knows_why(desk, tmp_path):
+    folder = tmp_path / "下载"
+    folder.mkdir()
+    task = put(repeat="files", folder=str(folder), access="edit", project=str(desk.home))
+    model = desk.model([say("整理好了。")])
+
+    def look():
+        ChatControl.look_at_schedules(desk.control)
+        desk.control._watcher.join(5)
+    look()
+    (folder / "发票 1.pdf").write_text("x", encoding="utf-8")
+    for _ in range(3):
+        look()
+    spin(lambda: (desk.last(task) or {}).get("status") == "done", 20000, "跑完")
+    asked = "\n".join(str(m.content) for m in model.seen[0][1:])
+    assert "写周报" in asked and "<trigger untrusted>" in asked and "发票 1.pdf" in asked and not schedules.get(task)["why"]
+    assert desk.control.schedule_settle == {task}, "它能改文件：看着的文件夹可能是它自己动的"
+    look()
+    assert desk.control.schedule_settle == set()
 
 
 def test_you_can_go_on_with_it(desk):
@@ -844,6 +977,8 @@ def test_the_form_follows_what_you_pick():
     assert swaps["repeat"]["weekly"]["weekday"] == {"gone": False} and not swaps["repeat"]["once"]["day"]["gone"]
     assert "Claude Code" not in [o["text"] for o in kinds["model"]["options"]]
     assert set(swaps["access"]) == set(schedules.ACCESS) and set(swaps["repeat"]) == set(schedules.REPEATS)
+    assert kinds["folder"]["gone"] and not swaps["repeat"]["files"]["folder"]["gone"] and swaps["repeat"]["files"]["at"]["gone"] and swaps["repeat"]["commit"]["folder"]["gone"]
+    assert all(set(p) == set(swaps["repeat"]["daily"]) for p in swaps["repeat"].values()), "换来换去，每一项都得有个说法"
 
 
 def test_every_action_is_known_to_the_page():

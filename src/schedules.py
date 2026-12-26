@@ -12,17 +12,19 @@ import threading
 import uuid
 from datetime import date, datetime, timedelta
 
-from . import paths
+from . import paths, watches
 from .paths import logger
 
 _LOCK = threading.RLock()
 
-DAILY, WEEKDAYS, WEEKLY, MONTHLY, ONCE = REPEATS = ("daily", "weekdays", "weekly", "monthly", "once")
+DAILY, WEEKDAYS, WEEKLY, MONTHLY, ONCE = CLOCKS = ("daily", "weekdays", "weekly", "monthly", "once")
+REPEATS = CLOCKS + watches.KINDS         # 后两种不看钟：有新提交、文件夹里有新文件就跑（noticed）
 # 没人看着的时候准它做到哪一步：只读 / 改项目里的文件 / 再加跑命令
 READ, EDIT, RUN = ACCESS = ("read", "edit", "run")
 WEEK = "一二三四五六日"
 CORRECTED = timedelta(hours=2)           # 刚跑过又往回拨了这么多以内：对时、夏令时，不是钟错了
 GRACE = timedelta(minutes=10)            # 晚这么久以内照跑（上一个还没跑完、机器正忙），再晚算错过
+GAP = timedelta(minutes=5)               # 有事就跑的，两次之间至少隔这么久：连着来十个提交，跑一次就够
 NAME_MAX, PROMPT_MAX, COUNT_MAX = 40, 20_000, 50
 
 QUEUED, RUNNING, DONE, UNCHECKED, FAILED, STOPPED, MISSED, BROKEN = "queued", "running", "done", "unchecked", "failed", "stopped", "missed", "broken"
@@ -45,7 +47,7 @@ def _valid(t) -> bool:
         next_after(t["when"], datetime.now())
         words(t["when"])
         return (all(isinstance(t[k], str) and t[k] for k in ("id", "name", "prompt")) and isinstance(t["model"], str) and t["access"] in ACCESS
-                and isinstance(t["project"], str | None) and isinstance(t["next"], str | None) and isinstance(t.get("ask"), str | None) and (last is None or all(isinstance(last[k], str) for k in (
+                and isinstance(t["project"], str | None) and isinstance(t["next"], str | None) and isinstance(t.get("ask"), str | None) and isinstance(t.get("why"), str | None) and (last is None or all(isinstance(last[k], str) for k in (
                     "at", "status", "note", "session"))))
     except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError):
         return False
@@ -122,15 +124,21 @@ def put(*, name, prompt, project, access, model, when, late, editing=None, now=N
     if access != READ and not project:
         raise ValueError("要改文件、跑命令就得选一个项目：没有项目时不知道该在哪个文件夹里动手")
     now = now or datetime.now()
-    at = next_after(when, now)
-    if at is None:
+    at, watching = next_after(when, now), when["repeat"] in watches.KINDS
+    if when["repeat"] == watches.COMMIT and not project:
+        raise ValueError("看哪个项目的提交？选一个项目")
+    if watching and watches.look(when, project) is None:
+        raise ValueError("这个项目不是 Git 仓库" if when["repeat"] == watches.COMMIT else f"看不了这个文件夹（不在了，或者里面超过 {watches.MOST} 个文件）")
+    if at is None and not watching:
         raise ValueError("这个时间已经过了")
     new = {"name": name, "prompt": prompt, "project": project or None, "access": access, "model": model, "when": when, "late": bool(late),
-           "enabled": True, "next": _stamp(at), "over": False}
+           "enabled": True, "next": _stamp(at) if at else None, "over": False, "seen": None}
     with _LOCK:
         tasks = _load()
         old = next((t for t in tasks if t["id"] == editing), None)
         if old is not None:
+            if old["when"] == when and old["project"] == new["project"]:
+                new["seen"] = old.get("seen")
             on = old.get("enabled") or old.get("over") and old["when"] != when        # 跑过的「只一次」改了时间就是还要跑；自己关掉的改什么都还是关着
             old.update(new, enabled=bool(on), over=bool(old.get("over") and not on))
         else:
@@ -153,9 +161,9 @@ def switch(task_id, on: bool, now=None) -> None:
     if t is None:
         return
     at = next_after(t["when"], now or datetime.now())
-    if on and at is None:
+    if on and at is None and t["when"]["repeat"] not in watches.KINDS:
         raise ValueError("它只跑一次，时间已经过了。点「编辑」换个时间。")
-    update(task_id, enabled=bool(on), next=_stamp(at) if at else None, over=False)
+    update(task_id, enabled=bool(on), next=_stamp(at) if at else None, over=False, seen=None)
 
 
 # ── 什么时候 ──────────────────────────────────────────────
@@ -171,8 +179,15 @@ def _clock(text) -> tuple[int, int]:
     return int(h), int(m)
 
 
-def make_when(repeat, clock, *, weekday=0, day="") -> dict:
-    """填的 → 什么时候。看不懂抛 ValueError，话可以直接给用户看。weekday：0 是周一。day：每月几号，或者只一次的那天。"""
+def make_when(repeat, clock, *, weekday=0, day="", folder="", match="") -> dict:
+    """填的 → 什么时候。看不懂抛 ValueError，话可以直接给用户看。weekday：0 是周一。day：每月几号，或者只一次的那天。
+    folder、match：看哪个文件夹、哪些文件（*.pdf，多个用 | 隔开，空是全部）。"""
+    if repeat == watches.COMMIT:
+        return {"repeat": repeat}
+    if repeat == watches.FILES:
+        if not os.path.isabs(folder.strip()):
+            raise ValueError("要看哪个文件夹？点「浏览」选一个")
+        return {"repeat": repeat, "folder": os.path.normpath(folder.strip()), "match": match.strip()}
     try:
         h, m = _clock(clock)
     except ValueError:
@@ -209,7 +224,11 @@ def _on(when, day) -> bool:
 
 
 def next_after(when, now):
-    """now 之后的下一次；再也没有了是 None。when 不对抛 KeyError / ValueError / TypeError。"""
+    """now 之后的下一次；再也没有了、不看钟的是 None。when 不对抛 KeyError / ValueError / TypeError。"""
+    if when["repeat"] in watches.KINDS:
+        if when["repeat"] == watches.FILES and not (os.path.isabs(when["folder"]) and isinstance(when.get("match"), str)):
+            raise ValueError(when)
+        return None
     h, m = _clock(when["at"])
     if when["repeat"] not in REPEATS:
         raise ValueError(when["repeat"])
@@ -237,7 +256,7 @@ def due(now=None) -> tuple[list, list]:
             return [], []
         changed = False
         for t in tasks:
-            if not t.get("enabled"):
+            if not t.get("enabled") or t["when"]["repeat"] in watches.KINDS:
                 continue
             coming = next_after(t["when"], now)
             try:
@@ -270,10 +289,55 @@ def due(now=None) -> tuple[list, list]:
     return run, missed
 
 
-def _just(ran, now) -> bool:
+_waiting = {}                            # 编号 → 刚看到的新样子：连着两眼一样才算数，不然文件还在往里拷
+
+
+def noticed(busy=(), settle=(), now=None) -> tuple[list, set]:
+    """有事就跑的那几个看一眼：([该跑的编号], 重新记过的)。出了什么事写在那一条的 why 里。会碰磁盘、可能是网络盘，**放后台线程叫**。
+
+    busy：正在跑、排着队的，这次先不看，出了什么事等它跑完再说。settle：刚跑完、可能自己动过那个文件夹的，重新记一遍，不算有事。"""
+    now = now or datetime.now()
+    try:
+        mine = [t for t in listed() if t.get("enabled") and t["when"]["repeat"] in watches.KINDS and t["id"] not in busy]
+    except Unreadable:
+        return [], set()
+    mine = [t for t in mine if t["id"] in settle or not _just(t.get("ran"), now, GAP)]
+    seen = {t["id"]: state for t in mine if (state := watches.look(t["when"], t["project"])) is not None}
+    got, settled, changed = [], set(), False
+    with _LOCK:
+        try:
+            tasks = _load()
+        except Unreadable:
+            return [], set()
+        for t in tasks:
+            state, before = seen.get(t["id"]), t.get("seen")
+            if state is None or not t.get("enabled") or state == before:
+                settled |= {t["id"]} & set(settle) if state is not None else set()
+                _waiting.pop(t["id"], None)
+                continue
+            if t["id"] in settle or before is None:
+                settled.add(t["id"])
+            elif _waiting.get(t["id"]) != state:
+                _waiting[t["id"]] = state
+                continue
+            elif said := watches.news(t["when"], before, state):
+                got.append(t["id"])
+                t["ran"], t["why"] = _stamp(now), said
+            _waiting.pop(t["id"], None)
+            t["seen"], changed = state, True
+        if changed:
+            try:
+                _save(tasks)
+            except OSError as e:                         # 记不住看到哪儿了就不跑：不然每看一眼都算有新的
+                logger.warning(f"定时任务看到哪儿了没能写进文件，这次先不跑: {e}")
+                return [], set()
+    return got, settled
+
+
+def _just(ran, now, within=CORRECTED) -> bool:
     """上次跑的时候，和现在的钟差得不多。钟快了一天时跑过的那次不算数，拨回来以后真正的那一次还要跑。"""
     try:
-        return abs(datetime.fromisoformat(ran) - now) <= CORRECTED
+        return abs(datetime.fromisoformat(ran) - now) <= within
     except (TypeError, ValueError):
         return False
 
@@ -293,7 +357,7 @@ def after_restart(alive=()) -> list | None:
                     last["status"] = BROKEN
                     continue
                 last["status"] = MISSED
-                if t.get("late"):
+                if t.get("late") or t["when"]["repeat"] in watches.KINDS:          # 新提交、新文件还在那儿，补上就是
                     again.append(t["id"])
                 else:
                     t["ask"] = last["at"]
@@ -324,8 +388,12 @@ def asked(task_ids) -> None:
 
 
 def words(when) -> str:
-    """「每周五 18:00」。"""
+    """「每周五 18:00」「有新提交时」。"""
     repeat = when["repeat"]
+    if repeat == watches.COMMIT:
+        return "有新提交时"
+    if repeat == watches.FILES:
+        return f"「{os.path.basename(when['folder']) or when['folder']}」里有新文件时" + (f"（{when['match']}）" if when["match"] else "")
     head = {DAILY: "每天", WEEKDAYS: "周一到周五"}.get(repeat) or (
         f"每周{WEEK[when['weekday']]}" if repeat == WEEKLY else f"每月 {when['day']} 号" if repeat == MONTHLY else when["date"])
     return f"{head} {when['at']}"

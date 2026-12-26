@@ -86,6 +86,20 @@ class FolderWindow(Form):
             self._host.send("settingsList", self.popup.id, self._table())
 
 
+class ScheduleForm(Form):
+    """定时任务的框：比别的多一个「浏览」。"""
+
+    def __init__(self, host, view, **how):
+        self._host = host
+        super().__init__("form", view, **how)
+
+    def do(self, what, key):
+        if what == "browse" and key == "folder":
+            path = QFileDialog.getExistingDirectory(self._host._w, "选择要看着的文件夹", "")
+            if path and not self.popup.done:
+                self._host.send("formSet", self.popup.id, key, path)
+
+
 class SettingsWindow(Form):
     def __init__(self, host, page):
         self._host, self._w = host, host._w
@@ -405,7 +419,7 @@ class WebSettings(Object):
                 saved.append(ef.save_schedule(values, editing))
             except schedules.Unreadable as e:
                 raise ValueError(str(e)) from e
-        return saved[-1] if self._run(Form("form", view, fields=fields, save=save)) else ""
+        return saved[-1] if self._run(ScheduleForm(self, view, fields=fields, save=save)) else ""
 
     def relist(self, name):
         """别处把列表里的东西改了：设置开着就重列。"""

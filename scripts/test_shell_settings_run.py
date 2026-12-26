@@ -268,6 +268,11 @@ def test_a_scheduled_task_from_the_form_to_the_answer(shell):
     assert s.js(f"!{s.field('weekday')} && !{s.field('day')}"), "每天跑的不用选星期几"
     pick("repeat", "weekly")
     s.until(f"!!{s.field('weekday')} && !{s.field('day')}")
+    pick("repeat", "files")
+    s.until(f"!!{s.field('folder')} && !!{s.field('match')} && !{s.field('at')} && !{s.field('weekday')}")
+    shot("folder")
+    pick("repeat", "weekly")
+    s.until(f"!!{s.field('weekday')} && !!{s.field('at')}")
     pick("weekday", "4")
     s.fill("at", "18:00")
     shot("form")

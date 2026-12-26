@@ -145,6 +145,7 @@ src/                     # 主代码
   win_apart.py           # 起一个碰不到用户剪贴板的程序（单独的窗口站）：LibreOffice 用，它每转一份文档都会把剪贴板清空
   usage_stats.py         # 跨会话的用量和费用：把运行账本加起来（设置 → 用量）
   schedules.py / unattended.py   # 定时任务：有哪些、什么时候跑 / 没人看着时准做什么（开跑在 control/schedule_runs.py）
+  watches.py             # 「有事了就跑」看什么：项目有没有新提交、文件夹里有没有新文件
   command_reach.py       # 一条命令会不会动 Git、发出去、删东西、改系统：没人看着时跑命令前看一遍
   external_editor.py     # 用本机的编辑器打开文件、停在某一行（右键菜单）
   win_job.py             # 后台进程一没，它起的东西跟着一起没（Windows 作业对象）
