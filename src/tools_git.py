@@ -1041,7 +1041,7 @@ def _diff_rows(text: str) -> list[tuple]:
 def build_git_write_confirmation(name: str, args: dict | None = None) -> str:
     """构造 Git 写操作确认文案；只读，不改变索引或工作区。"""
     args = args or {}
-    if name in ("git_switch", "git_push", "create_pr"):
+    if name in ("git_switch", "git_push", "create_pr", "review_pr"):
         from .tools_git_remote import confirmation
         return confirmation(name, args)
     if name == "git_commit":

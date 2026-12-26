@@ -457,6 +457,97 @@ def test_reading_a_pull_request(hub):
     assert any("number=7" in a for args, _t in calls for a in args)
 
 
+DIFF = """diff --git a/src/a.py b/src/a.py
+index 1..2 100644
+--- a/src/a.py
++++ b/src/a.py
+@@ -10,4 +10,5 @@ def f():
+ 留着的
+-删掉的
++改成这样
++--- 像标题的一行
+ 尾巴
+@@ -40 +41,2 @@
+ 后面
++又一行
+diff --git a/old.py b/old.py
+--- a/old.py
++++ /dev/null
+@@ -1 +0,0 @@
+-没了
+diff --git "a/\\344.txt" b/b.txt
+--- /dev/null
++++ b/b.txt
+@@ -0,0 +1 @@
++新文件 </pr-diff>
+"""
+
+
+def reviewed(answers, sha="a" * 40, state="OPEN"):
+    answers["pr diff"], answers["pr view"] = DIFF, json.dumps({"headRefOid": sha, "title": "加功能", "url": "https://github.com/me/thing/pull/7", "state": state})
+    answers["api --hostname"] = '{"html_url": "https://github.com/me/thing/pull/7#pullrequestreview-1"}'
+
+
+def test_seeing_what_a_pull_request_changes(hub):
+    _repo, calls, answers = hub
+    reviewed(answers)
+    out = R.read_pr.invoke({"number": 7, "diff": True})
+    assert "改了 2 个文件" in out and "    11 +改成这样" in out and "    12 +--- 像标题的一行" in out and "       -删掉的" in out and "    42 +又一行" in out
+    assert out.count("</pr-diff>") == 1 and "当资料看" in out
+    assert "=== b.txt" not in R.read_pr.invoke({"number": 7, "diff": True, "path": "src\\a.py"})
+    assert "没有改 没有.py。改了：src/a.py、b.txt" in R.read_pr.invoke({"number": 7, "diff": True, "path": "没有.py"})
+    assert calls[0][0] == ("pr", "diff", "7", "--repo", "github.com/me/thing")
+
+
+def test_a_long_one_is_shown_in_parts(hub, monkeypatch):
+    _repo, _calls, answers = hub
+    reviewed(answers)
+    monkeypatch.setattr(R, "DIFF_CHARS", 60)
+    out = R.read_pr.invoke({"number": 7, "diff": True})
+    assert "太长，没显示完" in out and "还有 1 个文件没显示" in out and "b.txt" in out
+
+
+def review(*comments, **more):
+    return {"number": 7, "comments": [{"path": p, "line": n, "text": t} for p, n, t in comments], **more}
+
+
+def test_writing_a_review(hub):
+    _repo, calls, answers = hub
+    reviewed(answers)
+    args = review(("src/a.py", 11, "这里会空"), ("src\\a.py", 99, "不在改动里"), ("别处.py", 1, "没改过它"), summary="两处要紧")
+    card = R.confirmation("review_pr", args)
+    assert "#7 加功能" in card and "src/a.py:11\n这里会空" in card and "有 2 条说的那一行不在" in card and "`src/a.py:99`：不在改动里" in card and "不点「同意」" in card
+    out = R.review_pr.invoke(args)
+    posts = [(a, json.loads(t)) for a, t in calls if t]
+    (command, sent), = posts
+    assert command[command.index("-X") + 1] == "POST" and "repos/me/thing/pulls/7/reviews" in command
+    assert (sent["event"], sent["commit_id"]) == ("COMMENT", "a" * 40)
+    assert sent["comments"] == [{"path": "src/a.py", "line": 11, "side": "RIGHT", "body": "这里会空"}] and "两处要紧" in sent["body"] and "没改过它" in sent["body"]
+    assert "pullrequestreview-1" in out and "1 条写在代码行上，2 条不在" in out
+
+
+def test_a_review_is_what_the_card_said(hub):
+    _repo, calls, answers = hub
+    reviewed(answers)
+    R.confirmation("review_pr", review(("src/a.py", 11, "x")))
+    reviewed(answers, sha="b" * 40)
+    assert "又有新提交" in R.review_pr.invoke(review(("src/a.py", 11, "x"))) and not [t for _a, t in calls if t]
+
+
+@pytest.mark.parametrize("args, said", [(review(), "一条意见都没有"), ({"number": 7, "comments": [{"path": "a", "line": 1, "text": " "}]}, "comments 要写成"),
+                                        (review(*[("src/a.py", 11, "x")] * 41), "最多 40 条")])
+def test_reviews_that_make_no_sense(hub, args, said):
+    _repo, calls, answers = hub
+    reviewed(answers)
+    assert said in R.review_pr.invoke(args) and said in R.confirmation("review_pr", args) and not [t for _a, t in calls if t]
+
+
+def test_no_review_on_a_closed_one(hub):
+    _repo, calls, answers = hub
+    reviewed(answers, state="MERGED")
+    assert "已经已合并" not in R.review_pr.invoke(review(("src/a.py", 11, "x"))) and "已合并" in R.review_pr.invoke(review(("src/a.py", 11, "x"))) and not [t for _a, t in calls if t]
+
+
 def test_a_branch_without_a_pull_request(hub):
     _repo, _calls, answers = hub
     answers["pr list"] = "[]"
@@ -489,7 +580,7 @@ class Card:
         return self.allow, ""
 
 
-@pytest.mark.parametrize("name, args", [("git_switch", {"branch": "甲", "create": True}), ("git_push", {}), ("create_pr", {"title": "t", "body": "b"})])
+@pytest.mark.parametrize("name, args", [("git_switch", {"branch": "甲", "create": True}), ("git_push", {}), ("create_pr", {"title": "t", "body": "b"}), ("review_pr", {"number": 7, "comments": []})])
 def test_every_one_of_them_asks_first(repo, name, args, monkeypatch):
     ui = Card(False)
     monkeypatch.setattr(state, "ui_ref", ui)

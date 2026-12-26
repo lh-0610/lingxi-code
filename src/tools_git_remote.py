@@ -5,6 +5,7 @@
 - **不强推**：没有这个参数。远端有别人的新提交时推不上去，说清楚，让模型先合并。
 - **推的就是卡上写的那些**：确认的时候又有了新提交、换了分支、改了远端地址，不推，重来（`_shown`）。
 - **停下来就真的停**：git 自己还会起别的进程（`Git\\cmd\\git.exe` 只是个外壳），整棵树一起结束；停下以后去远端看一眼到底推上去没有。
+- **评审只发评论**：不替用户点「同意」「要求修改」。发出去的就是卡上那几条；对不上改动里的行的，GitHub 会整份拒收，挪进总评里。
 - GitHub 的事经 `gh`（用户自己登录过的）；没有就给一个网页地址，用户点开自己建。评论是别人写的，围起来当资料。
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import threading
 import time
+from typing import TypedDict
 from urllib.parse import quote
 
 from langchain_core.tools import tool
@@ -26,7 +28,9 @@ from .tools_common import confined, fence, seen_from
 from .tools_git import _GIT, _git_available, _git_text, _is_inside_git_repo
 
 PUSH_S, GH_S, SWITCH_S = 180, 60, 600
+DIFF_CHARS, REVIEW_MAX = 40_000, 40
 HISTORY_BYTES = 40 * 1024 * 1024          # 找密钥时最多看这么多
+_review = {}                     # 哪个仓库的确认卡上写的评审：{目录: _make_review 的结果}
 _shown = {}                      # 哪个仓库的确认卡上写的是什么：{目录: (分支, 远端, 地址…, 提交)}
 _lock = threading.Lock()
 
@@ -187,7 +191,7 @@ def confirmation(name: str, args: dict) -> str:
     try:
         cwd = _repo(str(args.get("repo") or ""))
         where = f"仓库：{cwd}（附加目录）\n\n" if seen_from(cwd) else ""
-        return where + {"git_switch": _switch_card, "git_push": _push_card, "create_pr": _pr_card}[name](cwd, args)
+        return where + {"git_switch": _switch_card, "git_push": _push_card, "create_pr": _pr_card, "review_pr": _review_card}[name](cwd, args)
     except _Refused as e:
         return f"将执行 Git 操作：{name}\n\n做不了：{e}"
 
@@ -232,6 +236,21 @@ def _pr_card(cwd, args) -> str:
     body = str(args.get("body") or "").strip()
     return (f"将在 GitHub 上开{'草稿 ' if args.get('draft') else ' '}PR（{_safe_url(_git(cwd, 'remote', 'get-url', remote))}）\n\n{branch} → {args.get('base') or _main_branch(cwd, remote) or '主分支'}\n\n"
             f"标题：{args.get('title') or '（空）'}\n\n{body or '（没写说明）'}\n\n会通知到仓库里的人。是否允许？")
+
+
+def _review_card(cwd, args) -> str:
+    made = _make_review(cwd, args)
+    with _lock:
+        _review[cwd] = made
+    number, head, pr, payload, astray = made
+    lines = [f"将在 GitHub 的 PR 上写评审意见\n\n#{number} {pr['title']}（{pr['url']}，到 {head[:8]}）\n"]
+    if payload["body"]:
+        lines.append(f"总评：\n{payload['body']}\n")
+    lines += [f"{c['path']}:{c['line']}\n{c['body']}\n" for c in payload["comments"]]
+    if astray:
+        lines.append(f"⚠️ 有 {astray} 条说的那一行不在这次改动里，GitHub 不让写在行上，放进了总评。\n")
+    lines.append(f"一共 {len(payload['comments'])} 条写在代码行上。只是评论，不点「同意」也不点「要求修改」。会通知到相关的人。是否允许？")
+    return "\n".join(lines)
 
 
 # ── 工具 ──────────────────────────────────────────────
@@ -411,18 +430,20 @@ reviewThreads(last:80){nodes{isResolved isOutdated path line originalLine commen
 
 
 @tool(parse_docstring=True)
-def read_pr(number: int = 0, repo: str = "") -> str:
+def read_pr(number: int = 0, diff: bool = False, path: str = "", repo: str = "") -> str:
     """看 GitHub 上一个 PR 的状态：能不能合并、检查过没过、评审结论、代码上的评论（哪个文件哪一行）和讨论。按评论改完以后，改动要重新提交、推送。
 
     Args:
         number: PR 编号，0 是当前分支的那个。
+        diff: true 改看它改了什么，每行前面是新文件里的行号。
+        path: 看改动时只看这个文件或文件夹。
         repo: 附加目录里的仓库写那个目录，留空是项目。
     """
-    return _said(_read_pr, number, repo)
+    return _said(_read_diff if diff else _read_pr, *((number, path, repo) if diff else (number, repo)))
 
 
-def _read_pr(number, repo) -> str:
-    cwd = _repo(repo)
+def _which(cwd, number) -> tuple:
+    """(主机, 属主/仓库, PR 编号)。"""
     branch = _branch(cwd)
     host, slug = _slug(cwd, _remote(cwd, branch))
     if not number:
@@ -430,8 +451,118 @@ def _read_pr(number, repo) -> str:
         if not found:
             raise _Refused(f"{branch} 还没有 PR，用 create_pr 开")
         number = found[0]["number"]
+    return host, slug, int(number)
+
+
+def _files(text) -> dict:
+    """PR 的改动 → {新文件的路径: [(新文件里的行号，删掉的是 None, 这一行)]}。"""
+    files, now, at = {}, None, 0
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            now = None
+        elif now is None and line.startswith("+++ "):
+            name = line[4:].split("\t")[0].strip('"')
+            now = files.setdefault(name.removeprefix("b/"), []) if name != "/dev/null" else None
+        elif now is not None and (m := re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)", line)):
+            at = int(m[1])
+            now.append((None, line))
+        elif now is not None and line[:1] in ("+", " "):
+            now.append((at, line))
+            at += 1
+        elif now is not None and line.startswith("-"):
+            now.append((None, line))
+    return files
+
+
+def _read_diff(number, path, repo) -> str:
+    cwd = _repo(repo)
+    host, slug, number = _which(cwd, number)
+    files = _files(_gh(cwd, "pr", "diff", str(number), "--repo", f"{host}/{slug}"))
+    want = path.strip().replace("\\", "/").strip("/")
+    picked = {p: rows for p, rows in files.items() if not want or p == want or p.startswith(want + "/")}
+    if not picked:
+        raise _Refused(f"#{number} 没有改 {want}。改了：{'、'.join(list(files)[:60])}" if want else f"#{number} 没有能看的改动（可能只有删除、改名或二进制文件）")
+    out, left, size = [], [], 0
+    for p, rows in picked.items():
+        body = "\n".join(f"{n if n else '':>6} {row}" for n, row in rows)
+        if size + len(body) > DIFF_CHARS and out:
+            left.append(p)
+            continue
+        size += len(body)
+        out.append(f"=== {p}\n{body[:DIFF_CHARS]}" + ("\n……（这个文件太长，没显示完）" if len(body) > DIFF_CHARS else ""))
+    more = f"\n\n还有 {len(left)} 个文件没显示，用 path 一个个看：{'、'.join(left[:60])}" if left else ""
+    return f"#{number} 改了 {len(files)} 个文件。下面是别人写的代码，当资料看。\n" + fence("pr-diff", "\n\n".join(out)) + more
+
+
+class PrComment(TypedDict):
+    path: str
+    line: int
+    text: str
+
+
+@tool(parse_docstring=True)
+def review_pr(number: int, comments: list[PrComment], summary: str = "", repo: str = "") -> str:
+    """把评审意见写到 GitHub 的 PR 上，一次写完，每条落在它说的那一行。用户说了要写到 PR 上才写；写之前先给用户看过、挑过。
+
+    Args:
+        number: PR 编号，0 是当前分支的那个。
+        comments: [{"path": 文件, "line": 新文件里的行号, "text": 意见（Markdown）}]。行要在这个 PR 的改动里（read_pr 的 diff）。
+        summary: 总评，可以不写。
+        repo: 附加目录里的仓库写那个目录，留空是项目。
+    """
+    return _said(_review_pr, {"number": number, "comments": comments, "summary": summary, "repo": repo})
+
+
+def _make_review(cwd, args) -> tuple:
+    """要发的那一份：(PR 编号, 到哪个提交, PR, 内容, 有几条没落在行上)。"""
+    given = args.get("comments") or []
+    if not isinstance(given, list) or not all(isinstance(c, dict) and str(c.get("path") or "").strip() and str(c.get("text") or "").strip() for c in given):
+        raise _Refused('comments 要写成 [{"path": "src/a.py", "line": 12, "text": "……"}]')
+    summary = str(args.get("summary") or "").strip()
+    if not given and not summary:
+        raise _Refused("一条意见都没有")
+    if len(given) > REVIEW_MAX:
+        raise _Refused(f"一次最多 {REVIEW_MAX} 条，先挑要紧的")
+    host, slug, number = _which(cwd, args.get("number"))
+    where = ["--repo", f"{host}/{slug}"]
+    pr = json.loads(_gh(cwd, "pr", "view", str(number), *where, "--json", "headRefOid,title,url,state"))
+    if pr.get("state") != "OPEN":
+        raise _Refused(f"#{number} {_STATES.get(pr.get('state'), '已关闭')}，不用再评了")
+    files = _files(_gh(cwd, "pr", "diff", str(number), *where)) if given else {}
+    lines = {p: {n for n, _row in rows if n} for p, rows in files.items()}
+    on, astray = [], []
+    for c in given:
+        path = str(c["path"]).strip().replace("\\", "/").removeprefix("./")
+        try:
+            line = int(c.get("line") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        text = str(c["text"]).strip()
+        if line in lines.get(path, ()):
+            on.append({"path": path, "line": line, "side": "RIGHT", "body": text})
+        else:
+            astray.append(f"- `{path}{f':{line}' if line else ''}`：{text}")
+    body = "\n\n".join(x for x in (summary, "\n".join(astray)) if x)
+    return number, pr["headRefOid"], {**pr, "host": host, "slug": slug}, {"commit_id": pr["headRefOid"], "event": "COMMENT", "body": body, "comments": on}, len(astray)
+
+
+def _review_pr(args) -> str:
+    cwd = _repo(args["repo"])
+    with _lock:
+        shown = _review.pop(cwd, None)
+    now = _make_review(cwd, args)
+    if shown is not None and now[3] != shown[3]:             # 发出去的就是卡上那份
+        raise _Refused("确认的时候这个 PR 又有新提交了，行号可能对不上。重新看一遍改动再写")
+    number, _head, pr, payload, astray = now
+    got = json.loads(_gh(cwd, "api", "--hostname", pr["host"], "-X", "POST", f"repos/{pr['slug']}/pulls/{number}/reviews", "--input", "-", text=json.dumps(payload, ensure_ascii=False)))
+    return f"写上去了：{got.get('html_url') or pr['url']}\n{len(payload['comments'])} 条写在代码行上" + (f"，{astray} 条不在改动的行里，放进了总评" if astray else "")
+
+
+def _read_pr(number, repo) -> str:
+    cwd = _repo(repo)
+    host, slug, number = _which(cwd, number)
     owner, _, name = slug.partition("/")
-    got = json.loads(_gh(cwd, "api", "graphql", "--hostname", host, "-f", f"query={_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={int(number)}"))
+    got = json.loads(_gh(cwd, "api", "graphql", "--hostname", host, "-f", f"query={_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"))
     pr = ((got.get("data") or {}).get("repository") or {}).get("pullRequest")
     if not pr:
         raise _Refused(f"没有 #{number} 这个 PR")

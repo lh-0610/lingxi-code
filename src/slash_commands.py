@@ -48,7 +48,8 @@ def _review(agent, what, ask) -> str:
 
 用 explore 派子 Agent「{agent}」去看（agent 写「{agent}」，thoroughness 用 thorough），问题里写清是哪段改动、这次改动想做什么。改动大又分得开的，按目录或主题同一轮派几个，各看一块。
 
-报告回来后，每一条都自己打开代码核实，站不住的去掉。最后按严重程度告诉我：{ask}。先不要动手改，等我挑。"""
+报告回来后，每一条都自己打开代码核实，站不住的去掉。最后按严重程度告诉我：{ask}。先不要动手改，等我挑。
+看的是一个 PR 的话（上面写了 PR 号或地址）：用 read_pr（diff 写 true）看改动。我挑完说要写上去，再用 review_pr 一次写到对应的行上。"""
 
 
 SHIPPED = (

@@ -2178,7 +2178,7 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             state.chat_history.append(ToolMessage(content=_mcp_refusal, tool_call_id=call_id))
             logger.warning(f"拒绝 MCP 调用 {mcp_name}：{_mcp_refusal[:40]}")
             return
-    _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr"}
+    _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr", "review_pr"}
     _asks_first = _git_write_tools | {"http_request", "check_dependencies", "read_mcp"}
     if _refused := _no_one_to_ask(name, args):
         state.chat_history.append(ToolMessage(content=_refused, tool_call_id=call_id))

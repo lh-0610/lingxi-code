@@ -260,7 +260,7 @@ ALL = [t.name for t in __import__("src.tools", fromlist=["ALL_TOOLS"]).ALL_TOOLS
 CHANGES = set("write_file append_file edit_file notebook_edit write_excel edit_excel write_document edit_document fill_template edit_pdf http_request "
               "delete_path move_path copy_path make_directory run_command rename_symbol apply_patch stop_background_command".split())
 CODE = {"run_tests", "check_code", "notebook_run"}                 # 里面写什么就跑什么
-PRIVATE = {n for n in ALL if n.startswith("browser_")} | set("window_screenshot ask_user propose_plan spawn_agents git_stage git_unstage git_commit git_switch git_push create_pr send_input remember forget".split())
+PRIVATE = {n for n in ALL if n.startswith("browser_")} | set("window_screenshot ask_user propose_plan spawn_agents git_stage git_unstage git_commit git_switch git_push create_pr review_pr send_input remember forget".split())
 
 
 def test_which_tools_each_level_gets():

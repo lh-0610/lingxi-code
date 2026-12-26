@@ -21,7 +21,7 @@ MODES = {schedules.READ: "manual", schedules.EDIT: "accept_edits", schedules.RUN
 
 # 用户正在用的东西、要人回答的、交出去就没人盯的
 _NEVER = frozenset(("window_screenshot ask_user propose_plan spawn_agents agent_status message_agent stop_agent "
-                    "git_stage git_unstage git_commit git_switch git_push create_pr send_input remember forget").split())
+                    "git_stage git_unstage git_commit git_switch git_push create_pr review_pr send_input remember forget").split())
 # 只读档在 Plan 模式那份只读名单上再去掉的：别的会话的后台命令
 _NOT_READING = frozenset("read_background_output list_background_commands describe_mcp_tools".split())
 _RUNS_CODE = frozenset("run_tests check_code notebook_run".split())

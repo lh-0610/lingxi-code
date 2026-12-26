@@ -71,7 +71,7 @@ from .notebook_run import notebook_run
 from .tools_rename import rename_symbol
 from .tools_deps import check_dependencies
 from .tools_http import http_request
-from .tools_git_remote import git_switch, git_push, create_pr, read_pr
+from .tools_git_remote import git_switch, git_push, create_pr, read_pr, review_pr
 from .tools_template import fill_template
 from .tools_pdf import edit_pdf
 from .tools_table import query_table
@@ -110,7 +110,7 @@ ALL_TOOLS = [
     read_background_output, send_input, list_background_commands, stop_background_command,
     code_map,
     git_diff, git_log,
-    git_status, git_stage, git_unstage, git_commit, git_switch, git_push, create_pr, read_pr,
+    git_status, git_stage, git_unstage, git_commit, git_switch, git_push, create_pr, read_pr, review_pr,
     run_tests, check_code,
     apply_patch,
     fetch_url, web_search,
@@ -288,6 +288,7 @@ TOOL_DISPLAY_NAMES = {
     "git_switch": "🌿 切换分支",
     "git_push": "⬆️ 推送",
     "create_pr": "🔀 开 PR",
+    "review_pr": "💬 写评审意见",
     "read_pr": "🔀 查看 PR",
     "http_request": "📡 发送请求",
     "check_dependencies": "🛡️ 查依赖漏洞",
