@@ -13,6 +13,7 @@ import re
 from .permission_modes import _CD_COMMANDS, _GIT_VALUE_OPTIONS, _follow_dir, _script_source, _split_segments, _stdin_script, _unwrap
 
 GIT, OUT, GONE, SYSTEM, HIDDEN = "没有人看着，Git 只能看", "会发到外面，收不回来", "删掉的找不回来", "会改这台电脑的设置", "看不出它要跑什么"
+HOOKS = "这里面的钩子、设置写了就会自己跑起来"
 _DEPTH = 4
 
 _GIT_READS = frozenset("""status log diff show blame annotate ls-files ls-tree ls-remote rev-parse rev-list shortlog describe grep cat-file show-ref for-each-ref
@@ -28,7 +29,11 @@ _BUILDERS = frozenset("""npm pnpm yarn bun npx pnpx bunx lerna nx turbo cargo po
     dotnet nuget gem rake mvn mvnw gradle gradlew sbt lein mix hg svn bzr jj sl vsce ovsx changeset make just task invoke fab""".split())
 _SERVICES = frozenset("""ssh scp sftp ftp tftp rsync rclone telnet nc ncat plink pscp psftp winscp goreleaser semantic-release release-it wrangler vercel netlify firebase
     heroku fly flyctl serverless sls eb aws az gcloud gsutil kubectl terraform pulumi ansible ansible-playbook cap surge gh-pages start-bitstransfer send-mailmessage""".split())
-_SYSTEM = frozenset("""schtasks reg regedit regsvr32 setx sc netsh net net1 bcdedit wmic diskpart format shutdown takeown icacls attrib runas sudo gpupdate msiexec winget choco
+_RUNNERS = frozenset("npx pnpx bunx uvx pipx".split())                         # 后面跟着的是另一个程序：npx vercel --prod
+# 往这些文件夹里写（> .git\config）：里面的钩子、设置会自己跑起来，同 unattended.off_limits
+_INTO_HOOKS = re.compile(r"""(?:>|\b(?:tee|copy|cp|xcopy|robocopy|move|mv|ren|ln|mklink|set-content|add-content|out-file|copy-item|move-item|new-item)\b)[^&|\n]*?"""
+                         r"""(?<![\w.])\.(?:git|lingxi|claude|husky)[\\/]""", re.I)
+_SYSTEM = frozenset("""msg schtasks reg regedit regsvr32 setx sc netsh net net1 bcdedit wmic diskpart format shutdown takeown icacls attrib runas sudo gpupdate msiexec winget choco
     scoop at crontab systemctl service set-executionpolicy register-scheduledtask new-service set-service stop-computer restart-computer new-itemproperty
     set-itemproperty taskkill stop-process kill pkill killall""".split())
 _DELETES = frozenset("del erase rd rmdir rm remove-item ri unlink shred".split())
@@ -66,6 +71,8 @@ def _line(text, stdin, cwd, lang, depth) -> str:
         for inner in re.findall(r"\$\(([^()]*)\)", text) + (re.findall(r"`([^`]*)`", text) if lang == "sh" else []):
             if why := _line(inner, "", cwd, lang, depth + 1):
                 return why
+    if _INTO_HOOKS.search(text):
+        return HOOKS
     lines = [ln for ln in text.splitlines() if not re.match(r"\s*(?:#|::|@?rem\b)", ln, re.I)]
     text = "\n&".join(lines)
     before = None
@@ -122,6 +129,8 @@ def _program(seg, sure=True) -> str:
         return HIDDEN if sure and args else ""
     if sure and re.search(r"%\w+%|![\w]+!", head):
         return HIDDEN
+    if re.match(r"\w+://", head):                                                # start 网址：拿浏览器打开
+        return OUT
     name = _name(head)
     if name in _CARRIERS or not name:
         return _anywhere(seg[1:])
@@ -133,6 +142,8 @@ def _program(seg, sure=True) -> str:
         return _program(args[args.index("-m") + 1:], sure)
     if name in _BUILDERS:
         said = {re.split(r"[:=]", a.lower())[0] for a in args}
+        if name in _RUNNERS and (why := _anywhere(args)):
+            return why
         return OUT if said & _SENDS or "--push" in said or name in ("hg", "svn", "bzr", "jj", "sl") and "commit" in said else ""
     if name in _SERVICES:
         return OUT

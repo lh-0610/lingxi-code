@@ -10,7 +10,7 @@ from datetime import datetime
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from .. import agent, models, roles, schedules, unattended
+from .. import agent, models, projects, roles, schedules, unattended
 from .. import session as _session
 from .. import task_state as _ts
 from ..paths import logger
@@ -143,6 +143,8 @@ class ScheduleControl:
         project = task["project"]
         if project and not os.path.isdir(project):
             return f"项目文件夹不在了：{project}"
+        if project and not any(projects._same(os.path.normpath(p["path"]), os.path.normpath(project)) for p in projects.list_projects()):
+            return "这个项目已经从左侧移除了，跑出来的会话没地方放。点「编辑」换一个项目"
         index, problem = model_for(task)
         if problem:
             return problem

@@ -372,6 +372,7 @@ def desk(ui, tmp_path, monkeypatch):  # noqa: F811  夹具，不是重复定义
 
         def last(self, task):
             return schedules.get(task)["last"]
+    projects.add_project(str(project))
     c = control_of(ui)                                    # 窗口是整个文件共用的：上一条剩下的清掉
     c.schedule_missed, c.schedule_queue, c.schedule_unsaved = [], [], {}
     ui._notices.told.clear()
@@ -506,7 +507,6 @@ def test_you_can_go_on_with_it(desk):
     task = put(project=str(desk.home))
     desk.model([say("周报。")])
     sess = desk.go(task)
-    projects.add_project(str(desk.home))
     desk.w._load_session(sess.current_session_id)
     assert session.get_active() is sess
     model = desk.model([say("好的。")])
@@ -584,6 +584,14 @@ def test_switched_off_while_waiting(desk):
     desk.control.unqueue_schedule(task)
     desk.control.next_schedule()
     assert desk.control.schedule_run is None and desk.last(task)["status"] == "stopped"
+
+
+def test_a_project_taken_off_the_list(desk):
+    """移除了的项目，左侧没有它那一组：跑了也找不到结果，不如说清楚。"""
+    task = put(project=str(desk.home))
+    projects.remove_project(projects.list_projects()[0]["path"])
+    desk.control.run_schedule_now(task)
+    assert desk.last(task)["status"] == "failed" and "已经从左侧移除" in desk.last(task)["note"]
 
 
 def test_a_thread_that_does_not_start_leaves_nothing_running(desk, monkeypatch):

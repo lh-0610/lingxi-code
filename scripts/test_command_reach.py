@@ -23,7 +23,7 @@ def test_git_may_only_be_looked_at(command):
     "gh pr create", "gh.exe pr create", '"C:\\Program Files\\GitHub CLI\\gh.exe" pr create', "gh -R a/b pr merge 3", "gh api repos/x -X POST", "gh auth token", "npm publish",
     "pnpm -r publish", "npm.cmd publish", "npm --access public publish", "npx lerna publish", "twine upload d/*", "twine.exe upload d", "python -m twine upload d/*", "uv publish",
     "docker push x", "docker image push x", "docker compose push", "docker buildx build --push .", "dotnet nuget push a", "gem push a", "mvn deploy", "hg push", "svn commit -m x",
-    "npm run deploy", "npm run release:patch", "ssh host ls", "scp a b:c", "kubectl apply -f x", "curl -X POST http://x", "curl -XPOST http://x", "curl -sXDELETE http://x",
+    "npm run deploy", "npm run release:patch", "npx semantic-release", "npx vercel --prod", "npx --yes wrangler deploy", "start https://x.example", "ssh host ls", "scp a b:c", "kubectl apply -f x", "curl -X POST http://x", "curl -XPOST http://x", "curl -sXDELETE http://x",
     "curl http://x -d @config.json", "curl -T a http://x", "curl --data-binary @a http://x", "curl -F f=@a http://x", "wget --post-file=a http://x",
     'powershell -c "Invoke-WebRequest http://x -Method Post -Body $b"', 'powershell -c "irm http://x -InFile a"',
 ])
@@ -39,7 +39,13 @@ def test_deleting_and_system_settings(command, why):
     assert R.why_not(command) == why
 
 
+@pytest.mark.parametrize("command", ["echo x> .git\\config", "echo x >>.git/hooks/pre-commit", "copy a .git\\hooks\\pre-commit", "mklink /j a .git\\hooks", 'powershell -c "Set-Content .lingxi/hooks.json x"'])
+def test_nothing_that_runs_by_itself_is_written(command):
+    assert R.why_not(command) == R.HOOKS
+
+
 @pytest.mark.parametrize("command", [
+    "echo x > app.py", "copy a.txt b.txt", "type .git\\config", "copy .gitignore a", "npx eslint .",
     "whoami", "git", "git --version", "git status", "git log --oneline", "git -C a diff", "git show HEAD", "git log -- src/control/push.py", "git diff HEAD~1 -- src/push.py",
     "git log --grep push", 'git log --grep "fix: add button"', "git stash list", "git tag", "git tag -l", "git tag --list v1*", "git worktree list", "git apply --stat a.patch",
     "git branch", "git branch -a", "git branch -vv", "git branch --contains HEAD", "git remote -v", "git remote get-url origin", "git config --get user.name", "git config user.name",
