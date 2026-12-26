@@ -417,6 +417,22 @@ def test_help_runs_locally_and_clears_the_input(w):
     assert w.entry.toPlainText() == "" and w.sent == [] and list(state.chat_history) == before
 
 
+def test_doctor_checks_in_the_background_and_says_what_it_found(w, monkeypatch):
+    """/doctor：不发给模型；要起 git、翻注册表，不在界面线程里查；查不成也回一句，不能一直「正在检查」。"""
+    import threading
+    from src import doctor
+    where = []
+    monkeypatch.setattr(doctor, "report", lambda project=None: where.append(threading.current_thread() is threading.main_thread()) or "环境自检：1 项都正常。")
+    before = list(state.chat_history)
+    _enter(w, "/doctor")
+    spin(lambda: any("环境自检：1 项都正常" in n for n in _notices(w)), what="自检结果")
+    assert where == [False] and w.entry.toPlainText() == "" and w.sent == [] and list(state.chat_history) == before
+    monkeypatch.setattr(doctor, "report", lambda project=None: 1 / 0)
+    post(w, t="runCommand", name="doctor")
+    spin(lambda: any("环境自检没做完：ZeroDivisionError" in n for n in _notices(w)), what="没做完也回一句")
+    assert [c.name for c in sc.matching("doc")] == ["doctor"] and "/doctor　环境自检" in sc.help_text()
+
+
 @pytest.mark.parametrize("name,mode", [("plan", "plan"), ("act", "act")])
 def test_plan_and_act_switch_the_mode(w, name, mode):
     sess = session.get_active()

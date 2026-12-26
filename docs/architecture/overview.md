@@ -101,6 +101,7 @@ src/                     # 主代码
   agent_defs.py          # 子 Agent 的定义文件（.lingxi/agents、.claude/agents、自带 agents/）
   skills.py              # 操作手册（SKILL.md）：清单进系统提示，正文用 load_skill 翻开；自带的在仓库根 skills/
   plugins.py             # 插件：一个文件夹打包命令、手册、子 Agent、钩子、MCP 服务，抄进 chat_memory/plugins 再用
+  doctor.py              # /doctor：环境自检（可选的库、git、Office、语言服务器、MCP、插件、钩子……），只看不改
   tools_window.py / win_windows.py   # window_screenshot：看桌面窗口；自己起的程序直接看，别的每次都问
   notebook_run.py        # 从头跑笔记本、输出写回；不需要装 Jupyter
   tools_rename.py        # rename_symbol：按真实绑定改名，一张卡、写不成就还原

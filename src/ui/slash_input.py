@@ -63,7 +63,41 @@ class SlashCommandsMixin:
             self.chat_area.notice(sc.help_text())
             self._scroll_to_bottom()
             return True
+        if name == "doctor":
+            return self._doctor()
         return False
+
+    def _doctor(self) -> bool:
+        """/doctor：要问 git、gh 的版本号，翻注册表找 Office，在后台线程里查，查完回界面线程说。"""
+        from .. import doctor
+        from .. import paths as _paths
+        from .. import session as _session
+        from ..loop import loop
+        if getattr(self, "_doctoring", False):
+            self._show_toast("正在检查，稍等一下", 2000)
+            return True
+        self._doctoring = True
+        self._show_toast("正在检查环境…", 2000)
+        root, project = _paths.get_data_dir(), _session.current_project() or None
+
+        def say(text):
+            self._doctoring = False
+            self._clear_empty_state()
+            self.chat_area.notice(text)
+            self._scroll_to_bottom()
+
+        def work():
+            _paths.set_data_dir(root)
+            try:
+                text = doctor.report(project)
+            except Exception as e:          # noqa: BLE001  查不成也要回一句，不能一直「正在检查」
+                text = f"环境自检没做完：{type(e).__name__} {e}"
+            finally:
+                _paths.set_data_dir(None)
+            loop.post(lambda: say(text))
+
+        threading.Thread(target=work, daemon=True, name="doctor").start()
+        return True
 
     def _goal_problem(self, sess) -> str:
         """现在用不了 /goal 的原因。"""
