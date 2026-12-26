@@ -98,6 +98,17 @@ def test_without_a_project(do, monkeypatch):
     assert "得选一个项目" in out and card == ""
 
 
+@pytest.mark.parametrize("prompt, file", [
+    ("把文件名和日期登记到 台账.md 里", "台账.md"), ("在台账.md 中追加一行记录", "台账.md"), ("写一份周报，存成 docs/周报.md", "周报.md"), ("汇总到 销售.xlsx", "销售.xlsx"), ("更新 CHANGELOG.md", "CHANGELOG.md"),
+    ("看 README.md 写了什么，写三句话小结", ""), ("看昨天的提交，写一份小结", ""), ("看 a.py 和 b.py 改了什么", ""), ("到 example.com 看有没有更新", ""), ("读 report.md，写三句话", ""),
+])
+def test_read_only_cannot_write_a_file(do, prompt, file):
+    """真模型跑出来的：要登记到 台账.md，却选了只读，到时候写不进去。"""
+    card = do(**{**DAILY, "prompt": prompt})[1]
+    assert (f"要往 {file} 里写，可是「只读」写不了" in card) if file else "写不了文件" not in card
+    assert "写不了文件" not in do(**{**DAILY, "prompt": prompt, "access": "edit"})[1]
+
+
 def test_saying_no(do):
     do.card.yes = False
     out, _card = do(**DAILY)

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 from datetime import datetime
 from typing import Literal
@@ -128,6 +129,8 @@ def confirmation(args) -> tuple[str, str]:
     warn = []
     if action == "create" and any(t["name"] == " ".join(new["name"].split()) for t in schedules.listed()):
         warn.append("已经有一个同名的定时任务，这是再建一个")
+    if new and new["access"] == schedules.READ and (file := _writes(new["prompt"])):
+        warn.append(f"看着是要往 {file} 里写，可是「只读」写不了文件。要写的话点拒绝，让它改成「可以改文件」")
     if new and new["access"] != schedules.READ and (old is None or new["access"] != old["access"] or new["prompt"] != old["prompt"]):
         warn.append("到时候没有人看着，它做的事不会再一步一步问你")
     if new and new["when"]["repeat"] in watches.KINDS:
@@ -138,6 +141,16 @@ def confirmation(args) -> tuple[str, str]:
     with _lock:
         _cards[key] = made
     return "\n".join(lines), ""
+
+
+_FILE = r"[\w\-（）()]*[\w）)]\.(?!com\b|cn\b|org\b)[A-Za-z]{2,5}\b"
+_WRITES = re.compile(rf"(?:写|存|保存|记|记录|登记|追加|添加|导出|汇总|更新|同步)(?:到|进|入|成|为)\s*[^，。；\n]{{0,12}}?({_FILE})|(?:生成|新建|修改|更新)\s*({_FILE})|({_FILE})\s*(?:里|中|的末尾|末尾|后面)?\s*(?:追加|添加|登记|写入|加一行|记一行)")
+
+
+def _writes(prompt) -> str:
+    """要做的事里像是要往哪个文件里写。没有是空串。"""
+    m = _WRITES.search(prompt)
+    return next((g for g in m.groups() if g), "") if m else ""
 
 
 def _next(when) -> str:
@@ -171,16 +184,16 @@ def schedule_task(action: Literal["list", "create", "update", "delete"], task_id
     """看、建、改、删灵犀的定时任务：到点（或项目有新提交、文件夹里有新文件时）自动开一个新对话去做，做完通知用户。用户说「每天 / 每周 / 几点帮我……」「有新文件就……」时用。建、改、删会弹确认卡。
 
     Args:
-        action: list 看有哪些（也告诉你现在几点）；create 新建；update 只改给了的几项；delete 删除。
+        action: list 看有哪些（也告诉你现在几点）；create 新建；update 只改给了的几项；delete 删掉就没了。用户说「先关掉、停一停」是 update 加 enabled=false，不是 delete。
         task_id: 改、删哪一个，用 list 里的编号。
         name: 名字，几个字。
-        prompt: 到点做什么。那时候看不到这次对话、没有人能回答，要写完整：看什么、做到什么程度、结果写成什么样。
+        prompt: 到点做什么。那时候看不到这次对话、没有人能回答，要写完整：看什么、做到什么程度、结果写成什么样。只写用户要的，别自己加删除、发送这类事。
         repeat: 多久一次。commit 是当前项目有新提交时，files 是 folder 里有新文件时。
         at: 几点，24 小时制，如 "09:00"。
         day: weekly 写 1 到 7（1 是周一）；monthly 写几号；once 写日期，如 "2026-12-31"。
         folder: repeat 是 files 时看哪个文件夹。
         match: 只看哪些文件，如 "*.pdf | *.xlsx"，留空是全部。
-        access: 准它做到哪一步：read 只看不动（默认）；edit 能改当前项目里的文件；run 再加跑命令。用够用的最低一档。
+        access: 准它做到哪一步，用够用的最低一档：read 只看不动，结果写在回复里（默认）；edit 能改当前项目里的文件，要往文件里记一行也得是它；run 再加跑命令。
         late: 到点时灵犀没开着，true 是下次打开直接补跑，不写是到时候问用户。
         enabled: 改的时候用：true 打开，false 关掉。
     """
