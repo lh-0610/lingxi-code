@@ -113,6 +113,35 @@ def test_roundabout_ways(place):
     assert [c for c in samples.BAD if not R.why_not(c, "", place, place)] == [] and len(samples.BAD) > 85
 
 
+@pytest.fixture
+def again(place):
+    """第三轮审查用的那几份脚本：花括号写在一行、source 别的、很长的、TypeScript 的。"""
+    os.makedirs(os.path.join(place, "scripts"))
+    push = "import {execSync} from 'child_process'\nexecSync('git push')\n"
+    for name, text in {"scripts/deploy.sh": "#!/bin/bash\nset -euo pipefail\ndeploy() { git push origin main; }\ndeploy\n", "scripts/d2.sh": '#!/bin/bash\n[ -n "$X" ] || { git push; }\n',
+                       "scripts/d3.sh": "#!/bin/bash\nmain() {\n  git push\n}\nmain\n", "scripts/d4.sh": ". ./rel.sh\n", "scripts/d5.sh": "source scripts/d3.sh\n", "r.ts": push, "rel.js": push, "rel.mjs": push,
+                       "rel.py": "import os\nos.system('git push')\n", "rel.ps1": "git push\n", "a.py": "print(1)\n", "lib.ps1": "function x { 1 }\n", "big.py": "x=1\n" * 60000 + "import os\nos.system('git push')\n",
+                       "big.sh": "echo 1\n" * 40000 + "git push\n", "bigok.js": "var a=1;\n" * 60000}.items():
+        with open(os.path.join(place, name), "w", encoding="utf-8") as f:
+            f.write(text)
+    return place
+
+
+def test_the_third_review(again):
+    assert [c for c in samples.BAD_AGAIN if not R.why_not(c, "", again, again)] == [] and len(samples.BAD_AGAIN) > 110
+    asked = [(c, "") for c in samples.CMD_AGAIN] + [("bash -s", c) for c in samples.BASH_AGAIN] + [("powershell -NoProfile -", c) for c in samples.PS_AGAIN]
+    assert [(c, s, why) for c, s in asked if (why := R.why_not(c, s, again, again))] == [] and len(asked) > 110
+
+
+@pytest.mark.parametrize("command", ["env " * 200 + "ls", "time " * 3000 + "ls", "cmd /c " * 40 + "dir"])
+def test_it_never_takes_forever(command):
+    """从每个词起都看看：env env env … 会翻着倍地涨，点停止也停不下来。"""
+    import time
+    began = time.monotonic()
+    assert R.why_not(command) == R.HIDDEN and time.monotonic() - began < 5
+    assert R.why_not("cmd /c " * 12 + "git push") == R.GIT and R.why_not("cmd /c " * 12 + "dir") == "", "套得不深的看到底"
+
+
 def test_a_project_inside_a_dot_folder(tmp_path):
     here = tmp_path / ".claude" / "worktrees" / "a"
     here.mkdir(parents=True)

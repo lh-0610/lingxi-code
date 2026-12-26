@@ -39,7 +39,7 @@
 测试 `test_send_input.py`（起真的子进程）。
 
 ## 子 Agent 也列在这一页（src/agent_watch.py，2026-12-26）
-- `explore` 和 `spawn_agents` 开跑、排到、跑完各说一声（`started` / `running` / `finished`），`agent_watch` 只记着、不管怎么跑。快照的样子和后台命令一样，多一个 `kind: "agent"`，`background_view` 据此换说法，网页那边不用另画
+- `explore` 和 `spawn_agents` 开跑、排到、跑完各说一声（`started` / `running` / `finished`），`agent_watch` 只记着、不管怎么跑。快照的样子和后台命令一样，多一个 `kind: "agent"`，`background_view` 据此换说法，网页那边不用另画。`finished` 先定下「跑完了」再把过程写成文字，写不出来也不能让它一直「在跑」；子 Agent 自己的收尾（`r.finished`）排在它前面
 - 看得到：排队中 / 第几轮、正在调哪个工具 / 怎么结束的；谁派的、用哪个模型、在哪干活；「运行输出」里是它一路说的话和调的工具（只往后加，照样只发新增的那截）
 - 能单独停一个：只设它自己的停止标志，手上这一步做完才停。它的报告、改动合不合并还是归派它的对话管
 - 跑完就把过程留成文字、放掉会话，最多留最近 40 个；重启不恢复
