@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 from langchain_core.tools import tool
 
-from . import state
+from . import state, win_rights
 from .paths import logger
 from .tools_common import confined, fence, seen_from
 from .tools_git import _GIT, _git_available, _git_text, _is_inside_git_repo
@@ -54,7 +54,7 @@ def _run(cmd, cwd, seconds, text=None, *, stops=True) -> tuple:
     from .background import _kill_proc_tree
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"}
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE if text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = win_rights.popen(cmd, cwd=cwd, env=win_rights.git_env(env, cwd), stdin=subprocess.PIPE if text is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     text = text.encode("utf-8", "replace") if text is not None else None
     end = time.monotonic() + seconds
     while True:

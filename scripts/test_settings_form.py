@@ -103,6 +103,7 @@ EACH = {
     "desktop_notify_content": (True, True, ("DESKTOP_NOTIFY_CONTENT", True)),
     "auto_memory": (False, False, ("AUTO_MEMORY", False)),
     "mcp_enabled": (False, False, ("MCP_ENABLED", False)),
+    "commands_drop_admin": (False, False, ("COMMANDS_DROP_ADMIN", False)),
 }
 
 

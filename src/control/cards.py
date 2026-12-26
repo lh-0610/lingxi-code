@@ -80,7 +80,7 @@ def _let_go(kind, holder, done) -> None:
 def _run_dir(kind: str) -> str:
     """这次操作实际会在哪个目录执行：shell 命令跟随 cd，其余按会话的项目根 / 隔离区。"""
     from ..tools_common import _project_cwd, _shell_cwd
-    return _shell_cwd() if kind == _pm.KIND_COMMAND else _project_cwd()
+    return _shell_cwd() if kind in (_pm.KIND_COMMAND, _pm.KIND_ADMIN) else _project_cwd()
 
 
 class CardDesk:
@@ -151,7 +151,7 @@ class CardDesk:
             stdin_note = f"\n\n交给它的输入：\n{stdin[:1500]}" + ("…" if len(stdin) > 1500 else "") if stdin else ""
             # 手机上的「记住同类」和电脑卡片同一个条件：危险的、没有可记的都不给
             target = card_view.remember_target("command", (command,), result)
-            _push_remote_confirm(cid, f"执行命令？\n\n{command}{stdin_note}\n\n请点击下方按钮",
+            _push_remote_confirm(cid, f"{'用管理员权限执行命令' if kind == _pm.KIND_ADMIN else '执行命令'}？\n\n{command}{stdin_note}\n\n请点击下方按钮",
                                  is_destructive=not (target and target[1]))
         return self._wait("command", (command,), result, done, cid, sess)
 

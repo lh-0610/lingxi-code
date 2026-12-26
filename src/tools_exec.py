@@ -12,6 +12,8 @@ from langchain_core.tools import tool
 
 from .tools_common import _no_ui_refusal
 from . import tools_check as _check
+from . import win_rights
+from .permission_modes import KIND_ADMIN
 from . import state
 from . import session as _session
 from .paths import logger
@@ -87,7 +89,7 @@ def _command_env():
 
 @tool(parse_docstring=True)
 def run_command(command: str, timeout: int | None = None, background: bool = False,
-                stdin: str = "", interactive: bool = False) -> str:
+                stdin: str = "", interactive: bool = False, admin: bool = False) -> str:
     """执行一条命令，流式显示输出；返回第一行是「退出码: N」，非 0 先查原因再往下走。执行前会弹确认卡。
     看文件、搜内容、找文件用 read_file / search_files，别用命令；删 / 挪 / 复制 / 建目录用对应的文件工具（确认卡上看得到动的是哪个文件，也能撤销）。
     运行环境是 Windows cmd.exe（不是 bash）：设环境变量写 `set "X=1" && 命令`（不加引号，&& 前的空格会算进值里）。默认在项目根执行。
@@ -99,6 +101,7 @@ def run_command(command: str, timeout: int | None = None, background: bool = Fal
         background: True 时转后台运行（dev server、watch 等长服务），立即返回 bg_id，用 read_background_output / stop_background_command 管理。不能和 stdin 一起用。
         stdin: 交给命令标准输入的文本。
         interactive: 和 background 一起用：之后要用 send_input 给它打字时写 True。
+        admin: 命令平时不带管理员权限跑。确实要管理员的（装软件、改系统设置、写系统目录）才写 True，每次都会问用户。
     """
     from .workspace_changes import track_workspace_changes
     from . import hooks as _hooks
@@ -108,7 +111,7 @@ def run_command(command: str, timeout: int | None = None, background: bool = Fal
         return blocked
     root = _project_cwd()
     with track_workspace_changes(root) as changed:
-        result = _run_command(command, timeout, background, stdin, interactive)
+        result = _run_command(command, timeout, background, stdin, interactive, admin)
     return result + _report_command_changes(root, changed) + (f"\n\n{hook_note}" if hook_note else "")
 
 
@@ -148,7 +151,7 @@ def _report_command_changes(root: str, changed: list) -> str:
             "如果是脚本改的，用 git_diff 核对一遍实际改动。）")
 
 
-def _run_command(command: str, timeout: int | None, background: bool, stdin: str = "", interactive: bool = False) -> str:
+def _run_command(command: str, timeout: int | None, background: bool, stdin: str = "", interactive: bool = False, admin: bool = False) -> str:
     import threading as _thr_local
 
     caller_session = _session.current_session()
@@ -184,6 +187,12 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
     except Exception:
         is_sub = False
     ui = None if is_sub else getattr(state, "ui_ref", None)
+    if admin:
+        if not win_rights.elevated():
+            return "没有执行：灵犀自己就没有管理员权限，给不了。把要跑的命令写给用户，请他以管理员身份打开终端自己跑。"
+        if ui is None:                   # 没有人当面同意：子 Agent、放开了确认的无界面运行都不给
+            return "没有执行：要管理员权限的命令得用户当面同意，这里没有人能点。" + ("写进报告，交给主 Agent。" if is_sub else "")
+        admin = win_rights.dropping()    # 设置里关了「去掉管理员权限」：本来就带着，照普通命令问
     if ui is None and not is_sub:
         refusal = _no_ui_refusal("执行命令")
         if refusal:
@@ -191,8 +200,7 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
     if ui is not None:
         try:
             # 带 stdin 时确认卡上把要交进去的内容一起列出来：用户同意的是"python -"加这段代码
-            allowed, user_feedback = (ui.confirm_command(command, stdin=stdin) if stdin
-                                      else ui.confirm_command(command))
+            allowed, user_feedback = ui.confirm_command(command, **({"stdin": stdin} if stdin else {}), **({"kind": KIND_ADMIN} if admin else {}))
         except Exception as e:
             logger.warning(f"确认对话框异常，默认拒绝执行: {e}")
             return f"用户确认对话框出错，已拒绝执行: {e}"
@@ -221,16 +229,16 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
 
     # stderr 合并进 stdout 走同一管道，按时间顺序输出（不再分开拼接）
     try:
-        proc = subprocess.Popen(
+        proc = (subprocess.Popen if admin else win_rights.popen)(
             command, shell=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.PIPE if stdin or interactive else subprocess.DEVNULL,
             cwd=run_cwd,
             bufsize=0,
-            env=_command_env(),
+            env=_command_env() if admin else win_rights.git_env(_command_env(), run_cwd, _project_cwd()),
         )
     except Exception as e:
-        return f"启动失败: {e}"
+        return f"启动失败: {e}" + ("" if admin else win_rights.denied_note(str(e)))
 
     # ── 后台模式：归属冻结（创建线程绑定的 Session），注册进统一管理层 ──
     if background:
@@ -246,6 +254,7 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
             f"用 read_background_output('{bg_id}') 看输出，"
             f"stop_background_command('{bg_id}') 停止。"
             + (f"\n用 send_input('{bg_id}', …) 给它输入。" if interactive else "")
+            + ("\n（用管理员权限跑的。）" if admin else "")
         )
 
     output_chunks: list[str] = []
@@ -389,7 +398,8 @@ def _run_command(command: str, timeout: int | None, background: bool, stdin: str
     with contextlib.suppress(Exception):
         _check._record_command_test_result(command, run_cwd, proc.returncode, output, start)
 
-    return f"退出码: {proc.returncode}\n{output}{leftover}"
+    rights = "\n（这条是用管理员权限跑的。）" if admin else win_rights.denied_note(output) if proc.returncode else ""
+    return f"退出码: {proc.returncode}\n{output}{leftover}{rights}"
 
 
 # 模型调用 run_command 时看的是工具说明，不是系统提示词：shell 是哪种、在哪个目录跑，要写在这里

@@ -59,6 +59,9 @@
   "context_trim_tokens": 200000,
   "_context_trim_tokens_说明": "上下文回收线（估算 token）。每轮发给模型的对话历史涨过这条线，就把较早的大工具结果（读过的文件、搜索结果等）折成一行摘要、降到这条线的一半，模型需要时会重新读；界面上的对话不受影响。默认 20 万：一百轮左右的任务一般到不了，不会触发。设低（比如 10 万）：上下文短，但每回收一次要重建一次前缀缓存，实测长任务总花费多 6% 左右，模型也可能重读文件。设高：DeepSeek 这类 100 万窗口的模型可以设到几十万，更晚才回收（超过 20 万时历史预算跟着抬高，再高也不超过模型窗口），代价是后期每轮带的内容更多。**设 0 = 跟历史预算走**，效果同 20 万。非 0 的值低于 20000 按 20000 算。设置弹窗「高级」页可改，改动需重启。",
 
+  "commands_drop_admin": true,
+  "_commands_drop_admin_说明": "灵犀自己带着管理员权限时（关了 UAC，或「以管理员身份运行」），模型跑的命令去掉它再跑。默认 true：命令写错了也动不了系统目录和系统服务。真要管理员的，模型会单独申请，每次弹卡。灵犀没带管理员权限时没有区别。设置弹窗「高级」页可改，立即生效。",
+
   "run_command_scrub_env": true,
   "run_command_env_keep": [],
   "_run_command_env_说明": "run_command 起子进程时是否剔除名字含 KEY/SECRET/TOKEN/PASSWORD/PASSWD/CREDENTIAL 的环境变量。默认 true：命令串是模型拼的，一个 `env` 或 `echo $XXX_TOKEN` 就会把宿主密钥读进工具结果 → 进上下文 → 落进 chat_memory 的会话文件。副作用是依赖这些变量的命令会失败（aws / 需要 NPM_TOKEN 的 npm publish 等）——把需要的变量名写进 run_command_env_keep 精确放行（大小写不敏感），不要为个别命令把 run_command_scrub_env 整个关掉。",

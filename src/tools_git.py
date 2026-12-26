@@ -8,6 +8,7 @@ import subprocess
 
 from langchain_core.tools import tool
 
+from . import win_rights
 from .limits import GIT_DIFF_OVERVIEW_MAX_CHARS
 from .tools_common import _project_cwd, _resolve_path, _shown_path, confined, seen_from, work_root
 from .verification import covers as _v_covers
@@ -1394,8 +1395,8 @@ def git_commit(message: str, repo: str = "") -> str:
 
         # 执行提交
         cmd = [*_GIT, "commit", "-m", message.strip()]
-        result = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True,
+        result = win_rights.run(                         # 会跑项目里的钩子
+            cmd, cwd=cwd, env=win_rights.git_env(dict(os.environ), cwd), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30,
             stdin=subprocess.DEVNULL,
         )

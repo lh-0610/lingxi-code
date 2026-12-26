@@ -390,7 +390,8 @@ def test_shutdown_rejects_new_launch_before_popen(monkeypatch):
 
 
 def test_launch_overlapping_shutdown_is_managed_and_stopped(monkeypatch):
-    real_popen = subprocess.Popen
+    from src import win_rights
+    real_popen = win_rights.popen
     processes = []
 
     def overlapping(*args, **kwargs):
@@ -400,14 +401,7 @@ def test_launch_overlapping_shutdown_is_managed_and_stopped(monkeypatch):
         bg.shutdown(.01)
         return proc
 
-    monkeypatch.setattr(subprocess, "Popen", overlapping)
-    # 终止助手自己也用 Popen，必须只在第一次创建时注入退出。
-    def first_only(*args, **kwargs):
-        if processes:
-            return real_popen(*args, **kwargs)
-        return overlapping(*args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", first_only)
+    monkeypatch.setattr(win_rights, "popen", overlapping)
     try:
         text = _run_command(f'"{sys.executable}" -c "import time; time.sleep(30)"', None, True)
         assert "后台管理启动失败" in text and "已确认主进程退出" in text

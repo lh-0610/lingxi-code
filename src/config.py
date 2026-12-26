@@ -184,6 +184,8 @@ RUN_COMMAND_SCRUB_ENV: bool = bool(_config.get("run_command_scrub_env", True))
 RUN_COMMAND_ENV_KEEP: list = [
     str(x) for x in (_config.get("run_command_env_keep") or []) if str(x).strip()
 ]
+# 灵犀带着管理员权限时（关了 UAC、以管理员身份运行），模型跑的命令去掉它再起（win_rights.py）
+COMMANDS_DROP_ADMIN: bool = bool(_config.get("commands_drop_admin", True))
 
 # MCP Servers 配置（字典，key=server 名，value=启动参数）
 MCP_SERVERS: dict = _cfg_dict(_config, "mcp_servers")

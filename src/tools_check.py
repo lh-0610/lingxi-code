@@ -17,6 +17,7 @@ from . import session as _session
 from .verification import mark_tests as _v_mark_tests
 from .paths import logger
 from . import background as _bg
+from . import win_rights
 from .background import _kill_proc_tree
 from .tools_common import (  # 共享底座（拆包：路径/项目根/子 Agent 沙箱/验证标记/shell cwd/搜索常量）
     _project_cwd, _resolve_path, _subagent_command_rejection,
@@ -214,9 +215,9 @@ def _run_test_process(argv, *, cwd, env, timeout):
 
     超时抛 subprocess.TimeoutExpired（和 run 一样），用户停止抛 _TestsStopped。"""
     import threading
-    proc = subprocess.Popen(
+    proc = win_rights.popen(
         argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-        text=True, encoding="utf-8", errors="replace", env=env,
+        text=True, encoding="utf-8", errors="replace", env=win_rights.git_env(env, cwd),
     )
     bg_id = _register_test_process(argv, proc, cwd)
     out: list[str] = []
@@ -668,7 +669,7 @@ def _run_type_check(full_path: str, cwd):
                 "summary": summary}
 
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+        r = win_rights.run(cmd, cwd=cwd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=90,
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
@@ -739,7 +740,7 @@ def _run_check_subprocess(cmd, cwd, use_shell, checker):
                 "summary": summary}
 
     try:
-        r = subprocess.run(
+        r = win_rights.run(
             cmd, cwd=cwd, shell=use_shell, capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=60,
             stdin=subprocess.DEVNULL,

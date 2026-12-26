@@ -12,6 +12,20 @@
 
 效果（`_text_tokens` 估算）：工具定义（说明 + 参数结构）13,028 → 11,227 tokens（说明 8,800 → 3,900，参数结构 2,700 → 5,800——参数说明搬进去了，现在每个参数都有说明）；系统提示词约 6,000 → 2,300 tokens。`scripts/replay_sessions.py` 回放现有 23 个会话 1022 轮（只含系统提示词和历史，不含工具定义）：输入合计 57,704,349 → 53,894,626（−6.6%），未命中缓存 1,317,796 → 1,232,072，前缀断裂仍是 0。
 
+## 命令不带管理员权限（src/win_rights.py，2026-12-26）
+
+灵犀带着管理员权限时（电脑关了 UAC，或「以管理员身份运行」），它起的每个程序都是管理员。模型写的命令去掉这份权限再起：系统目录、系统服务、HKLM 动不了，用户自己的文件照旧。灵犀没带管理员权限时什么都不变。设置 → 高级 →「命令的权限」能关（`commands_drop_admin`）。
+
+- **怎么起**：`CreateRestrictedToken(LUA_TOKEN)` 去掉管理员组和多出来的特权，完整性降到「中」，新建东西归用户自己、默认权限给用户自己（不改的话它连自己起的子进程都碰不了）；`CreateProcessAsUserW` 起。管道、引号、哪些句柄传下去、不弹窗用的还是 `subprocess` 自己的代码，`_with` 只把里面的 `CreateProcess` 换掉（升级 Python 后看 `test_everything_else_is_like_subprocess`）。令牌做不出来就照原样起、记日志。
+- **哪些走它**：会跑模型写的、项目里的代码的——`run_command`（前后台）、`run_tests`、检查命令、mypy、笔记本、`git_commit` 和推送 / 切分支 / `gh`（会跑项目的钩子）。**新加会跑项目代码的工具，用 `win_rights.popen` / `win_rights.run`。** 不走的：钩子、MCP、语言服务器、Claude Code（用户自己配的），灵犀自己查 git 状态、建 worktree 用的那些。
+- **拿不回来**：命令里自己 RunAs、经 WMI 起、建最高权限的计划任务，在关了 UAC 的电脑上都试过。
+- **真要管理员的**：`run_command(admin=True)`，确认类型 `KIND_ADMIN`——任何模式都问（「跳过权限确认」也问）、不给记住；子 Agent、定时任务、没有界面的一律不给；灵犀自己没有的，让模型把命令写给用户。命令没成、输出里有「拒绝访问」这类话时补一句提示，只说可能：文件被占着也是这句话。
+- **归管理员组的仓库**：git 只认管理员（dubious ownership）。`git_env` 用环境变量只把当前项目、命令所在的那个仓库写成信任，不动用户的 git 配置，也不写 `*`。
+- **给它用的临时文件夹别用 `tempfile.mkdtemp`**：新版 Python 建的只给管理员和「归谁的那个」，有的系统上管理员建的东西归管理员组，它就进不去（`notebook_run._workdir`）。
+- **这不是沙箱**：用户自己的文件照样删得到。真沙箱几种办法的实测和取舍在本地的 `docs/sandbox_plan_2026-12-26.md`：写受限令牌拦不住删除，低完整性会把项目里的程序弄坏，微软的 MXC 没试。
+
+测试 `test_win_rights.py`：要真去掉权限的那些，灵犀（测试）自己没带管理员权限时跳过。
+
 ## 工具列表
 
 内置工具在 `tools.py` 的 `ALL_TOOLS`（注册表；实现按领域分在 `tools_read` / `tools_edit` / `tools_exec` / `tools_check` / `tools_nav` / `tools_plan` / `tools_agents` 等，`tools.py` 原样转出这些名字，`tools.X` 照常能取。**测试替换（monkeypatch）要替换到定义它的模块**，如 `tools_check._run_test_process`——替换 `tools.X` 只改了转出的名字，实际调用方看不到）；MCP 远程工具运行时注入（`mcp_{server}_{tool}`），默认按需加载：发给模型的 `build_all_tools()` 只有常驻服务的工具和两个转发工具 `describe_mcp_tools` / `call_mcp_tool`，能执行的 `get_tool_map()` 合并内置 + 转发 + 全部 MCP 工具（见 subsystems.md「MCP 客户端」）。

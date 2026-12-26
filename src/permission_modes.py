@@ -39,6 +39,7 @@ KIND_HOOK_ASK = "hook_ask"          # 「调用工具前」的钩子说 ask：�
 KIND_INPUT = "input"                # 给后台命令打字：对着 REPL 打一行就等于跑一段代码，每次都问、不给"记住"
 KIND_SCREEN = "screen"              # 看别的程序的窗口：聊天、网银都在桌面上，每次都问、不给"记住"
 KIND_SCHEDULE = "schedule"          # 在对话里建、改、删定时任务：以后没人看着的时候一直在跑，和 KIND_HOOK_ASK 一样任何模式都问
+KIND_ADMIN = "admin"                # 用管理员权限跑的命令（win_rights.py）：能改整个系统，同上，任何模式都问
 ALWAYS_ASK_KINDS = (KIND_GIT_WRITE, KIND_SPAWN, KIND_INPUT, KIND_SCREEN, KIND_SCHEDULE)
 
 # 派子 Agent 确认卡上的标题
@@ -357,7 +358,7 @@ def check_command(sess, command: str, *, kind: str = KIND_COMMAND, tool: str = "
     """命令类确认（shell / Git 写 / MCP / 派子 Agent / 浏览器）用不用问。按发起确认的会话判。
 
     放行优先级：
-      0. 钩子要求问（KIND_HOOK_ASK）、动定时任务（KIND_SCHEDULE）→ 必须问，任何模式都不放行、不给"记住"
+      0. 钩子要求问（KIND_HOOK_ASK）、动定时任务（KIND_SCHEDULE）、要管理员权限（KIND_ADMIN）→ 必须问，任何模式都不放行、不给"记住"
       1. Git 写、派子 Agent、命令被"危险"判定、或脚本会写文件 → 永不绕过白名单，
          必须问（只有"跳过权限确认"模式放行）
       2. 权限模式：自动放行普通命令，跳过权限确认全部放行。browser 和 MCP 一样判到要问就必问：
@@ -376,16 +377,18 @@ def check_command(sess, command: str, *, kind: str = KIND_COMMAND, tool: str = "
     # 危险操作必须每次确认，永不被白名单绕过。
     # 脚本里用 subprocess 调 rm -rf / git reset --hard，和直接写在命令行里一样危险
     destructive = kind in ALWAYS_ASK_KINDS or (
-        kind == KIND_COMMAND and is_destructive_command(command + ("\n" + stdin if stdin else ""))) or (
+        kind in (KIND_COMMAND, KIND_ADMIN) and is_destructive_command(command + ("\n" + stdin if stdin else ""))) or (
         kind == KIND_BROWSER and browser_consequential)
     # 跑"会写文件的脚本"和 edit_file 一样是改文件操作：每次必问、不给"记住"。
     # 不然模型写个脚本批量改文件，逐处确认就全绕过了（真实任务里实测出现过）
     reason = ""
-    if kind == KIND_COMMAND and not destructive:
+    if kind in (KIND_COMMAND, KIND_ADMIN) and not destructive:
         if cwd is None:
             from .tools_common import _shell_cwd
             cwd = _shell_cwd()
         reason = script_write_reason(command, stdin, cwd)
+    if kind == KIND_ADMIN:
+        return CommandCheck(False, destructive, bool(reason), reason, "")
     risky = destructive or bool(reason)
     def trusted(base: str) -> bool:
         # 持久规则的空 key 恒不放行：risky 时 key 为空，落盘规则同样绕不过危险判定

@@ -154,6 +154,7 @@ src/                     # 主代码
   command_reach.py       # 一条命令会不会动 Git、发出去、删东西、改系统：没人看着时跑命令前看一遍
   external_editor.py     # 用本机的编辑器打开文件、停在某一行（右键菜单）
   win_job.py             # 后台进程一没，它起的东西跟着一起没（Windows 作业对象）
+  win_rights.py          # 模型跑的命令不带管理员权限（灵犀自己带着时）；归管理员组的仓库让 git 照样能用
   win_tree.py            # taskkill 来不及跑完时，自己照进程表把命令和它起的子进程一起收掉
 
   prefs.py               # 界面偏好持久化（面板宽度、上次的权限模式等）

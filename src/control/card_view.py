@@ -33,6 +33,7 @@ _COMMANDS = {
     _pm.KIND_SCREEN: ("确认看窗口画面", "灵犀想看你桌面上的一个窗口，确认后只看这一次。"),
     _pm.KIND_INPUT: ("确认给后台命令输入", "灵犀想往一个正在跑的后台命令里打字，确认后输入。"),
     _pm.KIND_SCHEDULE: ("确认定时任务", "定时任务以后会自己跑，那时候没有人看着。确认后才生效。"),
+    _pm.KIND_ADMIN: ("确认用管理员权限执行", "灵犀说这条命令要管理员权限。它能改系统目录、系统服务和整个注册表，看不懂就拒绝。只管这一次。"),
     _pm.KIND_HTTP: ("确认发送请求", "灵犀想发送下面的 HTTP 请求，确认后发送。"),
     _pm.KIND_BROWSER: ("确认浏览器操作", "灵犀想在浏览器里执行下面的操作，确认后执行。"),
     _pm.KIND_HOOK_ASK: ("钩子要求先问你", "你设置的「调用工具前」钩子要求这一步先问你。同意后，这个工具自己的确认照常进行。"),
@@ -61,7 +62,7 @@ def remember_target(kind, args, holder):
         return None
     what = holder.get("kind", _pm.KIND_COMMAND)
     # 脚本改文件也不给：记住一条 python 等于以后所有脚本改文件都不问
-    if _is_destructive(args[0], holder) or what == _pm.KIND_HOOK_ASK or holder.get("script_write"):
+    if _is_destructive(args[0], holder) or what in (_pm.KIND_HOOK_ASK, _pm.KIND_ADMIN) or holder.get("script_write"):
         return None
     if what == _pm.KIND_BROWSER:
         # 打开卡只免后续打开；操作卡才免点击 / 输入
@@ -200,6 +201,8 @@ def _command(card) -> dict:
     badge, danger = "需要确认", False
     if _is_destructive(command, holder):
         title, badge, danger = title + " · 危险", "危险操作", True
+    elif kind == _pm.KIND_ADMIN:
+        badge, danger = "管理员权限", True
     elif kind == _pm.KIND_HOOK_ASK:
         badge = "钩子要求确认"
     elif holder.get("script_write"):
@@ -212,7 +215,7 @@ def _command(card) -> dict:
     buttons = [_button("allow", "允许", 1, "main"), _button("deny", "拒绝", 2, "danger")]
     if target is not None:
         buttons.append(_button("remember", "允许并记住", 3, tip=_remember_tip(target)))
-    shell = kind == _pm.KIND_COMMAND
+    shell = kind in (_pm.KIND_COMMAND, _pm.KIND_ADMIN)
     # 工作目录：发起确认的线程算好带过来的实际执行目录（跟随 cd、隔离区、会话自己的项目），不能在这里读全局
     # 当前项目——cd 过、或会话属于别的项目时，写的和真正执行的不是一个目录。浏览器卡正文已有页面网址、定时任务的已有项目，不写
     cwd = "" if kind in (_pm.KIND_BROWSER, _pm.KIND_SCHEDULE) else holder.get("cwd") or _state.current_project or "（无项目 · 全局工作区）"

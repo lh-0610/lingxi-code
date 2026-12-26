@@ -23,7 +23,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 
-from . import codeintel
+from . import codeintel, win_rights
 from .test_runners import _checked, _local
 
 # 语法提示只查这些语言：在真实代码上没误报 / 误报很少。C / C++ / Kotlin / Swift 等不查
@@ -359,7 +359,7 @@ def run(checker: Checker, target: str, changed, root: str, timeout: int = _PROJE
     t0 = time.time()
     env = dict(os.environ, CI="true")
     try:
-        r = subprocess.run(checker.argv, cwd=checker.cwd, capture_output=True, text=True, encoding="utf-8",
+        r = win_rights.run(checker.argv, cwd=checker.cwd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except subprocess.TimeoutExpired:
         return Result("timeout", note=f"{checker.name} 超过 {timeout} 秒没跑完", duration_ms=int((time.time() - t0) * 1000))
