@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import threading
+import time
 import uuid
 from collections import namedtuple
 from datetime import date, datetime, timedelta
@@ -25,7 +26,8 @@ READ, EDIT, RUN = ACCESS = ("read", "edit", "run")
 WEEK = "一二三四五六日"
 CORRECTED = timedelta(hours=2)           # 刚跑过又往回拨了这么多以内：对时、夏令时，不是钟错了
 GRACE = timedelta(minutes=10)            # 晚这么久以内照跑（上一个还没跑完、机器正忙），再晚算错过
-FIRES = ((timedelta(hours=2), 12, "两小时"), (timedelta(days=1), 40, "一天"))          # 有事就跑的，多久里最多叫起来几次：两个任务互相触发、自己触发自己时有个头
+STREAK, A_DAY = 20, 100                  # 有事就跑、又会改东西的：一跑完就又被叫起来最多连着几次、一天最多几次。两个任务互相触发、自己触发自己时有个头
+PATIENCE, LOOK_S = timedelta(minutes=2), 10          # 还有文件没落定时最多再等多久；看一眼最多等几秒
 GAP = timedelta(minutes=5)               # 有事就跑的，两次之间至少隔这么久：连着来十个提交，跑一次就够
 NAME_MAX, PROMPT_MAX, COUNT_MAX = 40, 20_000, 50
 
@@ -50,7 +52,7 @@ def _valid(t) -> bool:
         words(t["when"])
         return (all(isinstance(t[k], str) and t[k] for k in ("id", "name", "prompt")) and isinstance(t["model"], str) and t["access"] in ACCESS
                 and isinstance(t["project"], str | None) and isinstance(t["next"], str | None) and isinstance(t.get("ask"), str | None) and isinstance(t.get("why"), str | None)
-                and isinstance(t.get("blind"), str | None) and isinstance(t.get("fires"), list | None) and (last is None or all(isinstance(last[k], str) for k in (
+                and isinstance(t.get("blind"), str | None) and isinstance(t.get("fires"), list | None) and isinstance(t.get("ran"), str | None) and (last is None or all(isinstance(last[k], str) for k in (
                     "at", "status", "note", "session"))))
     except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError):
         return False
@@ -132,13 +134,13 @@ def put(*, name, prompt, project, access, model, when, late, editing=None, now=N
         raise ValueError("看哪个项目的提交？选一个项目")
     if watching:
         try:
-            watches.look(when, project)
+            state = watches.look(when, project)
         except watches.Blind as e:
             raise ValueError(str(e)) from e
     if at is None and not watching:
         raise ValueError("这个时间已经过了")
     new = {"name": name, "prompt": prompt, "project": project or None, "access": access, "model": model, "when": when, "late": bool(late),
-           "enabled": True, "next": _stamp(at) if at else None, "over": False, "seen": None}
+           "enabled": True, "next": _stamp(at) if at else None, "over": False, "seen": watches.first(when, state) if watching else None}          # 建好以后放进来的就算新的，不等第一眼
     with _LOCK:
         tasks = _load()
         old = next((t for t in tasks if t["id"] == editing), None)
@@ -164,14 +166,14 @@ def drop(task_id) -> None:
 
 
 def switch(task_id, on: bool, now=None) -> None:
-    """开 / 关。重新打开从现在往后算，关着的时候到点的不算错过。「只一次」又过了时间的打不开，抛 ValueError。"""
+    """开 / 关。重新打开从现在往后算，关着的时候到点的不算错过；因为停不下来被关掉的（held）接着没看的看。「只一次」又过了时间的打不开，抛 ValueError。"""
     t = get(task_id)
     if t is None:
         return
     at = next_after(t["when"], now or datetime.now())
     if on and at is None and t["when"]["repeat"] not in watches.KINDS:
         raise ValueError("它只跑一次，时间已经过了。点「编辑」换个时间。")
-    update(task_id, enabled=bool(on), next=_stamp(at) if at else None, over=False, seen=None, fires=[], blind="")
+    update(task_id, enabled=bool(on), next=_stamp(at) if at else None, over=False, seen=t.get("seen") if on and t.get("held") else None, held=False, why="", fires=[], blind="")
 
 
 # ── 什么时候 ──────────────────────────────────────────────
@@ -298,12 +300,40 @@ def due(now=None) -> tuple[list, list]:
 
 
 Seen = namedtuple("Seen", "run tired")           # 该跑的编号；叫起来太多次、先关掉了的 [(编号, 怎么说)]
-_waiting = {}                            # 编号 → 刚看到的新样子：连着两眼一样才算数，不然文件还在往里拷
-_blind = {}                              # 编号 → 连着几眼看不了
+_views = {}                              # 编号 → 上一眼：{"state": 样子, "since": 从什么时候起就有能说的了, "quiet": 上次跑完以后有几眼没事, "blind": 连着几眼看不了}
+_jobs = {}                               # 编号 → 正在看它的线程：网络盘可能一卡几分钟，不能拖住别的
+
+
+def _look(tasks) -> dict:
+    """编号 → (那一条, watches.news 的结果 / Blind)。一个一个线程看，等不到的先当看不了。不拿锁。"""
+    got = {}
+
+    def one(t):
+        view = _views.setdefault(t["id"], {})
+        try:
+            state = watches.look(t["when"], t["project"])
+            if not watches.fits(t["when"], t.get("seen")):
+                got[t["id"]] = (t, (watches.first(t["when"], state), "", False))
+            else:
+                got[t["id"]] = (t, watches.news(t["when"], t["seen"], view.get("state"), state, t["project"]))
+            view["state"] = state
+        except watches.Blind as e:
+            got[t["id"]] = (t, e)
+        except Exception as e:                           # 一个出了怪事，不能连累别的
+            logger.exception(f"定时任务「{t['name']}」没看成")
+            got[t["id"]] = (t, watches.Blind(f"看不了：{type(e).__name__}"))
+    for t in tasks:
+        if (job := _jobs.get(t["id"])) is None or not job.is_alive():
+            _jobs[t["id"]] = threading.Thread(target=one, args=(t,), daemon=True, name="schedule-look")
+            _jobs[t["id"]].start()
+    end = time.monotonic() + LOOK_S
+    for t in tasks:
+        _jobs[t["id"]].join(max(0, end - time.monotonic()))
+    return {t["id"]: got.get(t["id"]) or (t, watches.Blind("那个位置一直没有回应（网络盘断了？）")) for t in tasks}
 
 
 def noticed(busy=(), now=None) -> Seen:
-    """有事就跑的那几个看一眼。出了什么事写在那一条的 why 里。会碰磁盘、可能是网络盘，**放后台线程叫**。
+    """有事就跑的那几个看一眼。出了什么事写在那一条的 why 里。会碰磁盘、可能是网络盘，**放后台线程叫**；碰磁盘的都在锁外面，界面线程要同一把锁。
 
     busy：正在跑、排着队的，这次先不看，出了什么事等它跑完再说。"""
     now = now or datetime.now()
@@ -311,15 +341,7 @@ def noticed(busy=(), now=None) -> Seen:
         mine = [t for t in listed() if t.get("enabled") and t["when"]["repeat"] in watches.KINDS and t["id"] not in busy and not _just(t.get("ran"), now, GAP)]
     except Unreadable:
         return Seen([], [])
-    states = {}
-    for t in mine:                                       # 一个出了怪事，不能连累别的
-        try:
-            states[t["id"]] = (t, watches.look(t["when"], t["project"]))
-        except watches.Blind as e:
-            states[t["id"]] = (t, e)
-        except Exception as e:
-            logger.exception(f"定时任务「{t['name']}」没看成")
-            states[t["id"]] = (t, watches.Blind(f"看不了：{type(e).__name__}"))
+    looked = _look(mine)
     run, tired, changed = [], [], False
     with _LOCK:
         try:
@@ -327,42 +349,38 @@ def noticed(busy=(), now=None) -> Seen:
         except Unreadable:
             return Seen([], [])
         for t in tasks:
-            was, state = states.get(t["id"], (None, None))
-            if was is None or not t.get("enabled") or (t["when"], t["project"]) != (was["when"], was["project"]):          # 看的时候被改了、关了
+            was, saw = looked.get(t["id"], (None, None))
+            if was is None or not t.get("enabled") or any(t.get(k) != was.get(k) for k in ("when", "project", "seen")):          # 看的时候被改了、关了
                 continue
-            if isinstance(state, watches.Blind):
-                _blind[t["id"]] = _blind.get(t["id"], 0) + 1
-                if _blind[t["id"]] >= 3 and t.get("blind") != str(state):          # 网络盘断一下不算
-                    t["blind"], changed = str(state), True
+            view = _views.setdefault(t["id"], {})
+            if isinstance(saw, watches.Blind):
+                view["blind"] = view.get("blind", 0) + 1
+                if view["blind"] >= 3 and t.get("blind") != str(saw):          # 网络盘断一下不算
+                    t["blind"], changed = str(saw), True
                 continue
-            _blind.pop(t["id"], None)
+            view["blind"] = 0
             if t.get("blind"):
                 t["blind"], changed = "", True
-            seen = t.get("seen")
-            if not watches.fits(t["when"], seen):
-                t["seen"], changed = watches.first(t["when"], state), True
-                continue
-            if watches.settled(t["when"], seen, state):
-                _waiting.pop(t["id"], None)
-                continue
-            if _waiting.get(t["id"]) != state:
-                _waiting[t["id"]] = state
-                continue
-            keep, said = watches.compare(t["when"], seen, state)
-            if keep is None:                             # 还有人在往里写
-                continue
-            _waiting.pop(t["id"], None)
-            t["seen"], changed = keep, True
+            keep, said, more = saw
+            if said and more:                            # 还有没落定的：等一等，一起说；有的（日志）永远落不定，等够了就不等了
+                view.setdefault("since", now)
+                if now - view["since"] < PATIENCE:
+                    continue
             if not said:
+                view["quiet"] = view.get("quiet", 0) + (not more)
+                if keep is not None:
+                    t["seen"], changed = keep, True
                 continue
-            lately = [s for s in t.get("fires") or [] if _just(s, now, FIRES[-1][0])]
-            if over := next((f"{span}里被叫起来 {most} 次" for long, most, span in FIRES if sum(_just(s, now, long) for s in lately) >= most), ""):
-                t.update(enabled=False, fires=[], last={"at": _stamp(now), "status": STOPPED, "note": f"{over}，先关掉了：可能是它自己、或者别的任务改的东西又把它叫起来。看清楚再打开", "session": ""})
+            view.pop("since", None)
+            if over := _spinning(t, view, now):
+                t.update(enabled=False, held=True, last={"at": _stamp(now), "status": STOPPED, "note": f"{over}，先关掉了：可能是它自己、或者别的任务改的东西又把它叫起来。看清楚再打开，没看的那些到时候接着看", "session": ""})
                 tired.append((t["id"], f"「{t['name']}」{over}"))
+                changed = True
                 continue
             before = t.get("why")                        # 上次没能开跑的，这次一起说
-            t.update(ran=_stamp(now), fires=[*lately, _stamp(now)], why=f"{before}\n\n{said}"[-8000:] if before else said)
+            t.update(seen=keep, ran=_stamp(now), why=f"{before}\n\n{said}"[-8000:] if before else said)
             run.append(t["id"])
+            changed = True
         if changed:
             try:
                 _save(tasks)
@@ -372,19 +390,36 @@ def noticed(busy=(), now=None) -> Seen:
     return Seen(run, tired)
 
 
+def _spinning(t, view, now) -> str:
+    """是不是停不下来了：一跑完马上又被叫起来，连着好多次；或者一天里太多次。只看不改的不会把别人叫起来，不管。
+
+    用户自己接连放文件也会有连着几次，所以数得宽；慢的来回触发（每次隔着十几分钟）靠一天的总数。"""
+    lately = [s for s in t.get("fires") or [] if _just(s, now, timedelta(days=1))]
+    streak = 0 if view.pop("quiet", 0) >= 3 else view.get("streak", 0) + 1
+    if t["access"] == READ:
+        return ""
+    if streak >= STREAK or len(lately) >= A_DAY:
+        t["fires"], view["streak"] = [], 0
+        return f"一跑完就又被叫起来，连着 {STREAK} 次" if streak >= STREAK else f"一天里被叫起来 {A_DAY} 次"
+    t["fires"], view["streak"] = [*lately, _stamp(now)], streak
+    return ""
+
+
 def settle(task_id, wrote) -> None:
     """跑完了：它自己写进看着的那个文件夹的，不算新文件。只认它用工具写过的这几个，别的照常比。在它自己的线程里叫。"""
-    if not wrote:
-        return
-    with _LOCK:
-        try:
+    try:
+        t = get(task_id) if wrote else None
+        if t is None or t["when"]["repeat"] != watches.FILES:
+            return
+        now, when = watches.marks(t["when"], wrote), t["when"]          # 碰磁盘的在锁外面做完
+        with _LOCK:
             tasks = _load()
             t = next((t for t in tasks if t["id"] == task_id), None)
-            if t is not None and t["when"]["repeat"] == watches.FILES and watches.fits(t["when"], t.get("seen")):
-                t["seen"] = watches.own(t["when"], t["seen"], wrote)
+            if t is not None and t["when"] == when and watches.fits(when, t.get("seen")):
+                t["seen"] = {n: m for n, m in {**t["seen"], **now}.items() if m}
                 _save(tasks)
-        except (Unreadable, OSError) as e:
-            logger.warning(f"定时任务自己写过哪些文件没记上，可能会再把自己叫起来一次: {e}")
+    except (Unreadable, OSError) as e:
+        logger.warning(f"定时任务自己写过哪些文件没记上，可能会再把自己叫起来一次: {e}")
 
 
 def _just(ran, now, within=CORRECTED) -> bool:
@@ -404,7 +439,7 @@ def after_restart(alive=()) -> list | None:
             for t in tasks:
                 last = t["last"] or {}
                 if t["id"] in alive or last.get("status") not in (RUNNING, QUEUED):
-                    if t["id"] not in alive and t.get("why") and t.get("enabled") and t["when"]["repeat"] in watches.KINDS:          # 看到了、还没排上就关了
+                    if t["id"] not in alive and t.get("why") and t.get("enabled") and (t.get("ran") or "") > last.get("at", ""):          # 看到了、还没排上就关了；没能开跑的不每次启动都试
                         again.append(t["id"])
                     continue
                 changed = True

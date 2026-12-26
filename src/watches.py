@@ -1,10 +1,11 @@
 """「有事了就跑」的定时任务看什么：项目有没有新提交、某个文件夹里有没有新文件。只看、只比，不管跑（schedules.noticed）。
 
-隔一会儿看一眼，不挂系统的文件监视：网络盘、同步盘上那个常常不响；这种活晚二十秒没关系。Git 直接读 .git 里的文件，不起进程。
+隔一会儿看一眼，不挂系统的文件监视：网络盘、同步盘上那个常常不响；这种活晚二十秒没关系。Git 直接读 .git 里的文件，不起进程（只有刚 reset 过才问一次 git 是往前还是往后）。
 """
 import fnmatch
 import os
 import re
+import subprocess
 
 COMMIT, FILES = KINDS = ("commit", "files")
 MOST, BRANCHES = 5000, 60                # 一个文件夹里最多看这么多；分支最多各记这么多个
@@ -116,35 +117,44 @@ def first(when, now) -> dict:
     return dict(now) if when["repeat"] == FILES else {now[0]: now[1]} if now[0] else {}
 
 
-def settled(when, seen, now) -> bool:
-    """和记着的一样，没什么要看的。"""
-    return seen == now if when["repeat"] == FILES else not now[0] or seen.get(now[0]) == now[1]
+def news(when, seen, before, now, project=None) -> tuple[dict | None, str, bool]:
+    """和记着的比：(以后记什么——不用动是 None, 有什么值得跑一趟的——说成给模型看的话, 是不是还有没落定的)。
 
-
-def compare(when, seen, now) -> tuple[dict | None, str]:
-    """(以后记什么, 有什么值得跑一趟的——说成给模型看的话，没有是空串)。文件还在往里写就返回 (None, "")：等一等。"""
+    before：上一眼的样子，连着两眼一样才算数。文件一个一个看：有一个一直在写（日志），不能把别的也拖住。会碰磁盘。"""
     if when["repeat"] == COMMIT:
         ref, sha, last = now
+        if not ref or seen.get(ref) == sha:
+            return None, "", False
+        if before != now:
+            return None, "", True
         keep = dict([*((k, v) for k, v in seen.items() if k != ref), (ref, sha)][-BRANCHES:])          # 各分支分开记：切过去不算，切回来合并了算
-        if ref not in seen or not sha or re.match(r"reset: moving to (?!\S+/)", last):          # 头一次到这个分支；退回旧提交（对齐 origin/main 那种照算）
-            return keep, ""
-        return keep, f"{ref.removeprefix('refs/heads/')} 上有新提交：{seen[ref][:10] or '（以前没有提交）'} → {sha[:10]}"
-    names = sorted(n for n in now if seen.get(n) != now[n])
-    if any(writing(os.path.join(when["folder"], n)) for n in names[:200]):
-        return None, ""
-    if not names:                                                                # 只是删了几个
-        return dict(now), ""
-    return dict(now), f"{when['folder']} 里新增或改过 {len(names)} 个文件：\n" + "\n".join(names[:100]) + ("\n……" if len(names) > 100 else "")
+        if ref not in seen or not sha or last.startswith("reset:") and not _ahead(project, seen[ref], sha):          # 头一次到这个分支；退回旧提交
+            return keep, "", False
+        return keep, f"{ref.removeprefix('refs/heads/')} 上有新提交：{seen[ref][:10] or '（以前没有提交）'} → {sha[:10]}", False
+    changed = sorted(n for n in now if seen.get(n) != now[n])
+    steady = [n for n in changed if (before or {}).get(n) == now[n]]
+    ready = [n for i, n in enumerate(steady) if i >= 200 or not writing(os.path.join(when["folder"], n))]
+    keep = {n: m for n, m in now.items() if seen.get(n) == m} | {n: seen[n] for n in changed if n in seen} | {n: now[n] for n in ready}
+    said = f"{when['folder']} 里新增或改过 {len(ready)} 个文件：\n" + "\n".join(ready[:100]) + ("\n……" if len(ready) > 100 else "") if ready else ""
+    return (keep if keep != seen else None), said, len(ready) < len(changed)
 
 
-def own(when, seen, paths) -> dict:
-    """任务自己写过的那几个文件，按现在的样子记上；别的不动：跑的时候用户又放进来的，下一眼照样算新的。"""
-    seen, folder = dict(seen), os.path.normcase(os.path.realpath(when["folder"]))
+def _ahead(project, old, new) -> bool:
+    """新的是不是从旧的往前走的：reset 到远端拿到的是新提交，reset 到以前的是退回去。"""
+    try:
+        return subprocess.run(["git", "merge-base", "--is-ancestor", old, new], cwd=project, stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def marks(when, paths) -> dict:
+    """任务自己写过的那几个文件里，在看着的文件夹里的：{文件名: 现在的样子，没了是 None}。会碰磁盘。"""
+    got, folder = {}, os.path.normcase(os.path.realpath(when["folder"]))
     for p in paths:
         at, name = os.path.split(os.path.realpath(p))
         if os.path.normcase(at) == folder:
             try:
-                seen[_name(name)] = _mark(os.stat(p))
+                got[_name(name)] = _mark(os.stat(p))
             except OSError:
-                seen.pop(_name(name), None)
-    return seen
+                got[_name(name)] = None
+    return got

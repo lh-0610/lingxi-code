@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import subprocess
+import threading
 import typing
 from datetime import datetime, timedelta
 
@@ -337,6 +338,12 @@ def test_moving_around_is_not_a_new_commit_but_a_merge_is(tmp_path):
     assert eye(6) == []
     git(at, "reset", "-q", "--hard", "origin/main")
     assert eye(12) == [task], "对齐远端拿到的也是新提交"
+    ahead = commit(at)
+    eye(18)
+    git(at, "reset", "-q", "--hard", "HEAD~1")
+    assert eye(24) == []
+    git(at, "reset", "-q", "--hard", ahead)
+    assert eye(24) == [task], "直接写提交号、FETCH_HEAD 的一样：看是不是往前走"
 
 
 def test_new_files(tmp_path):
@@ -390,32 +397,96 @@ def test_only_what_it_wrote_itself_is_not_new(tmp_path):
     (folder / "它写的.md").write_text("1")
     (folder / "用户放的.pdf").write_text("1")
     (tmp_path / "别处.md").write_text("1")
-    schedules.settle(task, {str(folder / "它写的.md").upper(), str(tmp_path / "别处.md"), str(folder / "没写成.md")})
-    assert set(schedules.get(task)["seen"]) == {"它写的.md"} or set(schedules.get(task)["seen"]) == {"它写的.MD"}
-    schedules.settle(task, {str(folder / "它写的.md")})
+    schedules.settle(task, {str(folder / "它写的.md"), str(tmp_path / "别处.md"), str(folder / "没写成.md")})
+    assert set(schedules.get(task)["seen"]) == {"它写的.md"}
     assert eye(6) == [task] and "用户放的.pdf" in schedules.get(task)["why"] and "它写的" not in schedules.get(task)["why"]
 
 
-def test_waking_itself_up_has_an_end(tmp_path):
-    task = put(repeat="files", folder=str(tmp_path))
-    eye()
-    ran, minutes = 0, 0
+def feed(task, folder, every, start=0):
+    """每隔 every 分钟改一次那个文件夹，到它被关掉为止：(跑了几次, 到第几分钟, 怎么说的)。看一眼隔 20 秒。"""
+    ran, at = 0, start * 3
     while schedules.get(task)["enabled"]:
-        minutes += 6
-        (tmp_path / "又来.txt").write_text("x" * minutes)
-        got = [schedules.noticed(now=NOON + timedelta(minutes=minutes)) for _ in range(2)][-1]
+        at += 1
+        if at % (every * 3) == 0:
+            (folder / "又来.txt").write_text("x" * at)
+        got = schedules.noticed(now=NOON + timedelta(seconds=20 * at))
         ran += len(got.run)
-        assert ran < 50
-    assert ran == 12 and got.tired == [(task, "「周报」两小时里被叫起来 12 次")] and "先关掉了" in schedules.get(task)["last"]["note"]
+        if ran > 130:
+            return ran, at // 3, []
+    return ran, at // 3, got.tired
+
+
+def test_waking_itself_up_has_an_end(tmp_path):
+    folder = tmp_path / "收件"
+    folder.mkdir()
+    task = put(repeat="files", folder=str(folder), access="edit", project=str(tmp_path))
+    ran, at, tired = feed(task, folder, 1)
+    assert ran == 19 and tired == [(task, "「周报」一跑完就又被叫起来，连着 20 次")] and "先关掉了" in schedules.get(task)["last"]["note"], "两个任务互相触发：一解禁马上又有新的"
     schedules.switch(task, True)
-    eye(minutes)
-    ran = 0
-    while schedules.get(task)["enabled"]:                 # 慢一点的：两小时里到不了 12 次，一天里到得了 40 次
-        minutes += 30
-        (tmp_path / "又来.txt").write_text("x" * minutes)
-        ran += len([schedules.noticed(now=NOON + timedelta(minutes=minutes)) for _ in range(2)][-1].run)
-        assert ran < 60
-    assert ran == 40
+    assert schedules.noticed(now=NOON + timedelta(minutes=at + 6)).run == [task], "关掉的时候没看的、关着的时候放进来的，重新打开接着看"
+    ran, _at, tired = feed(task, folder, 10, at + 7)
+    assert ran + 1 == 100 and "一天里被叫起来 100 次" in tired[0][1], "隔得久一点的来回触发：靠一天的总数"
+
+
+def test_one_that_changes_nothing_is_never_switched_off(tmp_path):
+    """只读的不会把谁叫起来：全是用户自己放的。"""
+    task = put(repeat="files", folder=str(tmp_path))
+    assert feed(task, tmp_path, 1)[0] > 130 and schedules.get(task)["enabled"]
+
+
+def test_a_file_that_never_settles_does_not_hold_up_the_rest(tmp_path):
+    """文件夹里有个日志一直在写：别的文件照样叫得起来，只是多等两分钟。"""
+    task = put(repeat="files", folder=str(tmp_path))
+    ran = []
+    with open(tmp_path / "app.log", "w") as log:
+        for n in range(30):
+            log.write("一行\n" * 50)
+            log.flush()
+            if n == 3:
+                (tmp_path / "发票.pdf").write_text("x")
+            ran += [n] * len(schedules.noticed(now=NOON + timedelta(seconds=20 * n)).run)
+    assert len(ran) == 1 and ran[0] <= 12
+    why = schedules.get(task)["why"]
+    assert "发票.pdf" in why and "app.log" not in why and set(schedules.get(task)["seen"]) == {"发票.pdf"}
+    assert eye(20, times=1) == [task] and "app.log" in schedules.get(task)["why"], "关掉以后它自己也算一个"
+
+
+def test_a_slow_disk_does_not_hold_the_lock(tmp_path, monkeypatch):
+    """界面线程每一眼都要拿同一把锁。"""
+    task = put(repeat="files", folder=str(tmp_path))
+    for n in range(8):
+        (tmp_path / f"{n}.txt").write_text("x")
+    eye(times=1)
+    free = []
+
+    def slow(*_a):
+        other = threading.Thread(target=lambda: free.append(schedules._LOCK.acquire(timeout=1) and (schedules._LOCK.release() or True)))
+        other.start()
+        other.join()
+        return False
+    monkeypatch.setattr(watches, "writing", slow)
+    assert eye(times=1) == [task] and free == [True] * 8
+    free.clear()
+    really = watches.marks
+    monkeypatch.setattr(watches, "marks", lambda *a: slow() or really(*a))
+    schedules.settle(task, {str(tmp_path / "0.txt")})
+    assert free == [True]
+
+
+def test_a_drive_that_hangs_does_not_stop_the_others(tmp_path, monkeypatch):
+    a, b = tmp_path / "网络盘", tmp_path / "本机"
+    a.mkdir()
+    b.mkdir()
+    stuck, fine = put(name="甲", repeat="files", folder=str(a)), put(name="乙", repeat="files", folder=str(b))
+    hold, really = threading.Event(), watches.look
+    monkeypatch.setattr(watches, "look", lambda w, p: hold.wait(30) and really(w, p) if w["folder"] == str(a) else really(w, p))
+    monkeypatch.setattr(schedules, "LOOK_S", .3)
+    (b / "x.txt").write_text("1")
+    try:
+        assert eye(times=3) == [] and "没有回应" in schedules.get(stuck)["blind"] and "x.txt" in schedules.get(fine)["why"]
+        assert sum(t.name == "schedule-look" and t.is_alive() for t in threading.enumerate()) == 1, "卡着的只留一个，不越积越多"
+    finally:
+        hold.set()
 
 
 def test_watching_what_is_not_there(tmp_path, monkeypatch):
@@ -442,7 +513,6 @@ def test_watching_what_is_not_there(tmp_path, monkeypatch):
     with pytest.raises(watches.Blind, match="超过 1 个文件"):
         watches.look({"repeat": "files", "folder": str(folder)}, None)
     monkeypatch.undo()
-    schedules._waiting.clear()
     monkeypatch.setattr(schedules, "_save", lambda tasks: (_ for _ in ()).throw(OSError("满了")))
     assert [eye(times=1) for _ in range(4)] == [[]] * 4, "记不住看到哪儿了就不跑，不然每看一眼都跑"
 
@@ -473,15 +543,17 @@ def test_changed_or_switched_off_while_looking(tmp_path, monkeypatch):
         (b / n).write_text("早就有")
     task = put(repeat="files", folder=str(a))
     eye()
-    really = watches.look
+    really = schedules._look
 
-    def slow(w, p):
-        got = really(w, p)
-        if w["folder"] == str(a):
+    def slow(tasks):
+        got = really(tasks)
+        if tasks[0]["when"]["folder"] == str(a):
             schedules.put(name="周报", prompt="x", project=None, access="read", model="", when=when(repeat="files", folder=str(b)), late=False, now=NOON, editing=task)
         return got
-    monkeypatch.setattr(watches, "look", slow)
+    monkeypatch.setattr(schedules, "_look", slow)
     (a / "x").write_text("1")
+    eye(times=1)
+    assert schedules.get(task)["when"]["folder"] == str(b)
     assert eye() == [] and set(schedules.get(task)["seen"]) == {"1", "2", "3"} and not schedules.get(task)["why"], "旧文件夹的样子不能记到新文件夹名下"
 
 
@@ -493,6 +565,20 @@ def test_noticed_but_not_started_before_closing(tmp_path):
     assert schedules.after_restart() == [task] and schedules.after_restart(alive={task}) == [], "看到了、还没排上就关了灵犀"
     schedules.put(name="周报", prompt="x", project=None, access="read", model="", when=when(), late=False, now=NOON, editing=task)
     assert not schedules.get(task)["why"], "改成每天跑的，就不再是因为 a.txt"
+
+
+def test_an_old_reason_does_not_come_back(tmp_path):
+    task = put(repeat="files", folder=str(tmp_path))
+    (tmp_path / "旧发票.pdf").write_text("1")
+    assert eye() == [task], "建好以后、第一眼之前放进来的也算新的"
+    schedules.switch(task, False)
+    schedules.switch(task, True)
+    assert schedules.after_restart() == [] and not schedules.get(task)["why"], "关掉过就不再是因为它"
+    eye(6, times=1)
+    (tmp_path / "又一份.pdf").write_text("1")
+    assert eye(6) == [task]
+    schedules.update(task, last={"at": schedules._stamp(NOON + timedelta(minutes=6)), "status": "failed", "note": "找不到模型", "session": ""})
+    assert schedules.after_restart() == [] and "又一份" in schedules.get(task)["why"], "没能开跑的不每次启动都试；下次有事时一起说"
 
 
 def test_switching_it_back_on_starts_from_now(tmp_path):
