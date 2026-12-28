@@ -1,0 +1,316 @@
+"""MCP 远程服务的登录（OAuth）：令牌放哪、什么时候开浏览器、回调怎么收。
+
+很多托管的 MCP 服务（Slack、Notion、Linear……）要先在浏览器里登录、点同意，客户端拿到令牌才连得上。协议那一套
+（找授权服务器、PKCE、换令牌、到期了续）用 mcp 库自带的 OAuthClientProvider。这里管它不管的三样：
+
+- **令牌存在哪**：数据目录下 `mcp_auth/<服务名>.json`，和服务的网址绑在一起——配置里的网址换了，旧令牌不会发给新地址。
+- **什么时候开浏览器**：只在用户自己要登录的时候（对话里打 `/mcp login 名字`）。平时连接时发现要登录，只说「要登录」，不自己开。
+- **回调**：登录完浏览器跳回本机 `http://127.0.0.1:端口/callback`。只在等的那几分钟里听这个端口，只听本机，拿到授权码就关。
+
+配置（config.json 的 mcp_servers 里，远程服务那一条）：
+    "oauth": true                                          服务支持自动登记客户端的（多数）
+    "oauth": {"client_id": "…", "client_secret": "…"}      要自己建应用的（Slack：api.slack.com/apps）
+    可选 "scopes": "a b"：只要这些权限。不写就是服务那边列出来的全部（mcp 库的做法），Slack 那是三十多项、读写都有
+    可选 "callback_port": 33418
+"""
+import asyncio
+import hashlib
+import json
+import os
+import re
+import time
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
+
+from . import paths
+from .paths import logger
+
+DEFAULT_PORT = 33418           # 回调听的端口。自己建应用的服务（Slack）要把 http://127.0.0.1 填进它的 Redirect URLs
+LOGIN_TIMEOUT_S = 300          # 开了浏览器以后最多等这么久
+CLIENT_NAME = "灵犀 Code"
+_PAGE = ("<!doctype html><meta charset=utf-8><title>灵犀 Code</title>"
+         "<body style='font-family:sans-serif;padding:3em'><h2>{}</h2><p>{}</p></body>")
+
+
+class LoginNeeded(Exception):
+    """这个服务要登录（或者登录过期了），而现在不是用户自己要登录的时候：不开浏览器，把这句话报上去。"""
+
+
+def settings(cfg) -> dict | None:
+    """这个服务配没配登录。配了：{client_id, client_secret, scopes, port}（没填的是空串）；没配是 None。"""
+    raw = cfg.get("oauth") if isinstance(cfg, dict) else None
+    if not raw:
+        return None
+    raw = raw if isinstance(raw, dict) else {}
+    scopes = raw.get("scopes") or raw.get("scope") or ""
+    try:
+        port = int(raw.get("callback_port") or DEFAULT_PORT)
+    except (TypeError, ValueError):
+        port = DEFAULT_PORT
+    return {"client_id": str(raw.get("client_id") or "").strip(), "client_secret": str(raw.get("client_secret") or "").strip(),
+            "scopes": " ".join(str(s) for s in scopes) if isinstance(scopes, (list, tuple)) else str(scopes).strip(),
+            "port": port if 1024 <= port <= 65535 else DEFAULT_PORT}
+
+
+def find_login_needed(exc) -> LoginNeeded | None:
+    """异常里（包括被 anyio 包进异常组的、作为起因带着的）有没有「要登录」。"""
+    seen, todo = set(), [exc]
+    while todo:
+        one = todo.pop()
+        if one is None or id(one) in seen:
+            continue
+        seen.add(id(one))
+        if isinstance(one, LoginNeeded):
+            return one
+        todo += [*getattr(one, "exceptions", ()), one.__cause__, one.__context__]
+    return None
+
+
+def reason(exc) -> str:
+    """这个异常说的是什么。传输那一头的任务里出的错，anyio 包成「unhandled errors in a TaskGroup (1 sub-exception)」
+    才交出来，真正的原因在里面：掏出来（最多三条）。"""
+    leaves, todo, seen = [], [exc], set()
+    while todo:
+        one = todo.pop(0)
+        if one is None or id(one) in seen:
+            continue
+        seen.add(id(one))
+        inner = getattr(one, "exceptions", None)
+        if inner:
+            todo += list(inner)
+        elif not isinstance(one, asyncio.CancelledError):
+            text = str(one).strip() or type(one).__name__
+            if text not in leaves:
+                leaves.append(text)
+    return "；".join(leaves[:3]) or str(exc).strip() or type(exc).__name__
+
+
+def no_tokens(text) -> str:
+    """换令牌那一步的报错里会带着服务回的原文（input_value=…）。原文里有令牌的那一段不留：这句话要进日志（留 30 天）、
+    回给模型。没有令牌的留着——Slack 这类把出错原因写在 200 的回复里（{'ok': False, 'error': '…'}），那正是要看的。"""
+    lines = []
+    for line in str(text).split("\n"):
+        at = line.find("input_value=")
+        if at >= 0 and "token" in line[at:].lower():
+            line = line[:at] + "input_value=（里面有令牌，没有显示）]"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+# ── 令牌存在哪 ──
+
+def _file(name: str) -> str:
+    safe = re.sub(r"[^\w.-]", "_", name)[:60]
+    return os.path.join(paths.memory_dir(), "mcp_auth", f"{safe}-{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}.json")
+
+
+def _load(name: str, url: str) -> dict:
+    """这个服务存着的东西。文件里记的网址和现在配置里的不一样就当没有：令牌是给那个地址的。"""
+    try:
+        with open(_file(name), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) and data.get("url") == url else {}
+
+
+def _save(name: str, url: str, **parts) -> None:
+    data = {**_load(name, url), "url": url, **parts}
+    path = _file(name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def has_tokens(name: str, url: str) -> bool:
+    """登录过没有（存着这个地址的令牌）。"""
+    return bool((_load(name, url).get("tokens") or {}).get("access_token"))
+
+
+def forget(name: str) -> bool:
+    """退出登录：把存着的令牌和登记信息删掉。返回原来有没有。"""
+    try:
+        os.remove(_file(name))
+        return True
+    except OSError:
+        return False
+
+
+class Storage:
+    """mcp 库要的那个「令牌存取」。preset：自己建的应用的 client_id / secret（来自配置，不往文件里写）。"""
+
+    def __init__(self, name: str, url: str, preset=None):
+        self.name, self.url, self.preset = name, url, preset
+
+    def expires_at(self) -> float:
+        """存着的令牌什么时候到期（存的时候算好的时刻）；不知道是 0。"""
+        try:
+            return float(_load(self.name, self.url).get("expires_at") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    async def get_tokens(self):
+        from mcp.shared.auth import OAuthToken
+        data = _load(self.name, self.url).get("tokens")
+        try:
+            return OAuthToken(**data) if data else None
+        except Exception:                                # 文件被改坏了：当没登录过
+            return None
+
+    async def set_tokens(self, tokens) -> None:
+        # 库只知道「多少秒以后到期」，重启以后这个数就不作数了：存的时候换成时刻
+        _save(self.name, self.url, tokens=tokens.model_dump(mode="json", exclude_none=True),
+              expires_at=time.time() + tokens.expires_in if tokens.expires_in else 0)
+
+    async def get_client_info(self):
+        if self.preset is not None:
+            return self.preset
+        from mcp.shared.auth import OAuthClientInformationFull
+        data = _load(self.name, self.url).get("client")
+        try:
+            return OAuthClientInformationFull(**data) if data else None
+        except Exception:
+            return None
+
+    async def set_client_info(self, info) -> None:
+        if self.preset is None:
+            _save(self.name, self.url, client=info.model_dump(mode="json", exclude_none=True))
+
+
+# ── 回调 ──
+
+class Callback:
+    """在本机等浏览器跳回来。listen() 开始听，result() 等到授权码（或者超时），close() 关掉。"""
+
+    def __init__(self, port: int):
+        self.port, self._server, self._got = port, None, None
+        self.state = ""                                  # 这次登录的暗号（授权页地址里带的）：回来的授权码要带着同一个才收
+
+    async def listen(self) -> None:
+        if self._server is not None:
+            return
+        self._got = asyncio.get_running_loop().create_future()
+        try:
+            self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port)
+        except OSError as e:
+            raise LoginNeeded(f"本机的 {self.port} 端口被占着，收不到登录的回调（{e}）。关掉占用它的程序，"
+                              "或者在这个服务的 oauth 里写一个别的 callback_port") from e
+
+    async def _serve(self, reader, writer) -> None:
+        try:
+            line = (await asyncio.wait_for(reader.readline(), 10)).decode("latin-1", "replace")
+            for _ in range(200):                         # 把请求头读完再回：没读完就关，浏览器那头看到的是「连接被重置」而不是页面
+                if (await asyncio.wait_for(reader.readline(), 10)) in (b"\r\n", b"\n", b""):
+                    break
+            target = line.split(" ")[1] if line.count(" ") >= 2 else ""
+            parts = urlsplit(target)
+            query = {k: v[0] for k, v in parse_qs(parts.query).items() if v}
+            stray = bool(self.state) and query.get("state", self.state if query.get("error") else "") != self.state
+            if parts.path != "/callback" or not (query.get("code") or query.get("error")) or stray:
+                page, status = _PAGE.format("这里只收登录的回调", ""), "404 Not Found"
+            elif query.get("error"):
+                page, status = _PAGE.format("没有登录成", "可以关掉这个页面，回到灵犀再试一次。"), "200 OK"
+            else:
+                page, status = _PAGE.format("登录好了", "可以关掉这个页面，回到灵犀。"), "200 OK"
+            body = page.encode("utf-8")
+            writer.write(f"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+            await writer.drain()
+            if status.startswith("200") and self._got is not None and not self._got.done():
+                self._got.set_result(query)
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    async def result(self, timeout: float = LOGIN_TIMEOUT_S):
+        from mcp.client.auth import AuthorizationCodeResult
+        try:
+            query = await asyncio.wait_for(asyncio.shield(self._got), timeout)
+        except asyncio.TimeoutError:
+            raise LoginNeeded(f"等了 {int(timeout)} 秒，浏览器里没有登录完") from None
+        finally:
+            await self.close()
+        if query.get("error"):
+            raise LoginNeeded("登录没成：" + str(query.get("error_description") or query["error"])[:200])
+        return AuthorizationCodeResult(code=query["code"], state=query.get("state"), iss=query.get("iss"))
+
+    async def close(self) -> None:
+        server, self._server = self._server, None
+        if server is not None:
+            server.close()
+            try:
+                await server.wait_closed()
+            except Exception:
+                pass
+
+
+# ── 交给 mcp 库的那个「登录」 ──
+
+def _may_open(url: str) -> bool:
+    """授权页的地址只能是 https（本机的可以是 http）：这个地址是服务那边给的，要拿去开浏览器。"""
+    parts = urlsplit(str(url))
+    return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1"))
+
+
+def _only_scopes(auth_url: str, scopes: str) -> str:
+    """授权页的地址里要哪些权限，换成配置里写的那些。mcp 库不管客户端怎么写，一律换成服务那边列出来的全部；
+    用户在浏览器里同意的是这个地址上写的，所以在开它之前改。没配就不动。"""
+    if not scopes:
+        return auth_url
+    parts = urlsplit(auth_url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "scope"] + [("scope", scopes)]
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def provider(name: str, url: str, wants: dict, open_browser=None):
+    """做一个能挂在 HTTP 客户端上的登录。返回 (登录, 回调)；回调在 open_browser 没给时是 None。
+
+    open_browser(网址)：给了，就是用户自己要登录——需要时开浏览器、在本机等回调。
+    没给：存着的令牌能用就用、过期了能续就续；真要重新登录就抛 LoginNeeded，不开浏览器。"""
+    from mcp.client.auth import OAuthClientProvider
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
+
+    callback = Callback(wants["port"]) if open_browser is not None else None
+    redirect = f"http://127.0.0.1:{wants['port']}/callback"
+    how = "client_secret_post" if wants["client_secret"] else "none"
+    common = dict(redirect_uris=[redirect], grant_types=["authorization_code", "refresh_token"], response_types=["code"],
+                  scope=wants["scopes"] or None, token_endpoint_auth_method=how)
+    metadata = OAuthClientMetadata(client_name=CLIENT_NAME, **common)
+    preset = OAuthClientInformationFull(client_id=wants["client_id"], client_secret=wants["client_secret"] or None, client_name=CLIENT_NAME,
+                                        **common) if wants["client_id"] else None
+    storage = Storage(name, url, preset)
+
+    async def redirect_handler(auth_url: str) -> None:
+        if callback is None:
+            raise LoginNeeded(f"要登录：在对话里打 /mcp login {name}")
+        if not _may_open(auth_url):
+            raise LoginNeeded("登录页的地址不是 https 的，没有去开它")
+        callback.state = (parse_qs(urlsplit(str(auth_url)).query).get("state") or [""])[0]
+        await callback.listen()                          # 先听上，再开浏览器
+        open_browser(_only_scopes(str(auth_url), wants["scopes"]))
+
+    async def callback_handler():
+        return await callback.result()
+
+    class Provider(OAuthClientProvider):
+        async def _initialize(self) -> None:
+            """库读出存着的令牌以后不知道它什么时候到期，会当成一直有效，等服务拒绝了再从头登录。把存着的到期时刻告诉它，
+            过期的就先用续期令牌续，不用再开一次浏览器。"""
+            await super()._initialize()
+            at = storage.expires_at()
+            if at and self.context.current_tokens:
+                self.context.token_expiry_time = at
+
+    return Provider(server_url=url, client_metadata=metadata, storage=storage,
+                    redirect_handler=redirect_handler, callback_handler=callback_handler), callback
+
+
+def note(name: str, exc) -> str:
+    """连接没成时给用户的那句话。是「要登录」就说怎么登录；不是返回空串。"""
+    needed = find_login_needed(exc)
+    if needed is None:
+        return ""
+    logger.info(f"[MCP] {name}: {needed}")
+    said = str(needed)
+    return said if said and said != name else f"要登录：在对话里打 /mcp login {name}"

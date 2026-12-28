@@ -287,7 +287,7 @@ def test_why_a_server_did_not_connect_is_kept(monkeypatch, cfg, expect):
 
 
 def test_failed_connection_reason_is_kept(monkeypatch):
-    async def refuse(stack, url, transport):
+    async def refuse(stack, url, transport, **_more):
         raise ConnectionError("拒绝连接")
 
     monkeypatch.setattr(mcp_client, "_server_errors", {})

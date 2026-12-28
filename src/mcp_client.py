@@ -152,20 +152,74 @@ def _load_mcp_config() -> dict:
 # HTTP 传输连接（SSE / Streamable HTTP / Auto）
 # ═══════════════════════════════════════════════════════
 
-async def _connect_http(stack, url, transport):
+def _why(exc) -> str:
+    """连接、登录没成的原因，给人看、回给模型、进日志的那一句：掏出包在里面的真正原因，网址里的密钥和回复原文里的令牌遮掉。"""
+    from . import mcp_auth
+    return mcp_auth.no_tokens(no_url_secrets(mcp_auth.reason(exc)))
+
+
+async def _close(name: str, stack, cfg, stop, what: str, seen=()) -> None:
+    """关掉一个服务的连接（会话和传输）。
+
+    传输那一头自己的任务出了错（服务拒绝了、登录过期了、连接断了）时，这边先收到的只是「被取消」，真正的原因要到
+    关的时候才出来。这时候还没记下原因、也不是我们自己在停，就把它记下——不然这个服务只会一直显示「还没连上」。"""
+    try:
+        await stack.__aexit__(None, None, None)
+    except Exception as e:
+        if name in _server_errors or stop is None or stop.is_set():
+            return
+        from . import mcp_auth
+        again = mcp_auth.note(name, e)
+        logger.error(f"[MCP] ❌ {name}: {what} - {again or _why(e)}")
+        _server_errors[name] = again or f"{what}：{_why(e)}" + _login_hint(name, cfg, e, seen)
+
+
+def _headers(cfg) -> dict:
+    """配置里给这个服务写的固定请求头（"headers": {"Authorization": "Bearer …"}）。值是密钥，不进日志。"""
+    raw = cfg.get("headers") if isinstance(cfg, dict) else None
+    return {str(k): str(v) for k, v in raw.items() if str(k).strip() and v is not None} if isinstance(raw, dict) else {}
+
+
+def _http_client(headers, auth, seen):
+    """mcp 2.x 的 Streamable HTTP：请求头、登录都挂在 HTTP 客户端上，客户端交给它。没配头也没配登录时照样自己建
+    （和它自己建的是同一个），为的是看得到服务回的状态码——它把 401、403、500 一律说成「Server returned an error response」。
+    seen：服务回过的 4xx / 5xx 记在这个列表里。"""
+    try:
+        from mcp.shared._httpx_utils import create_mcp_http_client
+    except ImportError:
+        if headers or auth is not None:
+            raise RuntimeError("装的这一版 mcp 库带不了请求头和登录，升级一下：pip install -U mcp") from None
+        return None
+    client = create_mcp_http_client(headers=headers or None, auth=auth)
+    if seen is not None:
+        async def note(response):
+            if response.status_code >= 400:
+                seen.append(response.status_code)
+        client.event_hooks["response"].append(note)
+    return client
+
+
+async def _connect_http(stack, url, transport, headers=None, auth=None, seen=None):
     """建立 HTTP 传输连接，返回 (read_stream, write_stream, actual_transport)。
 
     当 transport="auto" 时，先尝试 Streamable HTTP，失败则回退 SSE。
+    headers：每个请求都带的头；auth：登录（mcp_auth.provider 给的），到期了它自己续；seen：见 _http_client。
     """
     if transport in ("streamable_http", "auto"):
         try:
             # mcp 2.x 改名 streamable_http_client（锁定版本 2.3.0 里旧名没了，远程 MCP 一个都连不上）；
             # 1.x 只有旧名 streamablehttp_client
+            more = {}
             try:
-                from mcp.client.streamable_http import streamable_http_client as _http_client
+                from mcp.client.streamable_http import streamable_http_client as _transport
             except ImportError:
-                from mcp.client.streamable_http import streamablehttp_client as _http_client
-            result = await stack.enter_async_context(_http_client(url))
+                from mcp.client.streamable_http import streamablehttp_client as _transport
+                more = {k: v for k, v in (("headers", headers or None), ("auth", auth)) if v is not None}
+            else:
+                client = _http_client(headers, auth, seen)
+                if client is not None:
+                    more["http_client"] = await stack.enter_async_context(client)
+            result = await stack.enter_async_context(_transport(url, **more))
             # 1.x 返回 3 个值（多一个取会话 id 的函数），2.x 返回 2 个
             if len(result) == 3:
                 read_stream, write_stream, _ = result
@@ -176,14 +230,16 @@ async def _connect_http(stack, url, transport):
                 logger.info(f"[MCP] Auto 检测: {no_url_secrets(url)} → Streamable HTTP")
             return read_stream, write_stream, actual
         except Exception as e:
-            if transport != "auto":
-                raise
+            from . import mcp_auth
+            if transport != "auto" or mcp_auth.find_login_needed(e) is not None:
+                raise                                    # 要登录的不换一种连法再试：换了也一样
             # auto 模式下 streamable HTTP 失败，回退 SSE
             logger.info(f"[MCP] Streamable HTTP 失败（{no_url_secrets(e)}），回退 SSE ...")
 
     # SSE（显式指定 或 auto 回退）
     from mcp.client.sse import sse_client
-    read_stream, write_stream = await stack.enter_async_context(sse_client(url))
+    more = {k: v for k, v in (("headers", headers or None), ("auth", auth)) if v is not None}
+    read_stream, write_stream = await stack.enter_async_context(sse_client(url, **more))
     if transport == "auto":
         logger.info(f"[MCP] Auto 检测: {no_url_secrets(url)} → SSE")
     return read_stream, write_stream, "sse"
@@ -263,15 +319,27 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             _server_ready_events.get(name) and _server_ready_events[name].set()
             return
 
+        from . import mcp_auth
+        auth, wants = None, mcp_auth.settings(cfg)
+        if wants:
+            if not mcp_auth.has_tokens(name, url):
+                # 还没登录过。不自己开浏览器、也不替用户去那边登记：等他在对话里打 /mcp login
+                _server_errors[name] = f"要登录：在对话里打 /mcp login {name}"
+                logger.info(f"[MCP] {name}: 要登录，先不连")
+                _server_ready_events.get(name) and _server_ready_events[name].set()
+                return
+            auth, _ = mcp_auth.provider(name, url, wants)
+
         logger.info(f"[MCP] 正在连接 server（{transport}）: {name} → {no_url_secrets(url)}")
 
+        seen = []                                        # 服务回过的 4xx / 5xx
         stack = contextlib.AsyncExitStack()
         try:
             await stack.__aenter__()
             _exit_stacks[name] = stack
 
             read_stream, write_stream, actual_transport = await _connect_http(
-                stack, url, transport
+                stack, url, transport, headers=_headers(cfg), auth=auth, seen=seen
             )
 
             from mcp import ClientSession
@@ -297,14 +365,14 @@ async def _server_loop(name: str, cfg: dict, stop=None):
         except asyncio.CancelledError:
             logger.info(f"[MCP] {name}: 任务被取消")
         except Exception as e:
-            logger.error(f"[MCP] ❌ {name}: 连接失败 - {no_url_secrets(e)}")
-            _server_errors[name] = f"连接失败：{no_url_secrets(e)}"
+            again = mcp_auth.note(name, e)               # 登录过期、续不上了：说怎么重新登录，不是一句「连接失败」
+            logger.error(f"[MCP] ❌ {name}: 连接失败 - {again or _why(e)}")
+            _server_errors[name] = again or f"连接失败：{_why(e)}" + _login_hint(name, cfg, e, seen)
         finally:
             # 无论成功失败，都标记就绪（避免 _main 永远等不到）
             if name in _server_ready_events and not _server_ready_events[name].is_set():
                 _server_ready_events[name].set()
-            with contextlib.suppress(Exception):
-                await stack.__aexit__(None, None, None)
+            await _close(name, stack, cfg, stop, "连接断了" if name in _sessions else "连接失败", seen)
             _exit_stacks.pop(name, None)
             _sessions.pop(name, None)
             _server_tools.pop(name, None)
@@ -381,8 +449,7 @@ async def _server_loop(name: str, cfg: dict, stop=None):
         if name in _server_ready_events and not _server_ready_events[name].is_set():
             _server_ready_events[name].set()
         # 关闭 session 和 transport（AsyncExitStack.__aexit__）
-        with contextlib.suppress(Exception):
-            await stack.__aexit__(None, None, None)
+        await _close(name, stack, cfg, stop, "连接断了" if name in _sessions else "启动失败")
         _exit_stacks.pop(name, None)
         _sessions.pop(name, None)
         _server_tools.pop(name, None)
@@ -768,6 +835,102 @@ def restart() -> list:
     with _starting:
         _stop()
     return init_mcp()
+
+
+def _login_hint(name: str, cfg, exc, seen=()) -> str:
+    """没配登录的服务回了 401：多半是要登录的，告诉用户怎么配。seen：这次连接里服务回过的状态码。"""
+    texts, todo, walked = [], [exc], set()
+    while todo:
+        one = todo.pop()
+        if one is None or id(one) in walked:
+            continue
+        walked.add(id(one))
+        texts.append(str(one))
+        todo += [*getattr(one, "exceptions", ()), one.__cause__, one.__context__]
+    if (401 not in seen and "401" not in " ".join(texts)) or (isinstance(cfg, dict) and cfg.get("oauth")):
+        return ""
+    return f"（服务回的是 401，这个服务像是要登录：在它的配置里加 \"oauth\": true，再在对话里打 /mcp login {name}；用密钥的写进 \"headers\"）"
+
+
+async def _sign_in(name: str, url: str, transport: str, headers: dict, wants: dict, open_browser) -> None:
+    """带着「可以开浏览器」的登录连一次，握手成了就算登录好（令牌这时已经存下）。"""
+    from mcp import ClientSession
+
+    from . import mcp_auth
+    auth, callback = mcp_auth.provider(name, url, wants, open_browser=open_browser)
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            read_stream, write_stream, _ = await _connect_http(stack, url, transport, headers=headers, auth=auth)
+            session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+            await session.initialize()
+    finally:
+        await callback.close()
+
+
+def login(name: str, open_browser, reconnect=None) -> str:
+    """用户要登录一个 MCP 服务（对话里打 /mcp login 名字）。会开浏览器，等他在里面登录、同意，最多等几分钟；
+    好了以后重连全部服务。同步阻塞，在后台线程里叫。返回给用户看的一句话。
+
+    reconnect：登录好以后怎么重连。界面给的是 config_apply.restart_mcp（重连完还要让模型按新的工具重新绑定）。"""
+    from . import mcp_auth
+    cfg = _load_mcp_config().get(name)
+    if not isinstance(cfg, dict):
+        return f"没有叫「{name}」的 MCP 服务。配置里有：{'、'.join(_load_mcp_config()) or '（没有）'}"
+    url, wants = cfg.get("url"), mcp_auth.settings(cfg)
+    if not url or cfg.get("transport", "stdio") not in ("sse", "streamable_http", "auto"):
+        return f"「{name}」是在本机起的服务，没有登录这回事（密钥写在它的 env 里）。"
+    if not wants:
+        return f"「{name}」没有配登录。在 config.json 里它那一条加上 \"oauth\": true（要自己建应用的服务写 client_id / client_secret），再来登录。"
+    if open_browser is None:
+        return "现在没有界面，开不了浏览器，登录不了。"
+    try:
+        _fix_windows_asyncio()
+        asyncio.run(asyncio.wait_for(_sign_in(name, url, cfg.get("transport", "stdio"), _headers(cfg), wants, open_browser),
+                                     mcp_auth.LOGIN_TIMEOUT_S + 60))
+    except Exception as e:
+        why = mcp_auth.find_login_needed(e) or _why(e)
+        logger.warning(f"[MCP] {name}: 登录没成 - {why}")
+        return f"「{name}」登录没成：{why}"
+    (reconnect or restart)()
+    problem = _server_errors.get(name)
+    if problem:
+        return f"「{name}」登录好了，但是连接没成：{problem}"
+    if name not in _sessions:
+        return f"「{name}」登录好了，还在连接，过一会儿打 /mcp 看看。"
+    return f"「{name}」登录好了，已经连上（{len(_server_tools.get(name) or [])} 个工具）。"
+
+
+def logout(name: str, reconnect=None) -> str:
+    """退出登录：删掉存着的令牌，重连（这个服务会变成「要登录」）。"""
+    from . import mcp_auth
+    if name not in _load_mcp_config():
+        return f"没有叫「{name}」的 MCP 服务。"
+    had = mcp_auth.forget(name)
+    if had:
+        (reconnect or restart)()
+    return f"「{name}」已经退出登录。" if had else f"「{name}」本来就没有登录着。"
+
+
+def overview() -> str:
+    """/mcp：配了哪些服务、各是什么状态。"""
+    from . import mcp_auth
+    servers = _load_mcp_config()
+    if not servers:
+        return "还没有配 MCP 服务。在 config.json 的 mcp_servers 里加（设置 → 关于 → 打开 config.json 所在目录）。"
+    lines = ["MCP 服务："]
+    for name, cfg in servers.items():
+        cfg = cfg if isinstance(cfg, dict) else {}
+        where = no_url_secrets(cfg.get("url")) if cfg.get("url") else "本机起的"
+        if name in _server_errors:
+            state = _server_errors[name]
+        elif name in _sessions:
+            state = f"已连接，{len(_server_tools.get(name) or [])} 个工具"
+        else:
+            state = "还没连上"
+        signed = "　已登录" if cfg.get("url") and mcp_auth.settings(cfg) and mcp_auth.has_tokens(name, cfg["url"]) else ""
+        lines.append(f"  {name}　{where}　{state}{signed}")
+    lines.append("登录：/mcp login 名字　退出登录：/mcp logout 名字")
+    return "\n".join(lines)
 
 
 def _stop() -> None:

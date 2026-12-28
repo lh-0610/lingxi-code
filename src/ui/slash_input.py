@@ -71,7 +71,59 @@ class SlashCommandsMixin:
             return True
         if name == "doctor":
             return self._doctor()
+        if name == "mcp":
+            return self._mcp(args)
         return False
+
+    def _mcp(self, args: str) -> bool:
+        """/mcp：看 MCP 服务的状态。/mcp login 名字：登录（开系统浏览器，等用户在里面登录、同意）；/mcp logout 名字：退出登录。
+        登录和退出要重连，在后台线程里做，做完回界面线程说一句。"""
+        from .. import config_apply, mcp_client
+        from .. import paths as _paths
+        from .. import session as _session
+        from ..loop import loop
+        from . import shell_files
+        words = (args or "").split()
+
+        def say(text):
+            self._clear_empty_state()
+            self.chat_area.notice(text)
+            self._scroll_to_bottom()
+
+        if not words:
+            say(mcp_client.overview())
+            return True
+        if words[0] not in ("login", "logout") or len(words) < 2:
+            say("用法：/mcp（看状态）　/mcp login 名字　/mcp logout 名字")
+            return True
+        if getattr(self, "_mcp_busy", False):
+            self._show_toast("上一个登录还没完，稍等一下", 2500)
+            return True
+        if getattr(_session.get_active(), "is_generating", False):          # 登录、退出以后全部 MCP 服务要重连，正在调的会断
+            self._show_toast("灵犀正在干活，这一轮做完再来（之后要重连全部 MCP 服务）", 3000)
+            return False
+        self._mcp_busy = True
+        action, name, root = words[0], " ".join(words[1:]), _paths.get_data_dir()      # 名字里可以有空格
+        if action == "login":
+            self._show_toast("正在打开浏览器，在里面登录并同意…", 4000)
+
+        def done(text):
+            self._mcp_busy = False
+            say(text)
+
+        def work():
+            _paths.set_data_dir(root)
+            try:
+                text = (mcp_client.login(name, shell_files.open_url, config_apply.restart_mcp) if action == "login"
+                        else mcp_client.logout(name, config_apply.restart_mcp))
+            except Exception as e:          # noqa: BLE001  出了什么事都要回一句，不能一直占着
+                text = f"没做成：{type(e).__name__} {e}"
+            finally:
+                _paths.set_data_dir(None)
+            loop.post(lambda: done(text))
+
+        threading.Thread(target=work, daemon=True, name="mcp-login").start()
+        return True
 
     def _doctor(self) -> bool:
         """/doctor：要问 git、gh 的版本号，翻注册表找 Office，在后台线程里查，查完回界面线程说。"""

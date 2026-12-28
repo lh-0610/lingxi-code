@@ -215,9 +215,15 @@ def test_http_transport_works_with_both_mcp_client_names(monkeypatch):
     import types
 
     def fake_client(n_values):
-        @contextlib.asynccontextmanager
-        async def client(url):
-            yield ("read:" + url, "write:" + url, "session-id")[:n_values]
+        if n_values == 2:                                # 2.x：HTTP 客户端由我们建好交给它（头、登录挂在上面）
+            @contextlib.asynccontextmanager
+            async def client(url, *, http_client=None):
+                assert http_client is not None
+                yield ("read:" + url, "write:" + url)
+        else:                                            # 1.x：没配头、没配登录时只给网址
+            @contextlib.asynccontextmanager
+            async def client(url):
+                yield ("read:" + url, "write:" + url, "session-id")
         return client
 
     async def connect():

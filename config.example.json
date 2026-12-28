@@ -97,7 +97,7 @@
   "mcp_enabled": true,
   "mcp_servers": {},
 
-  "_mcp_servers_说明": "MCP 是可选的高级功能，默认关闭（mcp_servers 为空）。灵犀 Code 的内置工具已覆盖日常使用，不配 MCP 也完全可用。想用就把下面 _示例 里的条目挪进 mcp_servers 并改成真实参数。支持三种传输：stdio（需 Node.js）、sse（显式指定 SSE）、streamable_http（显式指定）、auto（自动检测 SSE/HTTP，推荐）。",
+  "_mcp_servers_说明": "MCP 是可选的高级功能，默认关闭（mcp_servers 为空）。灵犀 Code 的内置工具已覆盖日常使用，不配 MCP 也完全可用。想用就把下面 _示例 里的条目挪进 mcp_servers 并改成真实参数。支持三种传输：stdio（需 Node.js）、sse（显式指定 SSE）、streamable_http（显式指定）、auto（自动检测 SSE/HTTP，推荐）。远程服务要凭据的：用密钥的写 headers（每个请求都带的头）；要在浏览器里登录的写 oauth，然后在对话里打 /mcp login 名字（开浏览器，登录、同意，之后自动续期；/mcp 看状态，/mcp logout 名字 退出）。oauth 写 true 是服务支持自动登记客户端的（Notion、Linear 这些）；Slack 这种要自己建应用的，写 client_id / client_secret，并把 http://127.0.0.1:33418/callback 填进应用的 Redirect URLs。scopes 是只要哪些权限（空格隔开），不写就是服务列出来的全部。",
   "_mcp_servers_示例": {
     "filesystem": {
       "transport": "stdio",
@@ -116,6 +116,26 @@
     "my-server-auto": {
       "transport": "auto",
       "url": "http://127.0.0.1:8080/mcp"
+    },
+    "with-api-key": {
+      "transport": "streamable_http",
+      "url": "https://example.com/mcp",
+      "headers": {"Authorization": "Bearer 换成你的密钥"}
+    },
+    "with-login": {
+      "transport": "streamable_http",
+      "url": "https://example.com/mcp",
+      "oauth": true
+    },
+    "slack": {
+      "transport": "streamable_http",
+      "url": "https://mcp.slack.com/mcp",
+      "description": "Slack：搜消息、读频道和私信、发消息",
+      "oauth": {
+        "client_id": "换成你的 Slack 应用的 Client ID",
+        "client_secret": "换成 Client Secret",
+        "scopes": "search:read.public search:read.private search:read.im search:read.mpim channels:history groups:history im:history mpim:history channels:read groups:read im:read mpim:read users:read chat:write"
+      }
     }
   }
 }

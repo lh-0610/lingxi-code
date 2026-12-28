@@ -258,6 +258,8 @@ PAGES = (
         Note("连外部 MCP server（filesystem / fetch / github 等），把它们的工具给 AI 用。\n"
              "• 关掉这个开关 = 完全不连 MCP，灵犀内置工具照常用\n"
              "• server 列表在 config.json 的 mcp_servers 里编辑（暂不支持 UI 增删）\n"
+             "• 要登录的远程服务（Slack、Notion、Linear 这些）：它那一条里加 \"oauth\": true，再在对话里打 /mcp login 名字；"
+             "用密钥的写进 \"headers\"。对话里打 /mcp 看各个服务的状态\n"
              "  —— config.json 在哪？点本弹窗左下角「config」按钮直达目录\n"
              "• 支持 4 种传输方式：stdio（本地进程）/ sse / streamable_http / auto（自动检测）\n"
              "• 工具默认按需加载：AI 只看到服务名和 description，要用时再查；\n"

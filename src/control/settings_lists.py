@@ -141,7 +141,9 @@ def server_call(cfg) -> str:
     """一个 MCP 服务要起什么、连哪里，写全：参数、环境变量、在哪个文件夹里跑。"""
     call = cfg["url"] if "url" in cfg else hooks.shown_call(cfg["command"], [str(a) for a in cfg.get("args") or []])
     env = " ".join(f"{k}={v}" for k, v in (cfg.get("env") or {}).items())
-    return plain(call) + (f"　环境变量 {plain(env)}" if env else "") + (f"　在 {plain(cfg['cwd'])} 里" if cfg.get("cwd") else "")
+    heads = "、".join(str(k) for k in cfg.get("headers") or {}) if isinstance(cfg.get("headers"), dict) else ""
+    return (plain(call) + (f"　环境变量 {plain(env)}" if env else "") + (f"　在 {plain(cfg['cwd'])} 里" if cfg.get("cwd") else "")
+            + (f"　带请求头 {plain(heads)}" if heads else "") + ("　要登录（OAuth）" if cfg.get("oauth") else ""))
 
 
 def plugin_detail(p) -> str:

@@ -674,3 +674,51 @@ def test_init_writes_the_project_guide(dirs):
     assert "没有打开项目就先告诉我" in full, "写在项目外面的说明，以后的对话带不上"
     assert "/init　读一遍这个项目" in sc.help_text(project)
 
+
+def test_mcp_shows_the_services_and_signs_in_off_the_ui_thread(w, monkeypatch):
+    """/mcp：看 MCP 服务的状态。/mcp login 名字：开系统浏览器登录——要等用户在浏览器里点同意，不在界面线程里等；
+    登录完用 config_apply.restart_mcp 重连（模型按新的工具重新绑定）。都不发给模型、不动对话。"""
+    from src import config_apply, mcp_client
+    from src.ui import shell_files
+    calls = []
+
+    def login(name, open_browser, reconnect=None):
+        calls.append(("login", name, open_browser is shell_files.open_url, reconnect is config_apply.restart_mcp,
+                      threading.current_thread() is threading.main_thread()))
+        return f"「{name}」登录好了，已经连上（3 个工具）。"
+
+    def logout(name, reconnect=None):
+        calls.append(("logout", name, reconnect is config_apply.restart_mcp, threading.current_thread() is threading.main_thread()))
+        return 1 / 0
+
+    monkeypatch.setattr(mcp_client, "overview", lambda: "MCP 服务：\n  slack　https://mcp.slack.com/mcp　要登录")
+    monkeypatch.setattr(mcp_client, "login", login)
+    monkeypatch.setattr(mcp_client, "logout", logout)
+    before = list(state.chat_history)
+    _enter(w, "/mcp")
+    assert any("slack　https://mcp.slack.com/mcp　要登录" in n for n in _notices(w)) and calls == []
+    _enter(w, "/mcp login slack")
+    spin(lambda: any("「slack」登录好了，已经连上（3 个工具）" in n for n in _notices(w)), what="登录的结果")
+    assert calls == [("login", "slack", True, True, False)] and w.entry.toPlainText() == ""
+    _enter(w, "/mcp logout slack")                       # 出了什么事都回一句，不一直占着
+    spin(lambda: any("没做成：ZeroDivisionError" in n for n in _notices(w)), what="没做成也回一句")
+    assert calls[-1] == ("logout", "slack", True, False) and not w._mcp_busy
+    for wrong in ("/mcp login", "/mcp logout  ", "/mcp restart slack"):
+        _enter(w, wrong)
+    assert sum("用法：/mcp（看状态）" in n for n in _notices(w)) == 3 and len(calls) == 2
+    _enter(w, "/mcp login my  team slack")               # 名字里有空格的
+    spin(lambda: any("「my team slack」登录好了" in n for n in _notices(w)), what="名字里有空格")
+    assert w.sent == [] and list(state.chat_history) == before
+    assert [c.name for c in sc.matching("mc")] == ["mcp"] and "/mcp　MCP 服务的状态" in sc.help_text()
+
+
+def test_mcp_login_waits_for_the_round_to_finish(w, monkeypatch):
+    """登录、退出以后全部 MCP 服务要重连，正在调的会断：灵犀正在干活时不做，输入框里的字留着。看状态不受影响。"""
+    from src import mcp_client
+    calls = []
+    monkeypatch.setattr(mcp_client, "login", lambda *a, **k: calls.append(a) or "x")
+    monkeypatch.setattr(mcp_client, "overview", lambda: "MCP 服务：（看状态）")
+    monkeypatch.setattr(session.get_active(), "is_generating", True, raising=False)
+    w._run_builtin("mcp", "login slack")
+    assert w._run_builtin("mcp", "login slack") is False and calls == [] and not getattr(w, "_mcp_busy", False)
+    assert w._run_builtin("mcp", "") is True and any("（看状态）" in n for n in _notices(w))

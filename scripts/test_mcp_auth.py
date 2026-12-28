@@ -1,0 +1,710 @@
+"""MCP 远程服务的登录（src/mcp_auth.py + mcp_client 里接它的那几处）。
+
+主要的一组是端到端的：用 mcp 库自带的服务端在本机起一个**真的、要登录的 MCP 服务**（授权、换令牌、续期都是它的），
+让灵犀走完整的流程。只有「浏览器」是假的——它照着授权页的地址去取一次，再跟着跳回本机的回调，和真浏览器里
+点了同意以后发生的事一样。不出本机，不开真的浏览器。
+"""
+import json
+import secrets
+import socket
+import threading
+import time
+import urllib.request
+
+import pytest
+
+from src import mcp_auth, mcp_client
+
+pytest.importorskip("mcp")
+pytest.importorskip("uvicorn")
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _Authority:
+    """假服务那一头的授权：全记在内存里，谁登记过、发过哪些码和令牌、续过几次。"""
+
+    def __init__(self, known_client=None, lifetime=3600):
+        from mcp.shared.auth import OAuthClientInformationFull  # noqa: F401
+        self.clients = {known_client.client_id: known_client} if known_client else {}
+        self.registered, self.codes, self.access, self.refresh = [], {}, {}, {}
+        self.refreshed, self.lifetime = 0, lifetime
+
+    async def get_client(self, client_id):
+        return self.clients.get(client_id)
+
+    async def register_client(self, client_info):
+        self.clients[client_info.client_id] = client_info
+        self.registered.append(client_info.client_id)
+
+    async def authorize(self, client, params):
+        from mcp.server.auth.provider import AuthorizationCode, construct_redirect_uri
+        code = "code-" + secrets.token_hex(8)
+        self.codes[code] = AuthorizationCode(code=code, scopes=params.scopes or ["read"], expires_at=time.time() + 300, client_id=client.client_id,
+                                             code_challenge=params.code_challenge, redirect_uri=params.redirect_uri,
+                                             redirect_uri_provided_explicitly=params.redirect_uri_provided_explicitly, resource=params.resource)
+        return construct_redirect_uri(str(params.redirect_uri), code=code, state=params.state)       # 真服务这里是登录页；点了同意就是这一跳
+
+    async def load_authorization_code(self, client, authorization_code):
+        return self.codes.get(authorization_code)
+
+    def _issue(self, client_id, scopes, resource=None):
+        from mcp.server.auth.provider import AccessToken, RefreshToken
+        from mcp.shared.auth import OAuthToken
+        a, r = "at-" + secrets.token_hex(8), "rt-" + secrets.token_hex(8)
+        self.access[a] = AccessToken(token=a, client_id=client_id, scopes=scopes, expires_at=int(time.time()) + self.lifetime, resource=resource)
+        self.refresh[r] = RefreshToken(token=r, client_id=client_id, scopes=scopes, resource=resource)
+        return OAuthToken(access_token=a, token_type="Bearer", expires_in=self.lifetime, scope=" ".join(scopes), refresh_token=r)
+
+    async def exchange_authorization_code(self, client, authorization_code):
+        self.codes.pop(authorization_code.code, None)
+        return self._issue(client.client_id, authorization_code.scopes, authorization_code.resource)
+
+    async def load_refresh_token(self, client, refresh_token):
+        return self.refresh.get(refresh_token)
+
+    async def exchange_refresh_token(self, client, refresh_token, scopes):
+        self.refresh.pop(refresh_token.token, None)
+        self.refreshed += 1
+        return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource)
+
+    async def load_access_token(self, token):
+        got = self.access.get(token)
+        return got if got and (not got.expires_at or got.expires_at > time.time()) else None
+
+    async def revoke_token(self, token):
+        self.access.pop(getattr(token, "token", ""), None)
+        self.refresh.pop(getattr(token, "token", ""), None)
+
+    async def exchange_identity_assertion(self, client, params):
+        raise NotImplementedError
+
+
+class _Service:
+    """本机起的一个要登录的 MCP 服务（真的），有一个工具 shout。"""
+
+    def __init__(self, authority, registration=True):
+        import uvicorn
+        from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
+        from mcp.server.mcpserver import MCPServer
+        self.port = _free_port()
+        base = f"http://127.0.0.1:{self.port}"
+        self.url, self.authority = base + "/mcp", authority
+        server = MCPServer("fake", auth_server_provider=authority,
+                           auth=AuthSettings(issuer_url=base, resource_server_url=self.url, required_scopes=["read"],
+                                             client_registration_options=ClientRegistrationOptions(enabled=registration, valid_scopes=["read"], default_scopes=["read"])))
+
+        @server.tool()
+        def shout(text: str) -> str:
+            """把字变成大写。"""
+            return text.upper()
+
+        self._uvicorn = uvicorn.Server(uvicorn.Config(server.streamable_http_app(), host="127.0.0.1", port=self.port, log_level="error", lifespan="on"))
+        self._thread = threading.Thread(target=self._uvicorn.run, daemon=True, name="fake-mcp")
+
+    def __enter__(self):
+        self._thread.start()
+        for _ in range(200):
+            if self._uvicorn.started:
+                return self
+            time.sleep(0.05)
+        raise AssertionError("假服务没起来")
+
+    def __exit__(self, *exc):
+        self._uvicorn.should_exit = True
+        self._thread.join(10)
+
+
+class _Browser:
+    """假的浏览器：照着授权页的地址取一次，再跟着跳回本机的回调。opened 记着开过哪些地址。"""
+
+    def __init__(self):
+        self.opened = []
+
+    def __call__(self, url):
+        self.opened.append(url)
+        threading.Thread(target=self._go, args=(url,), daemon=True).start()
+
+    @staticmethod
+    def _go(url):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))       # 本机的，不走系统代理
+        try:
+            opener.open(url, timeout=20).read()         # 授权页 → 302 → 回调页，opener 自己跟着跳
+        except Exception:
+            pass
+
+
+@pytest.fixture
+def lingxi(monkeypatch):
+    """灵犀这一头：配置里的 MCP 服务由测试给，用完全关掉。"""
+    servers = {}
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setattr(mcp_client, "_load_mcp_config", lambda: dict(servers))
+    monkeypatch.setattr(mcp_client, "init_mcp", mcp_client.real_init_mcp)      # 测试里平时把它换成了空的（conftest），这里要真连
+    monkeypatch.setattr(mcp_client, "READY_S", 20)
+    yield servers
+    mcp_client._stop()
+    mcp_client._bg_thread = None                         # 没起过的样子：test_test_isolation 靠它看有没有连过用户的服务
+
+
+def _entry(service, **oauth):
+    return {"transport": "streamable_http", "url": service.url, "oauth": {"callback_port": _free_port(), **oauth}}
+
+
+# ── 端到端 ──
+
+def test_not_signed_in_it_only_says_so(lingxi):
+    """没登录过：不连、不开浏览器，也不替用户去那边登记一个客户端。"""
+    authority = _Authority()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        assert mcp_client.init_mcp() == []
+        assert mcp_client._server_errors["fake"] == "要登录：在对话里打 /mcp login fake"
+        assert authority.registered == [] and not authority.codes
+        assert "要登录" in mcp_client.describe("fake") and "要登录" in mcp_client.overview()
+
+
+def test_signing_in_connects_and_the_tool_works(lingxi):
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        said = mcp_client.login("fake", browser)
+        assert said == "「fake」登录好了，已经连上（1 个工具）。", said
+        assert len(browser.opened) == 1 and browser.opened[0].startswith(f"http://127.0.0.1:{service.port}/authorize?")
+        assert len(authority.registered) == 1, "这个服务支持自动登记：登录的时候登记一次"
+        assert mcp_client.call("fake", "shout", {"text": "hello"}) == "HELLO"
+        assert mcp_auth.has_tokens("fake", service.url) and "已登录" in mcp_client.overview()
+
+
+def test_after_a_restart_the_stored_token_is_used_without_a_browser(lingxi):
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        mcp_client.login("fake", browser)
+        mcp_client._stop()                               # 相当于关了灵犀再开
+        assert mcp_client.init_mcp() != [] or mcp_client._sessions.get("fake") is not None
+        assert "fake" not in mcp_client._server_errors and mcp_client.call("fake", "shout", {"text": "again"}) == "AGAIN"
+        assert len(browser.opened) == 1 and len(authority.registered) == 1 and authority.refreshed == 0
+
+
+def test_an_expired_token_is_renewed_without_a_browser(lingxi):
+    """重启以后库不知道存着的令牌什么时候到期，会等服务拒绝了再从头登录（又要开浏览器）。存的时候记下到期的时刻，
+    过期的先拿续期令牌续。"""
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        mcp_client.login("fake", browser)
+        mcp_client._stop()
+        authority.access.clear()                         # 服务那头：访问令牌作废了
+        path = mcp_auth._file("fake")
+        data = json.load(open(path, encoding="utf-8"))
+        data["expires_at"] = time.time() - 10            # 灵犀这头：存着的已经过期
+        json.dump(data, open(path, "w", encoding="utf-8"))
+        mcp_client.init_mcp()
+        assert "fake" not in mcp_client._server_errors, mcp_client._server_errors
+        assert authority.refreshed == 1 and len(browser.opened) == 1
+        assert mcp_client.call("fake", "shout", {"text": "renewed"}) == "RENEWED"
+        assert json.load(open(path, encoding="utf-8"))["expires_at"] > time.time(), "续到的新令牌存下了"
+
+
+def test_when_it_cannot_be_renewed_it_asks_for_a_new_login_and_opens_nothing(lingxi):
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        mcp_client.login("fake", browser)
+        mcp_client._stop()
+        authority.access.clear()
+        authority.refresh.clear()                        # 续期令牌也作废了（在那边被撤销）
+        mcp_client.init_mcp()
+        assert "/mcp login fake" in mcp_client._server_errors["fake"] and len(browser.opened) == 1
+        assert mcp_client.login("fake", browser).startswith("「fake」登录好了，已经连上") and len(browser.opened) == 2
+
+
+def test_an_app_you_registered_yourself_is_used_as_it_is(lingxi):
+    """Slack 这种：不支持自动登记，要自己建应用，把 client_id / client_secret 写进配置。"""
+    from mcp.shared.auth import OAuthClientInformationFull
+    port = _free_port()
+    mine = OAuthClientInformationFull(client_id="my-app", client_secret="my-secret", redirect_uris=[f"http://127.0.0.1:{port}/callback"],
+                                      grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope="read",
+                                      token_endpoint_auth_method="client_secret_post")
+    authority, browser = _Authority(known_client=mine), _Browser()
+    with _Service(authority, registration=False) as service:
+        lingxi["fake"] = {"transport": "streamable_http", "url": service.url,
+                          "oauth": {"client_id": "my-app", "client_secret": "my-secret", "callback_port": port, "scopes": "read"}}
+        assert mcp_client.login("fake", browser) == "「fake」登录好了，已经连上（1 个工具）。"
+        assert authority.registered == [] and "client_id=my-app" in browser.opened[0] and "scope=read&" in browser.opened[0] + "&"
+        assert "my-secret" not in open(mcp_auth._file("fake"), encoding="utf-8").read(), "配置里的密钥不往令牌文件里抄"
+
+
+def test_a_wrong_secret_fails_and_says_so(lingxi):
+    from mcp.shared.auth import OAuthClientInformationFull
+    port = _free_port()
+    mine = OAuthClientInformationFull(client_id="my-app", client_secret="right", redirect_uris=[f"http://127.0.0.1:{port}/callback"],
+                                      grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope="read",
+                                      token_endpoint_auth_method="client_secret_post")
+    with _Service(_Authority(known_client=mine), registration=False) as service:
+        lingxi["fake"] = {"transport": "streamable_http", "url": service.url, "oauth": {"client_id": "my-app", "client_secret": "wrong", "callback_port": port}}
+        said = mcp_client.login("fake", _Browser())
+        assert said.startswith("「fake」登录没成") and "wrong" not in said and not mcp_auth.has_tokens("fake", service.url)
+        assert "TaskGroup" not in said and "Token exchange failed" in said, said
+
+
+def test_a_service_that_wants_login_but_has_none_configured_says_how(lingxi):
+    """配置里没写 oauth，服务回 401：不是一句「还没连上」，而是说它像是要登录、怎么配。"""
+    with _Service(_Authority()) as service:
+        lingxi["fake"] = {"transport": "streamable_http", "url": service.url}
+        mcp_client.init_mcp()
+        said = mcp_client._server_errors.get("fake", "")
+        assert "服务回的是 401" in said and '"oauth": true' in said and "/mcp login fake" in said, said
+        assert "没连上" in mcp_client.describe("fake") and "/mcp login fake" in mcp_client.describe("fake")
+
+
+def test_after_signing_in_it_reconnects_the_way_it_is_told(lingxi):
+    """界面给的重连还要让模型按新的工具重新绑定（config_apply.restart_mcp）：登录、退出都用给的那个。"""
+    authority, browser, done = _Authority(), _Browser(), []
+
+    def reconnect():
+        done.append(mcp_auth.has_tokens("fake", lingxi["fake"]["url"]))
+        mcp_client.restart()
+
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        assert mcp_client.login("fake", browser, reconnect) == "「fake」登录好了，已经连上（1 个工具）。" and done == [True]
+        assert mcp_client.logout("fake", reconnect) == "「fake」已经退出登录。" and done == [True, False]
+        assert mcp_client.logout("fake", reconnect) == "「fake」本来就没有登录着。" and len(done) == 2, "没登录着就不用重连"
+
+
+def test_signing_out_forgets_the_token(lingxi):
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        mcp_client.login("fake", browser)
+        assert mcp_client.logout("fake") == "「fake」已经退出登录。"
+        assert not mcp_auth.has_tokens("fake", service.url) and "要登录" in mcp_client._server_errors["fake"]
+        assert mcp_client.logout("fake") == "「fake」本来就没有登录着。"
+
+
+def test_a_token_is_not_sent_to_another_address(lingxi):
+    """配置里的网址换了：存着的令牌是给原来那个地址的，不拿去给新地址。"""
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        mcp_client.login("fake", browser)
+        assert mcp_auth.has_tokens("fake", service.url)
+        assert not mcp_auth.has_tokens("fake", service.url.replace("127.0.0.1", "localhost")) and not mcp_auth.has_tokens("fake", service.url + "/x")
+
+
+# ── 说明白为什么登录不了 ──
+
+@pytest.mark.parametrize("entry, part", [
+    (None, "没有叫「nope」的 MCP 服务"),
+    ({"transport": "stdio", "command": "python"}, "本机起的服务"),
+    ({"transport": "streamable_http", "url": "http://127.0.0.1:9/mcp"}, "没有配登录"),
+])
+def test_what_cannot_be_signed_in_to(lingxi, entry, part):
+    if entry is not None:
+        lingxi["nope"] = entry
+    assert part in mcp_client.login("nope", _Browser())
+
+
+def test_without_a_window_there_is_no_browser_to_open(lingxi):
+    lingxi["fake"] = {"transport": "streamable_http", "url": "http://127.0.0.1:9/mcp", "oauth": True}
+    assert "开不了浏览器" in mcp_client.login("fake", None)
+
+
+# ── 回调 ──
+
+def _get(url):
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=10) as r:
+            return r.status, r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8")
+
+
+def _run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
+def test_the_callback_takes_the_code_and_ignores_everything_else():
+    port = _free_port()
+    seen = {}
+
+    async def go():
+        import asyncio
+        back = mcp_auth.Callback(port)
+        await back.listen()
+        loop = asyncio.get_running_loop()
+        seen["other"] = await loop.run_in_executor(None, _get, f"http://127.0.0.1:{port}/favicon.ico")
+        seen["empty"] = await loop.run_in_executor(None, _get, f"http://127.0.0.1:{port}/callback")
+        seen["good"] = await loop.run_in_executor(None, _get, f"http://127.0.0.1:{port}/callback?code=abc&state=s1")
+        got = await back.result(5)
+
+        def knock():
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return "还在听"
+            except OSError:
+                return "不听了"
+
+        seen["after"] = await loop.run_in_executor(None, knock)       # 在同一个事件循环还活着的时候看：不是靠循环结束顺带关的
+        return got
+
+    got = _run(go())
+    assert (got.code, got.state) == ("abc", "s1")
+    assert seen["other"][0] == 404 and seen["empty"][0] == 404 and seen["good"][0] == 200 and "登录好了" in seen["good"][1]
+    assert seen["after"] == "不听了", "拿到授权码就关"
+
+
+def test_a_code_must_carry_this_logins_state():
+    """这次登录的暗号在授权页的地址里。回来的授权码不带它、带错的都不收（别的程序、别的网页往这个端口发的）；
+    那边拒绝时有的服务不带暗号，带了就得对。"""
+    port = _free_port()
+    seen = {}
+
+    async def go():
+        import asyncio
+        back = mcp_auth.Callback(port)
+        back.state = "s-real"
+        await back.listen()
+        get = lambda q: asyncio.get_running_loop().run_in_executor(None, _get, f"http://127.0.0.1:{port}/callback?{q}")  # noqa: E731
+        seen["none"] = await get("code=forged")
+        seen["wrong"] = await get("code=forged&state=s-other")
+        seen["wrong_error"] = await get("error=access_denied&state=s-other")
+        assert not back._got.done()
+        seen["right"] = await get("code=real&state=s-real")
+        return await back.result(5)
+
+    got = _run(go())
+    assert (got.code, got.state) == ("real", "s-real")
+    assert [seen[k][0] for k in ("none", "wrong", "wrong_error", "right")] == [404, 404, 404, 200]
+
+
+def test_the_state_is_taken_from_the_login_page_address():
+    opened = []
+    auth, back = mcp_auth.provider("x", "https://example.invalid/mcp", mcp_auth.settings({"oauth": {"callback_port": _free_port()}}), open_browser=opened.append)
+
+    async def go():
+        try:
+            await auth.context.redirect_handler("https://example.invalid/authorize?client_id=a&state=abc123&code_challenge=x")
+            return back.state
+        finally:
+            await back.close()
+
+    assert _run(go()) == "abc123" and opened == ["https://example.invalid/authorize?client_id=a&state=abc123&code_challenge=x"]
+
+
+def test_only_the_scopes_in_the_setting_are_asked_for():
+    """mcp 库不管客户端要什么权限，一律换成服务那边列出来的全部（Slack 是三十多项，读写都有）。配置里写了 scopes 的，
+    开浏览器之前把地址上的换回来：用户同意的是地址上写的那些。没写就不动。"""
+    asked = "https://slack.invalid/oauth/v2_user/authorize?response_type=code&client_id=a&state=s1&scope=chat%3Awrite+files%3Awrite+canvases%3Awrite&code_challenge=x"
+    from urllib.parse import parse_qs, urlsplit
+
+    def opened_with(scopes):
+        opened = []
+        auth, back = mcp_auth.provider("x", "https://slack.invalid/mcp", mcp_auth.settings({"oauth": {"callback_port": _free_port(), "scopes": scopes}}),
+                                       open_browser=opened.append)
+
+        async def go():
+            try:
+                await auth.context.redirect_handler(asked)
+            finally:
+                await back.close()
+
+        _run(go())
+        return opened[0]
+
+    narrowed = parse_qs(urlsplit(opened_with("channels:history chat:write")).query)
+    assert narrowed["scope"] == ["channels:history chat:write"]
+    assert {k: v for k, v in narrowed.items() if k != "scope"} == {k: v for k, v in parse_qs(urlsplit(asked).query).items() if k != "scope"}, "别的都不动"
+    assert opened_with("") == asked and opened_with(["im:read", "im:history"]).count("scope=") == 1
+
+
+def test_a_refusal_in_the_browser_is_reported():
+    port = _free_port()
+
+    async def go():
+        import asyncio
+        back = mcp_auth.Callback(port)
+        await back.listen()
+        await asyncio.get_running_loop().run_in_executor(None, _get, f"http://127.0.0.1:{port}/callback?error=access_denied&error_description=user+said+no")
+        return await back.result(5)
+
+    with pytest.raises(mcp_auth.LoginNeeded, match="user said no"):
+        _run(go())
+
+
+def test_nobody_coming_back_ends_the_wait():
+    async def go():
+        back = mcp_auth.Callback(_free_port())
+        await back.listen()
+        return await back.result(0.3)
+
+    began = time.monotonic()
+    with pytest.raises(mcp_auth.LoginNeeded, match="没有登录完"):
+        _run(go())
+    assert time.monotonic() - began < 5, "说等多久就等多久"
+
+
+def test_a_port_in_use_says_which():
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        with pytest.raises(mcp_auth.LoginNeeded, match=str(port)):
+            _run(mcp_auth.Callback(port).listen())
+
+
+def test_only_this_machine_can_reach_the_callback():
+    import inspect
+    assert '"127.0.0.1", self.port' in inspect.getsource(mcp_auth.Callback.listen)
+
+
+# ── 别的小处 ──
+
+@pytest.mark.parametrize("cfg, want", [
+    ({}, None), ({"oauth": False}, None), ({"oauth": None}, None),
+    ({"oauth": True}, {"client_id": "", "client_secret": "", "scopes": "", "port": mcp_auth.DEFAULT_PORT}),
+    ({"oauth": {"client_id": " a ", "client_secret": "s", "scopes": ["x", "y"], "callback_port": "4000"}}, {"client_id": "a", "client_secret": "s", "scopes": "x y", "port": 4000}),
+    ({"oauth": {"scope": "x y", "callback_port": 80}}, {"client_id": "", "client_secret": "", "scopes": "x y", "port": mcp_auth.DEFAULT_PORT}),
+    ({"oauth": {"callback_port": "abc"}}, {"client_id": "", "client_secret": "", "scopes": "", "port": mcp_auth.DEFAULT_PORT}),
+])
+def test_how_the_setting_is_read(cfg, want):
+    assert mcp_auth.settings(cfg) == want
+
+
+@pytest.mark.parametrize("url, ok", [("https://slack.com/oauth/v2/authorize?x=1", True), ("http://127.0.0.1:8000/authorize", True), ("http://localhost/a", True),
+                                     ("http://evil.example/authorize", False), ("file:///C:/Windows/x", False), ("javascript:alert(1)", False), ("", False)])
+def test_only_https_pages_are_opened(url, ok):
+    """授权页的地址是服务那边给的，要拿去开浏览器：只开 https 的（本机的可以是 http）。"""
+    assert mcp_auth._may_open(url) is ok
+
+
+def test_a_login_page_that_is_not_https_is_not_opened():
+    opened = []
+    auth, back = mcp_auth.provider("x", "https://example.invalid/mcp", mcp_auth.settings({"oauth": {"callback_port": _free_port()}}), open_browser=opened.append)
+
+    async def go():
+        try:
+            await auth.context.redirect_handler("http://evil.example/authorize?x=1")
+        finally:
+            await back.close()
+
+    with pytest.raises(mcp_auth.LoginNeeded, match="https"):
+        _run(go())
+    assert opened == []
+
+
+def test_the_real_reason_is_dug_out_of_what_wraps_it():
+    """传输那一头的任务里出的错，anyio 包成「unhandled errors in a TaskGroup (1 sub-exception)」才交出来——
+    只把这句给用户，等于什么都没说。"""
+    inner = ExceptionGroup("unhandled errors in a TaskGroup (1 sub-exception)", [RuntimeError("Token exchange failed (400): invalid_client")])
+    outer = ExceptionGroup("unhandled errors in a TaskGroup (2 sub-exceptions)", [inner, ConnectionError("拒绝连接"), RuntimeError("Token exchange failed (400): invalid_client")])
+    assert mcp_auth.reason(outer) == "拒绝连接；Token exchange failed (400): invalid_client"
+    assert mcp_auth.reason(ValueError("就这一句")) == "就这一句" and mcp_auth.reason(KeyError()) == "KeyError"
+    assert mcp_auth.reason(ExceptionGroup("g", [ValueError(str(i)) for i in range(9)])) == "0；1；2", "最多三条"
+    assert mcp_client._why(ExceptionGroup("g", [RuntimeError("连不上 https://a.invalid/mcp?api_key=SECRET-KEY")])) == "连不上 https://a.invalid/mcp?…"
+
+
+def test_a_token_in_the_quoted_reply_stays_out_of_what_is_said():
+    """换令牌那一步服务回的东西认不出来时，报错里带着回复的原文。原文里有令牌的不留（这句话进日志、回给模型）；
+    没有令牌的留着：Slack 把出错原因写在 200 的回复里，那正是要看的。"""
+    leaked = ("Invalid token response: 1 validation error for OAuthToken\naccess_token\n  Field required [type=missing, "
+              "input_value={'ok': True, 'authed_user': {'access_token': 'xoxp-REAL-TOKEN'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2/v/missing")
+    said = mcp_client._why(ExceptionGroup("unhandled errors in a TaskGroup (1 sub-exception)", [RuntimeError(leaked)]))
+    assert "xoxp-REAL-TOKEN" not in said and "Field required [type=missing, input_value=（里面有令牌，没有显示）]" in said and "Invalid token response" in said
+    plain = "access_token\n  Field required [type=missing, input_value={'ok': False, 'error': 'invalid_client_id'}, input_type=dict]"
+    assert mcp_auth.no_tokens(plain) == plain
+
+
+def test_login_needed_is_found_inside_what_wraps_it():
+    inner = mcp_auth.LoginNeeded("要登录：在对话里打 /mcp login x")
+    try:
+        try:
+            raise inner
+        except mcp_auth.LoginNeeded as e:
+            raise RuntimeError("连接失败") from e
+    except RuntimeError as outer:
+        wrapped = ExceptionGroup("unhandled errors in a TaskGroup", [ValueError("别的"), outer])
+    assert mcp_auth.find_login_needed(wrapped) is inner and mcp_auth.note("x", wrapped) == "要登录：在对话里打 /mcp login x"
+    assert mcp_auth.find_login_needed(ValueError("x")) is None and mcp_auth.note("x", ValueError("x")) == ""
+
+
+def test_a_damaged_token_file_is_as_if_never_signed_in():
+    import os
+    path = mcp_auth._file("broken")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w", encoding="utf-8").write("{ not json")
+    assert not mcp_auth.has_tokens("broken", "https://a.invalid/mcp")
+    open(path, "w", encoding="utf-8").write(json.dumps({"url": "https://a.invalid/mcp", "tokens": {"access_token": 5}}))
+    assert _run(mcp_auth.Storage("broken", "https://a.invalid/mcp").get_tokens()) is None
+    assert mcp_auth.forget("broken") and not mcp_auth.forget("broken")
+
+
+def test_names_that_differ_only_in_odd_characters_get_their_own_files():
+    assert mcp_auth._file("a/b") != mcp_auth._file("a_b") and mcp_auth._file("a/b") != mcp_auth._file("a\\b")
+    assert "/" not in mcp_auth._file("../../x").split("mcp_auth")[-1].strip("\\/").replace("\\", "/").split("/")[-1][:-5]
+
+
+# ── 带请求头 ──
+
+def test_fixed_headers_are_read_from_the_entry():
+    assert mcp_client._headers({"headers": {"Authorization": "Bearer k", "X-N": 5, "": "x", "X-None": None}}) == {"Authorization": "Bearer k", "X-N": "5"}
+    assert mcp_client._headers({"headers": "nope"}) == {} and mcp_client._headers({}) == {} and mcp_client._headers(None) == {}
+
+
+def test_headers_and_login_reach_the_http_client(monkeypatch):
+    """远程服务的头和登录挂在 HTTP 客户端上交给 mcp 库；什么都没配的也自己建（不带头、不带登录），好记下服务回的状态码。"""
+    import contextlib
+
+    import mcp.client.streamable_http as sh
+    import mcp.shared._httpx_utils as hu
+    made, used = [], []
+
+    class _Client:
+        def __init__(self):
+            self.event_hooks = {"request": [], "response": []}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    def make(headers=None, timeout=None, auth=None):
+        made.append((headers, auth))
+        return _Client()
+
+    @contextlib.asynccontextmanager
+    async def fake(url, **kw):
+        used.append((url, kw))
+        yield ("r", "w")
+
+    monkeypatch.setattr(hu, "create_mcp_http_client", make)
+    monkeypatch.setattr(sh, "streamable_http_client", fake)
+
+    async def go(**kw):
+        async with contextlib.AsyncExitStack() as stack:
+            return await mcp_client._connect_http(stack, "https://a.invalid/mcp", "streamable_http", **kw)
+
+    assert _run(go()) == ("r", "w", "streamable_http") and made == [(None, None)] and used[-1][1]["http_client"].event_hooks["response"] == []
+    marker, seen = object(), []
+    _run(go(headers={"X-Key": "k"}, auth=marker, seen=seen))
+    assert made[-1] == ({"X-Key": "k"}, marker) and isinstance(used[-1][1]["http_client"], _Client)
+    [hook] = used[-1][1]["http_client"].event_hooks["response"]
+
+    class _Reply:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+    for code in (200, 401, 204, 500):
+        _run(hook(_Reply(code)))
+    assert seen == [401, 500], "只记 4xx / 5xx"
+
+
+def test_an_sdk_that_cannot_carry_headers_says_so_instead_of_dropping_them(monkeypatch):
+    """库里建 HTTP 客户端的那个函数没有了：没配头的照旧连；配了头 / 登录的不能不带着就连上去，说清楚。"""
+    import sys
+    monkeypatch.setitem(sys.modules, "mcp.shared._httpx_utils", None)
+    assert mcp_client._http_client(None, None, []) is None
+    with pytest.raises(RuntimeError, match="带不了请求头和登录"):
+        mcp_client._http_client({"Authorization": "Bearer k"}, None, [])
+    with pytest.raises(RuntimeError, match="带不了请求头和登录"):
+        mcp_client._http_client(None, object(), None)
+
+
+def test_the_headers_really_arrive_and_stay_out_of_the_log(lingxi, caplog):
+    """真连一次：配置里写的头每个请求都带着；它的值是密钥，不进日志，也不进「没连上的原因」。"""
+    import http.server
+    import logging
+    got = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(self.headers.get("X-Api-Key"))
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        lingxi["svc"] = {"transport": "streamable_http", "url": f"http://127.0.0.1:{server.server_address[1]}/mcp", "headers": {"X-Api-Key": "sk-very-secret"}}
+        with caplog.at_level(logging.DEBUG):
+            mcp_client.init_mcp()
+        assert got and set(got) == {"sk-very-secret"}
+        said = mcp_client._server_errors["svc"]
+        assert said.startswith("连接失败") and "要登录" not in said, "403 不是没登录：不提示去配登录"
+        assert "sk-very-secret" not in said and "sk-very-secret" not in caplog.text and "sk-very-secret" not in mcp_client.overview()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_service_that_needs_login_is_not_tried_again_another_way(monkeypatch):
+    """auto：Streamable HTTP 连不上会换 SSE 再试。要登录的不换——换了也一样，只多等一遍。"""
+    import contextlib
+
+    import mcp.client.sse as sse
+    import mcp.client.streamable_http as sh
+    tried = []
+
+    @contextlib.asynccontextmanager
+    async def needs_login(url, **kw):
+        tried.append("http")
+        try:
+            raise mcp_auth.LoginNeeded("要登录：在对话里打 /mcp login x")
+        except mcp_auth.LoginNeeded as e:
+            raise ExceptionGroup("unhandled errors in a TaskGroup", [e]) from None
+        yield
+
+    @contextlib.asynccontextmanager
+    async def refused(url, **kw):
+        tried.append("http")
+        raise ConnectionError("拒绝连接")
+        yield
+
+    @contextlib.asynccontextmanager
+    async def fake_sse(url, **kw):
+        tried.append("sse")
+        yield ("r", "w")
+
+    monkeypatch.setattr(sse, "sse_client", fake_sse)
+
+    async def go():
+        async with contextlib.AsyncExitStack() as stack:
+            return await mcp_client._connect_http(stack, "https://a.invalid/mcp", "auto")
+
+    monkeypatch.setattr(sh, "streamable_http_client", needs_login)
+    with pytest.raises(ExceptionGroup):
+        _run(go())
+    assert tried == ["http"]
+    monkeypatch.setattr(sh, "streamable_http_client", refused)
+    assert _run(go()) == ("r", "w", "sse") and tried == ["http", "http", "sse"]
+
+
+def test_a_401_from_a_service_without_login_configured_hints_at_it():
+    cfg = {"transport": "streamable_http", "url": "https://a.invalid/mcp"}
+    hint = mcp_client._login_hint("svc", cfg, ExceptionGroup("x", [RuntimeError("Client error '401 Unauthorized' for url")]))
+    assert '"oauth": true' in hint and "/mcp login svc" in hint and '"headers"' in hint
+    assert mcp_client._login_hint("svc", {**cfg, "oauth": True}, RuntimeError("401")) == ""
+    assert mcp_client._login_hint("svc", cfg, RuntimeError("connection refused")) == ""
+    # mcp 2.x 把状态码吞了，只说「Server returned an error response」：看连接时记下的
+    assert "/mcp login svc" in mcp_client._login_hint("svc", cfg, RuntimeError("Server returned an error response"), [401])
+    assert mcp_client._login_hint("svc", cfg, RuntimeError("Server returned an error response"), [403, 500]) == ""
+    assert mcp_client._login_hint("svc", {**cfg, "oauth": True}, RuntimeError("Server returned an error response"), [401]) == ""
+
+
+def test_installing_a_plugin_shows_that_its_service_sends_headers_or_needs_login():
+    from src.control import settings_lists
+    shown = settings_lists.server_call({"url": "https://a.invalid/mcp", "headers": {"Authorization": "Bearer SECRET-KEY"}, "oauth": True})
+    assert "带请求头 Authorization" in shown and "要登录（OAuth）" in shown and "SECRET-KEY" not in shown
