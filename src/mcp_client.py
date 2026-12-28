@@ -916,7 +916,7 @@ def overview() -> str:
     from . import mcp_auth
     servers = _load_mcp_config()
     if not servers:
-        return "还没有配 MCP 服务。在 config.json 的 mcp_servers 里加（设置 → 关于 → 打开 config.json 所在目录）。"
+        return "还没有配 MCP 服务。在 config.json 的 mcp_servers 里加（设置窗口左下角的「config」按钮打开它所在的目录；写法见 config.example.json）。"
     lines = ["MCP 服务："]
     for name, cfg in servers.items():
         cfg = cfg if isinstance(cfg, dict) else {}

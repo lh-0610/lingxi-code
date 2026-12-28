@@ -311,6 +311,15 @@ def test_what_cannot_be_signed_in_to(lingxi, entry, part):
     assert part in mcp_client.login("nope", _Browser())
 
 
+def test_with_nothing_configured_it_says_where_to_add_one(lingxi):
+    """说的入口要真有：设置窗口左下角那个按钮叫「config」（settings_form 里的名字）。"""
+    from src.control import settings_form
+    import inspect
+    said = mcp_client.overview()
+    assert "还没有配 MCP 服务" in said and "「config」按钮" in said and "config.example.json" in said
+    assert '("config", "config", "folder_lucide.svg", "打开 config.json 所在目录' in inspect.getsource(settings_form)
+
+
 def test_without_a_window_there_is_no_browser_to_open(lingxi):
     lingxi["fake"] = {"transport": "streamable_http", "url": "http://127.0.0.1:9/mcp", "oauth": True}
     assert "开不了浏览器" in mcp_client.login("fake", None)
