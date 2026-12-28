@@ -132,6 +132,7 @@ src/                     # 主代码
   worktree.py            # git worktree 隔离区（创建/完成/清理；子 Agent 沙箱根）
   mcp_client.py          # MCP 客户端：常驻 asyncio loop 连外部 server，远程工具包成 StructuredTool 注入
   mcp_auth.py            # MCP 远程服务的登录（OAuth）：令牌存哪、只在用户要的时候开浏览器、本机回调
+  tools_connect.py       # connect_mcp：在对话里看、加、删 MCP 服务，密钥由用户在弹出的框里填
   notify.py              # 统一通知入口（分级/节流/环形历史 → telegram_push）；notify_long 发完整分段
   telegram_push.py       # Telegram Bot API 推送（push/push_long 分段/push_confirm inline 按钮/answer_callback/edit_message_text）
   telegram_poll.py       # Telegram 遥控：后台长轮询 getUpdates → from.id 白名单 → 交给窗口 / 处理 inline 按钮回调

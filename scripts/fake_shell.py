@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from src import agent, loop, pdf_web, state
+from src import agent, loop, pdf_web, state, tools_connect
 from src.loop import loop as thread
 
 
@@ -61,6 +61,7 @@ def open_window():
     w.show()
     yield w
     shell_files.uninstall()
+    tools_connect.install()
     shell_engine.uninstall()
     dialogs.page = pdf_web.outside = None
     if state.ui_ref is w:

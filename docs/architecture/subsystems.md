@@ -272,6 +272,12 @@
   - **登录、退出以后重连全部服务**（`config_apply.restart_mcp`，顺带让模型按新的工具重新绑定），所以灵犀正在干活时不让做。`/mcp` 不带参数只看各个服务的状态。
   - **连不上的原因不再被吞掉**（`_close`）：传输那一头自己的任务出了错（服务回 401、连接断了）时，这边先收到的只是「被取消」，真正的原因在关连接时才出来，以前被 `suppress` 掉、这个服务一直显示「还没连上（可能还在启动）」。mcp 2.x 还把 401 / 403 / 500 一律说成「Server returned an error response」，所以 HTTP 客户端由灵犀自己建（`_http_client`，和库自己建的是同一个函数），在上面记下服务回过的状态码：没配登录的服务回 401 时提示怎么配。说给人看、回给模型、写进日志的那一句由 `_why` 出：anyio 把任务里的错包成「unhandled errors in a TaskGroup (1 sub-exception)」才交出来，`mcp_auth.reason` 把里面真正的原因掏出来（最多三条）；换令牌那一步的报错会带着服务回的原文（pydantic 的 `input_value=…`），原文里有令牌的那一段不留（`mcp_auth.no_tokens`），没有令牌的留着——Slack 这类把出错原因写在 200 的回复里，那正是要看的。
   - **没试过真的 Slack**：测试是在本机起一个真的、要登录的 MCP 服务（mcp 库自带的服务端）走完整流程，只有浏览器是假的（`scripts/test_mcp_auth.py`）。Slack 的入口和它公开的登录说明（`https://mcp.slack.com/mcp`，不能自动登记客户端，只认 `client_secret_post`）核对过，真登录要用户自己建应用。
+- **在对话里加、删服务**（`connect_mcp`，`src/tools_connect.py`，2026-12-28）。以前只能手改 config.json。现在说一句「帮我连上 Slack」，模型调 `connect_mcp`：`list` 看有哪些（同 `/mcp`）、`add` 加、`remove` 删、`login` 让用户登录一个说「要登录」的。
+  - **每次都弹卡，跳过权限确认的模式也问，不能记住**（`KIND_CONNECT`，同 `KIND_SCHEDULE`）：加了以后灵犀就能调它的工具，本机起的服务还是在电脑上跑一条命令。卡上写全：名字、网址或整条命令、要不要登录、只要哪些权限、点了允许以后要用户填什么。做的就是卡上写的（`_cards`，同 `schedule_task`）。子 Agent、定时任务不能用；Plan 模式不在只读名单里。
+  - **密钥不经过模型**：工具的参数里没有放密钥的地方。Client ID / Secret、请求头里的密钥、环境变量里的密钥，是点了允许以后在弹出的小表单里由用户填的（`web_settings.credentials`，工作线程经 `ask_credentials` 到界面线程弹、等到填完或取消；窗口起来时 `tools_connect.install` 装上），直接写进 config.json，工具的结果里不带。`env` 里名字像密钥的、`secret_env` 里名字不像密钥的都不收——打码表（`secret_mask`）是按名字认密钥的，这样用户填的值之后模型去读 config.json 也看不到；`headers` 下面的值不看名字都算密钥（Cookie、X-Auth 这类名字看不出来）。没有界面时（`-p`）要填密钥的加不了。在手机上点的允许，填密钥的框还是弹在电脑上。
+  - **模型写的字原样上卡**：带换行、看不见的字符（零宽、把字倒着排的）的参数不收（`_plain`），卡上不会多出一行假的。现有的一条上卡时网址去掉密钥、环境变量和请求头只有名字（`_public`）。
+  - **写配置**走设置用的那个 `settings_form.update`（在磁盘上最新的那份上改、先写临时文件再替换），只动 `mcp_servers` 里这一条；插件带的服务不归它管；服务写在老键名 `mcp` 下面的不写（新写一个 `mcp_servers` 会让老的那些再也不连），说清楚。写完当场 `reload_and_apply`、等后台那次重连做完（`config_apply.wait_mcp`）再说连上没有；要登录的接着 `mcp_client.login`（卡上已经说了会开浏览器）。
+  - **令牌不跟着线程的数据目录走**（`mcp_auth._file` 用 `paths.MEMORY_DIR`）：登录在一个线程里做，带着令牌去连在后台线程里，两边要看到同一个文件。
 
 ## RAG 知识库检索（src/rag/ + tools_rag.py）
 - 对一个本地资料目录（`config.json` 的 `rag.kb_dir`）做语义检索，`search_knowledge` 工具返回带 `[n]` 编号和出处的片段，模型据实回答并标来源。`kb_dir` 为空 = 未启用

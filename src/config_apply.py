@@ -129,12 +129,22 @@ def _restart_lsp():
 
 
 _mcp_lock = threading.Lock()
+_mcp_busy = None                                 # 最近一次在后台重连 MCP 的线程
 
 
 def _restart_mcp_bg():
     """MCP 连接要几秒到十几秒，放后台线程。连续改两次时第二次排在第一次后面（锁），
     最后一次重连读到的总是最新的配置文件。"""
-    threading.Thread(target=restart_mcp, daemon=True, name="mcp-restart").start()
+    global _mcp_busy
+    _mcp_busy = threading.Thread(target=restart_mcp, daemon=True, name="mcp-restart")
+    _mcp_busy.start()
+
+
+def wait_mcp(timeout=90) -> None:
+    """等后台正在做的那次 MCP 重连做完（没有在做就马上回来）。connect_mcp 写完配置以后要说连上没有。别在界面线程里调。"""
+    busy = _mcp_busy
+    if busy is not None and busy is not threading.current_thread():
+        busy.join(timeout)
 
 
 def restart_mcp():

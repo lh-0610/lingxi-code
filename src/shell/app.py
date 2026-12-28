@@ -10,7 +10,7 @@
 import json
 from types import SimpleNamespace
 
-from .. import config, loop, pdf_web
+from .. import config, loop, pdf_web, tools_connect
 from ..box import Box, Point
 from ..browser import page, shell_engine
 from ..control import layout
@@ -109,6 +109,7 @@ class ShellApp(CardHostMixin, DesktopNotifyMixin, SlashCommandsMixin, MarkdownRe
         self.presence = view.presence
         self.web_popups = dialogs.page = WebPopups(view, self)
         shell_files.install(self.web_popups.files, lambda target: self._wire.tell(open=target))
+        tools_connect.install(self.web_popups.settings.ask_credentials, shell_files.open_url)     # connect_mcp：填凭据的框、开系统浏览器
         self._listen_to_page(view)
 
         self.sidebar = Box(self)

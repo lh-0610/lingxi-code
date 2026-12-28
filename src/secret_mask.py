@@ -64,6 +64,9 @@ def _env_parts():
         return _FALLBACK_ENV_PARTS
 
 
+_PLAIN_HEADERS = frozenset(("accept", "accept-language", "accept-encoding", "content-type", "user-agent"))      # 请求头里不是凭据的那几个
+
+
 def _looks_secret_name(name) -> bool:
     if not isinstance(name, str) or not name:
         return False
@@ -95,6 +98,12 @@ def _iter_config_secrets(node, out) -> None:
     """递归收集 dict / list 里字段名像密钥的字符串（也收 "api_keys": [...] 这种列表里的）。"""
     if isinstance(node, dict):
         for name, value in node.items():
+            if name == "headers" and isinstance(value, dict):
+                # MCP 服务每个请求都带的头（mcp_servers.<名字>.headers）：放的就是凭据，名字不一定看得出来（Cookie、X-Auth）
+                for header, text in value.items():
+                    if isinstance(text, str) and str(header).lower() not in _PLAIN_HEADERS:
+                        _add_secret(out, text, str(header))
+                continue
             if isinstance(value, str):
                 if _looks_secret_name(name):
                     _add_secret(out, value, name)

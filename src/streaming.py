@@ -96,6 +96,8 @@ def _describe_tool_call(name: str, args: dict) -> tuple[str, str]:
         detail = f"{str(args.get('method') or 'GET').upper()} {args.get('url', '')}"
     elif name == "schedule_task":
         detail = {"list": "看有哪些", "create": "新建", "update": "修改", "delete": "删除"}.get(args.get("action"), "") + " ".join(f" {args[k]}" for k in ("name", "task_id") if args.get(k))
+    elif name == "connect_mcp":
+        detail = {"list": "看有哪些", "add": "添加", "remove": "删除", "login": "登录"}.get(args.get("action"), "") + (f" {args['name']}" if args.get("name") else "")
     elif name == "check_dependencies":
         detail = str(args.get("path") or "整个项目")
     elif name == "edit_pdf":
@@ -1953,6 +1955,8 @@ def _no_one_to_ask(name: str, args: dict) -> str:
         return "已拒绝：子 Agent 不能读 MCP 服务的资源和提示词，那是用户的外部服务和真实数据。把需要的写进结果，交回主会话去读。"
     if name == "schedule_task" and args.get("action") != "list":
         return "已拒绝：子 Agent 不能动定时任务，那要先问用户。写进结果，交回主会话去建。"
+    if name == "connect_mcp" and args.get("action") != "list":
+        return "已拒绝：子 Agent 不能动外部工具服务（MCP），那要先问用户。写进结果，交回主会话去做。"
     if name == "check_dependencies":
         return "已拒绝：子 Agent 不能把依赖清单发出去核对，那要先问用户。写进结果，交回主会话去查。"
     if name == "http_request":
@@ -2209,7 +2213,7 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
             logger.warning(f"拒绝 MCP 调用 {mcp_name}：{_mcp_refusal[:40]}")
             return
     _git_write_tools = {"git_stage", "git_unstage", "git_commit", "git_switch", "git_push", "create_pr", "review_pr"}
-    _asks_first = _git_write_tools | {"http_request", "check_dependencies", "read_mcp"} | ({"schedule_task"} if args.get("action") != "list" else set())
+    _asks_first = _git_write_tools | {"http_request", "check_dependencies", "read_mcp"} | ({"schedule_task", "connect_mcp"} if args.get("action") != "list" else set())
     if _refused := _no_one_to_ask(name, args):
         state.chat_history.append(ToolMessage(content=_refused, tool_call_id=call_id))
         logger.warning(f"子 Agent 调 {name} 没让")
@@ -2244,6 +2248,14 @@ def _execute_tool_inner(tc, ui, _preinvoked=None, pre=None):
                     state.chat_history.append(ToolMessage(content=_wrong, tool_call_id=call_id))
                     return
                 _kind = KIND_SCHEDULE
+            elif name == "connect_mcp":
+                from .permission_modes import KIND_CONNECT
+                from .tools_connect import confirmation as _connect_card
+                _msg, _wrong = _connect_card(args)
+                if _wrong:                       # 填得不对：不拿去问用户，让模型改
+                    state.chat_history.append(ToolMessage(content=_wrong, tool_call_id=call_id))
+                    return
+                _kind = KIND_CONNECT
             elif name == "read_mcp":
                 _msg = f"将从 MCP 服务 {args.get('server', '')} 读取:\n" + _pretty_args({k: v for k, v in args.items() if k != "server" and v})
                 _kind, _what = KIND_MCP, f"read:{args.get('server', '')}"            # 「记住」只记读这一个服务

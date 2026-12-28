@@ -33,6 +33,7 @@ _COMMANDS = {
     _pm.KIND_SCREEN: ("确认看窗口画面", "灵犀想看你桌面上的一个窗口，确认后只看这一次。"),
     _pm.KIND_INPUT: ("确认给后台命令输入", "灵犀想往一个正在跑的后台命令里打字，确认后输入。"),
     _pm.KIND_SCHEDULE: ("确认定时任务", "定时任务以后会自己跑，那时候没有人看着。确认后才生效。"),
+    _pm.KIND_CONNECT: ("确认外部工具服务", "灵犀想改它能用的外部工具服务（MCP）。确认后才生效。"),
     _pm.KIND_ADMIN: ("确认用管理员权限执行", "灵犀说这条命令要管理员权限。它能改系统目录、系统服务和整个注册表，看不懂就拒绝。只管这一次。"),
     _pm.KIND_HTTP: ("确认发送请求", "灵犀想发送下面的 HTTP 请求，确认后发送。"),
     _pm.KIND_BROWSER: ("确认浏览器操作", "灵犀想在浏览器里执行下面的操作，确认后执行。"),
@@ -218,7 +219,7 @@ def _command(card) -> dict:
     shell = kind in (_pm.KIND_COMMAND, _pm.KIND_ADMIN)
     # 工作目录：发起确认的线程算好带过来的实际执行目录（跟随 cd、隔离区、会话自己的项目），不能在这里读全局
     # 当前项目——cd 过、或会话属于别的项目时，写的和真正执行的不是一个目录。浏览器卡正文已有页面网址、定时任务的已有项目，不写
-    cwd = "" if kind in (_pm.KIND_BROWSER, _pm.KIND_SCHEDULE) else holder.get("cwd") or _state.current_project or "（无项目 · 全局工作区）"
+    cwd = "" if kind in (_pm.KIND_BROWSER, _pm.KIND_SCHEDULE, _pm.KIND_CONNECT) else holder.get("cwd") or _state.current_project or "（无项目 · 全局工作区）"
     return {"icon": "code_lucide.svg", "title": title, "badge": badge, "danger": danger, "desc": desc,
             "rewrite": holder.get("rewrite") or "",
             # MCP / Git 写 / 派子 Agent 的说明是 JSON 或成段文字，不按 shell 上色

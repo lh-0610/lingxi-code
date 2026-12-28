@@ -40,7 +40,8 @@ KIND_INPUT = "input"                # 给后台命令打字：对着 REPL 打一
 KIND_SCREEN = "screen"              # 看别的程序的窗口：聊天、网银都在桌面上，每次都问、不给"记住"
 KIND_SCHEDULE = "schedule"          # 在对话里建、改、删定时任务：以后没人看着的时候一直在跑，和 KIND_HOOK_ASK 一样任何模式都问
 KIND_ADMIN = "admin"                # 用管理员权限跑的命令（win_rights.py）：能改整个系统，同上，任何模式都问
-ALWAYS_ASK_KINDS = (KIND_GIT_WRITE, KIND_SPAWN, KIND_INPUT, KIND_SCREEN, KIND_SCHEDULE)
+KIND_CONNECT = "connect"            # 在对话里加、删外部工具服务（MCP）、让它登录：加了以后灵犀就能调它的工具，本机起的还是在电脑上跑一条命令。同 KIND_SCHEDULE
+ALWAYS_ASK_KINDS = (KIND_GIT_WRITE, KIND_SPAWN, KIND_INPUT, KIND_SCREEN, KIND_SCHEDULE, KIND_CONNECT)
 
 # 派子 Agent 确认卡上的标题
 SPAWN_AGENTS_PREFIX = "将派出并行子 Agent"
@@ -358,7 +359,7 @@ def check_command(sess, command: str, *, kind: str = KIND_COMMAND, tool: str = "
     """命令类确认（shell / Git 写 / MCP / 派子 Agent / 浏览器）用不用问。按发起确认的会话判。
 
     放行优先级：
-      0. 钩子要求问（KIND_HOOK_ASK）、动定时任务（KIND_SCHEDULE）、要管理员权限（KIND_ADMIN）→ 必须问，任何模式都不放行、不给"记住"
+      0. 钩子要求问（KIND_HOOK_ASK）、动定时任务（KIND_SCHEDULE）、动外部工具服务（KIND_CONNECT）、要管理员权限（KIND_ADMIN）→ 必须问，任何模式都不放行、不给"记住"
       1. Git 写、派子 Agent、命令被"危险"判定、或脚本会写文件 → 永不绕过白名单，
          必须问（只有"跳过权限确认"模式放行）
       2. 权限模式：自动放行普通命令，跳过权限确认全部放行。browser 和 MCP 一样判到要问就必问：
@@ -370,7 +371,7 @@ def check_command(sess, command: str, *, kind: str = KIND_COMMAND, tool: str = "
     """
     from . import permission_rules as _rules
     from . import session as _session
-    if kind in (KIND_HOOK_ASK, KIND_SCHEDULE):
+    if kind in (KIND_HOOK_ASK, KIND_SCHEDULE, KIND_CONNECT):
         # 钩子要求问（PreToolUse 返回 ask）：不看权限模式、不看记住过的规则，必须问，也不给
         # "记住"。无界面运行没法问，按需要问处理（拒绝）
         return CommandCheck(False, False, False, "", "")
