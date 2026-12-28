@@ -1183,6 +1183,10 @@ class TestGitShowAfterReview:
         head, main = _git(history, "rev-parse", "HEAD"), _git(history, "rev-parse", "main")
         for rev, path in (("HEAD", ""), ("main..HEAD", ""), ("HEAD:a.py", ""), ("HEAD", "a.py"), ("main...HEAD", "")):
             git_show.func(rev, path=path)
+        # 除了「项目在仓库的哪个子目录」那一句查询（不读任何对象），别的都是带着全套防护起的
+        plain = [cmd for cmd, _env in seen if "log.showSignature=false" not in cmd]
+        assert all(cmd[-2:] == ["rev-parse", "--show-prefix"] for cmd in plain), plain
+        seen = [(cmd, env) for cmd, env in seen if "log.showSignature=false" in cmd]
         assert all(env.get("GIT_NO_LAZY_FETCH") == "1" and env.get("GIT_TERMINAL_PROMPT") == "0" for _cmd, env in seen), "问版本号的那几条也不许去连远端"
         for cmd, _env in seen:                               # 每一条都不验签名、不问 fsmonitor
             assert cmd[cmd.index("log.showSignature=false") - 1] == "-c" and cmd[cmd.index("core.fsmonitor=false") - 1] == "-c", cmd
@@ -1935,3 +1939,101 @@ class TestReadOnlyGitToolsStayInTheProject:
         _git(history, "commit", "-q", "-m", "两个对象的 hash 开头四位一样")
         out = git_show.func(pair[2])
         assert "hint" not in out and " blob" not in out and "one.txt" not in out, out[:400]
+
+
+# ── 只读的 git 命令超时：连它起的全部一起结束（2026-12-27 那次蓝屏以后加的）──
+
+@pytest.mark.skipif(os.name != "nt", reason="作业对象是 Windows 的")
+class TestATimeoutEndsEverythingItStarted:
+    """git 照仓库的配置起别的程序（过滤器、fsmonitor、textconv）。以前超时只结束 git 自己，然后等输出管道关上：那些程序还占着
+    管道，工具就永远不回；它们要是又起了 git（配置写得自己套自己），进程越起越多没有人停。
+
+    这里的替身都是有数的：一个父进程、一个子进程，各自最多睡 60 秒就自己退；**不装任何会再带起自己的 git 配置**。"""
+
+    def _spawner(self, tmp_path, parent_sleeps):
+        """一段程序：起一个子进程（把自己的进程号写下来，睡 60 秒），自己说一句话，再睡 parent_sleeps 秒。"""
+        note = tmp_path / "child.pid"
+        child = f"import os, time; open({str(note)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+        code = (f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {child!r}])\n"
+                f"print('main said this', flush=True)\ntime.sleep({parent_sleeps})\n")
+        return note, code
+
+    def _child(self, note):
+        import time
+        for _ in range(50):
+            if note.exists() and note.read_text().strip():
+                return int(note.read_text())
+            time.sleep(0.1)
+        raise AssertionError("子进程没起来")
+
+    def test_the_time_limit_ends_the_program_and_what_it_started(self, tmp_path):
+        import sys
+        import time
+
+        from src import tools_git
+        from src.win_job import alive
+        note, code = self._spawner(tmp_path, 60)
+        start = time.monotonic()
+        with pytest.raises(subprocess.TimeoutExpired):
+            tools_git._git_run([sys.executable, "-c", code], str(tmp_path), 3)
+        assert time.monotonic() - start < 12, "到时间就回，不等被占着的管道"
+        child = self._child(note)
+        time.sleep(0.5)
+        assert not alive(child), "它起的那个也结束了"
+
+    def test_a_program_that_finished_is_not_waited_for_because_of_what_it_left(self, tmp_path):
+        """git 自己按时跑完了、它留下的程序还占着输出管道：读到多少算多少，不等到超时，也不去动留下的那个。"""
+        import sys
+        import time
+
+        from src import tools_git
+        from src.win_job import alive
+        note, code = self._spawner(tmp_path, 0)
+        start = time.monotonic()
+        done = tools_git._git_run([sys.executable, "-c", code], str(tmp_path), 30)
+        assert time.monotonic() - start < 8 and done.returncode == 0 and done.stdout.strip() == "main said this"
+        child = self._child(note)
+        try:
+            assert alive(child), "留下的那个没被动"
+        finally:
+            subprocess.run(["taskkill", "/F", "/PID", str(child)], capture_output=True, stdin=subprocess.DEVNULL)      # 刚问到的、自己起的那个
+
+    def test_output_comes_back_the_way_it_did(self, tmp_path):
+        """换了跑法，回来的东西不变：文本按 UTF-8、换行统一成 \\n；要字节就给字节；喂进去的输入收得到；退出码照给。"""
+        import sys
+
+        from src import tools_git
+        text = tools_git._git_run([sys.executable, "-c", "import sys; sys.stdout.buffer.write('中文\\r\\n第二行\\r'.encode('utf-8')); sys.stderr.buffer.write('错了'.encode('utf-8')); sys.exit(3)"], str(tmp_path), 30)
+        assert (text.returncode, text.stdout) == (3, "中文\n第二行\n") and "错了" in text.stderr
+        raw = tools_git._git_run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[::-1])"], str(tmp_path), 30, text=False, input=b"abc\0def")
+        assert raw.stdout == b"fed\0cba" and raw.returncode == 0
+
+    def test_git_status_comes_back_when_git_hangs_with_a_child(self, history, tmp_path, monkeypatch):
+        """工具这一层：git 起了别的程序、自己不退。以前 git_status 永远不回；现在到时间说超时，起的那个也结束了。"""
+        import sys
+        import time
+
+        from src import tools_git
+        from src.win_job import alive
+        note, code = self._spawner(tmp_path, 60)
+        fake = tmp_path / "fake_git.py"
+        fake.write_text(code, encoding="utf-8")
+        real = tools_git._git_run
+        monkeypatch.setattr(tools_git, "_GIT_LOOK", (sys.executable, str(fake)))
+        monkeypatch.setattr(tools_git, "_git_run", lambda cmd, cwd, timeout, **k: real(cmd, cwd, min(timeout, 3), **k))
+        start = time.monotonic()
+        out = git_status.func()
+        assert time.monotonic() - start < 15 and "超时" in out, out[:200]
+        child = self._child(note)
+        time.sleep(0.5)
+        assert not alive(child)
+
+    def test_the_read_only_tools_all_go_this_way(self):
+        """只读的那几条不再直接用 subprocess.run 那一套（win_rights.git）：看源码里它们的函数体。"""
+        import inspect
+
+        from src import tools_git
+        for fn in (tools_git._git_text, tools_git._git_diff, tools_git._git_status, tools_git._git_bytes, tools_git._ignored,
+                   tools_git._uncovered_changes, tools_git._is_inside_git_repo, tools_git.git_log.func):
+            body = inspect.getsource(fn)
+            assert "win_rights.git(" not in body and "_git_run(" in body, fn.__name__

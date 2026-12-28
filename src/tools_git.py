@@ -38,6 +38,66 @@ def _lit(path: str) -> str:
     return ":(literal)" + path
 
 
+def _git_run(cmd, cwd, timeout, *, text=True, input=None) -> subprocess.CompletedProcess:
+    """跑一条 git、等它跑完、拿回输出，同 win_rights.git(capture_output=True, timeout=…)。差在超时那一下：到时间把它**连同它起的
+    全部**结束掉，再抛 subprocess.TimeoutExpired。只读的那几个工具都走这里。
+
+    subprocess.run 超时只结束 git 自己，接着等输出管道关上。git 照仓库的配置起的程序（过滤器、fsmonitor、textconv）还占着管道
+    的话，这一等没有头，工具永远不回；那些程序要是又起了 git（配置写得自己套自己：过滤器里跑 git status，git status 又带起
+    过滤器），进程就越起越多、没有人去停——2026-12-27 一个测试脚本就这样把整台电脑拖到了蓝屏。
+    git 是挂起着起、放进作业对象以后才放行的（同 _git_capture），它起的每一个都在这个作业里。
+
+    git 自己按时跑完了、它留下的程序还占着管道（后台的守护进程）：不等它，也不动它，读到多少算多少。"""
+    import threading
+    import time
+
+    from .background import _kill_proc_tree
+    from .win_job import Group
+    proc, group = Group.start(win_rights.popen, cmd, cwd=cwd, env=win_rights.git_env(None, cwd),
+                              stdin=subprocess.DEVNULL if input is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    got = {"out": [], "err": []}
+
+    def read(pipe, key):
+        try:
+            while chunk := pipe.read1(65536):            # read1：有多少拿多少。管道被别的程序占着不关时，已经读到的也在
+                got[key].append(chunk)
+        except (OSError, ValueError):
+            pass
+
+    def feed():
+        try:
+            proc.stdin.write(input)
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    readers = [threading.Thread(target=read, args=(proc.stdout, "out"), daemon=True), threading.Thread(target=read, args=(proc.stderr, "err"), daemon=True)]
+    for t in (*readers, *([threading.Thread(target=feed, daemon=True)] if input is not None else [])):
+        t.start()
+    code = None
+    try:
+        code = proc.wait(timeout)
+    except subprocess.TimeoutExpired:
+        group.end()                                      # 作业里的全部：git、它起的、它起的再起的
+        _kill_proc_tree(proc)                            # 没放进作业时（极少）照父子关系再收一遍
+    grace = time.monotonic() + 1.0
+    for t in readers:
+        t.join(max(0.0, grace - time.monotonic()))
+    group.close()
+    if not any(t.is_alive() for t in readers):           # 还有线程卡在读上时不关：关会等那把读的锁，一起卡住
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+    if code is None:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    out, err = b"".join(got["out"]), b"".join(got["err"])
+    if text:                                             # 同 subprocess 的文本模式：按 UTF-8、认不出的换掉、换行统一成 \n
+        out, err = (b.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n") for b in (out, err))
+    return subprocess.CompletedProcess(cmd, code, out, err)
+
+
 _NOT_A_PATH = "失败：path 要写一个文件或目录的路径，不认通配符（* ?）和 `:(…)`、`:!…` 这类写法。要看一个目录里的就写那个目录。"
 
 
@@ -141,8 +201,7 @@ def _doc_text_diff(rel: str, old, new) -> str:
 def _git_bytes(cwd: str, spec: str):
     """git show 一个版本的原始字节（如 HEAD:./a.xlsx、:./a.xlsx）；没有这个版本返回 None。"""
     try:
-        r = win_rights.git([*_GIT, "show", spec], cwd=cwd, capture_output=True, timeout=10,
-                           stdin=subprocess.DEVNULL)
+        r = _git_run([*_GIT, "show", spec], cwd, 10, text=False)
     except Exception:
         return None
     return r.stdout if r.returncode == 0 else None
@@ -285,7 +344,7 @@ def _ignored(cwd: str, full_paths) -> set:
     if not names:
         return set()
     try:
-        done = win_rights.git([*_GIT, "check-ignore", "-z", "--stdin"], cwd=cwd, input="\0".join(names).encode("utf-8"), capture_output=True, timeout=10)
+        done = _git_run([*_GIT, "check-ignore", "-z", "--stdin"], cwd, 10, text=False, input="\0".join(names).encode("utf-8"))
     except (OSError, subprocess.SubprocessError):
         return set()
     return {names[n] for n in done.stdout.decode("utf-8", "replace").split("\0") if n in names} if done.returncode == 0 else set()
@@ -327,9 +386,7 @@ def _uncovered_changes(cwd):
     由调用方保留义务——核对不了就是不知道，不知道不放行。
     """
     def _names(cmd):
-        done = win_rights.git(cmd, cwd=cwd, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=10,
-                              stdin=subprocess.DEVNULL)
+        done = _git_run(cmd, cwd, 10)
         if done.returncode != 0:
             raise RuntimeError((done.stderr or "").strip() or f"{' '.join(cmd)} 返回非零")
         return [line for line in (done.stdout or "").splitlines() if line.strip()]
@@ -648,11 +705,7 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
                 path = os.path.realpath(resolved)     # 相对路径是从项目根算的，到附加目录里跑要给完整的
             cmd.extend(["--", _lit(path)])
 
-        result = win_rights.git(
-            cmd, cwd=cwd,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
-            stdin=subprocess.DEVNULL,
-        )
+        result = _git_run(cmd, cwd, 10)
 
         if result.returncode != 0:
             stderr = (result.stderr or "").strip()
@@ -812,11 +865,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
         if path:
             cmd.extend(["--", _lit(os.path.realpath(resolved) if seen_from(cwd) else path)])
 
-        result = win_rights.git(
-            cmd, cwd=cwd,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
-            stdin=subprocess.DEVNULL,
-        )
+        result = _git_run(cmd, cwd, 10)
 
         if result.returncode != 0:
             stderr = (result.stderr or "").strip()
@@ -1194,12 +1243,7 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
 def _is_inside_git_repo(cwd: str) -> bool:
     """检测 cwd 是否在 git 仓库内。"""
     try:
-        r = win_rights.git(
-            [*_GIT, "rev-parse", "--is-inside-work-tree"],
-            cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=5,
-            stdin=subprocess.DEVNULL,
-        )
+        r = _git_run([*_GIT, "rev-parse", "--is-inside-work-tree"], cwd, 5)
         return r.returncode == 0
     except Exception:
         return False
@@ -1224,9 +1268,7 @@ def _norm_rel(path: str) -> str:
 
 def _git_text(cwd: str, args: list[str], timeout: float = 5) -> str | None:
     try:
-        r = win_rights.git([*_GIT_LOOK, *args], cwd=cwd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout,
-                           stdin=subprocess.DEVNULL)
+        r = _git_run([*_GIT_LOOK, *args], cwd, timeout)
     except Exception:
         return None
     return r.stdout if r.returncode == 0 else None
@@ -1611,13 +1653,8 @@ def _git_status(cwd: str, max_chars: int) -> str:
         if not _is_inside_git_repo(cwd):
             return "当前项目不是 git 仓库。" if not seen_from(cwd) else "不是 git 仓库。"
 
-        result = win_rights.git(
-            # `-- .`：项目是仓库的子目录时只列这个目录里的。不带的话整个仓库的都列出来——项目外改过的、暂存的、没跟踪的文件名
-            [*_GIT_LOOK, "status", "--short", "--branch", "--", "."],
-            cwd=cwd, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=10,
-            stdin=subprocess.DEVNULL,
-        )
+        # `-- .`：项目是仓库的子目录时只列这个目录里的。不带的话整个仓库的都列出来——项目外改过的、暂存的、没跟踪的文件名
+        result = _git_run([*_GIT_LOOK, "status", "--short", "--branch", "--", "."], cwd, 10)
         if result.returncode != 0:
             stderr = (result.stderr or "").strip()
             return f"git status 执行出错: {stderr or '未知错误'}"
