@@ -185,3 +185,27 @@ class TestRemoteBlocklist:
     ])
     def test_allowed(self, path):
         assert _hits_remote_blocklist(path) is False, f"不应拦截: {path}"
+
+
+# ─────────────────────── 启动时开始收 ───────────────────────
+def test_the_poller_starts_when_the_window_opens(monkeypatch):
+    """删掉 Qt 界面以前是 main.py 起的轮询，迁到 Electron 时那一句丢了：只有改了设置才开始收，重启以后手机上发什么都没反应。"""
+    import inspect
+
+    from src import config_apply, telegram_poll
+    from src.ui import window_parts
+    started = []
+    monkeypatch.setattr(telegram_poll, "start", lambda: started.append(1))
+    config_apply.start_remote_listeners()
+    assert started == [1]
+    assert "config_apply.start_remote_listeners()" in inspect.getsource(window_parts), "窗口起来的时候叫它"
+
+
+def test_a_poller_that_cannot_start_does_not_stop_the_window(monkeypatch):
+    from src import config_apply, telegram_poll
+
+    def boom():
+        raise RuntimeError("起不来")
+
+    monkeypatch.setattr(telegram_poll, "start", boom)
+    config_apply.start_remote_listeners()                    # 不抛

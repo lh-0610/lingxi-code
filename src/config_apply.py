@@ -109,6 +109,16 @@ def _restart_telegram():
         logger.warning(f"重启遥控轮询失败: {e}")
 
 
+def start_remote_listeners():
+    """启动时开始收手机上发来的消息和按钮（Telegram 的轮询；没配、没开遥控的话它自己不起）。
+    删掉 Qt 界面以前是 main.py 起的，迁到 Electron 时这一句丢了：之后只有改了设置才会开始收。"""
+    try:
+        from . import telegram_poll
+        telegram_poll.start()
+    except Exception as e:
+        logger.warning(f"遥控轮询没能启动: {e}")
+
+
 def _restart_lsp():
     """关掉正在跑的语言服务器；下次查定义 / 引用时按新配置重新起。"""
     try:

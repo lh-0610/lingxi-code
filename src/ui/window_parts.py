@@ -79,6 +79,8 @@ class WindowPartsMixin:
             control_of(self).start_schedules()
         except Exception:                        # 定时任务出了什么事，都不能让灵犀打不开
             logger.exception("定时任务没能开始")
+        from .. import config_apply
+        config_apply.start_remote_listeners()    # 手机上发来的消息、点的确认按钮：配了、开了遥控才起
         Timer.singleShot(300, self, self._show_current_model_config_warning)
         # 启动后空闲时预热知识库（加载向量库 + 读一次状态，首次约 1.8s）：第一次切到知识库就不卡
         Timer.singleShot(2500, self, self._prewarm_kb_status)
