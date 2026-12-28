@@ -7,6 +7,8 @@
 - **密钥不经过模型**：Client ID / Secret、请求头里的密钥、环境变量里的密钥，都是点了允许以后由用户在弹出的小表单里填
   （界面装上的 `_ask`），直接写进 config.json。工具的参数里没有放它们的地方，结果里也不带。
 - 只动 config.json 里 mcp_servers 的那一条。插件带来的服务不归这里管。
+- **用不上的参数不悄悄扔掉**：login / remove 带了 add 才用的参数就说出来。真模型试的第一次（2026-12-28，Slack）就是
+  `action="login"` 带着 `login="app"`，想改成用自己建的应用登录，被当成普通的登录又原样失败了一遍。现在这就是那个意思。
 - 子 Agent、定时任务不能用（streaming._no_one_to_ask、unattended._NEVER）。
 """
 from __future__ import annotations
@@ -29,7 +31,9 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 _HEADER = re.compile(r"[A-Za-z0-9-]{1,60}")
 _ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
 _LOCAL = ("localhost", "127.0.0.1", "::1")
+_ADD_ONLY = ("url", "command", "command_args", "env", "description", "key_header", "secret_env")
 NOTE = "只写进 config.json，不会发给模型。"
+_OLD_KEY = "config.json 里的 MCP 服务写在老的键名 mcp 下面。请用户把它改名成 mcp_servers 再来"
 
 
 def install(ask=None, open_url=None) -> None:
@@ -54,6 +58,10 @@ def _own() -> dict:
     return {n: s for n, s in (config.MCP_SERVERS or {}).items() if isinstance(n, str)}
 
 
+def _scopes(args) -> str:
+    return " ".join(_plain(args.get("scopes"), "scopes").replace(",", " ").split())
+
+
 def _entry(args) -> tuple[dict, list]:
     """(要写进配置的那一条——密钥的位置先空着, 要用户填的 [(项, 标签, 是不是密钥)])。填得不对抛 ValueError，话直接给模型看。"""
     from . import secret_mask
@@ -61,7 +69,7 @@ def _entry(args) -> tuple[dict, list]:
     if bool(url) == bool(command):
         raise ValueError("url（远程服务的网址）和 command（在本机起的服务）给一个")
     login, key_header = args.get("login") or "", _plain(args.get("key_header"), "key_header")
-    scopes = " ".join(_plain(args.get("scopes"), "scopes").replace(",", " ").split())
+    scopes = _scopes(args)
     secret_env = [_plain(n, "secret_env") for n in args.get("secret_env") or []]
     argv, env = list(args.get("command_args") or []), args.get("env") or {}
     if not isinstance(env, dict):
@@ -158,9 +166,34 @@ def _plan(args) -> tuple:
             raise ValueError(f"{name} 是插件带的服务，不归这里管：在 设置 → 插件 里关掉或删掉那个插件")
         raise ValueError(f"没有叫 {name!r} 的 MCP 服务，先用 action=\"list\" 看有哪些")
     old = own[name]
-    if action == "login" and not (isinstance(old, dict) and old.get("url") and mcp_auth.settings(old)):
-        raise ValueError(f"{name} 没有配登录，不用登录")
-    return action, name, _public(old), None, []
+    extra = [k for k in _ADD_ONLY + (("login", "scopes") if action == "remove" else ()) if args.get(k)]
+    if extra:
+        raise ValueError(f"action=\"{action}\" 用不上 {'、'.join(extra)}（那是 add 用的）。要换网址或命令，先 remove 再 add")
+    if action == "remove":
+        return action, name, _public(old), None, []
+    if not (isinstance(old, dict) and old.get("url")):
+        raise ValueError(f"{name} 是在本机起的服务，没有登录这回事")
+    wants, mode, scopes = mcp_auth.settings(old), args.get("login") or "", _scopes(args)
+    if not mode:
+        if scopes:
+            raise ValueError("scopes 和 login 一起给：login 写 browser 或 app，就是把这个服务的登录方式改成它")
+        if not wants:
+            raise ValueError(f"{name} 没有配登录，不用登录。它要是说要登录（回 401），login 写 browser 或 app 给它配上")
+        return action, name, _public(old), None, []
+    if mode not in ("browser", "app"):
+        raise ValueError(f"login 写错了：{mode!r}")
+    # 带了 login：把这个服务的登录方式改成它（只动 oauth 这一项），再登录
+    raw = old.get("oauth") if isinstance(old.get("oauth"), dict) else {}
+    keep = {"callback_port": raw["callback_port"]} if "callback_port" in raw else {}
+    scopes = scopes or (wants["scopes"] if wants else "")
+    if mode == "app":
+        oauth = {"client_id": "", "client_secret": "", **({"scopes": scopes} if scopes else {}), **keep}
+        return action, name, _public(old), {"oauth": oauth}, [("client_id", "Client ID", False), ("client_secret", "Client Secret", True)]
+    if wants and wants["client_id"]:
+        raise ValueError(f"{name} 现在是用用户自己建的应用登录的。要改回自动登记客户端，先 remove 再 add")
+    if wants and scopes == wants["scopes"]:
+        return action, name, _public(old), None, []          # 本来就是这样：只登录，不改配置
+    return action, name, _public(old), {"oauth": {**({"scopes": scopes} if scopes else {}), **keep} or True}, []
 
 
 # ── 确认卡 ──
@@ -170,6 +203,19 @@ def _where(shown) -> list:
         return [f"网址：{shown['url']}"]
     lines = [f"在本机运行：{subprocess.list2cmdline([shown['command'], *shown['args']])}"]
     return lines + ([f"环境变量：{'、'.join(shown['env'])}"] if shown["env"] else [])
+
+
+def _login_lines(oauth, changed=False) -> list:
+    """卡上说登录的那几行。oauth：配置里的那一项（True，或者 {…}）。"""
+    from . import mcp_auth
+    app = isinstance(oauth, dict) and "client_id" in oauth
+    scopes = oauth.get("scopes") if isinstance(oauth, dict) else ""
+    lines = [("登录方式改成：" if changed else "登录：") + "在浏览器里登录" + ("，用你自己建的应用" if app else "") + "。点允许以后"
+             + ("先让你填 Client ID、Client Secret，再" if app else "") + "打开浏览器",
+             f"只要这些权限：{scopes}" if scopes else "要的权限：服务列出来的全部（登录页上会写）"]
+    if app:
+        lines.append(f"建应用时回调地址（Redirect URL）填：http://127.0.0.1:{mcp_auth.settings({'oauth': oauth})['port']}/callback")
+    return lines
 
 
 def confirmation(args) -> tuple[str, str]:
@@ -190,19 +236,20 @@ def confirmation(args) -> tuple[str, str]:
             lines.append("存着的登录（令牌）也一起删掉。")
         lines.append("\n删了以后灵犀用不了它的工具，想再用要重新添加。是否允许？")
     elif action == "login":
-        lines = [f"将打开浏览器，登录 MCP 服务「{name}」\n", *_where(old),
-                 "\n你在浏览器里登录、点同意以后，灵犀才连得上它。最多等 5 分钟。是否允许？"]
+        lines = [f"将打开浏览器，登录 MCP 服务「{name}」\n", *_where(old)]
+        if new:
+            lines += _login_lines(new["oauth"], changed=True)
+            lines.append("会改 config.json 里这个服务的登录设置" + ("，原来的登录作废。" if old["login"] else "。"))
+            if need:
+                lines.append("\n⚠️ 要你填的在弹出的框里填，只写进 config.json，不发给模型")
+        lines.append("\n你在浏览器里登录、点同意以后，灵犀才连得上它。最多等 5 分钟。是否允许？")
     else:
         fill = "、".join(label for _key, label, _secret in need)
         lines = [f"将添加 MCP 服务「{name}」\n"]
         if new.get("url"):
             lines.append(f"网址：{new['url']}")
-            oauth = new.get("oauth")
-            if oauth:
-                app = isinstance(oauth, dict) and "client_id" in oauth
-                lines.append("登录：在浏览器里登录" + ("，用你自己建的应用" if app else "") + "。点允许以后" + (f"先让你填 {fill}，再" if app else "") + "打开浏览器")
-                scopes = oauth.get("scopes") if isinstance(oauth, dict) else ""
-                lines.append(f"只要这些权限：{scopes}" if scopes else "要的权限：服务列出来的全部（登录页上会写）")
+            if new.get("oauth"):
+                lines += _login_lines(new["oauth"])
             if new.get("headers"):
                 lines.append(f"密钥：放在请求头 {next(iter(new['headers']))} 里。点允许以后让你填")
         else:
@@ -243,6 +290,32 @@ def _fill(entry, need, values) -> None:
             entry["env"][key.removeprefix("env:")] = value
 
 
+def _typed(name, entry, need) -> bool:
+    """让用户在弹出的框里把要填的填上，放进那一条。取消了、没有人能填是 False。"""
+    from .control import form_view
+    fields = [(form_view.secret if secret else form_view.text)(f"f{i}", label) for i, (_key, label, secret) in enumerate(need)]
+    fields[-1]["note"] = NOTE
+    values = _ask(f"填「{name}」的凭据", fields) if _ask is not None else None
+    if not values:
+        return False
+    _fill(entry, need, {key: values[f"f{i}"] for i, (key, _label, _secret) in enumerate(need)})
+    return True
+
+
+def _set_login(name, oauth) -> None:
+    """在磁盘上最新的那份 config.json 上，只换这个服务的登录设置（oauth），它别的项原样。"""
+    from .control import settings_form
+
+    def change(data):
+        servers = data.get("mcp_servers")
+        if not isinstance(servers, dict) and isinstance(data.get("mcp"), dict) and data["mcp"]:
+            raise ValueError(_OLD_KEY)
+        if not isinstance(servers, dict) or not isinstance(servers.get(name), dict):
+            raise ValueError(f"config.json 里已经没有 {name} 了")
+        servers[name]["oauth"] = oauth
+    settings_form.update(paths.CONFIG_PATH, change)
+
+
 def _write(name, entry) -> None:
     """在磁盘上最新的那份 config.json 上改这一条（entry 是 None 就是删）。写不了抛 ValueError / OSError。"""
     from .control import settings_form
@@ -251,7 +324,7 @@ def _write(name, entry) -> None:
         servers = data.get("mcp_servers")
         if not isinstance(servers, dict):
             if isinstance(data.get("mcp"), dict) and data["mcp"]:
-                raise ValueError("config.json 里的 MCP 服务写在老的键名 mcp 下面。请用户把它改名成 mcp_servers 再来")
+                raise ValueError(_OLD_KEY)
             servers = data["mcp_servers"] = {}
         if entry is None:
             if name not in servers:
@@ -281,9 +354,17 @@ def _state(name) -> str:
     return f"加好了：「{name}」已经连上，{len(mcp_client._server_tools.get(name) or [])} 个工具。用 describe_mcp_tools(\"{name}\") 看有哪些。"
 
 
-def _login(name) -> str:
+def _login(name, again=False) -> str:
+    """登录，把结果说给模型。again：没成的时候说不说怎么再试（刚加上的要说）。"""
     from . import config_apply, mcp_client
-    return mcp_client.login(name, _open, config_apply.restart_mcp)
+    kind, said = mcp_client.login_result(name, _open, config_apply.restart_mcp)
+    if kind == "own_app":
+        return said + ("\n接下来：告诉用户要先在这个服务那边建一个应用（怎么建不清楚就先查），回调地址照上面的填。用户说建好了，再用 "
+                       f"action=\"login\"、name=\"{name}\"、login=\"app\"：Client ID 和 Client Secret 由用户在弹出的框里填。"
+                       "不要向用户要这两样；也不要照原样再登录一次，结果一样。")
+    if again and kind != "connected":
+        return said + f"\n用户可以在对话里打 /mcp login {name} 再试，或者让你 action=\"login\"。"
+    return said
 
 
 @tool(parse_docstring=True)
@@ -293,14 +374,14 @@ def connect_mcp(action: Literal["list", "add", "remove", "login"], name: str = "
     """看、加、删外部工具服务（MCP），登录要登录的。用户要连上 Slack / Notion / 某个 MCP 服务时用它，别去改 config.json。每次都先问用户。密钥不向用户要、不写进参数：由用户在弹出的框里自己填。
 
     Args:
-        action: list 看有哪些、各是什么状态；add 加；remove 删；login 让用户登录一个说「要登录」的服务。
+        action: list 看有哪些、各是什么状态；add 加；remove 删；login 让用户登录一个已经加了的服务（带上 login 就是先把它的登录方式改成那个）。
         name: 名字，字母、数字、短横线，如 slack。
         url: 远程服务的网址。和 command 给一个。
         command: 在本机起的服务要运行的程序，如 npx。
         command_args: command 的参数，一项一个。
         env: 本机服务的环境变量，不是密钥的那些。
         description: 一句话说它什么时候用。
-        login: 远程服务要在浏览器里登录时写。browser：多数服务，先试它；app：要用户自己建应用的（Slack），Client ID / Secret 由用户填。
+        login: 远程服务要在浏览器里登录时写。browser：服务能自动登记客户端的，拿不准先试它，不行结果里会说；app：要用户先在服务那边建一个应用的（Slack 官方的 mcp.slack.com 就是），Client ID / Secret 由用户填。
         scopes: 登录时只要哪些权限，空格隔开；不写是全部。
         key_header: 远程服务用密钥时写：放密钥的请求头，如 Authorization、X-Api-Key。
         secret_env: 本机服务要的密钥，只写环境变量的名字，如 ["BRAVE_API_KEY"]。
@@ -317,26 +398,23 @@ def connect_mcp(action: Literal["list", "add", "remove", "login"], name: str = "
         if shown != made:
             return "没有做：和确认卡上写的不一样了（配置刚被改过？）。先用 action=\"list\" 看现在的样子，再来一次"
         _action, name, old, new, need = made
-        if action == "login":
-            return _login(name)
         if action == "remove":
             _write(name, None)
             mcp_auth.forget(name)
             _apply()
             return f"删掉了：{name}"
-        if need:
-            from .control import form_view
-            fields = [(form_view.secret if secret else form_view.text)(f"f{i}", label) for i, (_key, label, secret) in enumerate(need)]
-            fields[-1]["note"] = NOTE
-            values = _ask(f"填「{name}」的凭据", fields) if _ask is not None else None
-            if not values:
-                return "没有做：用户没有填（取消了）。不要向用户要密钥，也不要自己去改 config.json；等用户准备好了再来一次。"
-            _fill(new, need, {key: values[f"f{i}"] for i, (key, _label, _secret) in enumerate(need)})
+        if need and not _typed(name, new, need):
+            return "没有做：用户没有填（取消了）。不要向用户要密钥，也不要自己去改 config.json；等用户准备好了再来一次。"
+        if action == "login":
+            if new is not None:                          # 登录方式改了：原来存着的令牌是给原来那个客户端的，不留
+                _set_login(name, new["oauth"])
+                mcp_auth.forget(name)
+                _apply()
+            return _login(name)
         _write(name, new)
         _apply()
         if new.get("oauth"):
-            said = _login(name)
-            return "已经写进配置。" + said + ("" if "已经连上" in said else f"\n用户可以在对话里打 /mcp login {name} 再试，或者让你 action=\"login\"。")
+            return "已经写进配置。" + _login(name, again=True)
         return _state(name)
     except ValueError as e:
         return f"没有做：{e}"

@@ -35,6 +35,10 @@ class LoginNeeded(Exception):
     """这个服务要登录（或者登录过期了），而现在不是用户自己要登录的时候：不开浏览器，把这句话报上去。"""
 
 
+class OwnAppNeeded(LoginNeeded):
+    """这个服务不让客户端自动登记（Slack）：要用户先在它那边建一个应用，拿 Client ID / Client Secret 来登录。再试多少次都一样。"""
+
+
 def settings(cfg) -> dict | None:
     """这个服务配没配登录。配了：{client_id, client_secret, scopes, port}（没填的是空串）；没配是 None。"""
     raw = cfg.get("oauth") if isinstance(cfg, dict) else None
@@ -65,9 +69,46 @@ def find_login_needed(exc) -> LoginNeeded | None:
     return None
 
 
-def reason(exc) -> str:
+def own_app_needed(exc, auth=None, port: int = DEFAULT_PORT) -> OwnAppNeeded | None:
+    """登录是不是卡在「自动登记客户端」这一步、而且是这个服务根本不让登记。是：返回要报上去的那句话。
+
+    没配 client_id 时库会去登记一个客户端：服务给了登记的入口就用它，没给就猜一个 /register。没给入口而猜的那个不通
+    （Slack：404，回一整页 HTML），或者给了入口但要先有凭据（401 / 403）——都是要用户自己在服务那边建应用的，再试也一样。
+    别的登记失败（400 是我们填的哪一项它不收，429、5xx 是服务一时的事）不算，原样报。
+    auth：这次登录用的那个，上面有库找到的服务信息；port：回调听的端口，建应用时要填。"""
+    try:
+        from mcp.client.auth import OAuthRegistrationError
+    except ImportError:
+        return None
+    failed, garbled = "Registration failed: ", "Invalid registration response"
+    seen, todo = set(), [exc]
+    while todo:
+        one = todo.pop()
+        if one is None or id(one) in seen:
+            continue
+        seen.add(id(one))
+        text = str(one)
+        if isinstance(one, OAuthRegistrationError) and text.startswith((failed, garbled)):
+            status = text[len(failed):len(failed) + 3] if text.startswith(failed) else ""
+            found = getattr(getattr(auth, "context", None), "oauth_metadata", None)
+            if getattr(found, "registration_endpoint", None) is not None:
+                if status not in ("401", "403"):
+                    return None
+                why = f"登记时它回的是 {status}"
+            elif status in ("400", "429") or status.startswith("5"):
+                return None
+            else:
+                why = "它没有给登记的入口"
+            return OwnAppNeeded(f"这个服务不能自动登记客户端（{why}）：要先在服务那边建一个应用，回调地址（Redirect URL）填 "
+                                f"http://127.0.0.1:{port}/callback，拿到 Client ID 和 Client Secret，用它们登录")
+        todo += [*getattr(one, "exceptions", ()), one.__cause__, one.__context__]
+    return None
+
+
+def reason(exc, clean=None) -> str:
     """这个异常说的是什么。传输那一头的任务里出的错，anyio 包成「unhandled errors in a TaskGroup (1 sub-exception)」
-    才交出来，真正的原因在里面：掏出来（最多三条）。"""
+    才交出来，真正的原因在里面：掏出来（最多三条）。clean：每一条怎么收拾（遮密钥、截短），一条一条做，长的那条不挤掉别的。"""
+    clean = clean or (lambda text: text)
     leaves, todo, seen = [], [exc], set()
     while todo:
         one = todo.pop(0)
@@ -78,10 +119,24 @@ def reason(exc) -> str:
         if inner:
             todo += list(inner)
         elif not isinstance(one, asyncio.CancelledError):
-            text = str(one).strip() or type(one).__name__
+            text = clean(str(one).strip() or type(one).__name__)
             if text not in leaves:
                 leaves.append(text)
-    return "；".join(leaves[:3]) or str(exc).strip() or type(exc).__name__
+    return "；".join(leaves[:3]) or clean(str(exc).strip() or type(exc).__name__)
+
+
+def brief(text, limit: int = 600) -> str:
+    """服务回的原文，库会整段抄进报错里。回的是一个网页（404 页、网关的错误页，Slack 的那张三十多行）就只留它的标题；
+    别的再长也只留开头。这句话要进日志、回给模型、显示在 /mcp 里。先遮密钥再叫它：截断了的密钥遮不住。"""
+    text = str(text)
+    low = text.lower()
+    at = min((i for i in (low.find("<!doctype"), low.find("<html")) if i >= 0), default=-1)
+    if at >= 0:
+        start = low.find("<title>", at)
+        end = low.find("</title>", start) if start >= 0 else -1
+        title = " ".join(text[start + 7:end].split())[:80] if end >= 0 else ""
+        text = text[:at].rstrip() + (f"（服务回的是一个网页：{title}）" if title else "（服务回的是一个网页）")
+    return text if len(text) <= limit else text[:limit].rstrip() + "…（后面还有，没有显示）"
 
 
 def no_tokens(text) -> str:

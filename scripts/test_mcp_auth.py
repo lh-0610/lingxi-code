@@ -5,6 +5,8 @@
 点了同意以后发生的事一样。不出本机，不开真的浏览器。
 """
 import json
+import logging
+import re
 import secrets
 import socket
 import threading
@@ -251,6 +253,30 @@ def test_a_wrong_secret_fails_and_says_so(lingxi):
         said = mcp_client.login("fake", _Browser())
         assert said.startswith("「fake」登录没成") and "wrong" not in said and not mcp_auth.has_tokens("fake", service.url)
         assert "TaskGroup" not in said and "Token exchange failed" in said, said
+
+
+def test_a_service_that_registers_nobody_asks_for_your_own_app(lingxi, caplog, monkeypatch):
+    """Slack 就是这样（2026-12-28 真连的那次）：配成自动登记去登录，库去猜的 /register 回 404。说的是要自己建应用、
+    回调地址填什么，不是库的那句「Registration failed: 404」加服务回的原文；不开浏览器；库自己记的那条日志是一行。"""
+    port = _free_port()
+    with _Service(_Authority(), registration=False) as service:
+        lingxi["fake"] = {"transport": "streamable_http", "url": service.url, "oauth": {"callback_port": port}}
+        browser, judged, judge = _Browser(), [], mcp_auth.own_app_needed
+        monkeypatch.setattr(mcp_auth, "own_app_needed", lambda exc, auth=None, port=0: judged.append(auth) or judge(exc, auth, port))
+        with caplog.at_level(logging.INFO):
+            kind, said = mcp_client.login_result("fake", browser)
+        found = judged[0].context.oauth_metadata
+        assert found is not None and found.registration_endpoint is None, "判断的时候看得到库找到的服务信息：给了登记入口的服务不会被说成要建应用"
+        own = (f"「fake」登录没成：这个服务不能自动登记客户端（它没有给登记的入口）：要先在服务那边建一个应用，回调地址（Redirect URL）填 "
+               f"http://127.0.0.1:{port}/callback，拿到 Client ID 和 Client Secret，用它们登录")
+        assert (kind, said) == ("own_app", own)
+        assert browser.opened == [] and not mcp_auth.has_tokens("fake", service.url)
+        assert mcp_client.login("fake", browser) == own + "\n建好以后跟灵犀说「用我自己建的应用登录 fake」，它会弹出框让你填 Client ID 和 Client Secret。"
+        sdk = [r for r in caplog.records if r.name == "mcp.client.auth.oauth2" and r.levelno >= logging.ERROR]
+        assert sdk and all(r.exc_info is None and "\n" not in r.getMessage() for r in sdk), "库的那条：一行，不带调用栈"
+        assert re.fullmatch(r"OAuth flow error：OAuthRegistrationError: Registration failed: 404 .{0,40}（utils\.py:\d+）", sdk[0].getMessage()), sdk[0].getMessage()
+        ours = [r.getMessage() for r in caplog.records if "登录没成" in r.getMessage()]
+        assert ours == [f"[MCP] fake: 登录没成 - {own.removeprefix('「fake」登录没成：')}"] * 2
 
 
 def test_a_service_that_wants_login_but_has_none_configured_says_how(lingxi):
@@ -518,6 +544,107 @@ def test_the_real_reason_is_dug_out_of_what_wraps_it():
     assert mcp_auth.reason(ValueError("就这一句")) == "就这一句" and mcp_auth.reason(KeyError()) == "KeyError"
     assert mcp_auth.reason(ExceptionGroup("g", [ValueError(str(i)) for i in range(9)])) == "0；1；2", "最多三条"
     assert mcp_client._why(ExceptionGroup("g", [RuntimeError("连不上 https://a.invalid/mcp?api_key=SECRET-KEY")])) == "连不上 https://a.invalid/mcp?…"
+
+
+SLACK_404 = ('Registration failed: 404 <!DOCTYPE html>\n<html lang="en-US">\n<head>\n<meta charset="utf-8">\n<title>There’s been a glitch… | Slack</title>\n'
+             '<style>\nhtml, body { height: 100%; margin: 0; }\n</style>\n</head>\n<body>\n' + "<p>We’re not quite sure what went wrong.</p>\n" * 30 + "</body>\n</html>")
+
+
+def test_a_whole_page_in_an_error_is_cut_down_to_its_title():
+    """库把服务回的原文整段抄进报错：Slack 的 404 是一整页 HTML，原样进了日志四遍、回给了模型两遍（2026-12-28）。"""
+    assert mcp_auth.brief(SLACK_404) == "Registration failed: 404（服务回的是一个网页：There’s been a glitch… | Slack）"
+    assert mcp_auth.brief("502 <HTML><BODY>Bad Gateway</BODY></HTML>") == "502（服务回的是一个网页）"
+    assert mcp_auth.brief("<html><head><title>\n  Just a\n moment...  </title>") == "（服务回的是一个网页：Just a moment...）"
+    assert mcp_auth.brief("<html><title>" + "长" * 500 + "</title>") == "（服务回的是一个网页：" + "长" * 80 + "）"
+    assert mcp_auth.brief("<html><title>没有收尾") == "（服务回的是一个网页）"
+    assert mcp_auth.brief("<title>不是网页</title> 就一句") == "<title>不是网页</title> 就一句"
+    assert mcp_auth.brief("连接被拒绝") == "连接被拒绝" and mcp_auth.brief("x" * 600) == "x" * 600
+    assert mcp_auth.brief("x" * 601) == "x" * 600 + "…（后面还有，没有显示）"
+    said = mcp_client._why(ExceptionGroup("unhandled errors in a TaskGroup (2 sub-exceptions)", [RuntimeError(SLACK_404), ConnectionError("拒绝连接")]))
+    assert said == "Registration failed: 404（服务回的是一个网页：There’s been a glitch… | Slack）；拒绝连接", "一条一条收拾：长的那条不挤掉后面的"
+
+
+def test_secrets_are_hidden_before_anything_is_cut():
+    """先遮再截：截断了的那一段认不出来是密钥（后面那个「token」被截掉了），前半截就漏出去了。"""
+    leaked = ("Invalid token response: [type=missing, input_value={'authed_user': {'value': 'xoxp-REAL-0123456789'}, 'pad': '" + "p" * 600
+              + "', 'token_type': 'user'}, input_type=dict]")
+    said = mcp_client._why(RuntimeError(leaked))
+    assert "xoxp-REAL" not in said and said == "Invalid token response: [type=missing, input_value=（里面有令牌，没有显示）]"
+    assert "KKK" not in mcp_client._why(RuntimeError("连不上 https://a.invalid/mcp?api_key=" + "K" * 700))
+
+
+def _flow(endpoint):
+    """这次登录用的那个，上面记着库找到的服务信息：给没给登记的入口。"""
+    from types import SimpleNamespace
+    return SimpleNamespace(context=SimpleNamespace(oauth_metadata=SimpleNamespace(registration_endpoint=endpoint)))
+
+
+@pytest.mark.parametrize("endpoint, text, why", [
+    (None, SLACK_404, "它没有给登记的入口"),
+    (None, "Registration failed: 405 Method Not Allowed", "它没有给登记的入口"),
+    (None, "Registration failed: 302 (redirect to https://x.example/login) ", "它没有给登记的入口"),
+    (None, "Invalid registration response: expected value at line 1 column 1", "它没有给登记的入口"),
+    (None, 'Registration failed: 400 {"error":"invalid_redirect_uri"}', None),
+    (None, "Registration failed: 429 slow down", None),
+    (None, "Registration failed: 503 try later", None),
+    ("https://as.example/register", "Registration failed: 401 need an initial access token", "登记时它回的是 401"),
+    ("https://as.example/register", "Registration failed: 403 forbidden", "登记时它回的是 403"),
+    ("https://as.example/register", "Registration failed: 404 gone", None),
+    ("https://as.example/register", 'Registration failed: 400 {"error":"invalid_client_metadata"}', None),
+    ("https://as.example/register", "Invalid registration response: expected value at line 1 column 1", None),
+    (None, "Authorization server registered the client with unsupported token_endpoint_auth_method 'private_key_jwt'", None),
+])
+def test_which_failed_registrations_mean_bring_your_own_app(endpoint, text, why):
+    """没给登记入口、库猜的那个不通；给了入口但要先有凭据——这两种再试也一样，要用户自己建应用。
+    别的（我们填的哪一项它不收、服务一时出错）原样报，不往「建应用」上引。"""
+    from mcp.client.auth import OAuthRegistrationError
+    wrapped = ExceptionGroup("unhandled errors in a TaskGroup (1 sub-exception)", [OAuthRegistrationError(text)])
+    got = mcp_auth.own_app_needed(wrapped, _flow(endpoint), 40123)
+    if why is None:
+        assert got is None
+    else:
+        assert isinstance(got, mcp_auth.OwnAppNeeded) and isinstance(got, mcp_auth.LoginNeeded)
+        assert str(got) == (f"这个服务不能自动登记客户端（{why}）：要先在服务那边建一个应用，回调地址（Redirect URL）填 "
+                            "http://127.0.0.1:40123/callback，拿到 Client ID 和 Client Secret，用它们登录")
+
+
+def test_bring_your_own_app_is_found_behind_a_cause_and_only_when_the_library_says_it():
+    from mcp.client.auth import OAuthRegistrationError
+    try:
+        try:
+            raise OAuthRegistrationError("Registration failed: 404 Not Found")
+        except OAuthRegistrationError as e:
+            raise RuntimeError("连接失败") from e
+    except RuntimeError as outer:
+        got = mcp_auth.own_app_needed(outer, _flow(None))
+    assert isinstance(got, mcp_auth.OwnAppNeeded) and f"http://127.0.0.1:{mcp_auth.DEFAULT_PORT}/callback" in str(got)
+    assert isinstance(mcp_auth.own_app_needed(OAuthRegistrationError("Registration failed: 404 Not Found")), mcp_auth.OwnAppNeeded), "不知道服务给没给入口：当没给"
+    assert mcp_auth.own_app_needed(RuntimeError("Registration failed: 404 Not Found"), _flow(None)) is None, "别处来的同一句话不算"
+    assert mcp_auth.own_app_needed(ValueError("x"), _flow(None)) is None and mcp_auth.own_app_needed(None) is None
+
+
+def test_the_librarys_own_error_record_is_one_line(caplog):
+    """mcp 库登录出错时自己记一条，带整个调用栈和服务回的原文（Slack 那次每登录一回是七十多行）。压成一行；
+    原文照样遮密钥、截短；别的记录不动。"""
+    wants = mcp_auth.settings({"oauth": True})
+    mcp_client._auth("x", "https://x.example/mcp", wants)
+    mcp_client._auth("x", "https://x.example/mcp", wants)
+    sdk = logging.getLogger("mcp.client.auth.oauth2")
+    assert sdk.filters.count(mcp_client._ONE_LINE) == 1, "加多少次都只有一个"
+    with caplog.at_level(logging.INFO):
+        for text in (SLACK_404, "连不上 https://x.example/mcp?api_key=SECRET-KEY-1"):
+            try:
+                raise RuntimeError(text)
+            except RuntimeError:
+                sdk.exception("OAuth flow error")
+        sdk.info("plain %s", "line")
+        sdk.error("no exception here")
+    page, keyed, plain, bare = [r for r in caplog.records if r.name == sdk.name]
+    assert page.exc_info is None and page.exc_text is None and page.args is None
+    assert re.fullmatch(r"OAuth flow error：RuntimeError: Registration failed: 404（服务回的是一个网页：There’s been a glitch… \| Slack）（test_mcp_auth\.py:\d+）", page.getMessage())
+    assert re.fullmatch(r"OAuth flow error：RuntimeError: 连不上 https://x\.example/mcp\?…（test_mcp_auth\.py:\d+）", keyed.getMessage())
+    assert plain.getMessage() == "plain line" and bare.getMessage() == "no exception here"
+    assert "<html" not in caplog.text and "SECRET-KEY-1" not in caplog.text and "Traceback" not in caplog.text
 
 
 def test_a_token_in_the_quoted_reply_stays_out_of_what_is_said():

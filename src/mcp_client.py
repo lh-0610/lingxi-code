@@ -14,7 +14,9 @@ import sys
 import json
 import time
 import asyncio
+import logging
 import threading
+import traceback
 import contextlib
 from typing import Any, Optional
 
@@ -153,9 +155,37 @@ def _load_mcp_config() -> dict:
 # ═══════════════════════════════════════════════════════
 
 def _why(exc) -> str:
-    """连接、登录没成的原因，给人看、回给模型、进日志的那一句：掏出包在里面的真正原因，网址里的密钥和回复原文里的令牌遮掉。"""
+    """连接、登录没成的原因，给人看、回给模型、进日志的那一句：掏出包在里面的真正原因，网址里的密钥和回复原文里的令牌遮掉，
+    服务回的整页 HTML、长篇原文截短（先遮再截）。"""
     from . import mcp_auth
-    return mcp_auth.no_tokens(no_url_secrets(mcp_auth.reason(exc)))
+    return mcp_auth.reason(exc, lambda text: mcp_auth.brief(mcp_auth.no_tokens(no_url_secrets(text))))
+
+
+class _OneLine(logging.Filter):
+    """mcp 库在登录出错时把整个调用栈连同服务回的原文记一遍（Slack 的 404 页是三十多行 HTML，一次登录记两遍）。
+    压成一行：是什么错、出在库的哪一行，原文照 _why 收拾。连接、登录没成我们自己另记一行。"""
+
+    def filter(self, record) -> bool:
+        try:
+            info = record.exc_info
+            if isinstance(info, tuple) and info[1] is not None:
+                frames = traceback.extract_tb(info[2])
+                where = f"（{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}）" if frames else ""
+                record.msg = f"{record.getMessage()}：{type(info[1]).__name__}: {_why(info[1])}{where}"
+                record.args, record.exc_info, record.exc_text = None, None, None
+        except Exception:
+            pass                                         # 收拾不了就原样记，不能因为这个丢日志
+        return True
+
+
+_ONE_LINE = _OneLine()
+
+
+def _auth(name: str, url: str, wants: dict, open_browser=None):
+    """mcp_auth.provider，顺手把库那条登录出错的日志压成一行（同一个过滤器加多少次都只有一个）。"""
+    from . import mcp_auth
+    logging.getLogger("mcp.client.auth.oauth2").addFilter(_ONE_LINE)
+    return mcp_auth.provider(name, url, wants, open_browser=open_browser)
 
 
 async def _close(name: str, stack, cfg, stop, what: str, seen=()) -> None:
@@ -328,7 +358,7 @@ async def _server_loop(name: str, cfg: dict, stop=None):
                 logger.info(f"[MCP] {name}: 要登录，先不连")
                 _server_ready_events.get(name) and _server_ready_events[name].set()
                 return
-            auth, _ = mcp_auth.provider(name, url, wants)
+            auth, _ = _auth(name, url, wants)
 
         logger.info(f"[MCP] 正在连接 server（{transport}）: {name} → {no_url_secrets(url)}")
 
@@ -857,47 +887,62 @@ async def _sign_in(name: str, url: str, transport: str, headers: dict, wants: di
     from mcp import ClientSession
 
     from . import mcp_auth
-    auth, callback = mcp_auth.provider(name, url, wants, open_browser=open_browser)
+    auth, callback = _auth(name, url, wants, open_browser=open_browser)
     try:
         async with contextlib.AsyncExitStack() as stack:
             read_stream, write_stream, _ = await _connect_http(stack, url, transport, headers=headers, auth=auth)
             session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
             await session.initialize()
+    except BaseException as e:
+        own_app = mcp_auth.own_app_needed(e, auth, wants["port"])
+        if own_app is None:
+            raise
+        raise own_app from None                          # 库报的是「Registration failed: 404 加一整页 HTML」
     finally:
         await callback.close()
 
 
-def login(name: str, open_browser, reconnect=None) -> str:
-    """用户要登录一个 MCP 服务（对话里打 /mcp login 名字）。会开浏览器，等他在里面登录、同意，最多等几分钟；
-    好了以后重连全部服务。同步阻塞，在后台线程里叫。返回给用户看的一句话。
+def login_result(name: str, open_browser, reconnect=None) -> tuple[str, str]:
+    """登录一个 MCP 服务。会开浏览器，等用户在里面登录、同意，最多等几分钟；好了以后重连全部服务。同步阻塞，在后台线程里叫。
 
+    返回 (怎么个结果, 给人看的一句话)。结果："connected" 登录好了也连上了；"own_app" 这个服务要用户先在它那边建一个应用，
+    再试也一样；"other" 别的（没登录成，或者登录好了还没连上）。
     reconnect：登录好以后怎么重连。界面给的是 config_apply.restart_mcp（重连完还要让模型按新的工具重新绑定）。"""
     from . import mcp_auth
     cfg = _load_mcp_config().get(name)
     if not isinstance(cfg, dict):
-        return f"没有叫「{name}」的 MCP 服务。配置里有：{'、'.join(_load_mcp_config()) or '（没有）'}"
+        return "other", f"没有叫「{name}」的 MCP 服务。配置里有：{'、'.join(_load_mcp_config()) or '（没有）'}"
     url, wants = cfg.get("url"), mcp_auth.settings(cfg)
     if not url or cfg.get("transport", "stdio") not in ("sse", "streamable_http", "auto"):
-        return f"「{name}」是在本机起的服务，没有登录这回事（密钥写在它的 env 里）。"
+        return "other", f"「{name}」是在本机起的服务，没有登录这回事（密钥写在它的 env 里）。"
     if not wants:
-        return f"「{name}」没有配登录。在 config.json 里它那一条加上 \"oauth\": true（要自己建应用的服务写 client_id / client_secret），再来登录。"
+        return "other", f"「{name}」没有配登录。在 config.json 里它那一条加上 \"oauth\": true（要自己建应用的服务写 client_id / client_secret），再来登录。"
     if open_browser is None:
-        return "现在没有界面，开不了浏览器，登录不了。"
+        return "other", "现在没有界面，开不了浏览器，登录不了。"
     try:
         _fix_windows_asyncio()
         asyncio.run(asyncio.wait_for(_sign_in(name, url, cfg.get("transport", "stdio"), _headers(cfg), wants, open_browser),
                                      mcp_auth.LOGIN_TIMEOUT_S + 60))
     except Exception as e:
-        why = mcp_auth.find_login_needed(e) or _why(e)
+        needed = mcp_auth.find_login_needed(e)
+        why = needed or _why(e)
         logger.warning(f"[MCP] {name}: 登录没成 - {why}")
-        return f"「{name}」登录没成：{why}"
+        return ("own_app" if isinstance(needed, mcp_auth.OwnAppNeeded) else "other"), f"「{name}」登录没成：{why}"
     (reconnect or restart)()
     problem = _server_errors.get(name)
     if problem:
-        return f"「{name}」登录好了，但是连接没成：{problem}"
+        return "other", f"「{name}」登录好了，但是连接没成：{problem}"
     if name not in _sessions:
-        return f"「{name}」登录好了，还在连接，过一会儿打 /mcp 看看。"
-    return f"「{name}」登录好了，已经连上（{len(_server_tools.get(name) or [])} 个工具）。"
+        return "other", f"「{name}」登录好了，还在连接，过一会儿打 /mcp 看看。"
+    return "connected", f"「{name}」登录好了，已经连上（{len(_server_tools.get(name) or [])} 个工具）。"
+
+
+def login(name: str, open_browser, reconnect=None) -> str:
+    """用户自己要登录（对话里打 /mcp login 名字）：login_result 的那句话。要自己建应用的，接着说建好以后怎么办。"""
+    kind, said = login_result(name, open_browser, reconnect)
+    if kind == "own_app":
+        said += f"\n建好以后跟灵犀说「用我自己建的应用登录 {name}」，它会弹出框让你填 Client ID 和 Client Secret。"
+    return said
 
 
 def logout(name: str, reconnect=None) -> str:
