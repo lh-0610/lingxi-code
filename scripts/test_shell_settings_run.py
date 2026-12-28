@@ -173,6 +173,7 @@ def test_wheel_drag_and_arrows(shell):
     assert s.js(f"{pick}.value") == "system"
     s.button("模型")
     tall = "document.querySelector('.spage:not([hidden]) textarea')"
+    s.until(f"!!{tall}")                                 # 点了以后页面要过一帧才换过来：机器忙的时候当场去量，量到的还是上一页（没有这个框）
     left, top, width, height = s.js(f"(e => {{ e.scrollIntoView({{ block: 'center' }}); const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); }})({tall})")
     gx, gy = left + width - 5, top + height - 5
     s.mouse({"type": "mouseMove", "x": gx, "y": gy}, {"type": "mouseDown", "x": gx, "y": gy})
