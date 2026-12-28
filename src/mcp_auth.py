@@ -99,8 +99,10 @@ def no_tokens(text) -> str:
 # ── 令牌存在哪 ──
 
 def _file(name: str) -> str:
+    """MCP 的连接是整个程序一份（后台线程连的），令牌也是：放在程序的数据目录里，不跟着线程各自的数据目录走——
+    登录是在一个线程里做的，带着令牌去连是在另一个线程里，两边要看到同一个文件。"""
     safe = re.sub(r"[^\w.-]", "_", name)[:60]
-    return os.path.join(paths.memory_dir(), "mcp_auth", f"{safe}-{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}.json")
+    return os.path.join(paths.MEMORY_DIR, "mcp_auth", f"{safe}-{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}.json")
 
 
 def _load(name: str, url: str) -> dict:

@@ -555,6 +555,22 @@ def test_a_damaged_token_file_is_as_if_never_signed_in():
     assert mcp_auth.forget("broken") and not mcp_auth.forget("broken")
 
 
+def test_the_thread_that_connects_sees_what_the_thread_that_signed_in_saved():
+    """登录在一个线程里（对话里的命令、工具），带着令牌去连在后台线程里。线程可以各有各的数据目录，令牌不跟着走。"""
+    from src import paths
+    mcp_auth._save("threads", "https://a.invalid/mcp", tokens={"access_token": "at-1"})
+    seen = []
+
+    def elsewhere(root):
+        paths.set_data_dir(root)
+        seen.append(mcp_auth.has_tokens("threads", "https://a.invalid/mcp"))
+    import tempfile
+    worker = threading.Thread(target=elsewhere, args=(tempfile.mkdtemp(),))
+    worker.start()
+    worker.join(10)
+    assert seen == [True] and mcp_auth.forget("threads")
+
+
 def test_names_that_differ_only_in_odd_characters_get_their_own_files():
     assert mcp_auth._file("a/b") != mcp_auth._file("a_b") and mcp_auth._file("a/b") != mcp_auth._file("a\\b")
     assert "/" not in mcp_auth._file("../../x").split("mcp_auth")[-1].strip("\\/").replace("\\", "/").split("/")[-1][:-5]
