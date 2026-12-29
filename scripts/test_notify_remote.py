@@ -152,6 +152,24 @@ class TestCallbackQuery:
         poll._handle_callback_query(_cbq("allow:7"))
         assert resolves == [("7", True, False)]
 
+    def test_a_button_from_this_run_that_is_no_longer_waiting_is_expired(self, callback_env, monkeypatch):
+        answers, _resolves = callback_env
+        monkeypatch.setattr(cb, "_resolve_remote_confirm", lambda cid, allow, remember=False, msg_id=None: False)
+        for act in "adr":
+            poll._handle_callback_query(_cbq(f"c:{cb._CONFIRM_PREFIX}7:{act}"))
+        assert [text for _id, text in answers] == ["已过期"] * 3
+
+    def test_a_button_from_another_lingxi_says_so(self, callback_env, monkeypatch, caplog):
+        """同一个 bot 的消息只有一处收得到。两个灵犀一起开着（装好的那份和源码那份），这个收走了那个发的确认：
+        回「已过期」会让人再点一遍，那一个的卡还是挂着。说清楚是别的灵犀发的（重启之前发的也是这句）。"""
+        import logging
+        answers, _resolves = callback_env
+        monkeypatch.setattr(cb, "_resolve_remote_confirm", lambda cid, allow, remember=False, msg_id=None: False)
+        with caplog.at_level(logging.INFO):
+            poll._handle_callback_query(_cbq("c:0123456789ab7:a"))
+        assert "不是现在这个灵犀发的" in answers[0][1] and "另一个灵犀也开着" in answers[0][1] and len(answers[0][1]) <= 200
+        assert "同一个 bot 还有另一个灵犀在收" in caplog.text
+
     def test_unknown_data(self, callback_env):
         answers, resolves = callback_env
         poll._handle_callback_query(_cbq("garbage_no_colon"))

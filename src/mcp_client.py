@@ -65,9 +65,12 @@ READY_S = 15                             # 建工具表之前最多等各个服�
 _server_errors: dict[str, str] = {}
 
 # 重连时只动变了的（restart / _resync）。下面几样只在事件循环线程里读写：
-_tasks: dict[str, Any] = {}              # name → 连着它的那个任务
+_tasks: dict[str, Any] = {}              # name → 连着它的那个任务。每一代后台线程自己一个字典（_background_thread）
 _stopping: set[str] = set()              # 正在被我们停掉的：它关的时候报的错不算「连接断了」
 _resyncing: Any = None                   # 正在做的那次重连（退出时连它一起取消）
+STOP_S = 8                               # 重连时等一个旧连接关完，最多这么久（本机起的两三秒；远程的不回话能拖几分钟）
+_calls: dict[str, int] = {}              # name → 这会儿有几个调用在它上面跑（别的线程里加减）
+_calls_lock = threading.Lock()
 _stale: set[str] = set()                 # 配置没变也要重连的（刚登录、刚退出登录、插件换了一份、用户点名要重连）
 PING_S = 5                               # 重连时问留着的服务一声，等这么久
 
@@ -204,12 +207,45 @@ async def _close(name: str, stack, cfg, stop, what: str, seen=()) -> None:
     try:
         await stack.__aexit__(None, None, None)
     except Exception as e:
-        if name in _server_errors or name in _stopping or stop is None or stop.is_set():
+        if name in _server_errors or name in _stopping or not _mine(name) or stop is None or stop.is_set():
             return
         from . import mcp_auth
         again = mcp_auth.note(name, e)
         logger.error(f"[MCP] ❌ {name}: {what} - {again or _why(e)}")
         _server_errors[name] = again or f"{what}：{_why(e)}" + _login_hint(name, cfg, e, seen)
+
+
+def _mine(name: str) -> bool:
+    """名下的这份连接记录还是不是现在这个任务的。重连时旧的关得慢、没等到它，同名的新任务已经起来了；
+    换了一代后台线程也是——记录就是新任务的，旧任务收尾时不许动。不经 _tasks 起的（直接调 _server_loop）算自己的。"""
+    task = _tasks.get(name)
+    try:
+        return task is None or task is asyncio.current_task()
+    except RuntimeError:                                 # 不在事件循环里
+        return True
+
+
+def _forget(name: str) -> None:
+    """一个服务的任务收尾：把它名下的连接记录清掉（还是它的才清）。"""
+    if _mine(name):
+        _exit_stacks.pop(name, None)
+        _sessions.pop(name, None)
+        _server_tools.pop(name, None)
+        _server_rest.pop(name, None)
+
+
+@contextlib.contextmanager
+def _calling(name: str):
+    """记着这个服务上正有调用在跑：重连时不去问它还在不在（它可能一次只办一件事，问了要等到这个调用完）。"""
+    with _calls_lock:
+        _calls[name] = _calls.get(name, 0) + 1
+    try:
+        yield
+    finally:
+        with _calls_lock:
+            _calls[name] -= 1
+            if _calls[name] <= 0:
+                del _calls[name]
 
 
 def _headers(cfg) -> dict:
@@ -281,6 +317,51 @@ async def _connect_http(stack, url, transport, headers=None, auth=None, seen=Non
     if transport == "auto":
         logger.info(f"[MCP] Auto 检测: {no_url_secrets(url)} → SSE")
     return read_stream, write_stream, "sse"
+
+
+async def _handshake(stack, url: str, transport: str, headers=None, auth=None, seen=None):
+    """连上并握手。返回 (会话, 握手时它说的, 实际用的连法)。
+
+    auto：先按 Streamable HTTP 来，握不成再换 SSE。mcp 2.x 的 Streamable HTTP 进去的时候什么请求都不发，通不通要到握手
+    才知道——只在建连接那一步换连法（_connect_http 里那段，1.x 时够用），只支持 SSE 的服务写 auto 就永远连不上（实测）。
+    要登录的不换：换了也一样。两种都不成，报先试的那一种的原因，后面带上 SSE 的。"""
+    from mcp import ClientSession
+
+    from . import mcp_auth
+
+    async def over(inner, how):
+        read_stream, write_stream, actual = await _connect_http(inner, url, how, headers=headers, auth=auth, seen=seen)
+        session = await inner.enter_async_context(ClientSession(read_stream, write_stream))
+        return session, await session.initialize(), actual
+
+    if transport != "auto":
+        return await over(stack, transport)
+    first = contextlib.AsyncExitStack()
+    await first.__aenter__()
+    try:
+        got = await over(first, "streamable_http")
+    except BaseException as e:
+        failed = e
+        try:
+            await first.aclose()
+        except Exception as real:                        # 传输那头出的错，这边先收到的是「被取消」，真的原因关的时候才出来
+            failed = real
+        if not isinstance(failed, Exception):            # 真的是被取消了（要停、要退出）
+            raise
+        if mcp_auth.find_login_needed(failed) is not None:
+            raise failed
+        logger.info(f"[MCP] Streamable HTTP 没连成（{_why(failed)}），换 SSE 再试: {no_url_secrets(url)}")
+        try:
+            got = await over(stack, "sse")
+        except Exception as second:
+            if mcp_auth.find_login_needed(second) is not None:
+                raise
+            raise ConnectionError(f"{_why(failed)}（换 SSE 也没连上：{_why(second)}）") from failed
+        logger.info(f"[MCP] Auto 检测: {no_url_secrets(url)} → SSE")
+        return got
+    stack.push_async_callback(first.aclose)
+    logger.info(f"[MCP] Auto 检测: {no_url_secrets(url)} → Streamable HTTP")
+    return got
 
 
 # ═══════════════════════════════════════════════════════
@@ -376,15 +457,7 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             await stack.__aenter__()
             _exit_stacks[name] = stack
 
-            read_stream, write_stream, actual_transport = await _connect_http(
-                stack, url, transport, headers=_headers(cfg), auth=auth, seen=seen
-            )
-
-            from mcp import ClientSession
-            session = await stack.enter_async_context(
-                ClientSession(read_stream, write_stream)
-            )
-            hello = await session.initialize()
+            session, hello, actual_transport = await _handshake(stack, url, transport, headers=_headers(cfg), auth=auth, seen=seen)
             _sessions[name] = session
 
             # 拉取 Tool 列表并存到模块级 _server_tools（给 _build_mcp_tools 同步读取）
@@ -408,14 +481,13 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             _server_errors[name] = again or f"连接失败：{_why(e)}" + _login_hint(name, cfg, e, seen)
         finally:
             # 无论成功失败，都标记就绪（避免 _main 永远等不到）
-            if name in _server_ready_events and not _server_ready_events[name].is_set():
+            if _mine(name) and name in _server_ready_events and not _server_ready_events[name].is_set():
                 _server_ready_events[name].set()
-            await _close(name, stack, cfg, stop, "连接断了" if name in _sessions else "连接失败", seen)
-            _exit_stacks.pop(name, None)
-            _sessions.pop(name, None)
-            _server_tools.pop(name, None)
-            _server_rest.pop(name, None)
-            logger.info(f"[MCP] {name}: 已断开")
+            try:
+                await _close(name, stack, cfg, stop, "连接断了" if name in _sessions else "连接失败", seen)
+            finally:                                     # 关到一半又被催了一次（再取消）：记录照样要清
+                _forget(name)
+                logger.info(f"[MCP] {name}: 已断开")
         return
 
     # ── stdio（默认）──────────────────────────────────────
@@ -484,15 +556,14 @@ async def _server_loop(name: str, cfg: dict, stop=None):
         _server_errors[name] = f"启动失败：{no_url_secrets(e)}"
     finally:
         # 无论成功失败，都标记就绪
-        if name in _server_ready_events and not _server_ready_events[name].is_set():
+        if _mine(name) and name in _server_ready_events and not _server_ready_events[name].is_set():
             _server_ready_events[name].set()
         # 关闭 session 和 transport（AsyncExitStack.__aexit__）
-        await _close(name, stack, cfg, stop, "连接断了" if name in _sessions else "启动失败")
-        _exit_stacks.pop(name, None)
-        _sessions.pop(name, None)
-        _server_tools.pop(name, None)
-        _server_rest.pop(name, None)
-        logger.info(f"[MCP] {name}: 已断开")
+        try:
+            await _close(name, stack, cfg, stop, "连接断了" if name in _sessions else "启动失败")
+        finally:                                         # 关到一半又被催了一次（再取消）：记录照样要清
+            _forget(name)
+            logger.info(f"[MCP] {name}: 已断开")
 
 
 # ═══════════════════════════════════════════════════════
@@ -638,6 +709,10 @@ def _wrap_mcp_tool(server_name, mcp_tool, _seen_names, StructuredTool):
     # 用闭包正确捕获 server_name 和 original_name
     def _make_invoker(srv=server_name, tn=original_name):
         def _invoke(**kwargs) -> str:
+            with _calling(srv):                          # 重连时不去打扰正在办事的服务
+                return _call(**kwargs)
+
+        def _call(**kwargs) -> str:
             sess = _sessions.get(srv)
             if sess is None:
                 return f"错误：MCP Server '{srv}' 未连接"
@@ -713,8 +788,9 @@ def _declares_read_only(mcp_tool) -> bool:
 
 def _background_thread(servers: dict):
     """守护线程：运行 asyncio loop，管理所有 MCP 连接。"""
-    global _mcp_loop, _shutdown_event, _tools_built
+    global _mcp_loop, _shutdown_event, _tools_built, _tasks
 
+    tasks = _tasks = {}                                  # 这一代自己的：上一代没退干净的线程晚收尾时清的是它自己那个，碰不到这里
     _fix_windows_asyncio()
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -725,13 +801,12 @@ def _background_thread(servers: dict):
         global MCP_TOOLS, _tools_built
 
         # 为每个 server 创建就绪信号
-        _tasks.clear()
         for name in servers:
             _server_ready_events[name] = asyncio.Event()
 
         # 并发启动所有 server。任务按名字记着：重连时只停变了的那几个（_resync）
         for name, cfg in servers.items():
-            _tasks[name] = asyncio.create_task(_server_loop(
+            tasks[name] = asyncio.create_task(_server_loop(
                 name=name,
                 cfg=cfg,
                 stop=stop,
@@ -762,11 +837,11 @@ def _background_thread(servers: dict):
         await stop.wait()
 
         # shutdown 后取消所有 server task（重连时新起的也在里面），正在做的那次重连也不等了
-        tasks = list(_tasks.values()) + ([_resyncing] if _resyncing is not None else [])
-        for t in tasks:
+        doomed = list(tasks.values()) + ([_resyncing] if _resyncing is not None else [])
+        for t in doomed:
             t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        _tasks.clear()
+        await asyncio.gather(*doomed, return_exceptions=True)
+        tasks.clear()
 
     try:
         loop.run_until_complete(_main())
@@ -885,6 +960,8 @@ def restart() -> list:
         forced, _stale = _stale, set()                   # 换一个新的：这会儿别的线程点的名落在哪一个里都不丢
         loop, thread = _mcp_loop, _bg_thread
         if thread is not None and thread.is_alive() and loop is not None and _shutdown_event is not None and _tools_built:
+            if _shutdown_event.is_set():                 # 正在退出（shutdown 已经叫过了）：不再连，也不等
+                return list(MCP_TOOLS)
             new = _load_mcp_config()
             if new:
                 try:
@@ -900,7 +977,8 @@ def restart() -> list:
 
 async def _still_there(names) -> set:
     """连着的这些还应不应声：各问一声（ping），PING_S 秒不回、连接已经断了的算不在了。
-    回「不认识这个请求」的也算在——它是活的，只是没实现 ping。"""
+    回「不认识这个请求」的也算在——它是活的，只是没实现 ping。**例外**：不带会话编号的远程服务入口没了（HTTP 404），
+    mcp 库把它也写成「没有这个方法」，说的话是固定的 "Not Found"——那是不在了。"""
     async def ask(name):
         try:
             await asyncio.wait_for(_sessions[name].send_ping(), PING_S)
@@ -908,10 +986,10 @@ async def _still_there(names) -> set:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            code = getattr(e, "code", None)
-            if code is None:
-                code = getattr(getattr(e, "error", None), "code", None)
-            return name if code == -32601 else None      # JSON-RPC 的「没有这个方法」
+            error = getattr(e, "error", None)
+            code = getattr(e, "code", None) if getattr(e, "code", None) is not None else getattr(error, "code", None)
+            said = getattr(e, "message", None) or getattr(error, "message", None) or ""
+            return name if code == -32601 and said != "Not Found" else None      # JSON-RPC 的「没有这个方法」
     return {n for n in await asyncio.gather(*(ask(n) for n in names)) if n}
 
 
@@ -922,18 +1000,32 @@ async def _resync(new: dict, forced: set) -> None:
     try:
         old = _configured
         same = [n for n in new if new[n] == old.get(n) and n not in forced and n in _tasks and not _tasks[n].done()]
-        there = await _still_there([n for n in same if n in _sessions])
-        kept = {n for n in same if n not in _sessions or n in there}       # 没变、还在连的（没出错）也留着：别打断它
+        with _calls_lock:
+            busy = set(_calls)                           # 正有调用在跑的：活着，不问
+        asked = [n for n in same if n in _sessions and n not in busy]       # 问之前记下问了谁：问的这几秒里才连上的没被问过，不能算「问了不应」
+        there = await _still_there(asked)
+        # 没变、还在连的（没出错）也留着：别打断它。问的这几秒里连失败了的（任务结束了）不留，这一轮就重试
+        kept = {n for n in same if (n not in asked or n in there) and n in _tasks and not _tasks[n].done()}
         drop = [n for n in dict.fromkeys([*old, *_tasks]) if n not in kept]
         fresh = [n for n in new if n not in kept]
         logger.info(f"[MCP] 重连：留着 {sorted(kept)}，停掉 {drop}，新起 {fresh}")
 
-        # 停。等它们真的关完再往下：同名的新任务起来以后，旧任务收尾时会把新的那份连接记录一起清掉
+        # 停，等它们关完再起同名的新任务——本机起的进程要真的没了（插件的文件夹才挪得动，也不会同一个服务跑两份）。
+        # 但不陪关不掉的等：远程服务不回话时，关连接那一下（告诉它会话结束）库要等它几十秒到几分钟。到 STOP_S 再催一次，
+        # 还不完就往下走；它名下的记录归了新任务，它晚收尾时不会动（_mine）。
         _stopping.update(drop)
-        doomed = [_tasks[n] for n in drop if n in _tasks]
+        doomed = {_tasks[n]: n for n in drop if n in _tasks}
         for task in doomed:
             task.cancel()
-        await asyncio.gather(*doomed, return_exceptions=True)
+        late = set()
+        if doomed:
+            _done, late = await asyncio.wait(doomed, timeout=STOP_S)
+        if late:
+            logger.warning(f"[MCP] 关得慢，不等了：{sorted(doomed[t] for t in late)}")
+            for task in late:
+                task.cancel()
+                task.add_done_callback(lambda _t, n=doomed[task]: _stopping.discard(n))      # 它关完之前报的错还是不算
+            await asyncio.wait(late, timeout=2)
         gone = {t.name for t in MCP_TOOLS if _meta(t).get("mcp_server") in drop}
         MCP_TOOLS = [t for t in MCP_TOOLS if t.name not in gone]           # 换一个新列表：别的线程可能正在遍历旧的
         for wrapped in gone:
@@ -942,7 +1034,7 @@ async def _resync(new: dict, forced: set) -> None:
             _tasks.pop(n, None)
             _server_ready_events.pop(n, None)
             _server_errors.pop(n, None)
-        _stopping.difference_update(drop)
+        _stopping.difference_update(n for n in drop if n not in {doomed[t] for t in late if not t.done()})
 
         # 起。哪个连上了，它的工具当场并进工具表（_add_late_tools，和启动时晚连上的同一条路），不等同一批里慢的；
         # 这里只是等一等，让回去的人看得到结果。等不到的（npx 头一回要下载）之后连上了照样并进去
@@ -956,7 +1048,6 @@ async def _resync(new: dict, forced: set) -> None:
             await asyncio.wait({ready, closing}, timeout=READY_S, return_when=asyncio.FIRST_COMPLETED)
             ready.cancel(), closing.cancel()
     finally:
-        _stopping.clear()
         _resyncing = None
 
 
@@ -994,15 +1085,11 @@ def _login_hint(name: str, cfg, exc, seen=()) -> str:
 
 async def _sign_in(name: str, url: str, transport: str, headers: dict, wants: dict, open_browser) -> None:
     """带着「可以开浏览器」的登录连一次，握手成了就算登录好（令牌这时已经存下）。"""
-    from mcp import ClientSession
-
     from . import mcp_auth
     auth, callback = _auth(name, url, wants, open_browser=open_browser)
     try:
         async with contextlib.AsyncExitStack() as stack:
-            read_stream, write_stream, _ = await _connect_http(stack, url, transport, headers=headers, auth=auth)
-            session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
-            await session.initialize()
+            await _handshake(stack, url, transport, headers=headers, auth=auth)
     except BaseException as e:
         own_app = mcp_auth.own_app_needed(e, auth, wants["port"])
         if own_app is None:
@@ -1091,7 +1178,7 @@ def overview() -> str:
 
 
 def _stop() -> None:
-    global _mcp_loop, _shutdown_event
+    global _mcp_loop, _shutdown_event, _tasks
     shutdown()
     _server_tools.clear()
     _server_ready_events.clear()
@@ -1100,7 +1187,7 @@ def _stop() -> None:
     _sessions.clear()
     _configured.clear()
     _server_errors.clear()
-    _tasks.clear()
+    _tasks = {}                                          # 换一个新的：没退干净的旧线程还拿着它自己那个
     _stopping.clear()
     _mcp_loop = None
     _shutdown_event = None
@@ -1224,9 +1311,11 @@ def read(server: str, uri: str = "", prompt: str = "", arguments: dict | None = 
     session = _sessions[server]
     try:
         if uri:
-            got = _wait(_read_uri(session, uri))
+            with _calling(server):
+                got = _wait(_read_uri(session, uri))
             return [(getattr(c, "text", None), getattr(c, "blob", None), str(_field(c, "mime_type", "mimeType") or "")) for c in got.contents]
-        got = _wait(session.get_prompt(prompt, arguments={k: str(v) for k, v in (arguments or {}).items()}))
+        with _calling(server):
+            got = _wait(session.get_prompt(prompt, arguments={k: str(v) for k, v in (arguments or {}).items()}))
         return [(f"[{m.role}] " + str(getattr(m.content, "text", None) or f"（{getattr(m.content, 'type', '别的内容')}）"), None, "text/plain") for m in got.messages]
     except Exception as e:
         return f"MCP 服务 {server} 没给：{e}"

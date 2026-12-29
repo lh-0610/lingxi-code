@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from src import mcp_auth, mcp_client
+from test_mcp_auth import _free_port
 from test_plugins_mcp import alive
 
 pytest.importorskip("mcp")
@@ -283,6 +284,97 @@ def test_quitting_while_the_old_ones_are_still_closing_starts_nothing_new(monkey
     assert started == ["old"], "退出的时候没有再起新的"
 
 
+# ── 远程的（HTTP）：评审（2026-12-29）指出真服务的测试全是本机起的，关不掉的远程服务那一种没人走过 ──
+
+class _Http:
+    """本机起的一个远程 MCP 服务（真的，mcp 库自带的服务端），一个工具 whoami 回它的记号。
+    kind："http"（Streamable HTTP）或 "sse"（只支持 SSE）。hang_delete：收到「会话结束」（DELETE）不回话。"""
+
+    def __init__(self, tag, kind="http", hang_delete=False):
+        import uvicorn
+        from mcp.server.mcpserver import MCPServer
+        pytest.importorskip("uvicorn")
+        server = MCPServer(tag)
+
+        @server.tool()
+        def whoami() -> str:
+            """它的记号"""
+            return tag
+        inner = server.sse_app() if kind == "sse" else server.streamable_http_app()
+        self.deletes = 0
+
+        async def app(scope, receive, send):
+            if hang_delete and scope["type"] == "http" and scope["method"] == "DELETE":
+                self.deletes += 1
+                await asyncio.sleep(120)
+                return
+            await inner(scope, receive, send)
+        self.port = _free_port()
+        self.url = f"http://127.0.0.1:{self.port}/" + ("sse" if kind == "sse" else "mcp")
+        self._uvicorn = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error", lifespan="on", timeout_graceful_shutdown=1))
+        self._thread = threading.Thread(target=self._uvicorn.run, daemon=True, name="fake-mcp-http")
+
+    def __enter__(self):
+        self._thread.start()
+        for _ in range(200):
+            if self._uvicorn.started:
+                return self
+            time.sleep(0.05)
+        raise AssertionError("假服务没起来")
+
+    def __exit__(self, *exc):
+        self._uvicorn.should_exit = True
+        self._thread.join(10)
+
+
+def test_a_remote_server_that_will_not_close_does_not_hold_up_the_rest(mcp, monkeypatch, caplog):
+    """远程服务不回话时，关连接那一下（告诉它会话结束）库要等它几十秒到几分钟。以前重连会一直等，等到自己超时（50 秒）
+    再把全部服务重连一遍——「只动变了的」正好在有服务坏了的时候失效。现在等到 STOP_S 就不等了，别的不受牵连。"""
+    monkeypatch.setattr(mcp_client, "STOP_S", 1.5)
+    with _Http("stuck", hang_delete=True) as stuck:
+        mcp.servers.update(a=mcp.entry("a"), stuck={"transport": "streamable_http", "url": stuck.url})
+        mcp_client.init_mcp()
+        a = mcp.pid("a")
+        assert mcp_client.call("stuck", "whoami", {}) == "stuck"
+        mcp.servers["stuck"] = {"transport": "streamable_http", "url": stuck.url, "description": "改了一下"}
+        old = mcp_client._tasks["stuck"]
+        began = time.monotonic()
+        with caplog.at_level("INFO"):
+            mcp_client.restart()
+        took = time.monotonic() - began
+        assert took < 20, f"重连用了 {took:.0f} 秒"
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not old.done():
+            time.sleep(0.05)
+        assert old.done() and mcp_client._tasks["stuck"] is not old, "旧的那个被再催了一次、收了尾，没有留一个挂着几分钟的任务"
+        assert stuck.deletes >= 1 and "关得慢，不等了：['stuck']" in caplog.text and "改成全部重连" not in caplog.text
+        assert mcp.pid("a") == a, "别的服务没被牵连"
+        assert mcp_client.call("stuck", "whoami", {}) == "stuck", "它自己重连上了，旧的那个晚收尾没有把新的连接记录清掉"
+        assert not mcp_client._server_errors
+
+
+@pytest.mark.parametrize("kind, transport, said", [("sse", "auto", "→ SSE"), ("http", "auto", "→ Streamable HTTP"), ("sse", "sse", ""), ("http", "streamable_http", "")])
+def test_auto_finds_the_way_a_server_speaks(mcp, caplog, kind, transport, said):
+    """transport 写 auto：先按 Streamable HTTP 握手，不成再换 SSE。mcp 2.x 的 Streamable HTTP 进去时什么都不发，
+    不通要到握手才知道——以前只在建连接那一步换，只支持 SSE 的服务写 auto 永远连不上（connect_mcp 默认写的就是 auto）。"""
+    with _Http("remote", kind=kind) as remote:
+        mcp.servers["remote"] = {"transport": transport, "url": remote.url}
+        with caplog.at_level("INFO"):
+            mcp_client.init_mcp()
+        assert mcp_client._server_errors == {} and mcp_client.call("remote", "whoami", {}) == "remote"
+        assert (f"Auto 检测: {remote.url} {said}" in caplog.text) is bool(said)
+        assert ("换 SSE 再试" in caplog.text) is (kind == "sse" and transport == "auto")
+
+
+def test_auto_with_nothing_there_says_what_the_first_try_said(mcp):
+    port = _free_port()
+    mcp.servers["nobody"] = {"transport": "auto", "url": f"http://127.0.0.1:{port}/mcp"}
+    mcp_client.init_mcp()
+    said = mcp_client._server_errors["nobody"]
+    assert said.startswith("连接失败：") and "（换 SSE 也没连上：" in said and "TaskGroup" not in said, said
+
+
+# ── 不用真起服务的 ──
 # ── 不用真起服务的 ──
 
 def _session(how):
@@ -298,7 +390,9 @@ def _session(how):
         elif how == "closed":
             error.code = -32000
         elif how == "old style":                         # mcp 1.x：错误码在 .error 上
-            error.error = SimpleNamespace(code=-32601)
+            error.error = SimpleNamespace(code=-32601, message="Method not found")
+        elif how == "entrance gone":                     # 不带会话编号的远程服务入口没了（HTTP 404）：库也写成 -32601，话是 "Not Found"
+            error.code, error.message = -32601, "Not Found"
         raise error
     return SimpleNamespace(send_ping=send_ping)
 
@@ -306,7 +400,7 @@ def _session(how):
 def test_which_connected_servers_count_as_still_there(monkeypatch):
     """问一声：回了的在；回「不认识这个请求」的也在（活着，只是没实现 ping）；连接断了、几秒不回、别的错，都算不在了。"""
     monkeypatch.setattr(mcp_client, "PING_S", 0.3)
-    monkeypatch.setattr(mcp_client, "_sessions", {how: _session(how) for how in ("ok", "no such method", "old style", "closed", "hangs", "something else")} | {"no ping at all": object()})
+    monkeypatch.setattr(mcp_client, "_sessions", {how: _session(how) for how in ("ok", "no such method", "old style", "closed", "hangs", "something else", "entrance gone")} | {"no ping at all": object()})
     there = asyncio.run(mcp_client._still_there(list(mcp_client._sessions)))
     assert there == {"ok", "no such method", "old style"}
 
@@ -341,3 +435,203 @@ def test_a_server_we_stop_ourselves_is_not_reported_as_a_broken_connection(monke
     assert mcp_client._server_errors == {}
     asyncio.run(mcp_client._close("other", Stack(), {}, asyncio.Event(), "连接断了"))
     assert mcp_client._server_errors == {"other": "连接断了：关的时候出的错"}
+
+
+
+def test_auto_does_not_try_the_other_way_when_login_is_needed_or_it_is_being_stopped(monkeypatch):
+    """握手不成才换 SSE。要登录的换了也一样（还会让「要登录」那句话被 SSE 的报错盖掉）；正在被停掉的更不该再去连一次。"""
+    import contextlib
+    tried, mode = [], ["login"]
+
+    async def connect(stack, url, how, **_more):
+        tried.append(how)
+        if mode[0] == "login":
+            raise mcp_auth.LoginNeeded("要登录：在对话里打 /mcp login x")
+        if mode[0] == "hang" and how == "streamable_http":         # 只在头一种连法上等着：万一又去连了 SSE，立刻报错，别挂住
+            await asyncio.Event().wait()
+        raise ConnectionError(f"{how} 不通")
+    monkeypatch.setattr(mcp_client, "_connect_http", connect)
+
+    async def go(cancel_after=None):
+        async def shake():
+            async with contextlib.AsyncExitStack() as stack:
+                return await mcp_client._handshake(stack, "https://a.invalid/mcp?api_key=SECRET-KEY-1", "auto")
+        task = asyncio.ensure_future(shake())
+        if cancel_after:
+            await asyncio.sleep(cancel_after)
+            task.cancel()
+        return await task
+    with pytest.raises(mcp_auth.LoginNeeded):
+        asyncio.run(go())
+    assert tried == ["streamable_http"]
+    mode[0], tried[:] = "hang", []
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(go(cancel_after=0.1))
+    assert tried == ["streamable_http"]
+    mode[0], tried[:] = "down", []
+    with pytest.raises(ConnectionError, match="streamable_http 不通（换 SSE 也没连上：sse 不通）"):
+        asyncio.run(go())
+    assert tried == ["streamable_http", "sse"]
+
+
+def _resync_with(monkeypatch, sessions, config, during=None):
+    """在一个事件循环里跑一次 _resync：任务是假的（一直等着），_server_loop 换成只记一笔的。返回 (留下来没被取消的, 新起的)。"""
+    started = []
+
+    async def fake_loop(name, cfg, stop):
+        started.append(name)
+        mcp_client._server_ready_events[name].set()
+        await stop.wait()
+
+    async def run():
+        async def forever():
+            await asyncio.Event().wait()
+        tasks = {name: asyncio.ensure_future(forever()) for name in config}
+        for name, value in {"_tasks": dict(tasks), "_configured": dict(config), "_sessions": dict(sessions), "_shutdown_event": asyncio.Event(), "MCP_TOOLS": [],
+                            "_server_ready_events": {}, "_server_errors": {}, "_server_tools": {}, "_stopping": set()}.items():
+            monkeypatch.setattr(mcp_client, name, value)
+        monkeypatch.setattr(mcp_client, "_server_loop", fake_loop)
+        if during is not None:
+            asyncio.get_running_loop().call_later(0.1, during, tasks)
+        await mcp_client._resync(dict(config), set())
+        await asyncio.sleep(0)
+        kept = sorted(name for name, task in tasks.items() if not task.cancelled() and not task.done())
+        for task in [*tasks.values(), *mcp_client._tasks.values()]:
+            task.cancel()
+        return kept
+    monkeypatch.setattr(mcp_client, "PING_S", 1)
+    return asyncio.run(run()), started
+
+
+def _slow_ping(seconds, ok=True):
+    async def send_ping():
+        await asyncio.sleep(seconds)
+        if not ok:
+            raise RuntimeError("断了")
+    return SimpleNamespace(send_ping=send_ping)
+
+
+def test_one_that_connects_while_the_others_are_being_asked_is_left_alone(monkeypatch):
+    """问留着的服务「还在不在」要等一会儿。这一会儿里才连上的那个没被问过，不能算「问了不应」把它停掉重连
+    （启动慢的服务刚连上就被重起一遍）。"""
+    def connects(tasks):
+        mcp_client._sessions["slow"] = _slow_ping(0)
+    kept, started = _resync_with(monkeypatch, {"a": _slow_ping(0.3)}, {"a": {}, "slow": {}}, during=connects)
+    assert kept == ["a", "slow"] and started == []
+
+
+def test_one_that_fails_while_the_others_are_being_asked_is_tried_again_this_round(monkeypatch):
+    def fails(tasks):
+        tasks["slow"].cancel()                           # 还在连的那个，这一会儿里连失败了（任务结束）
+    kept, started = _resync_with(monkeypatch, {"a": _slow_ping(0.3)}, {"a": {}, "slow": {}}, during=fails)
+    assert kept == ["a"] and started == ["slow"]
+
+
+def test_a_server_in_the_middle_of_a_call_is_not_asked(monkeypatch):
+    """正有调用在它上面跑的服务是活的。有的服务一次只办一件事，这时候问它要等到那个调用完——等不到就当它死了、
+    停掉重起，正在跑的那个调用也断了。不问，留着。"""
+    asked = []
+
+    async def send_ping():
+        asked.append(1)
+        raise RuntimeError("这会儿不该问它")
+    with mcp_client._calling("busy"):
+        kept, started = _resync_with(monkeypatch, {"busy": SimpleNamespace(send_ping=send_ping), "dead": _slow_ping(0, ok=False)}, {"busy": {}, "dead": {}})
+        assert kept == ["busy"] and started == ["dead"] and asked == []
+    assert mcp_client._calls == {}, "调用完了就不记着了"
+    kept, started = _resync_with(monkeypatch, {"busy": SimpleNamespace(send_ping=send_ping)}, {"busy": {}})
+    assert kept == [] and started == ["busy"] and asked == [1], "没有调用在跑的时候照问"
+
+
+def test_a_tool_call_counts_as_being_in_the_middle_of_one(monkeypatch):
+    """调工具、读资源的时候都记着「正在办事」。"""
+    seen = []
+
+    class Session:
+        async def call_tool(self, name, arguments=None):
+            seen.append(dict(mcp_client._calls))
+            return SimpleNamespace(content=[SimpleNamespace(text="好")], is_error=False)
+
+        async def read_resource(self, uri):
+            seen.append(dict(mcp_client._calls))
+            return SimpleNamespace(contents=[SimpleNamespace(text="内容", blob=None, mime_type="text/plain")])
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        from langchain_core.tools import StructuredTool
+        for name, value in {"_mcp_loop": loop, "_sessions": {"s": Session()}, "_configured": {"s": {}}, "_server_errors": {}, "_tools_built": True, "MCP_DISPLAY_NAMES": {}}.items():
+            monkeypatch.setattr(mcp_client, name, value)
+        tool = mcp_client._wrap_mcp_tool("s", SimpleNamespace(name="t", description="x", input_schema={"type": "object", "properties": {}}, annotations=None), set(), StructuredTool)
+        assert tool.invoke({}) == "好" and mcp_client.read("s", uri="docs://x")[0][0] == "内容"
+        assert seen == [{"s": 1}, {"s": 1}] and mcp_client._calls == {}
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
+
+
+def test_what_a_task_leaves_behind_is_cleared_only_while_it_is_still_its_own(monkeypatch):
+    """旧任务关得慢、没等到它，同名的新任务已经起来了：旧的晚收尾时不能把新的那份连接记录清掉，也不能替它记一笔「连接断了」。"""
+    class Stack:
+        async def __aexit__(self, *a):
+            raise RuntimeError("关的时候出的错")
+
+    async def run():
+        me, other = asyncio.current_task(), asyncio.ensure_future(asyncio.sleep(0))
+        for name, value in {"_sessions": {"x": "新的"}, "_server_tools": {"x": ["新的"]}, "_exit_stacks": {"x": "新的"}, "_server_rest": {"x": {}}, "_server_errors": {}, "_stopping": set()}.items():
+            monkeypatch.setattr(mcp_client, name, value)
+        monkeypatch.setattr(mcp_client, "_tasks", {"x": other})          # 名下已经是别的任务了
+        mcp_client._forget("x")
+        await mcp_client._close("x", Stack(), {}, asyncio.Event(), "连接断了")
+        assert mcp_client._sessions == {"x": "新的"} and mcp_client._server_tools == {"x": ["新的"]} and mcp_client._server_errors == {}
+        monkeypatch.setattr(mcp_client, "_tasks", {"x": me})             # 还是自己的
+        await mcp_client._close("x", Stack(), {}, asyncio.Event(), "连接断了")
+        mcp_client._forget("x")
+        assert mcp_client._sessions == {} and mcp_client._server_tools == {} and mcp_client._exit_stacks == {} and mcp_client._server_errors == {"x": "连接断了：关的时候出的错"}
+        monkeypatch.setattr(mcp_client, "_sessions", {"y": "没登记过任务的"})
+        monkeypatch.setattr(mcp_client, "_tasks", {})
+        mcp_client._forget("y")
+        assert mcp_client._sessions == {}, "不经 _tasks 起的（直接调 _server_loop）算自己的"
+        await other
+    asyncio.run(run())
+
+
+def test_asked_to_reconnect_while_quitting_it_does_nothing(monkeypatch):
+    """shutdown 已经叫过、后台线程还没退完的那几秒里又来一次重连：不连，也不等（以前会白等到超时，再把全部服务起一遍）。"""
+    done = asyncio.Event()
+    done.set()
+    for name, value in {"_bg_thread": SimpleNamespace(is_alive=lambda: True), "_mcp_loop": object(), "_shutdown_event": done, "_tools_built": True, "MCP_TOOLS": ["还在的"]}.items():
+        monkeypatch.setattr(mcp_client, name, value)
+    monkeypatch.setattr(mcp_client, "_load_mcp_config", lambda: pytest.fail("不该再去读配置"))
+    monkeypatch.setattr(mcp_client, "_stop", lambda: pytest.fail("不该走全部重连"))
+    monkeypatch.setattr(mcp_client, "init_mcp", lambda: pytest.fail("不该再连"))
+    assert mcp_client.restart() == ["还在的"]
+
+
+def test_each_worker_thread_has_its_own_table_of_tasks(monkeypatch):
+    """上一代后台线程没退干净（等了 10 秒还在收尾）时新的一代已经起来了：旧的收尾清的是它自己那张任务表，不是新一代的。"""
+    release = threading.Event()
+
+    async def server(name, cfg, stop):
+        mcp_client._server_ready_events[name].set()
+        await stop.wait()
+
+    for name, value in {"_server_ready_events": {}, "_mcp_loop": None, "_shutdown_event": None, "_tools_built": False, "_configured": {}, "MCP_TOOLS": [],
+                        "_server_tools": {}, "_sessions": {}, "_server_errors": {}, "_tasks": {"原来的": 1}}.items():
+        monkeypatch.setattr(mcp_client, name, value)
+    monkeypatch.setattr(mcp_client, "_server_loop", server)
+    before = mcp_client._tasks
+    thread = threading.Thread(target=mcp_client._background_thread, args=({"old": {}},), daemon=True)
+    thread.start()
+    end = time.monotonic() + 10
+    while time.monotonic() < end and not mcp_client._tools_built:
+        time.sleep(0.02)
+    mine = mcp_client._tasks
+    assert mine is not before and list(mine) == ["old"] and before == {"原来的": 1}
+    newer = {"new": "新一代的任务"}
+    monkeypatch.setattr(mcp_client, "_tasks", newer)                     # 新的一代起来了
+    mcp_client._mcp_loop.call_soon_threadsafe(mcp_client._shutdown_event.set)
+    thread.join(10)
+    release.set()
+    assert not thread.is_alive() and newer == {"new": "新一代的任务"} and mine == {}

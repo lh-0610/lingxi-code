@@ -74,15 +74,28 @@ def _handle_callback_query(cb: dict):
 
     if act == "a":
         ok = _resolve_remote_confirm(cid, allow=True, remember=False, msg_id=msg_id)
-        telegram_push.answer_callback(cb["id"], "✅ 已允许" if ok else "已过期")
+        telegram_push.answer_callback(cb["id"], "✅ 已允许" if ok else _not_waiting(cid))
     elif act == "d":
         ok = _resolve_remote_confirm(cid, allow=False, remember=False, msg_id=msg_id)
-        telegram_push.answer_callback(cb["id"], "❌ 已拒绝" if ok else "已过期")
+        telegram_push.answer_callback(cb["id"], "❌ 已拒绝" if ok else _not_waiting(cid))
     elif act == "r":
         ok = _resolve_remote_confirm(cid, allow=True, remember=True, msg_id=msg_id)
-        telegram_push.answer_callback(cb["id"], "✅ 已记住同类并允许" if ok else "已过期")
+        telegram_push.answer_callback(cb["id"], "✅ 已记住同类并允许" if ok else _not_waiting(cid))
     else:
         telegram_push.answer_callback(cb["id"], "未知操作")
+
+
+def _not_waiting(cid: str) -> str:
+    """点的那条确认已经不在等着了，回给手机的话。
+
+    编号开头是这次运行的记号：是这次发的，过期了（电脑上先点了、已经停了）。不是：重启之前发的；或者同一个 bot 还有
+    另一个灵犀在收——一个 bot 的消息只有一处收得到，这一下被这里收走了，发它的那个灵犀等不到，卡还挂着。说清楚，
+    别让人对着「已过期」再点一遍。"""
+    from .control import remote_confirm
+    if str(cid).startswith(remote_confirm._CONFIRM_PREFIX):
+        return "已过期"
+    logger.info("收到的确认按钮不是这次运行发的：重启之前的，或者同一个 bot 还有另一个灵犀在收（按钮会被收错）")
+    return "这条确认不是现在这个灵犀发的：它重启过，或者另一个灵犀也开着（那就到那台电脑上点）"
 
 
 def _dispatch(text: str):
