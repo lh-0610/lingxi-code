@@ -691,9 +691,14 @@ def test_mcp_shows_the_services_and_signs_in_off_the_ui_thread(w, monkeypatch):
         calls.append(("logout", name, reconnect is config_apply.restart_mcp, threading.current_thread() is threading.main_thread()))
         return 1 / 0
 
+    def again(name="", reconnect=None):
+        calls.append(("reconnect", name, reconnect is config_apply.restart_mcp, threading.current_thread() is threading.main_thread()))
+        return f"「{name}」重连好了（3 个工具）。" if name else "MCP 服务：\n  全部重连过了"
+
     monkeypatch.setattr(mcp_client, "overview", lambda: "MCP 服务：\n  slack　https://mcp.slack.com/mcp　要登录")
     monkeypatch.setattr(mcp_client, "login", login)
     monkeypatch.setattr(mcp_client, "logout", logout)
+    monkeypatch.setattr(mcp_client, "reconnect_one", again)
     before = list(state.chat_history)
     _enter(w, "/mcp")
     assert any("slack　https://mcp.slack.com/mcp　要登录" in n for n in _notices(w)) and calls == []
@@ -708,8 +713,14 @@ def test_mcp_shows_the_services_and_signs_in_off_the_ui_thread(w, monkeypatch):
     assert sum("用法：/mcp（看状态）" in n for n in _notices(w)) == 3 and len(calls) == 2
     _enter(w, "/mcp login my  team slack")               # 名字里有空格的
     spin(lambda: any("「my team slack」登录好了" in n for n in _notices(w)), what="名字里有空格")
+    _enter(w, "/mcp reconnect slack")                    # 配置没变也重连这一个（本机起的服务改了程序、连接半死不活的时候）
+    spin(lambda: any("「slack」重连好了（3 个工具）" in n for n in _notices(w)), what="重连一个")
+    assert calls[-1] == ("reconnect", "slack", True, False)
+    _enter(w, "/mcp reconnect")                          # 不写名字是全部
+    spin(lambda: any("全部重连过了" in n for n in _notices(w)), what="重连全部")
+    assert calls[-1] == ("reconnect", "", True, False) and not w._mcp_busy
     assert w.sent == [] and list(state.chat_history) == before
-    assert [c.name for c in sc.matching("mc")] == ["mcp"] and "/mcp　MCP 服务的状态" in sc.help_text()
+    assert [c.name for c in sc.matching("mc")] == ["mcp"] and "/mcp　MCP 服务的状态" in sc.help_text() and "/mcp reconnect 名字 重连" in sc.help_text()
 
 
 def test_mcp_login_waits_for_the_round_to_finish(w, monkeypatch):

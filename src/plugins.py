@@ -776,12 +776,20 @@ def install(folder, seen: Plugin, release=None, archive="") -> Plugin:
                 except OSError:
                     with _let_go(old, release):          # 整个换完才算：换到一半不成，放回旧的，服务也接着连旧的
                         _swap(fresh, dest, old.name, 20)
+                _restart_servers_of(old.name)
             _switched.pop(dest, None)
         finally:
             if os.path.isdir(fresh):
                 _wipe(fresh)
     logger.info(f"插件「{seen.name}」装好了")
     return find(seen.name)
+
+
+def _restart_servers_of(name) -> None:
+    """换了一份新的：它的 MCP 服务就算配置一字不差也要重起（跑着的还是换下来的那份文件）。重连时只动变了的，得说一声。"""
+    mcp = sys.modules.get(__package__ + ".mcp_client")
+    if mcp is not None:
+        mcp.stale(n for n, cfg in list(getattr(mcp, "_configured", {}).items()) if isinstance(cfg, dict) and cfg.get("plugin", ("",))[0] == name)
 
 
 def _swap(fresh, dest, name, tries) -> None:

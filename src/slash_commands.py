@@ -41,7 +41,7 @@ BUILTINS = (
     Command("help", "列出所有命令和它们存在哪", SOURCE_BUILTIN),
     Command("context", "这次对话的上下文被什么占着：系统提示、工具说明、读过的文件……", SOURCE_BUILTIN),
     Command("doctor", "环境自检：哪些东西没装、哪些坏了、各少了什么功能", SOURCE_BUILTIN),
-    Command("mcp", "MCP 服务的状态；/mcp login 名字 登录一个要登录的服务，/mcp logout 名字 退出", SOURCE_BUILTIN),
+    Command("mcp", "MCP 服务的状态；/mcp login 名字 登录一个要登录的服务，/mcp logout 名字 退出，/mcp reconnect 名字 重连", SOURCE_BUILTIN),
 )
 BUILTIN_NAMES = frozenset(c.name for c in BUILTINS)
 

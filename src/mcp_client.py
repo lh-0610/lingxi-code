@@ -18,6 +18,7 @@ import logging
 import threading
 import traceback
 import contextlib
+import concurrent.futures
 from typing import Any, Optional
 
 from . import state
@@ -62,6 +63,13 @@ READY_S = 15                             # 建工具表之前最多等各个服�
 
 # 连不上的 server → 原因（查说明 / 转发调用时回给模型，不然它只知道"没有"）
 _server_errors: dict[str, str] = {}
+
+# 重连时只动变了的（restart / _resync）。下面几样只在事件循环线程里读写：
+_tasks: dict[str, Any] = {}              # name → 连着它的那个任务
+_stopping: set[str] = set()              # 正在被我们停掉的：它关的时候报的错不算「连接断了」
+_resyncing: Any = None                   # 正在做的那次重连（退出时连它一起取消）
+_stale: set[str] = set()                 # 配置没变也要重连的（刚登录、刚退出登录、插件换了一份、用户点名要重连）
+PING_S = 5                               # 重连时问留着的服务一声，等这么久
 
 
 # ═══════════════════════════════════════════════════════
@@ -196,7 +204,7 @@ async def _close(name: str, stack, cfg, stop, what: str, seen=()) -> None:
     try:
         await stack.__aexit__(None, None, None)
     except Exception as e:
-        if name in _server_errors or stop is None or stop.is_set():
+        if name in _server_errors or name in _stopping or stop is None or stop.is_set():
             return
         from . import mcp_auth
         again = mcp_auth.note(name, e)
@@ -717,18 +725,17 @@ def _background_thread(servers: dict):
         global MCP_TOOLS, _tools_built
 
         # 为每个 server 创建就绪信号
+        _tasks.clear()
         for name in servers:
             _server_ready_events[name] = asyncio.Event()
 
-        # 并发启动所有 server
-        tasks = []
+        # 并发启动所有 server。任务按名字记着：重连时只停变了的那几个（_resync）
         for name, cfg in servers.items():
-            task = asyncio.create_task(_server_loop(
+            _tasks[name] = asyncio.create_task(_server_loop(
                 name=name,
                 cfg=cfg,
                 stop=stop,
             ))
-            tasks.append(task)
 
         # 等待所有 server 就绪（完成连接或超时）；中间叫关就不等了
         ready, closing = asyncio.gather(*(_server_ready_events[n].wait() for n in servers)), asyncio.ensure_future(stop.wait())
@@ -754,10 +761,12 @@ def _background_thread(servers: dict):
         # 保持运行直到 shutdown
         await stop.wait()
 
-        # shutdown 后取消所有 server task
+        # shutdown 后取消所有 server task（重连时新起的也在里面），正在做的那次重连也不等了
+        tasks = list(_tasks.values()) + ([_resyncing] if _resyncing is not None else [])
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        _tasks.clear()
 
     try:
         loop.run_until_complete(_main())
@@ -859,12 +868,113 @@ def shutdown():
     logger.info("[MCP] 已关闭所有 MCP 连接")
 
 
+def stale(names) -> None:
+    """这几个服务配置没变也要重连（下次 restart 时）：刚登录 / 退出登录的、插件换了一份的、用户点名要重连的。"""
+    _stale.update(str(n) for n in names)
+
+
 def restart() -> list:
-    """按 config.json 里现在的 mcp_servers 重连（设置热更新用）：关掉旧的全部连接，清空上一轮
-    留下的工具表 / 就绪信号 / 显示名，再走一遍 init_mcp。同步阻塞（最多约 20 秒），在后台线程调。"""
+    """按 config.json 里现在的 mcp_servers 重连（设置热更新、加删服务、登录以后）。同步阻塞（最多约半分钟），在后台线程调。
+
+    **只动变了的**：配置没变、连着、问一声还应的服务，连接原样留着——本机起的不用重起（npx 的要好几秒），别的会话
+    正在调的工具不断，工具表里它们的工具还是原来那几个对象。重连的是：新加的、配置改了的、没连上的（出过错、要登录的）、
+    问了不应的、被点名的（stale）。删掉的停掉。
+    后台线程不在、第一批工具表还没建好、新配置里一个服务都没有时，照老办法：全部关掉，从头再连。"""
+    global _stale
     with _starting:
+        forced, _stale = _stale, set()                   # 换一个新的：这会儿别的线程点的名落在哪一个里都不丢
+        loop, thread = _mcp_loop, _bg_thread
+        if thread is not None and thread.is_alive() and loop is not None and _shutdown_event is not None and _tools_built:
+            new = _load_mcp_config()
+            if new:
+                try:
+                    asyncio.run_coroutine_threadsafe(_resync(new, forced), loop).result(timeout=READY_S + PING_S + 30)
+                    return list(MCP_TOOLS)
+                except concurrent.futures.CancelledError:        # 正在退出（shutdown 把这次重连取消了）：不再连
+                    return list(MCP_TOOLS)
+                except Exception as e:                   # 循环刚好关了、哪个服务关不掉拖住了：照老办法
+                    logger.warning(f"[MCP] 只重连变了的没做成（{type(e).__name__}: {no_url_secrets(e)}），改成全部重连")
         _stop()
     return init_mcp()
+
+
+async def _still_there(names) -> set:
+    """连着的这些还应不应声：各问一声（ping），PING_S 秒不回、连接已经断了的算不在了。
+    回「不认识这个请求」的也算在——它是活的，只是没实现 ping。"""
+    async def ask(name):
+        try:
+            await asyncio.wait_for(_sessions[name].send_ping(), PING_S)
+            return name
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            code = getattr(e, "code", None)
+            if code is None:
+                code = getattr(getattr(e, "error", None), "code", None)
+            return name if code == -32601 else None      # JSON-RPC 的「没有这个方法」
+    return {n for n in await asyncio.gather(*(ask(n) for n in names)) if n}
+
+
+async def _resync(new: dict, forced: set) -> None:
+    """在事件循环里：把连接对到新配置上，只动要动的（见 restart）。"""
+    global MCP_TOOLS, _configured, _resyncing
+    _resyncing = asyncio.current_task()
+    try:
+        old = _configured
+        same = [n for n in new if new[n] == old.get(n) and n not in forced and n in _tasks and not _tasks[n].done()]
+        there = await _still_there([n for n in same if n in _sessions])
+        kept = {n for n in same if n not in _sessions or n in there}       # 没变、还在连的（没出错）也留着：别打断它
+        drop = [n for n in dict.fromkeys([*old, *_tasks]) if n not in kept]
+        fresh = [n for n in new if n not in kept]
+        logger.info(f"[MCP] 重连：留着 {sorted(kept)}，停掉 {drop}，新起 {fresh}")
+
+        # 停。等它们真的关完再往下：同名的新任务起来以后，旧任务收尾时会把新的那份连接记录一起清掉
+        _stopping.update(drop)
+        doomed = [_tasks[n] for n in drop if n in _tasks]
+        for task in doomed:
+            task.cancel()
+        await asyncio.gather(*doomed, return_exceptions=True)
+        gone = {t.name for t in MCP_TOOLS if _meta(t).get("mcp_server") in drop}
+        MCP_TOOLS = [t for t in MCP_TOOLS if t.name not in gone]           # 换一个新列表：别的线程可能正在遍历旧的
+        for wrapped in gone:
+            MCP_DISPLAY_NAMES.pop(wrapped, None)
+        for n in drop:
+            _tasks.pop(n, None)
+            _server_ready_events.pop(n, None)
+            _server_errors.pop(n, None)
+        _stopping.difference_update(drop)
+
+        # 起。哪个连上了，它的工具当场并进工具表（_add_late_tools，和启动时晚连上的同一条路），不等同一批里慢的；
+        # 这里只是等一等，让回去的人看得到结果。等不到的（npx 头一回要下载）之后连上了照样并进去
+        _configured = dict(new)                          # 换一个新字典：别的线程可能正在遍历旧的（系统提示里的目录）
+        for n in fresh:
+            _server_ready_events[n] = asyncio.Event()
+            _tasks[n] = asyncio.create_task(_server_loop(name=n, cfg=new[n], stop=_shutdown_event))
+        if fresh:
+            ready = asyncio.gather(*(_server_ready_events[n].wait() for n in fresh))
+            closing = asyncio.ensure_future(_shutdown_event.wait())
+            await asyncio.wait({ready, closing}, timeout=READY_S, return_when=asyncio.FIRST_COMPLETED)
+            ready.cancel(), closing.cancel()
+    finally:
+        _stopping.clear()
+        _resyncing = None
+
+
+def reconnect_one(name: str = "", reconnect=None) -> str:
+    """/mcp reconnect [名字]：重连一个服务，不给名字是全部。配置没变也重连——本机起的服务改了程序、连接半死不活的时候用。
+    同步阻塞，在后台线程里叫。返回给用户看的话。"""
+    servers = _load_mcp_config()
+    if name and name not in servers:
+        return f"没有叫「{name}」的 MCP 服务。配置里有：{'、'.join(servers) or '（没有）'}"
+    stale([name] if name else servers)
+    (reconnect or restart)()
+    if not name:
+        return overview()
+    if name in _server_errors:
+        return f"「{name}」重连了，没连上：{_server_errors[name]}"
+    if name not in _sessions:
+        return f"「{name}」还在连接，过一会儿打 /mcp 看看。"
+    return f"「{name}」重连好了（{len(_server_tools.get(name) or [])} 个工具）。"
 
 
 def _login_hint(name: str, cfg, exc, seen=()) -> str:
@@ -928,6 +1038,7 @@ def login_result(name: str, open_browser, reconnect=None) -> tuple[str, str]:
         why = needed or _why(e)
         logger.warning(f"[MCP] {name}: 登录没成 - {why}")
         return ("own_app" if isinstance(needed, mcp_auth.OwnAppNeeded) else "other"), f"「{name}」登录没成：{why}"
+    stale([name])                                        # 配置没变，可令牌换了：连着的也要带着新令牌重连
     (reconnect or restart)()
     problem = _server_errors.get(name)
     if problem:
@@ -952,6 +1063,7 @@ def logout(name: str, reconnect=None) -> str:
         return f"没有叫「{name}」的 MCP 服务。"
     had = mcp_auth.forget(name)
     if had:
+        stale([name])                                    # 配置没变，可它连着用的是刚删掉的令牌：重连以后才是「要登录」
         (reconnect or restart)()
     return f"「{name}」已经退出登录。" if had else f"「{name}」本来就没有登录着。"
 
@@ -988,6 +1100,8 @@ def _stop() -> None:
     _sessions.clear()
     _configured.clear()
     _server_errors.clear()
+    _tasks.clear()
+    _stopping.clear()
     _mcp_loop = None
     _shutdown_event = None
 

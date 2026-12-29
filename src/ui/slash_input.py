@@ -93,19 +93,21 @@ class SlashCommandsMixin:
         if not words:
             say(mcp_client.overview())
             return True
-        if words[0] not in ("login", "logout") or len(words) < 2:
-            say("用法：/mcp（看状态）　/mcp login 名字　/mcp logout 名字")
+        if words[0] not in ("login", "logout", "reconnect") or (len(words) < 2 and words[0] != "reconnect"):
+            say("用法：/mcp（看状态）　/mcp login 名字　/mcp logout 名字　/mcp reconnect [名字]（重连，不写名字是全部）")
             return True
         if getattr(self, "_mcp_busy", False):
-            self._show_toast("上一个登录还没完，稍等一下", 2500)
+            self._show_toast("上一个还没做完，稍等一下", 2500)
             return True
-        if getattr(_session.get_active(), "is_generating", False):          # 登录、退出以后全部 MCP 服务要重连，正在调的会断
-            self._show_toast("灵犀正在干活，这一轮做完再来（之后要重连全部 MCP 服务）", 3000)
+        if getattr(_session.get_active(), "is_generating", False):          # 这个服务要重连，正在调它的会断；模型也要按新的工具重新绑定
+            self._show_toast("灵犀正在干活，这一轮做完再来（要重连这个 MCP 服务）", 3000)
             return False
         self._mcp_busy = True
         action, name, root = words[0], " ".join(words[1:]), _paths.get_data_dir()      # 名字里可以有空格
         if action == "login":
             self._show_toast("正在打开浏览器，在里面登录并同意…", 4000)
+        elif action == "reconnect":
+            self._show_toast("正在重连…", 2500)
 
         def done(text):
             self._mcp_busy = False
@@ -115,6 +117,7 @@ class SlashCommandsMixin:
             _paths.set_data_dir(root)
             try:
                 text = (mcp_client.login(name, shell_files.open_url, config_apply.restart_mcp) if action == "login"
+                        else mcp_client.reconnect_one(name, config_apply.restart_mcp) if action == "reconnect"
                         else mcp_client.logout(name, config_apply.restart_mcp))
             except Exception as e:          # noqa: BLE001  出了什么事都要回一句，不能一直占着
                 text = f"没做成：{type(e).__name__} {e}"

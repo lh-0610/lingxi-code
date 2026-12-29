@@ -417,6 +417,21 @@ def test_a_delete_that_fails_keeps_its_data(tmp_path, workspace, monkeypatch):  
     assert len(plugins.active()) == 1 and os.listdir(kept) == ["记着的"]
 
 
+def test_an_update_restarts_its_servers_though_their_configuration_is_the_same(full, monkeypatch):
+    """重连 MCP 时只动配置变了的服务。插件换了一份新的，它的服务配置可以一个字没变，跑着的却还是换下来的那份文件：
+    要点名让它重起。别的插件、config.json 里的不点。"""
+    from src import mcp_client
+    put_in(full)
+    monkeypatch.setattr(mcp_client, "_configured", {"kit:账本": {"plugin": ("kit", "账本")}, "other:账本": {"plugin": ("other", "账本")}, "mine": {"command": "node"}})
+    monkeypatch.setattr(mcp_client, "_stale", set())
+    manifest(full, name="kit", version="2.0")
+    assert put_in(full).version == "2.0" and mcp_client._stale == {"kit:账本"}
+    monkeypatch.setattr(mcp_client, "_stale", set())
+    put(full.parent / "新的", commands__a_dot_md="x")
+    put_in(full.parent / "新的")
+    assert mcp_client._stale == set(), "头一回装的没有旧的在跑"
+
+
 def test_an_update_that_fails_after_letting_go_connects_again(full, monkeypatch):
     put_in(full)
     real, held, asked = os.rename, [True], []
