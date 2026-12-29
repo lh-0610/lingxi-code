@@ -66,7 +66,8 @@ _server_errors: dict[str, str] = {}
 
 # 重连时只动变了的（restart / _resync）。下面几样只在事件循环线程里读写：
 _tasks: dict[str, Any] = {}              # name → 连着它的那个任务。每一代后台线程自己一个字典（_background_thread）
-_stopping: set[str] = set()              # 正在被我们停掉的：它关的时候报的错不算「连接断了」
+_stopping: set = set()                   # 正在被我们停掉的那些任务：它们关的时候报的错不算「连接断了」。记任务不记名字——同名的新任务不受牵连
+_lingering: set = set()                  # 重连时关得慢、没等到的旧任务：退出时一起取消；完了自己摘掉
 _resyncing: Any = None                   # 正在做的那次重连（退出时连它一起取消）
 STOP_S = 8                               # 重连时等一个旧连接关完，最多这么久（本机起的两三秒；远程的不回话能拖几分钟）
 _calls: dict[str, int] = {}              # name → 这会儿有几个调用在它上面跑（别的线程里加减）
@@ -207,7 +208,7 @@ async def _close(name: str, stack, cfg, stop, what: str, seen=()) -> None:
     try:
         await stack.__aexit__(None, None, None)
     except Exception as e:
-        if name in _server_errors or name in _stopping or not _mine(name) or stop is None or stop.is_set():
+        if name in _server_errors or asyncio.current_task() in _stopping or not _mine(name) or stop is None or stop.is_set():
             return
         from . import mcp_auth
         again = mcp_auth.note(name, e)
@@ -319,12 +320,34 @@ async def _connect_http(stack, url, transport, headers=None, auth=None, seen=Non
     return read_stream, write_stream, "sse"
 
 
+def _same_either_way(exc) -> bool:
+    """握手没成的这个原因，换一种连法也一样：要登录的；登录这一步自己出的错（库的 OAuthFlowError：换令牌被拒、登记被拒……）。"""
+    from . import mcp_auth
+    if mcp_auth.find_login_needed(exc) is not None:
+        return True
+    try:
+        from mcp.client.auth import OAuthFlowError
+    except ImportError:
+        return False
+    seen, todo = set(), [exc]
+    while todo:
+        one = todo.pop()
+        if one is None or id(one) in seen:
+            continue
+        seen.add(id(one))
+        if isinstance(one, OAuthFlowError):
+            return True
+        todo += [*getattr(one, "exceptions", ()), one.__cause__, one.__context__]
+    return False
+
+
 async def _handshake(stack, url: str, transport: str, headers=None, auth=None, seen=None):
     """连上并握手。返回 (会话, 握手时它说的, 实际用的连法)。
 
     auto：先按 Streamable HTTP 来，握不成再换 SSE。mcp 2.x 的 Streamable HTTP 进去的时候什么请求都不发，通不通要到握手
     才知道——只在建连接那一步换连法（_connect_http 里那段，1.x 时够用），只支持 SSE 的服务写 auto 就永远连不上（实测）。
-    要登录的不换：换了也一样。两种都不成，报先试的那一种的原因，后面带上 SSE 的。"""
+    要登录的、登录这一步自己出错的（换令牌被拒、登记被拒）不换：换了库会把登录从头再走一遍，浏览器又开一次，
+    真正的原因被后一次的盖掉。两种都不成，报先试的那一种的原因，后面带上 SSE 的。"""
     from mcp import ClientSession
 
     from . import mcp_auth
@@ -348,7 +371,9 @@ async def _handshake(stack, url: str, transport: str, headers=None, auth=None, s
             failed = real
         if not isinstance(failed, Exception):            # 真的是被取消了（要停、要退出）
             raise
-        if mcp_auth.find_login_needed(failed) is not None:
+        if asyncio.current_task().cancelling():          # 取消和传输那头的错赶在了一起：关的时候出来的是那个错，取消被盖住了。
+            raise asyncio.CancelledError() from failed   # （anyio 自己发的取消出作用域时已经抵掉，不算在这个数里）
+        if _same_either_way(failed):
             raise failed
         logger.info(f"[MCP] Streamable HTTP 没连成（{_why(failed)}），换 SSE 再试: {no_url_secrets(url)}")
         try:
@@ -458,6 +483,8 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             _exit_stacks[name] = stack
 
             session, hello, actual_transport = await _handshake(stack, url, transport, headers=_headers(cfg), auth=auth, seen=seen)
+            if not _mine(name):                          # 握手的这会儿名下已经换成别的任务了（重连时没等到它）：这份连接没人要，关掉
+                return
             _sessions[name] = session
 
             # 拉取 Tool 列表并存到模块级 _server_tools（给 _build_mcp_tools 同步读取）
@@ -533,6 +560,8 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             ClientSession(read_stream, write_stream)
         )
         hello = await session.initialize()
+        if not _mine(name):                              # 同上：名下已经是别的任务了
+            return
         _sessions[name] = session
 
         # 拉取 Tool 列表并存到模块级 _server_tools
@@ -788,9 +817,10 @@ def _declares_read_only(mcp_tool) -> bool:
 
 def _background_thread(servers: dict):
     """守护线程：运行 asyncio loop，管理所有 MCP 连接。"""
-    global _mcp_loop, _shutdown_event, _tools_built, _tasks
+    global _mcp_loop, _shutdown_event, _tools_built, _tasks, _lingering
 
     tasks = _tasks = {}                                  # 这一代自己的：上一代没退干净的线程晚收尾时清的是它自己那个，碰不到这里
+    slow = _lingering = set()                            # 同上：重连时没等到的旧任务，这一代的
     _fix_windows_asyncio()
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -838,9 +868,12 @@ def _background_thread(servers: dict):
 
         # shutdown 后取消所有 server task（重连时新起的也在里面），正在做的那次重连也不等了
         doomed = list(tasks.values()) + ([_resyncing] if _resyncing is not None else [])
-        for t in doomed:
+        late = list(slow)                                # 重连时关得慢、没等到的旧任务：也催一次，但不陪它等到底
+        for t in doomed + late:
             t.cancel()
         await asyncio.gather(*doomed, return_exceptions=True)
+        if late:
+            await asyncio.wait(late, timeout=2)
         tasks.clear()
 
     try:
@@ -959,9 +992,11 @@ def restart() -> list:
     with _starting:
         forced, _stale = _stale, set()                   # 换一个新的：这会儿别的线程点的名落在哪一个里都不丢
         loop, thread = _mcp_loop, _bg_thread
+        if _shutdown_event is not None and _shutdown_event.is_set():
+            # 要退出了（shutdown 已经叫过）：不再连，也不等。后台线程退没退完都一样——退完了再照老办法连，就是在关程序的
+            # 时候把全部服务又起一遍，没有人会再去关它们。（_stop 之后这个记号是空的，不走这里。）
+            return list(MCP_TOOLS)
         if thread is not None and thread.is_alive() and loop is not None and _shutdown_event is not None and _tools_built:
-            if _shutdown_event.is_set():                 # 正在退出（shutdown 已经叫过了）：不再连，也不等
-                return list(MCP_TOOLS)
             new = _load_mcp_config()
             if new:
                 try:
@@ -1011,10 +1046,12 @@ async def _resync(new: dict, forced: set) -> None:
         logger.info(f"[MCP] 重连：留着 {sorted(kept)}，停掉 {drop}，新起 {fresh}")
 
         # 停，等它们关完再起同名的新任务——本机起的进程要真的没了（插件的文件夹才挪得动，也不会同一个服务跑两份）。
-        # 但不陪关不掉的等：远程服务不回话时，关连接那一下（告诉它会话结束）库要等它几十秒到几分钟。到 STOP_S 再催一次，
-        # 还不完就往下走；它名下的记录归了新任务，它晚收尾时不会动（_mine）。
-        _stopping.update(drop)
+        # 但不陪关不掉的等：远程服务不回话时，关连接那一下（告诉它会话结束）库要等它几十秒到几分钟。到 STOP_S 再催一次
+        # （再取消能打断那一下），还不完就往下走：它名下的记录这里替它清掉，它晚收尾时不会再动（_mine）。
+        # STOP_S 要比本机服务正常收尾的时间长（库等进程自己退、再结束它，约 5 秒）：第二次取消会打穿库收尾时的保护，
+        # 进程就没人结束了。
         doomed = {_tasks[n]: n for n in drop if n in _tasks}
+        _stopping.update(doomed)
         for task in doomed:
             task.cancel()
         late = set()
@@ -1024,8 +1061,12 @@ async def _resync(new: dict, forced: set) -> None:
             logger.warning(f"[MCP] 关得慢，不等了：{sorted(doomed[t] for t in late)}")
             for task in late:
                 task.cancel()
-                task.add_done_callback(lambda _t, n=doomed[task]: _stopping.discard(n))      # 它关完之前报的错还是不算
-            await asyncio.wait(late, timeout=2)
+            _done, late = await asyncio.wait(late, timeout=2)
+        for task in late:                                # 还是没完的：记着，退出时一起取消；它关完之前报的错还是不算
+            _lingering.add(task)
+            task.add_done_callback(_lingering.discard)
+            task.add_done_callback(_stopping.discard)
+        _stopping.difference_update(t for t in doomed if t not in late)
         gone = {t.name for t in MCP_TOOLS if _meta(t).get("mcp_server") in drop}
         MCP_TOOLS = [t for t in MCP_TOOLS if t.name not in gone]           # 换一个新列表：别的线程可能正在遍历旧的
         for wrapped in gone:
@@ -1034,7 +1075,9 @@ async def _resync(new: dict, forced: set) -> None:
             _tasks.pop(n, None)
             _server_ready_events.pop(n, None)
             _server_errors.pop(n, None)
-        _stopping.difference_update(n for n in drop if n not in {doomed[t] for t in late if not t.done()})
+            # 关完了的自己已经清过。没关完的清不了了（名下不再是它）：不替它清，「连没连上」「有几个工具」说的还是旧的那份
+            for held in (_exit_stacks, _sessions, _server_tools, _server_rest):
+                held.pop(n, None)
 
         # 起。哪个连上了，它的工具当场并进工具表（_add_late_tools，和启动时晚连上的同一条路），不等同一批里慢的；
         # 这里只是等一等，让回去的人看得到结果。等不到的（npx 头一回要下载）之后连上了照样并进去
@@ -1178,7 +1221,7 @@ def overview() -> str:
 
 
 def _stop() -> None:
-    global _mcp_loop, _shutdown_event, _tasks
+    global _mcp_loop, _shutdown_event, _tasks, _lingering
     shutdown()
     _server_tools.clear()
     _server_ready_events.clear()
@@ -1188,6 +1231,7 @@ def _stop() -> None:
     _configured.clear()
     _server_errors.clear()
     _tasks = {}                                          # 换一个新的：没退干净的旧线程还拿着它自己那个
+    _lingering = set()
     _stopping.clear()
     _mcp_loop = None
     _shutdown_event = None

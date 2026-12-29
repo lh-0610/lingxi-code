@@ -89,15 +89,19 @@ def test_what_the_language_tools_report_is_filtered_too(linked, bound, monkeypat
     monkeypatch.setattr(tools_nav, "jedi_sees_all", contextlib.nullcontext)
     monkeypatch.setattr(tools_nav, "_jedi_note", lambda root, name: "jedi")
     monkeypatch.setattr(lsp_client, "references", lambda name, file, line, col: [{"file": mine, "line": 4}, {"file": "keys/hidden.py", "line": 6}])
+    monkeypatch.setattr(lsp_client, "definition", lambda name, file, line, col: [{"file": mine, "line": 4}, {"file": "keys/hidden.py", "line": 1}, {"file": hidden, "line": 1}])
 
     def names(found):
         return [os.path.basename(file) for file, _line in found[0]]
     assert names(tools_nav._references("mine", "", 0)) == ["mine.py", "hidden.py"] and started_from == [hidden], "主会话：照旧都给"
+    assert find_definition.func("mine", "mine.py", 4).count("hidden.py") == 2
     assert names(tools_nav._references("mine", "mine.py", 4)) == ["mine.py", "hidden.py"]
     as_sub_agent(bound, linked)
     started_from.clear()
     assert names(tools_nav._references("mine", "", 0)) == ["mine.py"] and started_from == [mine], "从哪个定义查起也不能是外面的那个"
     assert names(tools_nav._references("mine", "mine.py", 4)) == ["mine.py"], "语言服务器报的也筛"
+    said = find_definition.func("mine", "mine.py", 4)
+    assert "（LSP）" in said and "mine.py:4" in said and "hidden.py" not in said, said
     outside_everything = os.path.join(os.path.dirname(os.__file__), "os.py")
     assert tools_nav._reach()(outside_everything), "本来就在 worktree 外面的（标准库、装的包）照给：只是一个位置"
 
@@ -155,3 +159,35 @@ def test_without_a_valid_worktree_nothing_is_listed(bound, workspace):  # noqa: 
     assert stays is not None and not stays(str(workspace / "mine.py"))
     bound.is_subagent = False
     assert tools_common.stays_in_reach() is None, "不是子 Agent：不筛"
+
+
+def test_a_worktree_spelled_through_a_link_is_judged_in_the_spelling_the_tools_report(linked, bound, tmp_path_factory):  # noqa: F811
+    """worktree 的路径里本身有联接（用户目录被联接到别的盘）：语言服务器报回来的是系统解析出来的那种写法。「写在 worktree
+    里」只认配置里那一种写法的话，这些全算「本来就在外面」照给，顺着联接出去的那几处也给了（评审 2026-12-29）。"""
+    import _winapi
+
+    from src import tools_nav
+    via = tmp_path_factory.mktemp("via") / "wt"
+    _winapi.CreateJunction(str(linked), str(via))
+    try:
+        as_sub_agent(bound, via)
+        real = os.path.realpath(str(linked))
+        mine, hidden = os.path.join(real, "mine.py"), os.path.join(real, "keys", "hidden.py")
+        ok = tools_nav._reach()
+        assert ok(mine) and not ok(hidden), "照解析出来的写法报的：里面的给，顺着联接出去的不给"
+        assert ok(str(via / "mine.py")) and not ok(str(via / "keys" / "hidden.py")), "照配置里的写法报的：一样"
+        assert ok("\\\\?\\" + mine) and not ok("\\\\?\\" + hidden), "带超长路径前缀的：一样"
+    finally:
+        os.rmdir(via)
+
+
+def test_a_file_outside_is_only_a_location_and_is_not_opened(linked, bound, tmp_path_factory):  # noqa: F811
+    """本来就在 worktree 外面的文件（标准库、装的包）照给位置，但找引用时不替子 Agent 打开它去看在哪个函数里。"""
+    from src import tools_nav
+    outside = tmp_path_factory.mktemp("lib") / "lib.py"
+    outside.write_text("def secret_helper():\n    return mine()\n", encoding="utf-8")
+    mine = str(linked / "mine.py")
+    assert tools_nav._Enclosing(str(linked)).of(str(outside), 2)["name"] == "secret_helper", "主会话：照旧"
+    as_sub_agent(bound, linked)
+    where = tools_nav._Enclosing(str(linked))
+    assert where.of(str(outside), 2) is None and where.of(mine, 5)["name"] == "mine"

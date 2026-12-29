@@ -37,23 +37,32 @@ def _locate_all_symbols(src: str, name: str):
     return out
 
 
+_LONG = "\\\\?\\"                                      # \\?\：Windows 超长路径的前缀
+
+
 def _reach():
     """给一个判断：jedi / 语言服务器报回来的这个文件，能不能给这个会话看。读哪儿都行的会话一律能。
-    子 Agent：写在它 worktree 里、实际却落在外面的（顺着目录联接、符号链接走出去的）不给——找引用还要打开那个文件看在哪个
-    函数里。本来就在 worktree 外面的（标准库、装的包）照给：只是一个位置，它的读文件工具读不到。"""
+    子 Agent：写在它 worktree 里、实际却落在外面的（顺着目录联接、符号链接走出去的）不给。本来就在 worktree 外面的
+    （标准库、装的包）照给，但只是一个位置：它的读文件工具读不到，找引用时这边也不替它打开（_Enclosing.of）。
+    「写在 worktree 里」两种写法都认：worktree 照配置里的写法、照系统解析出来的写法（语言服务器报的是后一种）。"""
     from .tools_common import _current_subagent_worktree, stays_in_reach
     stays = stays_in_reach()
     if stays is None:
         return lambda file: True
-    root = os.path.normcase(os.path.abspath(_current_subagent_worktree() or os.sep))
+    worktree = _current_subagent_worktree() or os.sep
+    roots = {os.path.normcase(os.path.abspath(worktree)), os.path.normcase(os.path.realpath(worktree))}
+
+    def under(full, root) -> bool:
+        try:
+            return os.path.commonpath([full, root]) == root
+        except ValueError:                               # 不在一个盘上
+            return False
 
     def ok(file) -> bool:
         full = os.path.normcase(os.path.abspath(str(file)))
-        try:
-            written_inside = os.path.commonpath([full, root]) == root
-        except ValueError:                               # 不在一个盘上
-            written_inside = False
-        return not written_inside or stays(full)
+        if full.startswith(_LONG):                       # 超长路径的前缀不算路径的一部分
+            full = full[len(_LONG):]
+        return not any(under(full, root) for root in roots) or stays(full)
     return ok
 
 
@@ -125,6 +134,9 @@ def find_definition(name: str, path: str = "", line: int = 0) -> str:
             try:
                 from . import lsp_client
                 resp = lsp_client.definition(name, _resolved, target_line, col)
+                if resp:                                 # 同找引用：写在 worktree 里、实际落在外面的不给
+                    ok = _reach()
+                    resp = [loc for loc in resp if ok(loc["file"] if os.path.isabs(loc["file"]) else os.path.join(proj_dir, loc["file"]))]
                 if resp:
                     return f"🔎 {name} 的定义（LSP）：\n" + "\n".join(
                         f"  • {loc['file']}:{loc['line']}" for loc in resp)
@@ -212,11 +224,14 @@ class _Enclosing:
         """最里面的那个：{name, line, …}；在最外层是 None。"""
         if file not in self.known:
             from .codeintel import file_symbols
-            try:
-                with open(file, encoding="utf-8", errors="replace") as f:
-                    self.known[file] = file_symbols(f.read(), file)
-            except OSError:
+            if _subagent_path_rejection(file, "文件"):    # 这个会话够不着的文件（子 Agent 的 worktree 外面）：只是一个位置，不打开它
                 self.known[file] = []
+            else:
+                try:
+                    with open(file, encoding="utf-8", errors="replace") as f:
+                        self.known[file] = file_symbols(f.read(), file)
+                except OSError:
+                    self.known[file] = []
         inside = [s for s in self.known[file] if s["line"] <= line <= s.get("end_line", s["line"])]
         return max(inside, key=lambda s: (s["line"], s.get("depth", 0)), default=None)
 

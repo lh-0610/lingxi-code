@@ -48,7 +48,9 @@ def _plain_words(env=None) -> dict:
     仓库坏了会被说成「找不到这个版本」。LANGUAGE 只管 gettext 挑哪种语言的话，不动字符集（LC_CTYPE），文件名照旧。
     提交、推送、切分支不用它：那几条会跑用户的钩子，环境要和他自己在终端里跑的一样。
     （这台机器的 git 没带中文语言包，中文的那一头没实地试过。）"""
-    return {**(os.environ if env is None else env), "LANGUAGE": "en"}
+    if env is None:                                      # 名字的大小写照原样：os.environ 里全是大写，git 带起的 sh 脚本里 $http_proxy 就空了
+        env = win_rights._as_it_is() if hasattr(win_rights, "_as_it_is") else dict(os.environ)
+    return {**{k: v for k, v in env.items() if (k.upper() if _ANY_CASE else k) != "LANGUAGE"}, "LANGUAGE": "en"}
 
 
 def _look(path: str) -> str:
@@ -939,7 +941,7 @@ def _git_capture(cmd, cwd, most_bytes: int, seconds: float) -> tuple:
     from .background import _kill_proc_tree
     from .win_job import Group
     # 不许它为了补缺的对象去连远端（部分克隆的仓库里，一个不存在的 hash 就会带起 remote.*.uploadpack 配的程序）
-    env = _plain_words({**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"})
+    env = {**_plain_words(), "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
     for name in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
         env.pop(name, None)                              # 环境里设了这些的话，ls-tree 直接报「不支持」；路径怎么认由 _lit 定
     # 它起的别的程序也在这个组里：它自己先退了、别的还占着管道时，照父子关系找不到它们

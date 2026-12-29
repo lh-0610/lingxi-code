@@ -1960,6 +1960,31 @@ class TestHooksSeeAnUntouchedEnvironment:
         assert "+x = 9" in git_diff.func() and "加上 c" in git_log.func() and "a.py" in git_status.func() and "加上 c" in git_show.func("HEAD")
         assert len(seen) >= 4 and all(env.get("LANGUAGE") == "en" for env in seen), "只看不改的几条：说英文"
         assert os.environ["LANGUAGE"] == "zh_CN", "只改给 git 的那一份，不动进程自己的环境"
+        assert all([k for k in env if k.upper() == "LANGUAGE"] == ["LANGUAGE"] for env in seen), "没有留下另一个大小写的同名变量"
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows 上环境变量的名字才不分大小写")
+    def test_the_looking_commands_keep_the_names_of_environment_variables_as_they_are(self, history, monkeypatch):
+        """给只看不改的那几条另拼环境时，名字的大小写照原样：从 os.environ 拼的话全成了大写，git 照仓库配置带起的 sh 脚本
+        （过滤器、fsmonitor、textconv）里 $http_proxy 这样的小写名字就空了（评审 2026-12-29）。"""
+        import ctypes
+
+        from src import tools_git
+        set_var = ctypes.windll.kernel32.SetEnvironmentVariableW
+        set_var.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        monkeypatch.delenv("LANGUAGE", raising=False)
+        # 直接设进进程的环境：os.environ 里的名字一律是大写，看不出原样。Language：另一种大小写的同名变量，不能和 LANGUAGE 并排留着
+        assert set_var("lingxi_Case_Probe", "1") and set_var("Language", "zh_CN")
+        try:
+            seen, real = [], tools_git.win_rights.popen
+            monkeypatch.setattr(tools_git.win_rights, "popen", lambda cmd, **k: seen.append(dict(k.get("env") or {})) or real(cmd, **k))
+            (history / "a.py").write_text("x = 9\n", encoding="utf-8")
+            assert "+x = 9" in git_diff.func() and git_log.func() and "a.py" in git_status.func() and git_show.func("HEAD")
+            assert len(seen) >= 4, len(seen)             # 两条执行路径（_git_run、_git_capture）都走到了
+            for env in seen:
+                assert env.get("lingxi_Case_Probe") == "1" and "LINGXI_CASE_PROBE" not in env, sorted(k for k in env if "probe" in k.lower())
+                assert [(k, v) for k, v in env.items() if k.upper() == "LANGUAGE"] == [("LANGUAGE", "en")]
+        finally:
+            set_var("lingxi_Case_Probe", None), set_var("Language", None)
 
     def test_no_command_carries_the_global_option(self):
         """源码里不再出现这个全局选项：要照字面的路径各自加 :(literal)。"""

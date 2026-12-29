@@ -289,17 +289,74 @@ def test_a_registration_made_for_another_callback_address_is_not_reused(lingxi):
         assert len(authority.registered) == 2
 
 
-def test_a_wrong_secret_fails_and_says_so(lingxi):
+def test_changing_the_callback_port_does_not_break_renewal(lingxi):
+    """登录过的服务改了回调端口（或者是换成 localhost 之前按 127.0.0.1 登记的）：访问令牌到期照样悄悄续上。续期不带回调
+    地址，旧的登记完全能用——平时连接时拿回调地址去比、当成没登记过的话，库会先去服务那边登记一个新客户端再报「要登录」，
+    新登记盖掉旧的，续期令牌就此作废（评审 2026-12-29）。"""
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        mcp_client.login("fake", browser)
+        mcp_client._stop()
+        lingxi["fake"]["oauth"]["callback_port"] = _free_port()          # 换了端口
+        authority.access.clear()
+        path = mcp_auth._file("fake")
+        data = json.load(open(path, encoding="utf-8"))
+        data["expires_at"] = time.time() - 10
+        json.dump(data, open(path, "w", encoding="utf-8"))
+        mcp_client.init_mcp()
+        assert "fake" not in mcp_client._server_errors, mcp_client._server_errors
+        assert authority.refreshed == 1 and len(authority.registered) == 1 and len(browser.opened) == 1
+        assert mcp_client.call("fake", "shout", {"text": "renewed"}) == "RENEWED"
+
+
+@pytest.mark.parametrize("stored, asking, redirect, kept", [
+    ({"client": {"client_id": "a", "redirect_uris": ["http://localhost:1/callback"]}}, True, "http://localhost:1/callback", True),
+    ({"client": {"client_id": "a", "redirect_uris": ["http://localhost:1/callback"]}}, True, "http://localhost:2/callback", False),
+    ({"client": {"client_id": "a", "redirect_uris": ["http://localhost:1/callback"]}}, False, "http://localhost:2/callback", True),      # 平时连接：不比
+    ({"client": {"client_id": "a"}, "registered_for": "http://localhost:1/callback"}, True, "http://localhost:2/callback", False),       # 服务没回：看自己记的
+    ({"client": {"client_id": "a"}, "registered_for": "http://localhost:1/callback"}, True, "http://localhost:1/callback", True),
+    ({"client": {"client_id": "a"}, "registered_for": "http://localhost:1/callback"}, False, "http://localhost:2/callback", True),
+    ({"client": {"client_id": "a"}}, True, "http://localhost:2/callback", True),                                                         # 哪儿都没记：不知道不等于不一样
+    ({"client": {"client_id": "a", "redirect_uris": []}, "registered_for": 7}, True, "http://localhost:2/callback", True),
+], ids=["一样", "不一样", "不一样但只是平时连接", "服务没回、自己记的不一样", "服务没回、自己记的一样", "自己记的不一样但只是平时连接", "哪儿都没记", "记坏了"])
+def test_when_a_stored_registration_counts_as_made_for_another_callback_address(stored, asking, redirect, kept):
+    """服务的登记回复里可以不带 redirect_uris：这时候看登记时自己记下的那个；也没记就是不知道，照用。"""
+    url = "https://a.invalid/mcp"
+    mcp_auth._save("reg", url, **stored)
+    try:
+        got = _run(mcp_auth.Storage("reg", url, None, redirect, asking=asking).get_client_info())
+        assert (got is not None and got.client_id == "a") if kept else got is None
+    finally:
+        mcp_auth.forget("reg")
+
+
+def test_what_was_registered_is_stored_with_the_callback_address_it_was_made_for():
+    from mcp.shared.auth import OAuthClientInformationFull
+    url = "https://a.invalid/mcp"
+    try:
+        _run(mcp_auth.Storage("reg", url, None, "http://localhost:5/callback").set_client_info(OAuthClientInformationFull(client_id="a")))
+        assert mcp_auth._load("reg", url)["registered_for"] == "http://localhost:5/callback"
+    finally:
+        mcp_auth.forget("reg")
+
+
+@pytest.mark.parametrize("transport", ["streamable_http", "auto"])
+def test_a_wrong_secret_fails_and_says_so(lingxi, transport):
+    """auto（connect_mcp 默认写的就是它）也一样：换令牌被拒以后不再换 SSE 重来——换了库会把登录从头走一遍，浏览器又开一次，
+    不点的话等满时限，报出来的是「没有登录完」，真正的原因（换令牌被拒）不见了（评审 2026-12-29）。"""
     from mcp.shared.auth import OAuthClientInformationFull
     port = _free_port()
     mine = OAuthClientInformationFull(client_id="my-app", client_secret="right", redirect_uris=[f"http://localhost:{port}/callback"],
                                       grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope="read",
                                       token_endpoint_auth_method="client_secret_post")
     with _Service(_Authority(known_client=mine), registration=False) as service:
-        lingxi["fake"] = {"transport": "streamable_http", "url": service.url, "oauth": {"client_id": "my-app", "client_secret": "wrong", "callback_port": port}}
-        said = mcp_client.login("fake", _Browser())
+        lingxi["fake"] = {"transport": transport, "url": service.url, "oauth": {"client_id": "my-app", "client_secret": "wrong", "callback_port": port}}
+        browser = _Browser()
+        said = mcp_client.login("fake", browser)
         assert said.startswith("「fake」登录没成") and "wrong" not in said and not mcp_auth.has_tokens("fake", service.url)
         assert "TaskGroup" not in said and "Token exchange failed" in said, said
+        assert len(browser.opened) == 1 and "换 SSE" not in said, said
 
 
 def test_a_service_that_registers_nobody_asks_for_your_own_app(lingxi, caplog, monkeypatch):
@@ -568,6 +625,28 @@ def test_a_port_in_use_says_which():
         port = taken.getsockname()[1]
         with pytest.raises(mcp_auth.LoginNeeded, match=str(port)):
             _run(mcp_auth.Callback(port).listen())
+
+
+def test_a_port_taken_on_the_ipv6_side_is_not_passed_over():
+    """回调地址写的是 localhost，浏览器可能先试 IPv6 的本机地址。那头的端口被别的程序占着：浏览器连上的是它，回调交给了它，
+    这边等到超时。和 127.0.0.1 那头被占一样报出来，不悄悄只听一头；已经听上的那一头放掉。"""
+    try:
+        taken = socket.socket(socket.AF_INET6)
+        taken.bind(("::1", 0))
+    except OSError:
+        pytest.skip("这台机器没有 IPv6 的本机地址")
+    with taken:
+        taken.listen()
+        port = taken.getsockname()[1]
+
+        async def go():
+            callback = mcp_auth.Callback(port)
+            with pytest.raises(mcp_auth.LoginNeeded, match=f"{port} 端口（IPv6"):
+                await callback.listen()
+            assert callback._server is None and callback._also is None
+        _run(go())
+        with socket.socket() as again:
+            again.bind(("127.0.0.1", port))             # 127.0.0.1 那头没有留着
 
 
 def test_only_this_machine_can_reach_the_callback():

@@ -16,6 +16,7 @@
     可选 "callback_port": 33418、"callback_host": "127.0.0.1"（默认 localhost）
 """
 import asyncio
+import errno
 import hashlib
 import json
 import os
@@ -208,10 +209,11 @@ def forget(name: str) -> bool:
 
 
 class Storage:
-    """mcp 库要的那个「令牌存取」。preset：自己建的应用的 client_id / secret（来自配置，不往文件里写）。"""
+    """mcp 库要的那个「令牌存取」。preset：自己建的应用的 client_id / secret（来自配置，不往文件里写）。
+    redirect：这次用的回调地址；asking：是不是用户自己要登录（只有这时候才拿它去比存着的登记，见 get_client_info）。"""
 
-    def __init__(self, name: str, url: str, preset=None, redirect: str = ""):
-        self.name, self.url, self.preset, self.redirect = name, url, preset, redirect
+    def __init__(self, name: str, url: str, preset=None, redirect: str = "", asking: bool = False):
+        self.name, self.url, self.preset, self.redirect, self.asking = name, url, preset, redirect, asking
 
     def expires_at(self) -> float:
         """存着的令牌什么时候到期（存的时候算好的时刻）；不知道是 0。"""
@@ -237,19 +239,24 @@ class Storage:
         if self.preset is not None:
             return self.preset
         from mcp.shared.auth import OAuthClientInformationFull
-        data = _load(self.name, self.url).get("client")
+        stored = _load(self.name, self.url)
+        data = stored.get("client")
         try:
             info = OAuthClientInformationFull(**data) if data else None
         except Exception:
             return None
-        # 登记的时候报的回调地址和现在用的不一样（改过端口、从 127.0.0.1 换成了 localhost）：那份登记用不了，当没登记过，重新登记
-        if info is not None and self.redirect and self.redirect not in [str(u) for u in info.redirect_uris or []]:
-            return None
-        return info
+        if info is None or not (self.asking and self.redirect):
+            return info
+        # 用户自己要登录的时候：登记时报的回调地址和现在用的不一样（改过端口、从 127.0.0.1 换成了 localhost），拿那份登记
+        # 去登录服务会说回调地址对不上——当没登记过，重新登记。
+        # 平时连接不比：续期不带回调地址，旧登记照样能续；这时候当成没登记过，库会悄悄去登记一个新的、旧的续期令牌就此作废。
+        # 服务的登记回复里可以不带 redirect_uris：那就看登记时自己记下的那个；也没记（老文件）就是不知道——不知道不等于不一样。
+        listed = [str(u) for u in (info.redirect_uris or [])] or [u for u in [stored.get("registered_for")] if isinstance(u, str) and u]
+        return None if listed and self.redirect not in listed else info
 
     async def set_client_info(self, info) -> None:
         if self.preset is None:
-            _save(self.name, self.url, client=info.model_dump(mode="json", exclude_none=True))
+            _save(self.name, self.url, client=info.model_dump(mode="json", exclude_none=True), registered_for=self.redirect)
 
 
 # ── 回调 ──
@@ -272,8 +279,13 @@ class Callback:
                               "或者在这个服务的 oauth 里写一个别的 callback_port") from e
         try:                                             # 回调地址写的是 localhost：有的浏览器先试 IPv6 的本机地址
             self._also = await asyncio.start_server(self._serve, "::1", self.port)
-        except OSError:
-            self._also = None                            # 这台机器没有 ::1，或者那头的端口被占着：只听 127.0.0.1，浏览器会接着试它
+        except OSError as e:
+            if e.errno in (errno.EADDRINUSE, 10048) or getattr(e, "winerror", None) == 10048:
+                # 那头有别的程序在听：浏览器先连上的可能是它，带着授权码的回调就交给它了，这边等到超时
+                await self.close()
+                raise LoginNeeded(f"本机的 {self.port} 端口（IPv6 的本机地址上）被占着，收不到登录的回调（{e}）。关掉占用它的程序，"
+                                  "或者在这个服务的 oauth 里写一个别的 callback_port") from e
+            self._also = None                            # 这台机器没有 ::1：只听 127.0.0.1
 
     async def _serve(self, reader, writer) -> None:
         try:
@@ -359,7 +371,7 @@ def provider(name: str, url: str, wants: dict, open_browser=None):
     metadata = OAuthClientMetadata(client_name=CLIENT_NAME, **common)
     preset = OAuthClientInformationFull(client_id=wants["client_id"], client_secret=wants["client_secret"] or None, client_name=CLIENT_NAME,
                                         **common) if wants["client_id"] else None
-    storage = Storage(name, url, preset, redirect)
+    storage = Storage(name, url, preset, redirect, asking=callback is not None)
 
     async def redirect_handler(auth_url: str) -> None:
         if callback is None:

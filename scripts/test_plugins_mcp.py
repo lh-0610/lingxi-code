@@ -24,6 +24,7 @@ def test_a_real_server_from_a_plugin(tmp_path, isolated_memory, monkeypatch):
     with open(os.devnull, "w") as nowhere:
         monkeypatch.setattr(pipes, "stdio_client", lambda params: real(params, errlog=nowhere))
         try:
+            mcp_client._stop()                           # 同一个进程里前面的测试文件可能留着什么
             mcp_client.restart()
             end = time.monotonic() + 20
             while time.monotonic() < end and mcp_client._server_problem("kit:假的"):
@@ -33,8 +34,7 @@ def test_a_real_server_from_a_plugin(tmp_path, isolated_memory, monkeypatch):
             plugins.remove("kit", lambda: tried.append(mcp_client.restart()))              # 它正在那个文件夹里跑着，也删得掉
             assert tried == [[]] * (os.name == "nt") and plugins.installed() == [] and not os.path.exists(os.path.join(plugins.home(), "kit"))
         finally:
-            mcp_client.shutdown()
-            mcp_client._configured.clear()
+            mcp_client._stop()                           # 不是 shutdown：那是「要退出了」，之后再叫重连就不连了
             mcp_client._bg_thread = None
 
 
@@ -75,6 +75,5 @@ def test_turned_off_while_still_starting(tmp_path, isolated_memory, monkeypatch)
             assert not alive(pid) and mcp_client._configured == {} and not mcp_client._bg_thread.is_alive()
         finally:
             starting.join(30)
-            mcp_client.shutdown()
-            mcp_client._configured.clear()
+            mcp_client._stop()
             mcp_client._bg_thread = None

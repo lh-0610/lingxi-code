@@ -30,7 +30,7 @@ def servers():
             time.sleep(.1)
         assert {"demo", "bare"} <= set(mcp_client._server_rest), (mcp_client._server_errors, mcp_client._server_rest)
         yield
-        mcp_client.shutdown()
+        mcp_client._stop()                               # 不是 shutdown：那是「要退出了」，之后同一个进程里别的测试再连就不连了
         mcp_client._bg_thread = None                     # 没起过的样子：test_test_isolation 靠它看有没有连过用户的服务
 
 
