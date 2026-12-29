@@ -144,7 +144,8 @@ def test_changing_one_item_changes_that_one_and_nothing_else(path, quiet_apply, 
     assert getattr(config, constant) != now, "要真能看出变没变"
     result = sf.apply_now(written)
     assert getattr(config, constant) == now and constant in result.changed
-    assert ("_restart_telegram" in quiet_apply) is (key in ("notify.telegram_bot_token", "notify.telegram_chat_id", "remote_control.enabled"))
+    # telegram_confirm：只开它（不开遥控）时轮询也要起着收确认按钮，所以它变了也重起
+    assert ("_restart_telegram" in quiet_apply) is (key in ("notify.telegram_bot_token", "notify.telegram_chat_id", "remote_control.enabled", "remote_control.telegram_confirm"))
     assert ("_restart_mcp_bg" in quiet_apply) is (key == "mcp_enabled")
 
 
