@@ -1943,6 +1943,24 @@ class TestHooksSeeAnUntouchedEnvironment:
         assert "成功" not in out and "bad.py 不许提交" in out, out[:300]
         assert "bad.py" not in _git(history, "show", "--stat", "--format=", "HEAD")
 
+    def test_hooks_hear_git_in_the_user_s_language_and_the_looking_commands_in_english(self, history, tmp_path_factory, monkeypatch):
+        """只看不改的几条固定让 git 说英文（LANGUAGE=en）：「不是仓库」「没有这个版本」「还没有提交」是照英文原话认的，
+        装了中文语言包的 git 说中文就认不出来，仓库坏了会被说成「找不到这个版本」。会跑钩子的那几条不动：钩子的环境
+        要和用户自己在终端里跑的一样。（这台机器的 git 没带中文语言包，这里只核对给 git 的环境。）"""
+        from src import tools_git
+        monkeypatch.setenv("LANGUAGE", "zh_CN")
+        note = tmp_path_factory.mktemp("hook") / "lang.txt"
+        (history / ".git" / "hooks" / "pre-commit").write_text(f'#!/bin/sh\necho "LANGUAGE=[$LANGUAGE]" >> "{note.as_posix()}"\n', encoding="utf-8", newline="\n")
+        (history / "c.py").write_text("z = 1\n", encoding="utf-8")
+        assert "c.py" in git_stage.func(["c.py"]) and "成功" in git_commit.func("加上 c")
+        assert note.read_text(encoding="utf-8").strip() == "LANGUAGE=[zh_CN]", "钩子听到的还是用户的语言"
+        seen, real = [], tools_git.win_rights.popen
+        monkeypatch.setattr(tools_git.win_rights, "popen", lambda cmd, **k: seen.append(dict(k.get("env") or {})) or real(cmd, **k))
+        (history / "a.py").write_text("x = 9\n", encoding="utf-8")
+        assert "+x = 9" in git_diff.func() and "加上 c" in git_log.func() and "a.py" in git_status.func() and "加上 c" in git_show.func("HEAD")
+        assert len(seen) >= 4 and all(env.get("LANGUAGE") == "en" for env in seen), "只看不改的几条：说英文"
+        assert os.environ["LANGUAGE"] == "zh_CN", "只改给 git 的那一份，不动进程自己的环境"
+
     def test_no_command_carries_the_global_option(self):
         """源码里不再出现这个全局选项：要照字面的路径各自加 :(literal)。"""
         import pathlib

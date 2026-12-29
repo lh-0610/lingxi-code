@@ -41,6 +41,16 @@ def _lit(path: str) -> str:
 _ANY_CASE = os.path.normcase("A") != "A"                 # 这个系统的文件名不分大小写（Windows）
 
 
+def _plain_words(env=None) -> dict:
+    """只看不改的 git 命令用的环境：话一律用英文说（LANGUAGE=en）。
+
+    「不是仓库」「没有这个版本」「还没有提交」是照 git 的英文原话认的；装了中文语言包的 git 说的是中文，认不出来，
+    仓库坏了会被说成「找不到这个版本」。LANGUAGE 只管 gettext 挑哪种语言的话，不动字符集（LC_CTYPE），文件名照旧。
+    提交、推送、切分支不用它：那几条会跑用户的钩子，环境要和他自己在终端里跑的一样。
+    （这台机器的 git 没带中文语言包，中文的那一头没实地试过。）"""
+    return {**(os.environ if env is None else env), "LANGUAGE": "en"}
+
+
 def _look(path: str) -> str:
     """只看不改的那几条用的 _lit。文件名不分大小写的系统上，大小写写得和仓库里记的不一样也认（加 icase）：
     磁盘上是 Src/Main.py、path 写成 src/main.py，照字面一个都配不上，git 回的是空——git_diff 就说「没有改动」，
@@ -64,7 +74,7 @@ def _git_run(cmd, cwd, timeout, *, text=True, input=None) -> subprocess.Complete
 
     from .background import _kill_proc_tree
     from .win_job import Group
-    proc, group = Group.start(win_rights.popen, cmd, cwd=cwd, env=win_rights.git_env(None, cwd),
+    proc, group = Group.start(win_rights.popen, cmd, cwd=cwd, env=win_rights.git_env(_plain_words(), cwd),
                               stdin=subprocess.DEVNULL if input is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     got = {"out": [], "err": []}
 
@@ -929,7 +939,7 @@ def _git_capture(cmd, cwd, most_bytes: int, seconds: float) -> tuple:
     from .background import _kill_proc_tree
     from .win_job import Group
     # 不许它为了补缺的对象去连远端（部分克隆的仓库里，一个不存在的 hash 就会带起 remote.*.uploadpack 配的程序）
-    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+    env = _plain_words({**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"})
     for name in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
         env.pop(name, None)                              # 环境里设了这些的话，ls-tree 直接报「不支持」；路径怎么认由 _lit 定
     # 它起的别的程序也在这个组里：它自己先退了、别的还占着管道时，照父子关系找不到它们
