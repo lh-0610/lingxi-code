@@ -369,6 +369,9 @@ def _login(name, again=False) -> str:
         return said + ("\n接下来：告诉用户要先在这个服务那边建一个应用（怎么建不清楚就先查），回调地址照上面的填。用户说建好了，再用 "
                        f"action=\"login\"、name=\"{name}\"、login=\"app\"：Client ID 和 Client Secret 由用户在弹出的框里填。"
                        "不要向用户要这两样；也不要照原样再登录一次，结果一样。")
+    if kind == "refused" and (hint := mcp_client.refused_hint(name)):
+        return said + (f"\n接下来：把服务的原话和这几样告诉用户——{hint}用户说核对好了，再用 action=\"login\"、name=\"{name}\"、login=\"app\"："
+                       "会重新弹框让用户填。不要向用户要 Client ID / Client Secret；也不要照原样再登录一次，结果一样。")
     if again and kind != "connected":
         return said + f"\n用户可以在对话里打 /mcp login {name} 再试，或者让你 action=\"login\"。"
     return said

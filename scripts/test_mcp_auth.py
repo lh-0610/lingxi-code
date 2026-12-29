@@ -87,9 +87,10 @@ class _Authority:
 
 
 class _Service:
-    """本机起的一个要登录的 MCP 服务（真的），有一个工具 shout。"""
+    """本机起的一个要登录的 MCP 服务（真的），有一个工具 shout。
+    token_reply：换令牌那一步不管对不对，一律回 200 和这段 JSON（Slack 的接口拒绝时就是这样回的）。"""
 
-    def __init__(self, authority, registration=True):
+    def __init__(self, authority, registration=True, token_reply=None):
         import uvicorn
         from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
         from mcp.server.mcpserver import MCPServer
@@ -105,7 +106,18 @@ class _Service:
             """把字变成大写。"""
             return text.upper()
 
-        self._uvicorn = uvicorn.Server(uvicorn.Config(server.streamable_http_app(), host="127.0.0.1", port=self.port, log_level="error", lifespan="on"))
+        inner = server.streamable_http_app()
+
+        async def app(scope, receive, send):
+            if token_reply is not None and scope["type"] == "http" and scope["method"] == "POST" and scope["path"] == "/token":
+                while (await receive()).get("more_body"):
+                    pass
+                body = json.dumps(token_reply).encode()
+                await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            await inner(scope, receive, send)
+        self._uvicorn = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error", lifespan="on"))
         self._thread = threading.Thread(target=self._uvicorn.run, daemon=True, name="fake-mcp")
 
     def __enter__(self):
@@ -357,6 +369,73 @@ def test_a_wrong_secret_fails_and_says_so(lingxi, transport):
         assert said.startswith("「fake」登录没成") and "wrong" not in said and not mcp_auth.has_tokens("fake", service.url)
         assert "TaskGroup" not in said and "Token exchange failed" in said, said
         assert len(browser.opened) == 1 and "换 SSE" not in said, said
+
+
+@pytest.mark.parametrize("secret", ["", "typed-wrong-0001"], ids=["没填 Client Secret", "填了"])
+def test_a_refusal_sent_as_200_is_told_in_the_services_own_words(lingxi, secret):
+    """Slack 的接口拒绝时回的也是 200，原因在正文里（{"ok": false, "error": "bad_client_secret"}）。库只看状态码，接着按
+    「令牌」去解析，报出来的是一串字段校验的话（1 validation error for OAuthToken … Field required …）。
+    现在说的是服务的原话，再说该核对什么；浏览器只开一次（连法是 auto）。"""
+    from mcp.shared.auth import OAuthClientInformationFull
+    port = _free_port()
+    mine = OAuthClientInformationFull(client_id="my-app", client_secret=secret or None, redirect_uris=[f"http://localhost:{port}/callback"],
+                                      grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope="read",
+                                      token_endpoint_auth_method="client_secret_post" if secret else "none")
+    with _Service(_Authority(known_client=mine), registration=False, token_reply={"ok": False, "error": "bad_client_secret"}) as service:
+        lingxi["fake"] = {"transport": "auto", "url": service.url, "oauth": {"client_id": "my-app", "client_secret": secret, "callback_port": port}}
+        browser = _Browser()
+        kind, said = mcp_client.login_result("fake", browser)
+        assert kind == "refused" and said == '「fake」登录没成：Token exchange failed (200): {"ok": false, "error": "bad_client_secret"}', said
+        assert len(browser.opened) == 1 and not mcp_auth.has_tokens("fake", service.url)
+        told = mcp_client.login("fake", browser)
+        assert told.startswith(said + "\n服务不肯给令牌，上面是它的原话。要核对：") and f"应用里填的回调地址是不是 http://localhost:{port}/callback" in told
+        assert ("这次没填 Client Secret：有的服务还是要，填上再试" in told) == (not secret) and ("Client ID 和 Client Secret 填得对不对" in told) == bool(secret)
+        assert told.endswith("核对好以后跟灵犀说「用我自己建的应用登录 fake」，重新填一遍。") and "typed-wrong" not in told
+
+
+@pytest.mark.parametrize("body, refused", [
+    (b'{"ok": false, "error": "bad_client_secret"}', True),
+    (b'{"error": "invalid_grant", "error_description": "code expired"}', True),
+    (b'{"ok": false}', True),
+    (b'{"ok": true, "access_token": "xoxp-1", "token_type": "Bearer"}', False),
+    (b'{"access_token": "a", "error": "ignored"}', False),              # 给了令牌的就是给了
+    (b'{"ok": true}', False),                                             # 没说拒绝：交给库去说缺什么
+    (b'<html>502</html>', False),
+    (b'[1, 2]', False),
+    (b'', False),
+])
+def test_which_200_replies_are_a_refusal(body, refused):
+    assert bool(mcp_auth._refusal(body)) == refused
+    assert not refused or mcp_auth._refusal(body) == body.decode()
+
+
+def test_only_a_refused_token_counts_as_refused_and_only_your_own_app_has_things_to_check(lingxi):
+    """「服务不肯给令牌」只说换令牌被拒的那种：登记被拒是另一回事（要不要自己建应用），连不上更不是。
+    该核对什么只对用自己建的应用登录的说：自动登记的没有 Client ID / Secret 可核对。"""
+    from mcp.client.auth import OAuthRegistrationError, OAuthTokenError
+    token = ExceptionGroup("unhandled errors in a TaskGroup", [OAuthTokenError("Token exchange failed (401): no")])
+    registration = ConnectionError("连不上")
+    registration.__cause__ = OAuthRegistrationError("Registration failed: 500 oops")
+    assert mcp_auth.flow_failed(token) and mcp_auth.flow_failed(token, only_token=True)
+    assert mcp_auth.flow_failed(registration) and mcp_auth.flow_failed(registration, only_token=True) is None
+    assert mcp_auth.flow_failed(ConnectionError("连不上")) is None and mcp_auth.flow_failed(mcp_auth.LoginNeeded("要登录")) is None
+    lingxi.update(auto={"transport": "auto", "url": "https://a.invalid/mcp", "oauth": True}, local={"command": "x"}, plain={"transport": "auto", "url": "https://a.invalid/mcp"},
+                  app={"transport": "auto", "url": "https://a.invalid/mcp", "oauth": {"client_id": "x", "client_secret": "y", "callback_port": 40001, "callback_host": "127.0.0.1"}})
+    assert [mcp_client.refused_hint(n) for n in ("auto", "local", "plain", "没有这个")] == ["", "", "", ""]
+    assert mcp_client.refused_hint("app") == "服务不肯给令牌，上面是它的原话。要核对：Client ID 和 Client Secret 填得对不对；应用里填的回调地址是不是 http://127.0.0.1:40001/callback。"
+
+
+def test_a_good_reply_still_goes_to_the_library(lingxi):
+    """给了令牌的回复照旧交给库（存令牌、算到期时刻），多出来的字段（Slack 的 ok / team / user_id）不碍事。"""
+    import httpx2
+    auth, _callback = mcp_auth.provider("fake", "https://a.invalid/mcp", mcp_auth.settings({"oauth": {"client_id": "x"}}), None)
+    reply = httpx2.Response(200, json={"ok": True, "access_token": "xoxp-not-a-real-one", "token_type": "Bearer", "scope": "search:read.public", "user_id": "U1", "team": {"id": "T1"}})
+    _run(auth._handle_token_response(reply))
+    assert auth.context.current_tokens.access_token == "xoxp-not-a-real-one" and auth.context.current_tokens.scope == "search:read.public"
+    with pytest.raises(Exception, match=r"Token exchange failed \(200\): .*invalid_code"):
+        _run(auth._handle_token_response(httpx2.Response(200, json={"ok": False, "error": "invalid_code"})))
+    with pytest.raises(Exception, match=r"Token exchange failed \(400\)"):
+        _run(auth._handle_token_response(httpx2.Response(400, json={"error": "invalid_grant"})))
 
 
 def test_a_service_that_registers_nobody_asks_for_your_own_app(lingxi, caplog, monkeypatch):

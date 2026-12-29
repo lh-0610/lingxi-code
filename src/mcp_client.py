@@ -323,22 +323,7 @@ async def _connect_http(stack, url, transport, headers=None, auth=None, seen=Non
 def _same_either_way(exc) -> bool:
     """握手没成的这个原因，换一种连法也一样：要登录的；登录这一步自己出的错（库的 OAuthFlowError：换令牌被拒、登记被拒……）。"""
     from . import mcp_auth
-    if mcp_auth.find_login_needed(exc) is not None:
-        return True
-    try:
-        from mcp.client.auth import OAuthFlowError
-    except ImportError:
-        return False
-    seen, todo = set(), [exc]
-    while todo:
-        one = todo.pop()
-        if one is None or id(one) in seen:
-            continue
-        seen.add(id(one))
-        if isinstance(one, OAuthFlowError):
-            return True
-        todo += [*getattr(one, "exceptions", ()), one.__cause__, one.__context__]
-    return False
+    return mcp_auth.find_login_needed(exc) is not None or mcp_auth.flow_failed(exc) is not None
 
 
 async def _handshake(stack, url: str, transport: str, headers=None, auth=None, seen=None):
@@ -1146,7 +1131,8 @@ def login_result(name: str, open_browser, reconnect=None) -> tuple[str, str]:
     """登录一个 MCP 服务。会开浏览器，等用户在里面登录、同意，最多等几分钟；好了以后重连全部服务。同步阻塞，在后台线程里叫。
 
     返回 (怎么个结果, 给人看的一句话)。结果："connected" 登录好了也连上了；"own_app" 这个服务要用户先在它那边建一个应用，
-    再试也一样；"other" 别的（没登录成，或者登录好了还没连上）。
+    再试也一样；"refused" 浏览器里同意了，服务却不肯给令牌（Client ID / Client Secret、应用那边的设置对不上）；
+    "other" 别的（没登录成，或者登录好了还没连上）。
     reconnect：登录好以后怎么重连。界面给的是 config_apply.restart_mcp（重连完还要让模型按新的工具重新绑定）。"""
     from . import mcp_auth
     cfg = _load_mcp_config().get(name)
@@ -1167,7 +1153,8 @@ def login_result(name: str, open_browser, reconnect=None) -> tuple[str, str]:
         needed = mcp_auth.find_login_needed(e)
         why = needed or _why(e)
         logger.warning(f"[MCP] {name}: 登录没成 - {why}")
-        return ("own_app" if isinstance(needed, mcp_auth.OwnAppNeeded) else "other"), f"「{name}」登录没成：{why}"
+        kind = "own_app" if isinstance(needed, mcp_auth.OwnAppNeeded) else "refused" if needed is None and mcp_auth.flow_failed(e, only_token=True) else "other"
+        return kind, f"「{name}」登录没成：{why}"
     stale([name])                                        # 配置没变，可令牌换了：连着的也要带着新令牌重连
     (reconnect or restart)()
     problem = _server_errors.get(name)
@@ -1183,7 +1170,20 @@ def login(name: str, open_browser, reconnect=None) -> str:
     kind, said = login_result(name, open_browser, reconnect)
     if kind == "own_app":
         said += f"\n建好以后跟灵犀说「用我自己建的应用登录 {name}」，它会弹出框让你填 Client ID 和 Client Secret。"
+    elif kind == "refused" and (hint := refused_hint(name)):
+        said += f"\n{hint}核对好以后跟灵犀说「用我自己建的应用登录 {name}」，重新填一遍。"
     return said
+
+
+def refused_hint(name: str) -> str:
+    """服务不肯给令牌时，该核对什么。用的是自己建的应用才说（自动登记的没有可核对的）；不是返回空串。"""
+    from . import mcp_auth
+    cfg = _load_mcp_config().get(name)
+    wants = mcp_auth.settings(cfg) if isinstance(cfg, dict) else None
+    if not wants or not wants["client_id"]:
+        return ""
+    secret = "Client ID 和 Client Secret 填得对不对" if wants["client_secret"] else "Client ID 填得对不对（这次没填 Client Secret：有的服务还是要，填上再试）"
+    return f"服务不肯给令牌，上面是它的原话。要核对：{secret}；应用里填的回调地址是不是 {mcp_auth.redirect_uri(wants)}。"
 
 
 def logout(name: str, reconnect=None) -> str:

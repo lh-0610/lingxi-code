@@ -382,6 +382,26 @@ def test_a_service_that_wants_your_own_app_says_what_to_do_next(do, cfg, monkeyp
     assert do(action="login", name="slack")[0].startswith(OWN_APP + "\n接下来："), "单独登录没成也说下一步"
 
 
+REFUSED = '「slack」登录没成：Token exchange failed (200): {"ok": false, "error": "bad_client_secret"}'
+
+
+def test_a_refusal_at_the_last_step_says_what_to_check_and_how_to_fill_it_in_again(do, cfg, monkeypatch):
+    """浏览器里同意了，服务却不肯给令牌（Client Secret 不对、没填、回调地址对不上）。结果里要有下一步：让用户核对哪几样，
+    核对好了用 login="app" 重新弹框——不是「再试一次」，再试多少次都一样；也不是让模型去向用户要密钥。"""
+    monkeypatch.setattr(mcp_client, "login_result", lambda name, *a: ("refused", REFUSED))
+    do.typed = {"Client ID": "123.456"}                  # Client Secret 没填
+    out, _card = do(**SLACK)
+    assert out.startswith("已经写进配置。" + REFUSED + "\n接下来：把服务的原话和这几样告诉用户——服务不肯给令牌，上面是它的原话。要核对：Client ID 填得对不对"), out
+    assert "这次没填 Client Secret：有的服务还是要，填上再试" in out and "应用里填的回调地址是不是 http://localhost:33418/callback" in out
+    assert 'action="login"、name="slack"、login="app"' in out and "不要向用户要 Client ID / Client Secret" in out and "不要照原样再登录一次" in out
+    assert "/mcp login slack 再试" not in out
+    do.typed = {"Client ID": "123.456", "Client Secret": "typed-secret-0002"}
+    out, _card = do(action="login", name="slack", login="app")
+    assert "Client ID 和 Client Secret 填得对不对" in out and "这次没填" not in out and "typed-secret-0002" not in out
+    monkeypatch.setattr(mcp_client, "login_result", lambda name, *a: ("refused", "「docs」登录没成：Token exchange failed (401): no"))
+    assert mcp_client.refused_hint("docs") == "" and mcp_client.refused_hint("没有这个") == "", "不是用自己建的应用的，没有可核对的"
+
+
 def test_one_already_added_is_switched_to_your_own_app(do, cfg, monkeypatch):
     """加的时候按自动登记写的（oauth: true）。不用删了重加：login 带上 login="app"，问 Client ID / Secret，只换它的登录设置。"""
     do(**BROWSER)

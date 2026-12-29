@@ -65,18 +65,44 @@ def redirect_uri(wants: dict | None = None) -> str:
     return f"http://{wants.get('host') or 'localhost'}:{wants.get('port') or DEFAULT_PORT}/callback"
 
 
-def find_login_needed(exc) -> LoginNeeded | None:
-    """异常里（包括被 anyio 包进异常组的、作为起因带着的）有没有「要登录」。"""
+def find(exc, kind):
+    """异常里（包括被 anyio 包进异常组的、作为起因带着的）头一个是 kind 的那个；没有是 None。"""
     seen, todo = set(), [exc]
     while todo:
         one = todo.pop()
         if one is None or id(one) in seen:
             continue
         seen.add(id(one))
-        if isinstance(one, LoginNeeded):
+        if isinstance(one, kind):
             return one
         todo += [*getattr(one, "exceptions", ()), one.__cause__, one.__context__]
     return None
+
+
+def find_login_needed(exc) -> LoginNeeded | None:
+    """异常里有没有「要登录」。"""
+    return find(exc, LoginNeeded)
+
+
+def flow_failed(exc, only_token: bool = False):
+    """登录这一步自己出的错（库的 OAuthFlowError：登记被拒、换令牌被拒……）；only_token：只要换令牌被拒的那种。没有是 None。"""
+    try:
+        from mcp.client.auth import OAuthFlowError, OAuthTokenError
+    except ImportError:
+        return None
+    return find(exc, OAuthTokenError if only_token else OAuthFlowError)
+
+
+def _refusal(body: bytes) -> str:
+    """换令牌的回复是 200，可正文说的是「不给」（Slack 的接口都这样回：{"ok": false, "error": "bad_client_secret"}）：
+    返回那段正文；不是这种返回空串。"""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return ""
+    if not isinstance(data, dict) or data.get("access_token") or not (data.get("error") or data.get("ok") is False):
+        return ""
+    return body.decode("utf-8", "replace")[:2000]
 
 
 def own_app_needed(exc, auth=None, redirect: str = "") -> LoginNeeded | None:
@@ -393,6 +419,16 @@ def provider(name: str, url: str, wants: dict, open_browser=None):
             at = storage.expires_at()
             if at and self.context.current_tokens:
                 self.context.token_expiry_time = at
+
+        async def _handle_token_response(self, response) -> None:
+            """有的服务换令牌被拒时回的也是 200，原因写在正文里（Slack）。库只看状态码，接着就按「令牌」去解析，报出来的是
+            一串字段校验的话，原因埋在里面、长了还会被截掉。先看一眼正文：是拒绝，就照库对 4xx 的那种说法报。"""
+            if response.status_code in (200, 201):
+                refused = _refusal(await response.aread())
+                if refused:
+                    from mcp.client.auth import OAuthTokenError
+                    raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {refused}")
+            await super()._handle_token_response(response)
 
     return Provider(server_url=url, client_metadata=metadata, storage=storage,
                     redirect_handler=redirect_handler, callback_handler=callback_handler), callback
