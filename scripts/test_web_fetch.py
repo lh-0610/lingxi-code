@@ -252,9 +252,10 @@ class TestSsrfRealConnection:
         assert "拒绝抓取" in out and not hits, (out, hits)
 
     def test_peer_is_checked_even_when_the_server_closes_the_connection(self, server, monkeypatch):
-        """第一道放行之后（重绑定），回 Connection: close 的内网服务也不能读到响应。"""
+        """第一道放行之后（重绑定），回 Connection: close 的内网服务也不能读到响应。
+        （现在连的是校验过的地址，走不到这一步；这里让第一道什么地址都不给，单看第二道自己拦不拦得住。）"""
         port, hits = server
-        monkeypatch.setattr("src.tools_web._ssrf_reject", lambda url: "")
+        monkeypatch.setattr("src.tools_web._resolve_checked", lambda url: ("", "rebind.example", []))
         monkeypatch.setattr(socket, "getaddrinfo", lambda host, p, *a, **k: [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p))])
         out = fetch_url.func(f"http://rebind.example:{port}/admin")
@@ -285,6 +286,124 @@ class TestSsrfRealConnection:
 
     def test_bad_url_is_reported_not_raised(self):
         assert "无效网址" in fetch_url.func("http://[::1/")
+
+
+class TestTheCheckedAddressIsTheOneConnectedTo:
+    """校验时解析一次、连接时又解析一次，中间域名可以换个指向（DNS 重绑定）：校验看到的是公网，连上的是内网。
+    第二道（看实际连上的是谁）拦得住读响应，拦不住请求已经发到内网去了——有的内网接口一个 GET 就有后果。
+    现在连的就是校验过的那几个地址，不再解析第二次。
+
+    真起两个本机服务：127.0.0.1 上的当「公网的那个」，127.0.0.2 上的当「内网的那个」，端口一样。"""
+
+    @pytest.fixture
+    def two(self, monkeypatch):
+        import http.server
+        import ipaddress
+        import threading
+        from src import tools_web
+        hits, asked, names = {"public": [], "inner": []}, [], {}
+
+        def handler(who, body):
+            class H(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def do_GET(self):
+                    hits[who].append((self.path, self.headers.get("Host")))
+                    if self.path.startswith("/go?"):
+                        self.send_response(302)
+                        self.send_header("Location", self.path[4:])
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    data = b"" if self.path == "/empty" else body
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+
+                def log_message(self, *a):
+                    pass
+            return H
+        class Quick(http.server.ThreadingHTTPServer):
+            def server_bind(self):                       # 标准库这里会反查主机名，127.0.0.2 要等五秒
+                import socketserver
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = self.server_address[:2]
+        public = Quick(("127.0.0.1", 0), handler("public", b"PUBLIC-PAGE"))
+        port = public.server_address[1]
+        inner = Quick(("127.0.0.2", port), handler("inner", b"INTERNAL-SECRET"))
+        for srv in (public, inner):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def dns(host, port_=None, *a, **k):
+            try:
+                ipaddress.ip_address(host)
+                ips = [host]                             # 数字地址原样（连接时 urllib3 问的就是数字地址）
+            except ValueError:
+                asked.append(host)
+                answers = names[host]
+                ips = answers.pop(0) if len(answers) > 1 else answers[0]
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port_ or 0)) for ip in ips]
+        monkeypatch.setattr(socket, "getaddrinfo", dns)
+        monkeypatch.setattr(tools_web, "_not_public", lambda ip: str(ip) != "127.0.0.1")       # 127.0.0.1 当公网，别的都不是
+        monkeypatch.setattr(tools_web, "_proxy_applies", lambda url: False)
+        yield type("Two", (), {"port": port, "hits": hits, "asked": asked, "names": names})
+        public.shutdown()
+        inner.shutdown()
+        public.server_close()
+        inner.server_close()
+
+    def test_a_name_that_changes_its_answer_still_reaches_only_the_checked_address(self, two):
+        """第一次问是公网的地址，之后都是内网的：请求只到了校验过的那个，内网的那个一个请求都没收到。"""
+        two.names["rebind.example"] = [["127.0.0.1"], ["127.0.0.2"]]
+        out = fetch_url.func(f"http://rebind.example:{two.port}/page")
+        assert out == "PUBLIC-PAGE", out
+        assert two.hits["inner"] == [], "内网的那个连请求都不该收到（以前是收到了、只是不给看响应）"
+        assert two.hits["public"] == [("/page", f"rebind.example:{two.port}")], "Host 头还是域名"
+        assert two.asked == ["rebind.example"], "域名只解析了一次"
+
+    def test_every_hop_of_a_redirect_is_pinned_on_its_own(self, two):
+        two.names.update({"start.example": [["127.0.0.1"], ["127.0.0.2"]], "next.example": [["127.0.0.1"], ["127.0.0.2"]]})
+        out = fetch_url.func(f"http://start.example:{two.port}/go?http://next.example:{two.port}/page")
+        assert out == "PUBLIC-PAGE" and two.hits["inner"] == [] and two.asked == ["start.example", "next.example"]
+        two.names.update({"start.example": [["127.0.0.1"]], "bad.example": [["127.0.0.2"]]})       # 跳到一个指着内网的名字：发请求之前就拦下
+        out = fetch_url.func(f"http://start.example:{two.port}/go?http://bad.example:{two.port}/page")
+        assert "拒绝抓取：bad.example 解析到非公网地址 127.0.0.2" in out and two.hits["inner"] == []
+
+    def test_the_next_checked_address_is_tried_when_the_first_does_not_answer(self, two, monkeypatch):
+        """一个名字好几个地址，第一个连不上（没人听）换下一个：钉住的是校验过的那一组，不是只认头一个。"""
+        from src import tools_web
+        monkeypatch.setattr(tools_web, "_not_public", lambda ip: str(ip) not in ("127.0.0.1", "127.0.0.9"))
+        two.names["many.example"] = [["127.0.0.9", "127.0.0.1"]]
+        assert fetch_url.func(f"http://many.example:{two.port}/page") == "PUBLIC-PAGE"
+
+    def test_an_empty_page_from_the_checked_address_is_not_refused(self, two, monkeypatch):
+        """连的是校验过的地址时，取不到「实际连上的是谁」也不拒——连的是哪儿已经定了。没钉住的照旧拒。"""
+        from src import tools_web
+        two.names["empty.example"] = [["127.0.0.1"]]
+        monkeypatch.setattr(tools_web, "_peer_ip", lambda resp: "")
+        assert "拒绝抓取" not in fetch_url.func(f"http://empty.example:{two.port}/page") and two.hits["public"]
+        monkeypatch.setattr(tools_web, "_pin_hooked", False)             # 这一版 urllib3 上钉不住：回到老规矩
+        assert "确认不了实际连接到的是不是公网地址" in fetch_url.func(f"http://empty.example:{two.port}/page")
+
+    def test_only_the_request_being_made_is_pinned(self, two):
+        """钉的是这条线程、这一个主机名、这一次请求：别的主机名、别的线程、做完以后，都照常解析。"""
+        import threading
+        from src import tools_web
+        two.names.update({"pinned.example": [["127.0.0.2"]], "other.example": [["127.0.0.2"]]})
+        seen = {}
+
+        def get(name, key):
+            seen[key] = requests.get(f"http://{name}:{two.port}/page", timeout=10, proxies={"http": "", "https": ""}).text
+        with tools_web._Pin("pinned.example", ["127.0.0.1"]) as pin:
+            get("pinned.example", "钉住的")                       # 名字指着 .2，钉在 .1 上
+            get("other.example", "同一条线程里别的名字")
+            other = threading.Thread(target=get, args=("pinned.example", "别的线程"))
+            other.start()
+            other.join(20)
+        get("pinned.example", "做完以后")
+        assert pin.used and seen == {"钉住的": "PUBLIC-PAGE", "同一条线程里别的名字": "INTERNAL-SECRET", "别的线程": "INTERNAL-SECRET", "做完以后": "INTERNAL-SECRET"}
 
 
 class TestWebSearch:

@@ -4,6 +4,7 @@
 无项目内交叉依赖，故独立成兄弟模块。工具对象由 tools.py re-export 并装入 ALL_TOOLS。
 """
 import re
+import threading
 import urllib.parse
 
 from langchain_core.tools import tool
@@ -89,33 +90,99 @@ def _ssrf_reject(url: str) -> str:
     注意：必须对【每一跳】调用——只查初始 URL 会被 302 重定向到内网地址绕过
     （这是先前的真实漏洞），所以重定向要关掉自动跟随、逐跳重过这里。
     """
+    return _resolve_checked(url)[0]
+
+
+def _resolve_checked(url: str) -> tuple[str, str, list]:
+    """_ssrf_reject 的那套校验，顺带给出校验过的地址：(拒绝的话——放行是空串, 主机名, [地址…])。
+
+    **主机名只在这里解析一次**，请求接着就连这里给出的地址（_Pin）。以前校验时解析一次、requests 连接时再解析一次，
+    两次之间域名可以换一个指向（DNS 重绑定）：校验看到的是公网，连上的是内网。后面那道「看实际连上的是谁」拦得住
+    读响应，拦不住请求已经发出去了。"""
     import socket as _socket
     import ipaddress as _ipaddress
 
     try:
         parsed = urllib.parse.urlparse(url)
     except ValueError as e:
-        return f"无效网址：{e}"
+        return f"无效网址：{e}", "", []
     if parsed.scheme not in ("http", "https"):
-        return f"不支持的协议: {parsed.scheme or '(无协议)'}。只允许 http:// 或 https://"
+        return f"不支持的协议: {parsed.scheme or '(无协议)'}。只允许 http:// 或 https://", "", []
     try:
         parsed = urllib.parse.urlparse(_canonical_url(url))
     except Exception as e:
-        return f"无效网址：{e}"
+        return f"无效网址：{e}", "", []
     host = parsed.hostname
     if not host:
-        return "无效网址：缺少主机名。"
+        return "无效网址：缺少主机名。", "", []
+    found = []
     try:
         for _info in _socket.getaddrinfo(host, None):
             ip = _ipaddress.ip_address(_info[4][0])
             if _not_public(ip):
-                return f"拒绝抓取：{host} 解析到非公网地址 {ip}（防 SSRF / 内网探测）。"
+                return f"拒绝抓取：{host} 解析到非公网地址 {ip}（防 SSRF / 内网探测）。", host, []
+            if str(ip) not in found:
+                found.append(str(ip))
     except _socket.gaierror:
-        return f"无法解析主机: {host}"
+        return f"无法解析主机: {host}", host, []
     except Exception as e:
         # fail-closed：安全校验本身出错时拒绝，不能因为检查异常就当成安全放行
-        return f"网址安全校验失败，已拒绝请求: {type(e).__name__}"
-    return ""
+        return f"网址安全校验失败，已拒绝请求: {type(e).__name__}", host, []
+    return "", host, found
+
+
+# ── 把校验过的地址钉住 ──
+
+_pins = threading.local()                # .now：这条线程这会儿钉着的那一个（_Pin），没有就是 None
+_pin_lock = threading.Lock()
+_pin_hooked = None                       # None 还没试；True 装上了；False 这一版 urllib3 上装不了
+
+
+def _hook_pins() -> bool:
+    """让 urllib3 建连接之前先看这条线程有没有钉着的地址：钉了的主机名直接连那几个地址，不再解析一次。
+    只装一次；没钉的（别的线程、别的主机名、走代理时连的是代理）原样过去。TLS 认的还是主机名（SNI、证书核对都不变），
+    变的只是 TCP 连到哪。装不上返回 False，调用方照没钉的规矩办。"""
+    global _pin_hooked
+    with _pin_lock:
+        if _pin_hooked is None:
+            try:
+                from urllib3.util import connection as _connection
+                real = _connection.create_connection
+
+                def create_connection(address, *args, **kwargs):
+                    pin = getattr(_pins, "now", None)
+                    if pin is None or str(address[0]).rstrip(".").lower() != pin.host:
+                        return real(address, *args, **kwargs)
+                    pin.used = True
+                    last = None
+                    for ip in pin.ips:                   # 一个连不上换下一个，同 urllib3 自己挨个试解析出来的地址
+                        try:
+                            return real((ip, *address[1:]), *args, **kwargs)
+                        except OSError as e:
+                            last = e
+                    raise last
+
+                _connection.create_connection = create_connection
+                _pin_hooked = True
+            except Exception as e:
+                logger.warning(f"校验过的地址钉不住（urllib3 的这一版没有预期的入口）：{e}")
+                _pin_hooked = False
+        return _pin_hooked
+
+
+class _Pin:
+    """with 里面这条线程发的请求，host 只连 ips 这几个（校验过的）地址。used：真的照着连了没有。"""
+
+    def __init__(self, host: str, ips: list):
+        self.host, self.ips, self.used = str(host).rstrip(".").lower(), list(ips), False
+
+    def __enter__(self):
+        self._before = getattr(_pins, "now", None)
+        _pins.now = self if self.ips and _hook_pins() else None
+        return self
+
+    def __exit__(self, *exc):
+        _pins.now = self._before
 
 
 def _safe_close(resp) -> None:
@@ -141,19 +208,20 @@ def _peer_ip(resp) -> str:
     return ""
 
 
-def _peer_ip_reject(resp, redirecting: bool = False) -> str:
+def _peer_ip_reject(resp, redirecting: bool = False, pinned: bool = False) -> str:
     """defense-in-depth 防 DNS 重绑定：检查实际连上的 socket peer IP 是否仍是公网。
-    _ssrf_reject 解析时是公网、requests 连接时又解析到内网（重绑定）——这里抓后者。
+    连的本来就是校验过的地址（_Pin），这里是第二道：钉没钉住都再看一眼实际连上的是谁。
     取不到地址就当没通过：以前跳过不查，内网服务只要回一句 Connection: close 就能绕过这道检查。
     redirecting：这是一次跳转。requests 会先把跳转响应读完、放掉连接（取不到地址是常态，实测
     github.com、qq.com），而我们只用它的 Location，下一跳照样从头校验，取不到就放过。
+    pinned：这次连接确实是照着校验过的地址连的——取不到也放过，连的是哪儿已经定了。
     走代理时不会调到这里（peer 是代理地址，见 _proxy_applies）。"""
     import ipaddress as _ipaddress
     peer = _peer_ip(resp)
     try:
         ip = _ipaddress.ip_address(peer.split("%")[0])
     except ValueError:
-        if redirecting:
+        if redirecting or pinned:
             return ""
         logger.warning(f"peer IP 校验没通过：取不到实际连接的地址（{peer!r}）")
         return "拒绝抓取：确认不了实际连接到的是不是公网地址（防 DNS 重绑定）。"
@@ -232,18 +300,20 @@ def _fetch_text(url: str, max_chars: int = 8000) -> tuple[bool, str]:
     current = url
     resp = None
     for _hop in range(_MAX_REDIRECTS + 1):
-        reject = _ssrf_reject(current)
+        reject, host, checked = _resolve_checked(current)
         if reject:
             return False, reject
         current = _canonical_url(current)      # 校验过的就是这一个，请求也用它
+        pin = _Pin(host, checked)              # 连的也是校验过的那几个地址：不再解析一次（防 DNS 重绑定）
         try:
-            resp = _requests.get(
-                current, timeout=15,
-                headers=_BROWSER_HEADERS,
-                allow_redirects=False,
-                stream=True,   # 先拿到连接、校验实际 peer IP，再决定读不读 body
-                proxies=_req_proxies,
-            )
+            with pin:
+                resp = _requests.get(
+                    current, timeout=15,
+                    headers=_BROWSER_HEADERS,
+                    allow_redirects=False,
+                    stream=True,   # 先拿到连接、校验实际 peer IP，再决定读不读 body
+                    proxies=_req_proxies,
+                )
         except _requests.Timeout:
             return False, f"请求超时（15 秒）: {current}"
         except _requests.ConnectionError as e:
@@ -257,7 +327,7 @@ def _fetch_text(url: str, max_chars: int = 8000) -> tuple[bool, str]:
         redirecting = (resp.status_code in (301, 302, 303, 307, 308)
                        and bool(resp.headers.get("Location")))
         if not proxied:
-            peer_reject = _peer_ip_reject(resp, redirecting)
+            peer_reject = _peer_ip_reject(resp, redirecting, pinned=pin.used)
             if peer_reject:
                 _safe_close(resp)
                 return False, peer_reject

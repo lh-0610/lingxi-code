@@ -126,7 +126,7 @@ python scripts/replay_sessions.py
 > 这类「单一真相」记录放在入口文件里，保证每次都会被读到（AGENTS.md 指向本文件）。
 
 ### 已接受的残留（评估后暂不修）
-- **`fetch_url` 对 DNS 重绑定的 GET 副作用是 blind SSRF**（`tools_web.py`）：peer IP 校验在 `requests.get()` 返回后才做，GET 请求已发出，只能挡读响应、挡不住内网 GET 的副作用。已缓解：`_ssrf_reject` 发请求前拦掉所有**静态**内网目标 + 默认直连（`fetch_url_allow_proxy=false`），残留仅「公网域名重绑定到内网 + 该端点对 GET 有副作用」，对单机本地工具很边缘。真要堵需发请求前**钉住已验证 IP**（HTTPS 要自定义 TLS adapter 保 SNI/证书，安全关键、需真实端点测试），故单独立项再做。
+- **`fetch_url` 走代理时不防 DNS 重绑定**（`tools_web.py`）：直连（默认，`fetch_url_allow_proxy=false`）时请求连的就是校验过的地址（`_Pin`，2026-12-29 做的；之前这里记的「公网域名重绑定到内网、GET 有副作用」那条残留已经堵上）。开了 `fetch_url_allow_proxy` 且系统配了代理时，域名是代理那头解析的，钉不住、连上的是谁也看不到——校验只剩发请求前的那一次。要靠代理上网的人才会开，代理自己通常也到不了用户的内网。
 - **Claude Code（`claude -p`）不支持图片输入**（`claude_code.py`）：print 模式无受支持的图片传入方式，只能传文本；已在 UI 明确提示而非静默丢弃。
 
 ### 有意跳过（ROI 低 / 非问题）
