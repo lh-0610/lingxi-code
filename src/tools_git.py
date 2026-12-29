@@ -38,6 +38,17 @@ def _lit(path: str) -> str:
     return ":(literal)" + path
 
 
+_ANY_CASE = os.path.normcase("A") != "A"                 # 这个系统的文件名不分大小写（Windows）
+
+
+def _look(path: str) -> str:
+    """只看不改的那几条用的 _lit。文件名不分大小写的系统上，大小写写得和仓库里记的不一样也认（加 icase）：
+    磁盘上是 Src/Main.py、path 写成 src/main.py，照字面一个都配不上，git 回的是空——git_diff 就说「没有改动」，
+    模型会当真，按文件记的「看过了」也跟着记错。通配符照样不展开，`:(top)` 这类照样是字面的。
+    暂存、取消暂存那几条不用它：改东西的命令，路径要和用户写的一个样。"""
+    return (":(literal,icase)" if _ANY_CASE else ":(literal)") + path
+
+
 def _git_run(cmd, cwd, timeout, *, text=True, input=None) -> subprocess.CompletedProcess:
     """跑一条 git、等它跑完、拿回输出，同 win_rights.git(capture_output=True, timeout=…)。差在超时那一下：到时间把它**连同它起的
     全部**结束掉，再抛 subprocess.TimeoutExpired。只读的那几个工具都走这里。
@@ -417,7 +428,7 @@ def _untracked_as_diff(cwd, path, max_chars):
 
     返回 (文本, 已整份给出的文件, 范围内全部新文件)。被 .gitignore 忽略的不算。
     """
-    listing = _git_text(cwd, ["ls-files", "--others", "--exclude-standard", "--", _lit(path or ".")])
+    listing = _git_text(cwd, ["ls-files", "--others", "--exclude-standard", "--", _look(path or ".")])
     # 往上走出去的名字（../别处/x）、顺着目录联接走到外面的不要：下面要照着名字去读文件，读的得是 cwd 里面的
     inside = _stays_inside(cwd)
     files = [f for f in (listing or "").splitlines() if f.strip() and inside(f)]
@@ -573,11 +584,11 @@ def _changed_in_dir(cwd: str, rel_scope: str) -> list[str] | None:
     未暂存 + 已暂存 + 未跟踪**全都算**，调用方看的是不是暂存区都一样：判"目录看全了没有"
     时，只数暂存区就会把没暂存的改动当成不存在，逐个看完暂存文件即可替整个目录背书。
     """
-    scope = ["--", _lit(rel_scope)] if rel_scope else []
+    scope = ["--", _look(rel_scope)] if rel_scope else []
     files, inside = [], _stays_inside(cwd)
     for args in (["diff", "--name-only", "--relative", *scope],
                  ["diff", "--cached", "--name-only", "--relative", *scope],
-                 ["ls-files", "--others", "--exclude-standard", "--", _lit(rel_scope or ".")]):
+                 ["ls-files", "--others", "--exclude-standard", "--", _look(rel_scope or ".")]):
         out = _git_text(cwd, args)
         if out is None:
             return None
@@ -587,9 +598,9 @@ def _changed_in_dir(cwd: str, rel_scope: str) -> list[str] | None:
 
 def _unstaged_leftovers(cwd: str, path: str) -> bool:
     """暂存区之外还有没有改动（未暂存 + 未跟踪）。枚举不出来按"有"算——不知道就不放行。"""
-    scope = ["--", _lit(path)] if path else []
+    scope = ["--", _look(path)] if path else []
     for args in (["diff", "--name-only", "--relative", *scope],
-                 ["ls-files", "--others", "--exclude-standard", "--", _lit(path or ".")]):
+                 ["ls-files", "--others", "--exclude-standard", "--", _look(path or ".")]):
         out = _git_text(cwd, args)
         if out is None or out.strip():
             return True
@@ -606,7 +617,7 @@ def _other_side_changes(cwd: str, path: str, staged: bool) -> set[str] | None:
     if not staged:
         args.append("--cached")
     if path:
-        args.extend(["--", _lit(path)])
+        args.extend(["--", _look(path)])
     out = _git_text(cwd, args)
     if out is None:
         return None
@@ -703,7 +714,7 @@ def _git_diff(path: str, staged: bool, max_chars: int) -> str:
                 return "失败：路径超出项目范围，不允许（不能用 .. 逃出项目根）"
             if seen_from(cwd):
                 path = os.path.realpath(resolved)     # 相对路径是从项目根算的，到附加目录里跑要给完整的
-            cmd.extend(["--", _lit(path)])
+            cmd.extend(["--", _look(path)])
 
         result = _git_run(cmd, cwd, 10)
 
@@ -863,7 +874,7 @@ def git_log(path: str = "", limit: int = 15) -> str:
         ]
 
         if path:
-            cmd.extend(["--", _lit(os.path.realpath(resolved) if seen_from(cwd) else path)])
+            cmd.extend(["--", _look(os.path.realpath(resolved) if seen_from(cwd) else path)])
 
         result = _git_run(cmd, cwd, 10)
 
@@ -1197,7 +1208,7 @@ def git_show(rev: str, path: str = "", max_chars: int = 8000) -> str:
             cmd = [*_SHOW_GIT, "show", "--relative", "--stat", "--patch", *plain, "--date=short", "--format=%h %an %ad%n%s%n%b", "--end-of-options", at]
         cmd.append("--")
         if path and not blob:
-            cmd.append(_lit(os.path.realpath(resolved) if seen_from(cwd) else path))
+            cmd.append(_look(os.path.realpath(resolved) if seen_from(cwd) else path))
         try:
             limit = max(1000, min(int(max_chars), _SHOW_MAX_CHARS))
         except (TypeError, ValueError):

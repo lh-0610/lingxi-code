@@ -1204,7 +1204,7 @@ class TestGitShowAfterReview:
         # 交给 show / diff 的一律是 hash（文件也是它那个对象的 hash），后面总跟一个 --：模型写的字一个都到不了这里
         for cmd, (revs, path) in zip(last, (([head], ""), ([main, head], ""), ([file_at_head], ""), ([head], "a.py"), ([main, head], ""))):
             at = cmd.index("--end-of-options")
-            assert cmd[at + 1:at + 1 + len(revs)] == revs and cmd[at + 1 + len(revs)] == "--" and cmd[at + 2 + len(revs):] == ([":(literal)" + path] if path else []), cmd
+            assert cmd[at + 1:at + 1 + len(revs)] == revs and cmd[at + 1 + len(revs)] == "--" and cmd[at + 2 + len(revs):] == ([tools_git._look(path)] if path else []), cmd      # 照字面；Windows 上不分大小写
             assert {"--no-ext-diff", "--no-textconv", "--submodule=short"} <= set(cmd[:at])
         for cmd, _env in seen:
             if "rev-parse" in cmd and "--verify" in cmd:
@@ -1820,6 +1820,103 @@ class TestGitPathsAreLiteral:
         there.mkdir(parents=True)
         (there / "HEAD").write_text("ref: refs/remotes/origin/main\n", encoding="utf-8")
         assert git_show.func("origin").startswith("找不到") and "+x = 2" in git_show.func("main")
+
+
+# ── path 的大小写和仓库里记的不一样（2026-12-29）──
+
+@pytest.fixture
+def cased(history):
+    """Src/Main.py 提交过、又改了没提交；Src/Fresh.py 是新的、没跟踪。"""
+    (history / "Src").mkdir()
+    (history / "Src" / "Main.py").write_text("v = 1\n", encoding="utf-8")
+    _git(history, "add", "-A")
+    _git(history, "commit", "-q", "-m", "加上 Src")
+    (history / "Src" / "Main.py").write_text("v = 2\n", encoding="utf-8")
+    (history / "Src" / "Fresh.py").write_text("NEW = 1\n", encoding="utf-8")
+    return history
+
+
+def _seen(call):
+    """(工具回的话, 跑完以后的验证状态)。"""
+    from src import session as _session
+    from src.verification import new_verification
+    sess = _session.get_active()
+    sess.verification = new_verification()
+    return call(), dict(sess.verification)
+
+
+@pytest.mark.skipif(os.path.normcase("A") == "A", reason="文件名分大小写的系统上，大小写不一样就是另一个文件")
+class TestAPathInAnotherCase:
+    """磁盘上是 Src/Main.py，path 写成 src/main.py。Windows 上这是同一个文件，可交给 git 的路径照字面认、分大小写：
+    一个都配不上，git_diff 回的是「没有改动」，模型会当真，按文件记的「看过了」也跟着记错。现在只读的几条不分大小写。"""
+
+    @pytest.mark.parametrize("right, wrong, has", [("Src/Main.py", "src/main.py", "+v = 2"), ("Src/Main.py", "SRC/MAIN.PY", "+v = 2"), ("Src", "src", "+v = 2"),
+                                                   ("Src/", "SRC/", "+NEW = 1"), ("Src/Fresh.py", "src/FRESH.py", "+NEW = 1")])
+    def test_git_diff_says_the_same_whichever_way_it_is_written(self, cased, right, wrong, has):
+        """改了的、没跟踪的新文件、整个目录：回的话和记下的「看过了哪些」，和大小写写对的时候一模一样。"""
+        good, bad = _seen(lambda: git_diff.func(path=right, max_chars=30000)), _seen(lambda: git_diff.func(path=wrong, max_chars=30000))
+        assert has in good[0] and "Src/" in good[0]
+        assert bad == good
+
+    def test_the_staged_side_and_what_is_left_outside_it(self, cased):
+        """看暂存区时要数「暂存区之外还剩什么」：这一问也得不分大小写，不然剩下的被当成没有。"""
+        _git(cased, "add", "Src/Main.py")
+        (cased / "Src" / "Main.py").write_text("v = 3\n", encoding="utf-8")       # 暂存了 v = 2，之后又改成 3
+        good, bad = _seen(lambda: git_diff.func(path="Src/Main.py", staged=True)), _seen(lambda: git_diff.func(path="src/main.py", staged=True))
+        assert "+v = 2" in good[0] and "+v = 3" not in good[0] and "另一侧的改动还没看过" in good[0]
+        assert bad[0].replace('path="src/main.py"', 'path="Src/Main.py"') == good[0] and bad[1] == good[1], "只有提示里照抄的那个 path 不一样"
+
+    def _same(self, staged=False):
+        """git_diff 看 Src 这个目录：大小写写对、写错，回的话和记下的验证状态一模一样（提示里照抄的 path 除外）。返回写对时的。"""
+        good = _seen(lambda: git_diff.func(path="Src", staged=staged, max_chars=30000))
+        bad = _seen(lambda: git_diff.func(path="src", staged=staged, max_chars=30000))
+        assert bad[0].replace('path="src', 'path="Src') == good[0] and bad[1] == good[1]
+        return good
+
+    def test_a_folder_is_not_called_reviewed_because_its_name_matched_nothing(self, cased):
+        """「这个目录看全了没有」是数目录里还有哪些改动来判的。名字的大小写对不上时一个都数不到——
+        数不到就成了「没有没看过的」，整个目录被记成看过了。四种情形各数一种："""
+        _git(cased, "add", "Src/Main.py")                # ① 看暂存区，目录里还有没跟踪的新文件（Fresh.py）
+        assert "+v = 2" in self._same(staged=True)[0]
+        (cased / "Src" / "Fresh.py").unlink()            # ② 看暂存区，目录里还有没暂存的改动
+        (cased / "Src" / "Other.py").write_text("o = 1\n", encoding="utf-8")
+        _git(cased, "add", "-A")
+        _git(cased, "commit", "-q", "-m", "other")
+        (cased / "Src" / "Main.py").write_text("v = 5\n", encoding="utf-8")
+        _git(cased, "add", "Src/Main.py")
+        (cased / "Src" / "Other.py").write_text("o = 2\n", encoding="utf-8")
+        assert "+v = 5" in self._same(staged=True)[0]
+        _git(cased, "add", "-A")                         # ③ 目录的改动太多，后面那个文件展示不全
+        _git(cased, "commit", "-q", "-m", "clean")
+        (cased / "Src" / "Main.py").write_text("v = 7\n", encoding="utf-8")
+        (cased / "Src" / "Zbig.py").write_text("".join(f"line_{i} = {i}\n" for i in range(3000)), encoding="utf-8")
+        _git(cased, "add", "-N", "Src/Zbig.py")
+        shown, state = self._same()
+        assert "+v = 7" in shown and "没展示全的：Src/Zbig.py" in shown and any(r.endswith("Main.py") for r in state["diff_roots"]) and not any(r.endswith("Src") for r in state["diff_roots"])
+
+    def test_a_folder_with_more_new_files_than_are_shown(self, cased):
+        """④ 目录里没跟踪的新文件太多，只附了前几个：剩下的没看过，目录不能算看全。"""
+        for i in range(14):
+            (cased / "Src" / f"new_{i:02d}.py").write_text(f"n = {i}\n", encoding="utf-8")
+        shown, state = self._same()
+        assert "还有 5 个未跟踪的新文件没附上" in shown and not any(r.endswith("Src") for r in state["diff_roots"])
+
+    @pytest.mark.parametrize("right, wrong", [("Src/Main.py", "src/main.py"), ("Src", "SRC")])
+    def test_git_log_and_git_show_find_it_too(self, cased, right, wrong):
+        assert "加上 Src" in git_log.func(path=wrong) and git_log.func(path=wrong) == git_log.func(path=right)
+        assert "+v = 1" in git_show.func("HEAD", path=wrong) and git_show.func("HEAD", path=wrong) == git_show.func("HEAD", path=right)
+
+    def test_wildcards_and_git_s_own_spellings_are_still_not_taken(self, cased):
+        assert "不认通配符" in git_diff.func(path="src/*.py") and "不认通配符" in git_diff.func(path=":(icase)src")
+        (cased / "we[i]rd.py").write_text("W = 1\n", encoding="utf-8")
+        assert "+W = 1" in git_diff.func(path="WE[i]RD.py") and "+W = 1" not in git_diff.func(path="we[x]rd.py"), "方括号照字面认，不当成「这几个字里的一个」"
+
+    def test_only_the_looking_commands_ignore_case(self, monkeypatch):
+        """暂存、取消暂存照旧分大小写：改东西的命令，路径要和写的一个样。文件名分大小写的系统上都不加。"""
+        from src import tools_git
+        assert tools_git._look("Src/a.py") == ":(literal,icase)Src/a.py" and tools_git._lit("Src/a.py") == ":(literal)Src/a.py"
+        monkeypatch.setattr(tools_git, "_ANY_CASE", False)
+        assert tools_git._look("Src/a.py") == ":(literal)Src/a.py"
 
 
 # ── 第六轮评审（只审第五轮的修复，2026-12-27）真跑出来的 ──
