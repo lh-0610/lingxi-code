@@ -206,5 +206,6 @@ logger = logging.getLogger("agent")
 
 # 第三方库 INFO 噪声压到 WARNING：httpx 会把完整请求 URL（含 Telegram bot token）写进
 # INFO 日志（存 30 天，等于明文泄漏 token）；也顺手消掉每 30s 一条 getUpdates 的刷屏。
-for _noisy_logger in ("httpx", "httpx2", "httpcore", "telegram"):      # httpx2：新版 mcp 用的是它，一样把完整网址写进 INFO
+# mcp.client：每连一次远程服务记一行会话的标识（Received session ID: …），断线重连再各记一行；连上没有我们自己会记。
+for _noisy_logger in ("httpx", "httpx2", "httpcore", "telegram", "mcp.client"):      # httpx2：新版 mcp 用的是它，一样把完整网址写进 INFO
     logging.getLogger(_noisy_logger).setLevel(logging.WARNING)

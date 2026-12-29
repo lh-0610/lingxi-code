@@ -69,12 +69,15 @@ def find_login_needed(exc) -> LoginNeeded | None:
     return None
 
 
-def own_app_needed(exc, auth=None, port: int = DEFAULT_PORT) -> OwnAppNeeded | None:
-    """登录是不是卡在「自动登记客户端」这一步、而且是这个服务根本不让登记。是：返回要报上去的那句话。
+def own_app_needed(exc, auth=None, port: int = DEFAULT_PORT) -> LoginNeeded | None:
+    """登录是不是卡在「自动登记客户端」这一步、而且不是再试一次就能好的。是：返回要报上去的那句话。
 
-    没配 client_id 时库会去登记一个客户端：服务给了登记的入口就用它，没给就猜一个 /register。没给入口而猜的那个不通
-    （Slack：404，回一整页 HTML），或者给了入口但要先有凭据（401 / 403）——都是要用户自己在服务那边建应用的，再试也一样。
-    别的登记失败（400 是我们填的哪一项它不收，429、5xx 是服务一时的事）不算，原样报。
+    没配 client_id 时库会去登记一个客户端：服务给了登记的入口就用它，没给就猜一个 /register。
+    - 服务的登录说明拿到了、里面没有登记的入口，猜的那个不通（Slack：404，回一整页 HTML）；或者给了入口但要先有凭据
+      （401 / 403）：这个服务就是要用户自己在它那边建应用，再试也一样 → OwnAppNeeded。
+    - 登录说明没拿到（库在服务回 5xx 时不报错，接着去猜 /register）：不知道它给没给入口，**不说死**——一句普通的 LoginNeeded：
+      先再试一次，还是这样再去建应用。把「一时没连上」说成「要建应用」，用户就白跑一趟。
+    - 别的登记失败（400 是我们填的哪一项它不收，429、5xx 是服务一时的事）不算，返回 None，原样报。
     auth：这次登录用的那个，上面有库找到的服务信息；port：回调听的端口，建应用时要填。"""
     try:
         from mcp.client.auth import OAuthRegistrationError
@@ -91,16 +94,17 @@ def own_app_needed(exc, auth=None, port: int = DEFAULT_PORT) -> OwnAppNeeded | N
         if isinstance(one, OAuthRegistrationError) and text.startswith((failed, garbled)):
             status = text[len(failed):len(failed) + 3] if text.startswith(failed) else ""
             found = getattr(getattr(auth, "context", None), "oauth_metadata", None)
+            how = f"要先在服务那边建一个应用，回调地址（Redirect URL）填 http://127.0.0.1:{port}/callback，拿到 Client ID 和 Client Secret，用它们登录"
             if getattr(found, "registration_endpoint", None) is not None:
                 if status not in ("401", "403"):
                     return None
-                why = f"登记时它回的是 {status}"
-            elif status in ("400", "429") or status.startswith("5"):
+                return OwnAppNeeded(f"这个服务不能自动登记客户端（登记时它回的是 {status}）：{how}")
+            if status in ("400", "429") or status.startswith("5"):
                 return None
-            else:
-                why = "它没有给登记的入口"
-            return OwnAppNeeded(f"这个服务不能自动登记客户端（{why}）：要先在服务那边建一个应用，回调地址（Redirect URL）填 "
-                                f"http://127.0.0.1:{port}/callback，拿到 Client ID 和 Client Secret，用它们登录")
+            if found is None:
+                return LoginNeeded(f"没拿到这个服务的登录说明，自动登记客户端也没成{f'（回的是 {status}）' if status else ''}。可能只是一时没连上：先再试一次；"
+                                   f"还是这样，多半是它不让自动登记，那{how}")
+            return OwnAppNeeded(f"这个服务不能自动登记客户端（它没有给登记的入口）：{how}")
         todo += [*getattr(one, "exceptions", ()), one.__cause__, one.__context__]
     return None
 

@@ -170,12 +170,15 @@ def test_not_signed_in_it_only_says_so(lingxi):
         assert "要登录" in mcp_client.describe("fake") and "要登录" in mcp_client.overview()
 
 
-def test_signing_in_connects_and_the_tool_works(lingxi):
+def test_signing_in_connects_and_the_tool_works(lingxi, caplog):
     authority, browser = _Authority(), _Browser()
     with _Service(authority) as service:
         lingxi["fake"] = _entry(service)
-        said = mcp_client.login("fake", browser)
+        with caplog.at_level(logging.DEBUG):
+            said = mcp_client.login("fake", browser)
         assert said == "「fake」登录好了，已经连上（1 个工具）。", said
+        quiet = [r.getMessage() for r in caplog.records if r.name.startswith("mcp.client") and r.levelno < logging.WARNING]
+        assert "已连接" in caplog.text and quiet == [], "库每连一次把会话的标识记一行（日志留 30 天），断线重连再各记一行：不记"
         assert len(browser.opened) == 1 and browser.opened[0].startswith(f"http://127.0.0.1:{service.port}/authorize?")
         assert len(authority.registered) == 1, "这个服务支持自动登记：登录的时候登记一次"
         assert mcp_client.call("fake", "shout", {"text": "hello"}) == "HELLO"
@@ -573,10 +576,10 @@ def test_secrets_are_hidden_before_anything_is_cut():
     assert "KKK" not in mcp_client._why(RuntimeError("连不上 https://a.invalid/mcp?api_key=" + "K" * 700))
 
 
-def _flow(endpoint):
-    """这次登录用的那个，上面记着库找到的服务信息：给没给登记的入口。"""
+def _flow(endpoint, found=True):
+    """这次登录用的那个，上面记着库找到的服务信息：给没给登记的入口。found=False：登录说明没拿到。"""
     from types import SimpleNamespace
-    return SimpleNamespace(context=SimpleNamespace(oauth_metadata=SimpleNamespace(registration_endpoint=endpoint)))
+    return SimpleNamespace(context=SimpleNamespace(oauth_metadata=SimpleNamespace(registration_endpoint=endpoint) if found else None))
 
 
 @pytest.mark.parametrize("endpoint, text, why", [
@@ -618,9 +621,22 @@ def test_bring_your_own_app_is_found_behind_a_cause_and_only_when_the_library_sa
     except RuntimeError as outer:
         got = mcp_auth.own_app_needed(outer, _flow(None))
     assert isinstance(got, mcp_auth.OwnAppNeeded) and f"http://127.0.0.1:{mcp_auth.DEFAULT_PORT}/callback" in str(got)
-    assert isinstance(mcp_auth.own_app_needed(OAuthRegistrationError("Registration failed: 404 Not Found")), mcp_auth.OwnAppNeeded), "不知道服务给没给入口：当没给"
     assert mcp_auth.own_app_needed(RuntimeError("Registration failed: 404 Not Found"), _flow(None)) is None, "别处来的同一句话不算"
     assert mcp_auth.own_app_needed(ValueError("x"), _flow(None)) is None and mcp_auth.own_app_needed(None) is None
+
+
+@pytest.mark.parametrize("auth", [_flow(None, found=False), None], ids=["没拿到登录说明", "没给这次登录用的那个"])
+def test_without_the_services_own_word_it_is_not_called_bring_your_own_app(auth):
+    """服务的登录说明没拿到时（那一步服务回 5xx，库不报错、接着去猜 /register），不知道它给没给登记的入口。
+    猜的那个不通，可能是它不让登记，也可能只是那一下没连上：不说死，先让再试一次——说成「要建应用」，用户就白跑一趟。"""
+    from mcp.client.auth import OAuthRegistrationError
+    got = mcp_auth.own_app_needed(OAuthRegistrationError(SLACK_404), auth, 40123)
+    assert type(got) is mcp_auth.LoginNeeded, "是「要登录」的一种说法，但不是「一定要自己建应用」"
+    assert str(got) == ("没拿到这个服务的登录说明，自动登记客户端也没成（回的是 404）。可能只是一时没连上：先再试一次；还是这样，多半是它不让自动登记，"
+                        "那要先在服务那边建一个应用，回调地址（Redirect URL）填 http://127.0.0.1:40123/callback，拿到 Client ID 和 Client Secret，用它们登录")
+    garbled = mcp_auth.own_app_needed(OAuthRegistrationError("Invalid registration response: expected value at line 1 column 1"), auth)
+    assert type(garbled) is mcp_auth.LoginNeeded and str(garbled).startswith("没拿到这个服务的登录说明，自动登记客户端也没成。可能只是一时没连上")
+    assert mcp_auth.own_app_needed(OAuthRegistrationError("Registration failed: 503 try later"), auth) is None, "服务一时的事：原样报"
 
 
 def test_the_librarys_own_error_record_is_one_line(caplog):
@@ -637,7 +653,7 @@ def test_the_librarys_own_error_record_is_one_line(caplog):
                 raise RuntimeError(text)
             except RuntimeError:
                 sdk.exception("OAuth flow error")
-        sdk.info("plain %s", "line")
+        sdk.warning("plain %s", "line")
         sdk.error("no exception here")
     page, keyed, plain, bare = [r for r in caplog.records if r.name == sdk.name]
     assert page.exc_info is None and page.exc_text is None and page.args is None
