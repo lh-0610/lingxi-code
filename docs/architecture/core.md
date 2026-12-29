@@ -116,7 +116,7 @@
 - **`config_apply.apply(changed)` 只管启动时定下来的东西**：其余配置本来就是用的时候读，reload 完就生效
   - 密钥 / 端点 / 各家模型清单 / 自定义模型变了（`_affects_models`：`*_API_KEY` `*_BASE_URL` `*_MODELS` `CUSTOM_MODELS`，排除 `RAG_` `WEB_SEARCH_` `BOCHA_`）→ `models.refresh_model_list()` **就地**重建 `BUILTIN_MODEL_LIST` / `MODEL_LIST`（`from .models import MODEL_LIST` 抄走的是同一个 list，换对象的话 agent 那边还指着旧表）并清 `_LLM_CACHE`；返回旧下标 → 新下标，按「类型 + model_id，显示名也同的优先」对；每个打开的会话的 `current_model_index` 对到新列表，模型被删掉的退回默认模型并报给界面；清 `agent._BOUND_LLM_CACHE`、重新激活当前模型。缓存键里没有密钥 / 端点，不清的话改了 key 还用旧客户端
   - 打码表 `secret_mask.refresh`，新填的 key 立刻进表
-  - `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `REMOTE_CONTROL` 变了 → 遥控轮询停掉重起。旧线程多半卡在 30s 长轮询里退不掉，轮询线程带**代数**（`telegram_poll._gen`），`shutdown` 让代数 +1，旧线程醒来发现不是自己的代就退，拿到的那批更新不处理，不会和新线程把同一条消息执行两遍
+  - `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `REMOTE_CONTROL` / `REMOTE_TELEGRAM_CONFIRM` 变了 → 遥控轮询停掉重起。旧线程多半卡在 30s 长轮询里退不掉，轮询线程带**代数**（`telegram_poll._gen`），`shutdown` 让代数 +1，旧线程醒来发现不是自己的代就退，拿到的那批更新不处理，不会和新线程把同一条消息执行两遍
   - `MCP_SERVERS` / `MCP_ENABLED`（新加的常量，原来总开关只有 mcp_client 自己读文件）变了 → 后台线程 `mcp_client.restart()`：按文件对一遍，只重连变了的（新加的、改了的、没连上的；删掉的停掉；没变又连着的不动，见 subsystems.md「重连时只动变了的」），再清绑定缓存让模型拿到新工具；连续改两次排队（锁），最后一次读到的是最新配置
   - `LSP_SERVERS` / `LSP_LANGUAGES` 变了 → 关掉正在跑的语言服务器，下次查定义按新配置起
 - **界面这一半**（`ConfigWatchMixin`）：设置对话框保存前重读一遍磁盘、只覆盖自己管的键（开着对话框时别处改的不会被盖掉），数字填错就列出来、什么都不写；保存后自己调 `config_apply.reload_and_apply`，窗口拿它的结果刷新模型按钮、提示「设置已保存，已生效」；模型被删、当前会话换了模型时提示换成了哪个。手改的那份隔一秒看一眼修改时间，变了就等 400ms（编辑器常常连写几次）重读；写坏了提示「格式不对，这次改动没有生效」、配置不动。两条路会撞（对话框保存也触发监视），重读比较的是值，第二次是空操作

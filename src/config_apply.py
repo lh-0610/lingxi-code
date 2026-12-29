@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 from . import config
 from .paths import logger
 
-_TELEGRAM_KEYS = frozenset({"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "REMOTE_CONTROL"})
+# REMOTE_TELEGRAM_CONFIRM：只开它（不开遥控）时轮询也要起着，收确认按钮的点击
+_TELEGRAM_KEYS = frozenset({"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "REMOTE_CONTROL", "REMOTE_TELEGRAM_CONFIRM"})
 _LSP_KEYS = frozenset({"LSP_SERVERS", "LSP_LANGUAGES"})
 _MCP_KEYS = frozenset({"MCP_SERVERS", "MCP_ENABLED"})
 # 模型列表 / 模型客户端跟着变的常量：密钥、端点、各家模型清单、自定义模型

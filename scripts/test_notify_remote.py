@@ -187,6 +187,145 @@ class TestRemoteBlocklist:
         assert _hits_remote_blocklist(path) is False, f"不应拦截: {path}"
 
 
+# ─────────────────────── 只开了「命令确认推送到手机」：按钮要点得动 ───────────────────────
+class _Updates:
+    text = ""
+
+    def __init__(self, result):
+        self.result, self.status_code = result, 200
+
+    def json(self):
+        return {"ok": True, "result": self.result}
+
+
+@pytest.fixture
+def poller(monkeypatch):
+    """telegram_poll，配好了 token 和 chat_id；轮询线程换成只记一笔的，不联网。poller.began 是起过几回。"""
+    from src import config, telegram_poll
+    monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "1:abc")
+    monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setattr(telegram_poll, "_thread", None)
+    monkeypatch.setattr(telegram_poll, "_running", False)
+    telegram_poll.began = []
+    monkeypatch.setattr(telegram_poll, "_poll_loop", lambda gen, base: telegram_poll.began.append(base))
+    yield telegram_poll
+    if telegram_poll._thread is not None:
+        telegram_poll._thread.join(5)
+    del telegram_poll.began
+
+
+@pytest.mark.parametrize("remote, confirm, starts", [(True, True, True), (True, False, True), (False, True, True), (False, False, False)],
+                         ids=["都开", "只开遥控", "只开确认推送", "都关"])
+def test_the_poller_runs_whenever_something_is_to_be_received(poller, monkeypatch, remote, confirm, starts):
+    """「命令确认推送到手机」默认开着，配了 token 确认就会推到手机上。轮询以前只跟着「启用遥控」起：
+    没开遥控的话按钮推得出去、点了没反应，电脑前没人时那张卡就一直等着。"""
+    from src import config
+    monkeypatch.setattr(config, "REMOTE_CONTROL", remote)
+    monkeypatch.setattr(config, "REMOTE_TELEGRAM_CONFIRM", confirm)
+    poll.start()
+    if poll._thread is not None:
+        poll._thread.join(5)
+    assert poll.began == (["https://api.telegram.org/bot1:abc"] if starts else [])
+
+
+@pytest.mark.parametrize("missing", ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"])
+def test_the_poller_needs_the_token_and_someone_to_listen_to(poller, monkeypatch, missing):
+    from src import config
+    monkeypatch.setattr(config, "REMOTE_CONTROL", True)
+    monkeypatch.setattr(config, missing, "")
+    poll.start()
+    assert poll._thread is None and poll.began == []
+
+
+@pytest.mark.parametrize("remote, takes_messages", [(False, False), (True, True)], ids=["遥控关着", "遥控开着"])
+def test_with_remote_control_off_only_buttons_are_taken(monkeypatch, remote, takes_messages):
+    """只为收按钮在轮询的时候，发来的消息不能当指令执行：用户没开遥控。按钮照收。"""
+    from src import config, telegram_poll
+    monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setattr(config, "REMOTE_CONTROL", remote)
+    updates = [{"update_id": 5, "message": {"from": {"id": 42}, "text": "删掉 build"}},
+               {"update_id": 6, "callback_query": {"id": "cb", "from": {"id": 42}, "data": "c:abc:a", "message": {"message_id": 9}}}]
+
+    def fake_get(url, params=None, timeout=None):
+        if params["offset"] == -1:
+            return _Updates([])
+        telegram_poll._running = False
+        return _Updates(updates)
+    said, pressed = [], []
+    monkeypatch.setattr(telegram_poll.httpx, "get", fake_get)
+    monkeypatch.setattr(telegram_poll, "_dispatch", said.append)
+    monkeypatch.setattr(telegram_poll, "_handle_callback_query", lambda cb: pressed.append(cb["data"]))
+    monkeypatch.setattr(telegram_poll, "_running", True)
+    monkeypatch.setattr(telegram_poll, "_offset", 0)
+    telegram_poll._poll_loop(telegram_poll._gen, "https://stub.invalid/botX")
+    assert pressed == ["c:abc:a"] and said == (["删掉 build"] if takes_messages else [])
+    assert telegram_poll._offset == 7, "不当指令的那条也算收过了，不会留到开了遥控以后再执行"
+
+
+def test_failing_again_and_again_slows_down_and_says_less(monkeypatch, caplog):
+    """同一个 bot 在别处也在收时每次都是 409：以前 5 秒一试、一试记一行。头几次照旧，之后一分钟一试、每 20 次记一行；
+    通了以后从头算。"""
+    import logging
+
+    from src import config, telegram_poll
+    monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "42")
+    answers = [409] * 45 + [200] + ["断了"] * 2
+
+    class Busy:
+        text = "Conflict: terminated by other getUpdates request"
+
+        def __init__(self, code):
+            self.status_code = code
+
+        def json(self):
+            return {"ok": True, "result": []}
+
+    def fake_get(url, params=None, timeout=None):
+        if params["offset"] == -1:
+            return _Updates([])
+        if not answers:
+            telegram_poll._running = False
+            return _Updates([])
+        now = answers.pop(0)
+        if now == "断了":
+            raise OSError("网断了")
+        return Busy(now)
+    waits = []
+    monkeypatch.setattr(telegram_poll.httpx, "get", fake_get)
+    monkeypatch.setattr(telegram_poll.time, "sleep", waits.append)
+    monkeypatch.setattr(telegram_poll, "_running", True)
+    with caplog.at_level(logging.WARNING):
+        telegram_poll._poll_loop(telegram_poll._gen, "https://stub.invalid/botX")
+    assert waits == [5] * 4 + [60] * 41 + [5] * 2, "头几次 5 秒一试，之后一分钟一试；通了一次以后从头算"
+    said = [r.getMessage() for r in caplog.records]
+    assert len(said) == 5 + 2 + 2 and said[0] == "getUpdates [409]: Conflict: terminated by other getUpdates request", "45 次失败只记 7 行"
+    assert said[4].endswith("（已经连着 5 次，之后隔得久一些再试）") and said[5].endswith("（已经连着 20 次，之后隔得久一些再试）") and said[7] == "Telegram 轮询异常: 网断了"
+
+
+def test_the_first_step_slows_down_the_same_way(monkeypatch, caplog):
+    """开头「跳过积压」那一步没成功不往下走，一直重试：同样是头几次 5 秒，之后一分钟，日志少记。"""
+    import logging
+
+    from src import telegram_poll
+    left = [7]
+
+    class Busy:
+        status_code, text = 409, "Conflict"
+
+    def fake_get(url, params=None, timeout=None):
+        left[0] -= 1
+        if left[0] < 0:
+            telegram_poll._running = False
+        return Busy()
+    waits = []
+    monkeypatch.setattr(telegram_poll.httpx, "get", fake_get)
+    monkeypatch.setattr(telegram_poll.time, "sleep", waits.append)
+    monkeypatch.setattr(telegram_poll, "_running", True)
+    with caplog.at_level(logging.WARNING):
+        assert telegram_poll._skip_backlog(telegram_poll._gen, "https://stub.invalid/botX") is False
+    assert waits == [5] * 4 + [60] * 4 and len(caplog.records) == 5
+
+
 # ─────────────────────── 启动时开始收 ───────────────────────
 def test_the_poller_starts_when_the_window_opens(monkeypatch):
     """删掉 Qt 界面以前是 main.py 起的轮询，迁到 Electron 时那一句丢了：只有改了设置才开始收，重启以后手机上发什么都没反应。"""

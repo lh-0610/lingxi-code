@@ -2,6 +2,11 @@
 
 httpx getUpdates long-polling（timeout=30），只认自己的 chat_id。
 同一时刻只允许一个远程任务——正在生成时回"忙"。
+
+收两样东西：发来的消息（遥控的指令）和确认按钮的点击。**开了哪样收哪样**：
+- 「启用遥控」开着：消息和按钮都收。
+- 只开了「命令确认推送到手机」（默认就开着，配了 token 就会往手机上推确认）：只收按钮，发来的消息不当指令。
+  以前轮询只跟着「启用遥控」起，这种配法下按钮推得出去、点了没反应。
 """
 import threading
 import time
@@ -20,6 +25,16 @@ _offset = 0               # getUpdates offset
 # 退不掉；它醒来一看代数不是自己的就退，不会和新线程一起收消息（同一条消息执行两遍）。
 _gen = 0
 _RETRY_S = 5              # 请求失败后隔几秒再试
+_SLOW_AFTER = 5           # 连着失败这么多次以后，隔得久一些再试（_RETRY_S 的 12 倍），日志也少记
+
+
+def _failed(fails: int, text: str) -> float:
+    """又失败了一次（连着第 fails 次）：记一句，返回隔多久再试。
+    同一个 bot 在别处也在收（另一个灵犀开着、设了 webhook）时每次都是 409，网断了每次都连不上：
+    一直 5 秒一试、一试一行，一天一万多行。头几次照旧，之后一分钟一试，每 20 次记一行。"""
+    if fails <= _SLOW_AFTER or fails % 20 == 0:
+        logger.warning(text + (f"（已经连着 {fails} 次，之后隔得久一些再试）" if fails >= _SLOW_AFTER else ""))
+    return _RETRY_S if fails < _SLOW_AFTER else _RETRY_S * 12
 
 
 # ─── 内部分发 ────────────────────────────────────────────────────────────────────
@@ -91,7 +106,9 @@ def _skip_backlog(my_gen: int, base_url: str) -> bool:
     开机自启时网络往往还没通，这一步失败又照常往下走的话，网络一通 offset=0 会把积压整批收下来执行。
     返回 False = 等的时候被停掉 / 换了新一代线程。"""
     global _offset
+    fails = 0
     while _running and _gen == my_gen:
+        fails += 1
         try:
             r = httpx.get(f"{base_url}/getUpdates", params={"offset": -1, "timeout": 0}, timeout=10)
             data = r.json() if r.status_code == 200 else {}
@@ -102,19 +119,20 @@ def _skip_backlog(my_gen: int, base_url: str) -> bool:
                     _offset = data["result"][-1]["update_id"] + 1
                     logger.info(f"Telegram 跳过启动前积压，offset 从 {_offset} 开始")
                 return True
-            logger.warning(f"Telegram 跳过积压失败 [{r.status_code}]，稍后重试: {r.text[:200]}")
+            wait = _failed(fails, f"Telegram 跳过积压失败 [{r.status_code}]，稍后重试: {r.text[:200]}")
         except Exception as e:
-            logger.warning(f"Telegram 跳过积压失败，稍后重试: {e}")
-        time.sleep(_RETRY_S)
+            wait = _failed(fails, f"Telegram 跳过积压失败，稍后重试: {e}")
+        time.sleep(wait)
     return False
 
 
 def _poll_loop(my_gen: int = 0, base_url: str = ""):
     global _offset, _running
     base_url = base_url or _BASE_URL
-    logger.info("Telegram 遥控轮询线程已启动")
+    logger.info("Telegram 轮询线程已启动" + ("" if config.REMOTE_CONTROL else "（遥控关着，只收确认按钮）"))
     if not _skip_backlog(my_gen, base_url):
         return
+    fails = 0                 # 连着失败了几次
     while _running and _gen == my_gen:
         try:
             r = httpx.get(
@@ -123,9 +141,10 @@ def _poll_loop(my_gen: int = 0, base_url: str = ""):
                 timeout=35,
             )
             if r.status_code != 200:
-                logger.warning(f"getUpdates [{r.status_code}]: {r.text[:200]}")
-                time.sleep(_RETRY_S)
+                fails += 1
+                time.sleep(_failed(fails, f"getUpdates [{r.status_code}]: {r.text[:200]}"))
                 continue
+            fails = 0
 
             if _gen != my_gen:
                 break   # 等这一轮的时候配置改了、换了新线程：这批更新留给新线程收
@@ -144,7 +163,7 @@ def _poll_loop(my_gen: int = 0, base_url: str = ""):
                     continue
 
                 msg = upd.get("message")
-                if not msg:
+                if not msg or not config.REMOTE_CONTROL:  # 遥控关着（只为收按钮在轮询）：发来的消息不当指令
                     continue
                 # 白名单校验【发消息的人】 from.id（群组场景下比 chat.id 更严，私聊等价）
                 sender_id = str(msg.get("from", {}).get("id", ""))
@@ -160,8 +179,8 @@ def _poll_loop(my_gen: int = 0, base_url: str = ""):
             pass  # 长轮询超时是正常的
         except Exception as e:
             if _running:
-                logger.warning(f"Telegram 轮询异常: {e}")
-                time.sleep(_RETRY_S)
+                fails += 1
+                time.sleep(_failed(fails, f"Telegram 轮询异常: {e}"))
 
 
 # ─── 公开 API ──────────────────────────────────────────────────────────────────
@@ -170,11 +189,11 @@ def start():
     """启动轮询守护线程。可安全重复调用。"""
     global _thread, _running, _BASE_URL
 
-    if not config.TELEGRAM_BOT_TOKEN:
-        logger.info("未配置 telegram_bot_token，遥控轮询不启动")
+    if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
+        logger.info("没配 telegram_bot_token / telegram_chat_id，Telegram 轮询不启动")       # 没有 chat_id 谁发的都不认，收了也白收
         return
-    if not config.REMOTE_CONTROL:
-        logger.info("remote_control=false，遥控轮询不启动")
+    if not (config.REMOTE_CONTROL or config.REMOTE_TELEGRAM_CONFIRM):
+        logger.info("遥控和「命令确认推送到手机」都关着，Telegram 轮询不启动")
         return
     if _thread is not None and _thread.is_alive():
         return  # 已在运行

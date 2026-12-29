@@ -151,6 +151,7 @@ def test_stale_poll_thread_drops_updates_after_restart(monkeypatch):
     monkeypatch.setattr(poll.httpx, "get", fake_get)
     monkeypatch.setattr(poll, "_dispatch", dispatched.append)
     monkeypatch.setattr(poll.config, "TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setattr(poll.config, "REMOTE_CONTROL", True)
     monkeypatch.setattr(poll, "_running", True)
     monkeypatch.setattr(poll, "_gen", 3)
     poll._poll_loop(3, "https://api.telegram.org/botX")
@@ -169,6 +170,10 @@ def test_telegram_restarts_only_when_its_settings_change(monkeypatch):
                                    "notify": {"telegram_bot_token": "1:abc", "telegram_chat_id": "9"},
                                    "remote_control": {"enabled": True}})
     assert events == ["stop", "start"]
+    config_apply.reload_and_apply({"agent_max_rounds": 11,
+                                   "notify": {"telegram_bot_token": "1:abc", "telegram_chat_id": "9"},
+                                   "remote_control": {"enabled": True, "telegram_confirm": False}})
+    assert events == ["stop", "start"] * 2, "「命令确认推送到手机」开关变了也要重起：只开它的时候轮询是为了收按钮"
 
 
 def test_mcp_reconnects_when_servers_or_switch_change(monkeypatch):

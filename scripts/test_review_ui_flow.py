@@ -245,6 +245,7 @@ def test_backlog_is_skipped_even_if_the_first_request_fails(monkeypatch):
     """开机时网络还没通：跳过积压要重试到成功，不能拿 offset=0 把离线期间的消息全执行一遍。"""
     received, calls = [], []
     monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setattr(config, "REMOTE_CONTROL", True)
     monkeypatch.setattr(state, "ui_ref", type("UI", (), {
         "submit_from_remote": lambda self, text: received.append(text)})())
     old = [{"update_id": 100, "message": {"from": {"id": 42}, "text": "昨天的：删掉 build"}},
