@@ -152,13 +152,14 @@ class _App:
             self.p.wait(QUIT_S)
         except subprocess.TimeoutExpired:
             _kill(self.p)
-        for _ in range(20):                      # 子进程比主进程晚一点点放手
+        for _ in range(50):                      # 子进程比主进程晚一点点放手；机器忙的时候不止一点点（删得掉就只走一遍）
             shutil.rmtree(self.folder, ignore_errors=True)
             if not os.path.exists(self.folder):
                 break
             time.sleep(0.1)
         else:
             logger.warning(f"浏览器的临时文件夹没删干净：{self.folder}")
+        _sweep()                                 # 起的时候没删掉的（上一个刚被杀，它的文件还被占着）：这会儿再扫一遍，不等到下下次
         self._gone = True
         atexit.unregister(self.close)
 

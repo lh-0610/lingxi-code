@@ -381,6 +381,26 @@ def test_leftovers_of_dead_runs_are_swept(tmp_path, monkeypatch):
     assert sorted(os.listdir(tmp_path)) == sorted([f"lingxi_browser_{os.getpid()}_b", "lingxi_browser_x_c", "别人的"])
 
 
+def test_closing_sweeps_again_what_could_not_be_removed_at_the_start(tmp_path, monkeypatch):
+    """上一个刚连帮手一起被杀，它的临时文件夹里还有文件被占着（句柄晚一点才放、杀毒软件正在扫）：起的时候那一遍删不掉，
+    删不掉也不出声。收尾的时候再扫一遍，不留到下下次——全量测试里机器忙的时候就这样剩过一个（2026-12-29）。"""
+    import io
+    import threading
+    monkeypatch.setattr(electron_app.tempfile, "gettempdir", lambda: str(tmp_path))
+    gone = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL, creationflags=QUIET)
+    gone.wait()
+    left, mine = tmp_path / f"lingxi_browser_{gone.pid}_a", tmp_path / f"lingxi_browser_{os.getpid()}_b"
+    left.mkdir(), mine.mkdir()
+    with open(left / "busy", "w"):                       # 占着：这时候删不掉
+        electron_app._sweep()
+        assert left.exists() == (os.name == "nt")
+    app = object.__new__(electron_app._App)
+    app.folder, app.engine, app.printer, app._lock, app._leaving, app._gone = str(mine), None, None, threading.Lock(), False, False
+    app.p = types.SimpleNamespace(stdin=io.BytesIO(), wait=lambda secs=None: 0)
+    app.close()
+    assert not mine.exists() and not left.exists()
+
+
 def test_closing_still_works_after_the_registration_was_dropped(monkeypatch):
     """同一个进程里别的用例收尾时把引擎的登记放掉了，Electron 却还开着接着用：关浏览器得真的说给它听，不能悄悄什么也不做。"""
     from src.browser import page, shell_engine
