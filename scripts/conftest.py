@@ -27,6 +27,44 @@ if sys.platform == "win32":
     ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
 
 
+def _new_files_are_mine() -> bool:
+    """这个进程往后新建的文件归用户本人，不归「管理员组」。改成了、或者本来就不用改，返回 True。
+
+    带着管理员权限时（关了 UAC 的电脑、CI 的运行机），Windows 把新建的东西记在管理员组名下。tmp_path、tempfile.mkdtemp 建的
+    文件夹又只给「归谁的那个」和管理员（Python 3.13 起 0o700 在 Windows 上算数），灵犀去掉管理员权限起的命令就进不去：
+    真跑命令、跑 git、跑钩子的用例全报「当前目录无效」「Permission denied」。2026-12-29 CI 上 607 条就是这么挂的，
+    本机从 PowerShell 跑也一样。以前在本机一直是过的，只因为是从 Git Bash 起的——它的运行库会把「新文件归谁」改成用户本人，
+    起出来的 python 跟着继承。这里自己改，不靠从哪个终端起；必须在下面建临时文件夹之前。
+
+    真用户的项目文件夹是平常建的（权限从上一层继承，用户本人进得去），所以这是测试自己的环境问题。产品自己建了交给命令用的
+    临时文件夹另有办法（win_rights.workdir），那条路由 test_win_rights 把文件夹改到管理员组名下来测。
+    """
+    if sys.platform != "win32":
+        return True
+    from ctypes import wintypes as w
+    k, a = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
+    k.GetCurrentProcess.restype = w.HANDLE
+    k.CloseHandle.argtypes = [w.HANDLE]
+    a.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)]
+    a.GetTokenInformation.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)]
+    a.SetTokenInformation.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    token, size = w.HANDLE(), w.DWORD()
+    if not a.OpenProcessToken(k.GetCurrentProcess(), 0x0008 | 0x0080, ctypes.byref(token)):       # 看、改默认值
+        return False
+    try:
+        a.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))                               # TokenUser
+        user = ctypes.create_string_buffer(size.value)
+        if not a.GetTokenInformation(token, 1, user, size, ctypes.byref(size)):
+            return False
+        me = ctypes.c_void_p(ctypes.cast(user, ctypes.POINTER(ctypes.c_void_p))[0])
+        return bool(a.SetTokenInformation(token, 4, ctypes.byref(me), ctypes.sizeof(me)))          # TokenOwner
+    finally:
+        k.CloseHandle(token)
+
+
+NEW_FILES_ARE_MINE = _new_files_are_mine()
+
+
 class _NoQt(importlib.abc.MetaPathFinder):
     """界面 2026-12-25 起不再有 Qt。开发机上多半还装着 PySide6：谁又用上了当场报错，不等到别人的机器上才发现。"""
 

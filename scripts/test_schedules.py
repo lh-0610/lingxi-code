@@ -361,7 +361,7 @@ def test_new_files(tmp_path):
     (folder / "新.pdf").write_text("x")
     (folder / "表.xlsx").write_text("x")
     assert eye(times=1) == []
-    (folder / "新.pdf").write_text("还在往里写")
+    (folder / "新.pdf").write_text("还在往里写", encoding="utf-8")
     assert eye(times=1) == [] and eye(times=1) == [task], "还在变就再等一眼"
     why = schedules.get(task)["why"]
     assert "2 个文件" in why and "新.pdf" in why and "表.xlsx" in why and "旧.pdf" not in why
@@ -438,7 +438,7 @@ def test_a_file_that_never_settles_does_not_hold_up_the_rest(tmp_path):
     """文件夹里有个日志一直在写：别的文件照样叫得起来，只是多等两分钟。"""
     task = put(repeat="files", folder=str(tmp_path))
     ran = []
-    with open(tmp_path / "app.log", "w") as log:
+    with open(tmp_path / "app.log", "w", encoding="utf-8") as log:
         for n in range(30):
             log.write("一行\n" * 50)
             log.flush()
@@ -540,7 +540,7 @@ def test_changed_or_switched_off_while_looking(tmp_path, monkeypatch):
     a.mkdir()
     b.mkdir()
     for n in "123":
-        (b / n).write_text("早就有")
+        (b / n).write_text("早就有", encoding="utf-8")
     task = put(repeat="files", folder=str(a))
     eye()
     really = schedules._look
