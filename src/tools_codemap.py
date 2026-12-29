@@ -90,14 +90,19 @@ def _file_selected(fname: str, extensions, patterns) -> bool:
 
 def _iter_project_files(root: str, extensions: tuple | None = (".py",), max_file_size: int = 0,
                         *, patterns=None):
-    """跳过噪声目录的遍历兜底；max_file_size <= 0 时用默认大小上限。"""
+    """跳过噪声目录的遍历兜底；max_file_size <= 0 时用默认大小上限。被限定了范围的会话（子 Agent）不顺着
+    目录联接、符号链接列到范围外面去（stays_in_reach）。"""
+    from .tools_common import stays_in_reach
     _max = max_file_size if max_file_size > 0 else _SEARCH_MAX_FILE_SIZE
+    stays = stays_in_reach()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not _is_noise_dir(d)]
         for fname in filenames:
             if not _file_selected(fname, extensions, patterns):
                 continue
             abs_path = os.path.join(dirpath, fname)
+            if stays is not None and not stays(abs_path):
+                continue
             try:
                 if os.path.getsize(abs_path) > _max:
                     continue

@@ -60,6 +60,17 @@ def file_symbols(abs_path: str, text: str) -> list[dict]:
 
 def project_files(root: str, exts=None, *, patterns=None, include_ignored: bool = False,
                   named: bool = False):
+    """按 Git 清单枚举 (绝对路径, 相对路径)，见 _project_files。被限定了范围的会话（子 Agent）只拿到实际还在范围里的：
+    项目里的目录联接、符号链接指到外面的，不顺着列出去（tools_common.stays_in_reach）。"""
+    from .tools_common import stays_in_reach
+    stays = stays_in_reach()
+    for abs_path, rel in _project_files(root, exts, patterns=patterns, include_ignored=include_ignored, named=named):
+        if stays is None or stays(abs_path):
+            yield abs_path, rel
+
+
+def _project_files(root: str, exts=None, *, patterns=None, include_ignored: bool = False,
+                   named: bool = False):
     """按 Git 清单枚举 (绝对路径, 相对路径)；patterns 优先于 exts，include_ignored 改用遍历。
 
     named=True 表示 root 是用户点名的子目录：它是不是"被忽略的目录"按"在里面新建一个
@@ -133,7 +144,7 @@ def _submodule_files(root: str, rel: str, exts, patterns):
     if (any(_is_noise_dir(p) for p in parts) or not os.path.exists(os.path.join(path, ".git"))
             or not os.path.realpath(path).startswith(real_root)):     # 目录联接指回外面 / 上级：会绕圈
         return
-    for abs_path, inner in project_files(path, exts, patterns=patterns):
+    for abs_path, inner in _project_files(path, exts, patterns=patterns):
         yield abs_path, f"{rel}/{inner}"
 
 

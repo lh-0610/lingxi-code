@@ -7,6 +7,7 @@
 - **固定合并身份**：创建时解析 `base_sha`，创建分支与最终净补丁使用同一 SHA；`project_path` 明确记录原始 checkout。元数据存入隔离区真实 Git admin 目录的 `lingxi-worktree.json`，不进入用户 diff。支持已有 linked worktree 作为项目，不从 common Git dir 猜目标。
 - **恢复与兼容**：缺失/损坏元数据或身份变化时保留隔离区，拒绝自动恢复/合并，仍允许用户显式丢弃。旧版隔离区不猜基点自动迁移。`worktree.changed_files()` 使用临时 index 获取已提交、未提交和未跟踪净变化；读取失败不能伪装成没有改动。
 - 子 Agent 是 `is_subagent=True` 的会话，`ui_ref=None`（不弹前台确认）；文件/命令严格限定在自己 worktree（`tools_common._subagent_path_rejection` / `_subagent_command_rejection` best-effort 沙箱）
+- **扫的时候也不顺着链接出去**（`tools_common.stays_in_reach`，2026-12-29）。点名一个路径时 `_subagent_path_rejection` 按它实际在哪判，项目里指到外面的目录联接会被拒绝；可搜索、代码地图、找定义 / 找引用是先列出一批文件再去读，从项目根一扫就顺着联接读出去了（真跑过：`search_files`、`code_map`、`find_definition` 三个都读到了）。现在「列出一批文件再去读」的地方（`code_graph.project_files`、`tools_codemap._iter_project_files`）和 jedi / 语言服务器报回来的结果（`tools_nav._reach`）都过这一道：文件实际落在 worktree 和准它读的地方（`also_reads`）之外的不要，文件本身是指到外面的符号链接也不要。**只管被限定了范围的会话**——主会话读哪儿都行，照旧跟着联接走；联接指的还是范围里面的（pnpm 的 node_modules 那种）照旧跟。本来就在 worktree 外面的位置（标准库、装的包）照给：只是一个位置，它的读文件工具读不到。
 - **后台运行、发消息、续跑**（2026-12-14，对标 Codex 的 spawn_agent / send_message / wait_agent / stop_agent、Qwen Code 的 agent / send_message、Cline 团队工具）。原来 `spawn_agents` 只能一次性等全部跑完，主 Agent 这期间什么都做不了，没跑完的隔离区留着却没法接着做：
   - **注册表**：`Session.child_agents`（编号 a1、a2… → `_ChildRun`），只在内存里，重启后不在（隔离区留在磁盘上，照旧可显式丢弃）。并发由进程级 `_SEMAPHORE` 封顶（`_MAX_CONCURRENT`=4），排不上的显示「排队等名额」。
   - **时限从拿到名额起算**（`_TIMEOUT_SECONDS`），由每个父会话一个的监视线程负责：父停止 → 子跟着停；超时 → 请求停止并记超时。`wait=True` 总共等 `_TIMEOUT_SECONDS × 批数 + _STUCK_GRACE`，到点还没结束的（卡在工具里不理停止、或一直排队没开跑）按超时收回、不合并——等不来的不能一直等。

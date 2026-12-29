@@ -278,6 +278,26 @@ def _subagent_path_rejection(path: str, target: str = "path") -> str:
     return ""
 
 
+def stays_in_reach():
+    """给一个判断：从目录里往下扫出来的这个文件，实际还在不在这个会话够得着的地方。读哪儿都行的会话（不是子 Agent）返回 None。
+
+    子 Agent 只能碰自己的 worktree（和准它读的那几处）：点名一个路径时 _subagent_path_rejection 按它实际在哪判。可项目里的
+    目录联接、符号链接能指到外面——点名那个路径会被拒绝，从项目根一扫（搜索、代码地图、找定义）却顺着读出去了。
+    凡是「列出一批文件再去读」的地方都过这一道。按目录记着，不每个文件都问系统。"""
+    root = _current_subagent_worktree()
+    if root is None:
+        return None
+    roots = [r for r in (root, *getattr(_session.current_session(), "also_reads", ())) if r]
+    seen = {}
+
+    def stays(path: str) -> bool:
+        folder = os.path.dirname(os.path.abspath(path))
+        if folder not in seen:
+            seen[folder] = any(_path_inside(folder, r) for r in roots)
+        return seen[folder] and (not os.path.islink(path) or any(_path_inside(path, r) for r in roots))
+    return stays
+
+
 def _subagent_command_rejection(command: str, cwd: str | None = None) -> str:
     root = _current_subagent_worktree()
     if root is None:

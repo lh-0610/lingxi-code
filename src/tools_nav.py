@@ -37,6 +37,26 @@ def _locate_all_symbols(src: str, name: str):
     return out
 
 
+def _reach():
+    """给一个判断：jedi / 语言服务器报回来的这个文件，能不能给这个会话看。读哪儿都行的会话一律能。
+    子 Agent：写在它 worktree 里、实际却落在外面的（顺着目录联接、符号链接走出去的）不给——找引用还要打开那个文件看在哪个
+    函数里。本来就在 worktree 外面的（标准库、装的包）照给：只是一个位置，它的读文件工具读不到。"""
+    from .tools_common import _current_subagent_worktree, stays_in_reach
+    stays = stays_in_reach()
+    if stays is None:
+        return lambda file: True
+    root = os.path.normcase(os.path.abspath(_current_subagent_worktree() or os.sep))
+
+    def ok(file) -> bool:
+        full = os.path.normcase(os.path.abspath(str(file)))
+        try:
+            written_inside = os.path.commonpath([full, root]) == root
+        except ValueError:                               # 不在一个盘上
+            written_inside = False
+        return not written_inside or stays(full)
+    return ok
+
+
 def _fmt_jedi_name(n, root):
     """把 jedi Name 格式化成一行：相对路径:行  [类型]  描述。"""
     mp = str(n.module_path) if n.module_path else "?"
@@ -145,8 +165,10 @@ def find_definition(name: str, path: str = "", line: int = 0) -> str:
                     f"留空 path 可在整个项目搜该符号定义。")
     else:
         names = list(proj.search(name))
-        if not names:
-            return f"没找到 `{name}` 的定义。"
+    ok = _reach()
+    names = [n for n in names if not n.module_path or ok(n.module_path)]
+    if not names:
+        return f"没找到 `{name}` 的定义。"
     return f"`{name}` 的定义（jedi）：\n" + "\n".join(_fmt_jedi_name(n, root) for n in names[:10])
 
 
@@ -295,7 +317,9 @@ def _references(name, path, line):
             try:
                 from . import lsp_client
                 if resp := lsp_client.references(name, resolved, at, col):
-                    return [(loc["file"] if os.path.isabs(loc["file"]) else os.path.join(proj_dir, loc["file"]), loc["line"]) for loc in resp], "LSP", proj_dir
+                    ok = _reach()
+                    found = [(loc["file"] if os.path.isabs(loc["file"]) else os.path.join(proj_dir, loc["file"]), loc["line"]) for loc in resp]
+                    return [(file, at_line) for file, at_line in found if ok(file)], "LSP", proj_dir
             except Exception:
                 pass                                     # LSP 不可用，继续降级
         # 非 Python 文件：LSP 没命中就别用 jedi 硬解析（它只懂 Python）
@@ -320,9 +344,11 @@ def _references(name, path, line):
             return (f"在 {path} 里没找到 `{name}` 的可解析引用（可能只是注释/字符串里提到它）；"
                     f"留空 path 可先在全项目定位定义再找引用。")
     else:
-        defs = list(proj.search(name))
+        ok = _reach()
+        defs = [d for d in proj.search(name) if not d.module_path or ok(d.module_path)]
         if not defs:
             return f"项目里没找到符号 `{name}`，无引用可查。"
         with jedi_sees_all():
             refs = jedi.Script(path=str(defs[0].module_path), project=proj).get_references(defs[0].line, defs[0].column, include_builtins=False)
-    return [(str(r.module_path), r.line) for r in refs if r.module_path], _jedi_note(proj_dir, name), proj_dir
+    ok = _reach()
+    return [(str(r.module_path), r.line) for r in refs if r.module_path and ok(r.module_path)], _jedi_note(proj_dir, name), proj_dir
