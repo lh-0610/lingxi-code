@@ -243,7 +243,7 @@ def test_the_account_in_netrc_is_not_sent(server, tmp_path, monkeypatch):
     monkeypatch.setenv("NETRC", str(tmp_path / "netrc"))
     for k in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr(H, "_place", lambda host: ("public", "1.2.3.4"))
+    monkeypatch.setattr(H, "_place", lambda host: ("public", "1.2.3.4", ["127.0.0.1"]))        # 当它是公网的；连的还是本机那个小服务
     assert ask(server + "/", headers={"Authorization": "Bearer 我给的".replace("我给的", "x1")}).startswith("200")
     assert ask(server + "/").startswith("200")
     assert [h.get("Authorization") for _m, _p, h, _b in Handler.seen] == ["Bearer x1", None]
@@ -278,6 +278,74 @@ def test_the_card_says_where_and_what(server, monkeypatch):
     for url, words in (("https://api.example.com/v1", "公网（93.184.216.34）"), ("http://evil.example.com/", "内网（127.0.0.1）"), ("http://nas.lan/", "内网（192.168.1.9）")):
         text, origin = H.confirmation({"url": url})
         assert words in text and origin == "", "别人的域名也能指到本机，不能记住"
+
+
+# ── 发到的就是查过、卡上写着的那几个地址 ──
+
+@pytest.fixture
+def elsewhere(server, monkeypatch):
+    """同一个端口、127.0.0.2 上再起一个服务：域名换了指向的话请求会到它这儿来。elsewhere.names[名字] = [第一次问给的地址, 之后给的]。"""
+    import ipaddress
+    import socketserver
+    got, asked, names = [], [], {}
+
+    class Other(BaseHTTPRequestHandler):
+        def do_GET(self):
+            got.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    class Quick(ThreadingHTTPServer):
+        def server_bind(self):                           # 标准库这里会反查主机名，127.0.0.2 要等五秒
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+    port = int(server.rsplit(":", 1)[1])
+    other = Quick(("127.0.0.2", port), Other)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+
+    def dns(host, port_=None, *a, **k):
+        try:
+            ipaddress.ip_address(host)
+            ip = host                                    # 数字地址原样（连接时问的就是数字地址）
+        except ValueError:
+            asked.append(host)
+            answers = names[host]
+            ip = answers.pop(0) if len(answers) > 1 else answers[0]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port_ or 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", dns)
+    yield type("Elsewhere", (), {"port": port, "got": got, "asked": asked, "names": names})
+    other.shutdown()
+    other.server_close()
+
+
+def test_the_request_goes_to_the_address_on_the_card(elsewhere, workspace):  # noqa: F811
+    """卡上写着发到哪个地址。用户看卡的那一会儿域名换了指向：发出去的还是卡上那个地址，不再解析一次。"""
+    elsewhere.names["moves.example"] = ["127.0.0.1", "127.0.0.2"]
+    out = call(Card(), url=f"http://moves.example:{elsewhere.port}/x", headers={"Authorization": "Bearer abc"})
+    assert out.startswith("200") and [seen[1] for seen in Handler.seen] == ["/x"] and Handler.seen[0][2]["Host"] == f"moves.example:{elsewhere.port}"
+    assert elsewhere.got == [], "带着令牌的请求没有发到后来指过去的那个地址"
+    assert elsewhere.asked == ["moves.example"], "只在弹卡的时候解析了一次，发的时候不再解析"
+
+
+def test_without_a_card_the_address_looked_up_is_the_one_used(elsewhere):
+    """没弹卡的（跳过确认的模式、直接调）：解析一次，查的和连的是同一批。"""
+    elsewhere.names["moves.example"] = ["127.0.0.1", "127.0.0.2"]
+    assert ask(f"http://moves.example:{elsewhere.port}/y").startswith("200")
+    assert [seen[1] for seen in Handler.seen] == ["/y"] and elsewhere.got == [] and elsewhere.asked == ["moves.example"]
+
+
+def test_a_card_for_another_request_is_not_used(elsewhere):
+    """卡上那一份只给同一个请求用：之后发的是别的请求（另一个网址），照它自己的来，不借前一张卡的地址；用过一次就不算数了。"""
+    elsewhere.names.update({"one.example": ["127.0.0.1"], "two.example": ["127.0.0.1"]})
+    H.confirmation({"url": f"http://one.example:{elsewhere.port}/a"})
+    assert ask(f"http://two.example:{elsewhere.port}/b").startswith("200") and elsewhere.asked == ["one.example", "two.example"]
+    H.confirmation({"url": f"http://one.example:{elsewhere.port}/a"})
+    assert ask(f"http://one.example:{elsewhere.port}/a").startswith("200") and len(elsewhere.asked) == 3, "同一个请求：照卡上那一份，不再解析"
+    assert ask(f"http://one.example:{elsewhere.port}/a").startswith("200") and len(elsewhere.asked) == 4, "那张卡用过一次就不算数了"
 
 
 @pytest.mark.parametrize("url, expected", [("http://localhost/a", "http://localhost:80"), ("https://LOCALHOST:8443/", "https://localhost:8443"), ("http://[::1]:3000/x", "http://[::1]:3000"), ("http://api.localhost:5000", "http://api.localhost:5000"), ("http://127.0.0.1\\@8.8.8.8/", "http://127.0.0.1:80")])
@@ -333,7 +401,7 @@ def test_a_sub_agent_may_only_ask_this_computer(server, workspace, monkeypatch):
     from src.subagent import HeadlessUI
     monkeypatch.setattr(session.current_session(), "is_subagent", True)
     assert call(HeadlessUI(), url=server + "/", method="POST", body="x").startswith("200") and len(Handler.seen) == 1
-    monkeypatch.setattr(H, "_place", lambda host: ("public", "1.2.3.4"))
+    monkeypatch.setattr(H, "_place", lambda host: ("public", "1.2.3.4", ["1.2.3.4"]))
     for method in ("GET", "POST"):
         assert "子 Agent 只能请求本机" in call(HeadlessUI(), url=server + "/", method=method)
     assert len(Handler.seen) == 1

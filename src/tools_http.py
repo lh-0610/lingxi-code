@@ -6,10 +6,13 @@
   记的是「协议://主机:端口」。发到公网的每次都要看一眼：请求可能花钱、改数据、把东西发出去。
 - **不跟着跳转**：同意的是这个地址，跳到哪由模型看了 Location 再说。
 - **卡上写的就是发出去的**：不带用户 `.netrc` 里的账号（`_proxies`）。子 Agent 没人点卡，只许它调本机的（`streaming._no_one_to_ask`）。
+  地址也是：卡上写着「发到公网（某地址）」，请求就连那几个地址（`_shown` 记着卡上那一份，`tools_web._Pin` 钉住），不在发的时候
+  再解析一次——域名可以在用户看卡的那一会儿换个指向。没弹卡的（记住了的本机地址、跳过确认的模式）解析一次，查的和连的是同一批。
 - 云主机的元数据地址（169.254.x.x 这一段）一律不发：那里能拿到整台机器的凭证。
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json as _json
 import os
@@ -24,7 +27,7 @@ from langchain_core.tools import tool
 from . import state
 from .paths import logger
 from .tools_common import fence
-from .tools_web import _canonical_url, _decode_body, _not_public, _safe_close
+from .tools_web import _canonical_url, _decode_body, _not_public, _Pin, _safe_close
 
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 MAX_BYTES = 2 * 1024 * 1024
@@ -33,16 +36,20 @@ _HIDE = re.compile(r"authorization|cookie|token|secret|key|password", re.I)
 _SHOW_HEADERS = ("content-type", "content-length", "location", "set-cookie", "www-authenticate", "retry-after", "allow", "etag", "access-control-allow-origin", "x-request-id")
 
 
+_shown, _lock = {}, threading.Lock()             # 会话 → 确认卡上写的那一份（_read 的结果）
+
+
 class _Bad(Exception):
     """发不了，说明直接给模型看。"""
 
 
 def _place(host) -> tuple:
-    """这个主机在哪：(local 本机 / inner 内网 / public 公网, 解析到的地址)。"""
+    """这个主机在哪：(local 本机 / inner 内网 / public 公网, 解析到的地址——给人看的, 同一批地址——照解析出来的先后，连的时候用)。"""
     if host.lower() == "localhost" or host.lower().endswith(".localhost"):
-        return "local", "127.0.0.1"
+        return "local", "127.0.0.1", []
     try:
-        found = {ipaddress.ip_address(info[4][0].split("%")[0]) for info in socket.getaddrinfo(host, None)}
+        order = list(dict.fromkeys(info[4][0].split("%")[0] for info in socket.getaddrinfo(host, None)))
+        found = {ipaddress.ip_address(one) for one in order}
     except (OSError, ValueError, UnicodeError):
         raise _Bad(f"找不到主机 {host}") from None
     for ip in found:
@@ -52,8 +59,8 @@ def _place(host) -> tuple:
     shown = "、".join(sorted(map(str, found)))
     if all(ip.is_loopback for ip in found):
         # 名字解析到本机的不算「本机地址」：别人的域名也能指过来，不能记住它
-        return ("local" if _is_literal(host) else "inner"), shown
-    return ("inner" if any(_not_public(ip) for ip in found) else "public"), shown
+        return ("local" if _is_literal(host) else "inner"), shown, order
+    return ("inner" if any(_not_public(ip) for ip in found) else "public"), shown, order
 
 
 def _is_literal(host) -> bool:
@@ -65,7 +72,13 @@ def _is_literal(host) -> bool:
 
 
 def _read(args) -> tuple:
-    """参数 → (方法, 网址, 请求头, 请求体字节或 None, 在哪, 地址)。卡片和真发用同一份解读。"""
+    """参数 → (方法, 网址, 请求头, 请求体字节或 None, 在哪, 地址——给人看的, 地址——连的时候用)。卡片和真发用同一份解读。"""
+    method, url, headers, data, host = _parse(args)
+    return method, url, headers, data, *_place(host)
+
+
+def _parse(args) -> tuple:
+    """参数 → (方法, 网址, 请求头, 请求体字节或 None, 主机名)。不联网。"""
     method = str(args.get("method") or "GET").strip().upper()
     if method not in METHODS:
         raise _Bad(f"method 只能是 {'、'.join(METHODS)}")
@@ -91,8 +104,7 @@ def _read(args) -> tuple:
     if data is not None and not any(k.lower() == "content-type" for k in headers):
         text = data.decode("utf-8")
         headers["Content-Type"] = "application/json; charset=utf-8" if not isinstance(body, str) or _is_json(text) else "text/plain; charset=utf-8"
-    where, address = _place(host)
-    return method, url, headers, data, where, address
+    return method, url, headers, data, host
 
 
 def _is_json(text) -> bool:
@@ -110,11 +122,17 @@ def origin(url) -> str:
 
 def confirmation(args) -> tuple:
     """(卡上写的, 能记住的来源；空串 = 不能记住)。"""
+    from . import session
     from .secret_mask import mask
+    key = id(session.current_session())
+    with _lock:
+        _shown.pop(key, None)
     try:
-        method, url, headers, data, where, address = _read(args or {})
+        read = method, url, headers, data, where, address, _ips = _read(args or {})
     except _Bad as e:
         return f"将发送 HTTP 请求\n\n发不了：{e}", ""
+    with _lock:
+        _shown[key] = read                           # 发的时候就照这一份：连的是卡上写的那几个地址
     lines = [f"将发送 HTTP 请求\n\n{method} {url}\n"]
     if where != "local":
         lines.append(f"发到{'内网' if where == 'inner' else '公网'}（{address}）\n")
@@ -145,8 +163,14 @@ def http_request(url: str, method: str = "GET", headers: dict | None = None, bod
         timeout: 最多等几秒。
         max_chars: 响应内容最多返回多少字。
     """
+    from . import session
     try:
-        return _send(*_read({"url": url, "method": method, "headers": headers, "body": body}), max(1, min(int(timeout), MAX_SECONDS)), max(200, min(int(max_chars), 60_000)))
+        asked = _parse({"url": url, "method": method, "headers": headers, "body": body})
+        with _lock:
+            shown = _shown.pop(id(session.current_session()), None)
+        # 刚弹过卡、问的是同一个请求：照卡上那一份发（地址不再解析一次）。没弹卡的这里解析，查的和连的是同一批
+        read = shown if shown is not None and shown[:4] == asked[:4] else (*asked[:4], *_place(asked[4]))
+        return _send(*read, max(1, min(int(timeout), MAX_SECONDS)), max(200, min(int(max_chars), 60_000)))
     except _Bad as e:
         return f"请求没发出去：{e}"
     except Exception as e:
@@ -157,16 +181,17 @@ def http_request(url: str, method: str = "GET", headers: dict | None = None, bod
 class _Exchange:
     """一次收发，在自己的线程里跑：服务器一点一点地给（SSE、慢慢给的响应头）时，读会一直停在那儿，时间到了、用户点了停止得有人喊停。"""
 
-    def __init__(self, session, method, url, **how):
+    def __init__(self, session, method, url, pin=None, **how):
         self.resp = self.error = None
         self.chunks, self.done, self.over = [], threading.Event(), False
-        self._session, self._ask = session, (method, url, how)
+        self._session, self._ask, self._pin = session, (method, url, how), pin
         threading.Thread(target=self._work, daemon=True, name="http-request").start()
 
     def _work(self):
         method, url, how = self._ask
         try:
-            self.resp = resp = self._session.request(method, url, **how)
+            with self._pin or contextlib.nullcontext():          # 钉是按线程的，要在发请求的这条线程里钉
+                self.resp = resp = self._session.request(method, url, **how)
             size = 0
             while method != "HEAD" and not self.over and size <= MAX_BYTES:
                 chunk = resp.raw.read1(65536, decode_content=True)          # 来多少给多少：iter_content 要攒够一块才给
@@ -201,7 +226,7 @@ def _proxies(url) -> dict:
     return get_environ_proxies(url)
 
 
-def _send(method, url, headers, data, where, _address, timeout, max_chars) -> str:
+def _send(method, url, headers, data, where, _address, ips, timeout, max_chars) -> str:
     import requests
     session = requests.Session()
     session.trust_env = False
@@ -209,7 +234,9 @@ def _send(method, url, headers, data, where, _address, timeout, max_chars) -> st
     proxies = _proxies(url) if where == "public" else {"http": "", "https": ""}
     verify = (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or True) if where != "local" else False
     begin, cut = time.monotonic(), ""
-    going = _Exchange(session, method, url, headers={"User-Agent": "lingxi", **headers}, data=data, timeout=(min(timeout, 15), timeout), allow_redirects=False, stream=True, verify=verify, proxies=proxies)
+    # 连的就是查过的那几个地址（走代理时连的是代理，钉不着，原样过去）。本机的不钉：localhost 是 ::1 还是 127.0.0.1 由系统定
+    pin = _Pin(urlsplit(url).hostname or "", ips) if where != "local" and ips else None
+    going = _Exchange(session, method, url, pin=pin, headers={"User-Agent": "lingxi", **headers}, data=data, timeout=(min(timeout, 15), timeout), allow_redirects=False, stream=True, verify=verify, proxies=proxies)
     try:
         while not going.done.wait(.1):
             if state.stop_flag:
