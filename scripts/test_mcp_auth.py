@@ -148,6 +148,7 @@ def lingxi(monkeypatch):
     monkeypatch.setattr(mcp_client, "_load_mcp_config", lambda: dict(servers))
     monkeypatch.setattr(mcp_client, "init_mcp", mcp_client.real_init_mcp)      # 测试里平时把它换成了空的（conftest），这里要真连
     monkeypatch.setattr(mcp_client, "READY_S", 20)
+    monkeypatch.setattr(mcp_auth, "LOGIN_TIMEOUT_S", 20)                       # 登录走不通的时候别等满五分钟
     yield servers
     mcp_client._stop()
     mcp_client._bg_thread = None                         # 没起过的样子：test_test_isolation 靠它看有没有连过用户的服务
@@ -233,7 +234,7 @@ def test_an_app_you_registered_yourself_is_used_as_it_is(lingxi):
     """Slack 这种：不支持自动登记，要自己建应用，把 client_id / client_secret 写进配置。"""
     from mcp.shared.auth import OAuthClientInformationFull
     port = _free_port()
-    mine = OAuthClientInformationFull(client_id="my-app", client_secret="my-secret", redirect_uris=[f"http://127.0.0.1:{port}/callback"],
+    mine = OAuthClientInformationFull(client_id="my-app", client_secret="my-secret", redirect_uris=[f"http://localhost:{port}/callback"],
                                       grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope="read",
                                       token_endpoint_auth_method="client_secret_post")
     authority, browser = _Authority(known_client=mine), _Browser()
@@ -245,10 +246,53 @@ def test_an_app_you_registered_yourself_is_used_as_it_is(lingxi):
         assert "my-secret" not in open(mcp_auth._file("fake"), encoding="utf-8").read(), "配置里的密钥不往令牌文件里抄"
 
 
+def test_an_app_without_a_secret_signs_in_with_pkce_alone(lingxi):
+    """公开客户端：应用在服务那边开了 PKCE，不带 Client Secret（Slack 的文档对桌面程序就是这么说的，本机回调也要开它）。
+    配置里只有 client_id：换令牌时不带密钥，靠 PKCE。"""
+    from mcp.shared.auth import OAuthClientInformationFull
+    port = _free_port()
+    mine = OAuthClientInformationFull(client_id="desktop-app", client_secret=None, redirect_uris=[f"http://localhost:{port}/callback"],
+                                      grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope="read",
+                                      token_endpoint_auth_method="none")
+    authority, browser = _Authority(known_client=mine), _Browser()
+    with _Service(authority, registration=False) as service:
+        lingxi["fake"] = {"transport": "streamable_http", "url": service.url, "oauth": {"client_id": "desktop-app", "client_secret": "", "callback_port": port}}
+        assert mcp_client.login("fake", browser) == "「fake」登录好了，已经连上（1 个工具）。"
+        assert "client_id=desktop-app" in browser.opened[0] and "code_challenge=" in browser.opened[0]
+        assert f"redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback" in browser.opened[0], "回调地址是 localhost"
+        assert mcp_client.call("fake", "shout", {"text": "hi"}) == "HI"
+
+
+def test_the_callback_address_can_be_the_number_for_services_that_want_it(lingxi):
+    """哪个服务只认 127.0.0.1：在它的 oauth 里写 callback_host。"""
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service, callback_host="127.0.0.1")
+        assert mcp_client.login("fake", browser).startswith("「fake」登录好了，已经连上")
+        port = lingxi["fake"]["oauth"]["callback_port"]
+        assert f"redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback" in browser.opened[0]
+        assert mcp_auth.redirect_uri(mcp_auth.settings(lingxi["fake"])) == f"http://127.0.0.1:{port}/callback" and mcp_auth.redirect_uri() == f"http://localhost:{mcp_auth.DEFAULT_PORT}/callback"
+
+
+def test_a_registration_made_for_another_callback_address_is_not_reused(lingxi):
+    """自动登记的时候报的回调地址和现在用的不一样了（改过端口、换了 localhost / 127.0.0.1）：那份登记用不了——
+    照旧用的话服务会说回调地址对不上。当没登记过，重新登记一次。"""
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        assert mcp_client.login("fake", browser).startswith("「fake」登录好了")
+        assert len(authority.registered) == 1
+        mcp_client._stop()
+        lingxi["fake"]["oauth"]["callback_port"] = _free_port()          # 换了端口
+        mcp_auth._save("fake", service.url, tokens=None)                # 令牌也没了：要重新登录
+        assert mcp_client.login("fake", browser).startswith("「fake」登录好了"), "没有拿旧的登记去撞「回调地址对不上」"
+        assert len(authority.registered) == 2
+
+
 def test_a_wrong_secret_fails_and_says_so(lingxi):
     from mcp.shared.auth import OAuthClientInformationFull
     port = _free_port()
-    mine = OAuthClientInformationFull(client_id="my-app", client_secret="right", redirect_uris=[f"http://127.0.0.1:{port}/callback"],
+    mine = OAuthClientInformationFull(client_id="my-app", client_secret="right", redirect_uris=[f"http://localhost:{port}/callback"],
                                       grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope="read",
                                       token_endpoint_auth_method="client_secret_post")
     with _Service(_Authority(known_client=mine), registration=False) as service:
@@ -271,7 +315,7 @@ def test_a_service_that_registers_nobody_asks_for_your_own_app(lingxi, caplog, m
         found = judged[0].context.oauth_metadata
         assert found is not None and found.registration_endpoint is None, "判断的时候看得到库找到的服务信息：给了登记入口的服务不会被说成要建应用"
         own = (f"「fake」登录没成：这个服务不能自动登记客户端（它没有给登记的入口）：要先在服务那边建一个应用，回调地址（Redirect URL）填 "
-               f"http://127.0.0.1:{port}/callback，拿到 Client ID 和 Client Secret，用它们登录")
+               f"http://localhost:{port}/callback，拿到 Client ID 和 Client Secret，用它们登录")
         assert (kind, said) == ("own_app", own)
         assert browser.opened == [] and not mcp_auth.has_tokens("fake", service.url)
         assert mcp_client.login("fake", browser) == own + "\n建好以后跟灵犀说「用我自己建的应用登录 fake」，它会弹出框让你填 Client ID 和 Client Secret。"
@@ -399,6 +443,34 @@ def test_the_callback_takes_the_code_and_ignores_everything_else():
     assert seen["after"] == "不听了", "拿到授权码就关"
 
 
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_the_callback_is_heard_however_the_browser_reaches_this_machine(host):
+    """回调地址写的是 localhost：浏览器解析成 127.0.0.1 还是 ::1 都要收得到；拿到以后两头都不再听。"""
+    port = _free_port()
+
+    async def go():
+        import asyncio
+        back = mcp_auth.Callback(port)
+        await back.listen()
+        if host == "[::1]" and back._also is None:
+            await back.close()
+            pytest.skip("这台机器没有 IPv6 的本机地址")
+        loop = asyncio.get_running_loop()
+        seen = await loop.run_in_executor(None, _get, f"http://{host}:{port}/callback?code=abc&state=s1")
+        got = await back.result(5)
+
+        def knock(at):
+            try:
+                socket.create_connection((at, port), timeout=1).close()
+                return "还在听"
+            except OSError:
+                return "不听了"
+        after = [await loop.run_in_executor(None, knock, at) for at in ("127.0.0.1", "::1")]
+        return seen, got, after
+    seen, got, after = _run(go())
+    assert seen[0] == 200 and got.code == "abc" and after == ["不听了", "不听了"]
+
+
 def test_a_code_must_carry_this_logins_state():
     """这次登录的暗号在授权页的地址里。回来的授权码不带它、带错的都不收（别的程序、别的网页往这个端口发的）；
     那边拒绝时有的服务不带暗号，带了就得对。"""
@@ -500,17 +572,20 @@ def test_a_port_in_use_says_which():
 
 def test_only_this_machine_can_reach_the_callback():
     import inspect
-    assert '"127.0.0.1", self.port' in inspect.getsource(mcp_auth.Callback.listen)
+    heard = re.findall(r'start_server\(self\._serve, "([^"]+)", self\.port\)', inspect.getsource(mcp_auth.Callback.listen))
+    assert heard == ["127.0.0.1", "::1"], "只在本机的两个地址上听（回调地址写的是 localhost，浏览器可能先试 ::1）"
 
 
 # ── 别的小处 ──
 
 @pytest.mark.parametrize("cfg, want", [
     ({}, None), ({"oauth": False}, None), ({"oauth": None}, None),
-    ({"oauth": True}, {"client_id": "", "client_secret": "", "scopes": "", "port": mcp_auth.DEFAULT_PORT}),
-    ({"oauth": {"client_id": " a ", "client_secret": "s", "scopes": ["x", "y"], "callback_port": "4000"}}, {"client_id": "a", "client_secret": "s", "scopes": "x y", "port": 4000}),
-    ({"oauth": {"scope": "x y", "callback_port": 80}}, {"client_id": "", "client_secret": "", "scopes": "x y", "port": mcp_auth.DEFAULT_PORT}),
-    ({"oauth": {"callback_port": "abc"}}, {"client_id": "", "client_secret": "", "scopes": "", "port": mcp_auth.DEFAULT_PORT}),
+    ({"oauth": True}, {"client_id": "", "client_secret": "", "scopes": "", "port": mcp_auth.DEFAULT_PORT, "host": "localhost"}),
+    ({"oauth": {"client_id": " a ", "client_secret": "s", "scopes": ["x", "y"], "callback_port": "4000"}}, {"client_id": "a", "client_secret": "s", "scopes": "x y", "port": 4000, "host": "localhost"}),
+    ({"oauth": {"scope": "x y", "callback_port": 80}}, {"client_id": "", "client_secret": "", "scopes": "x y", "port": mcp_auth.DEFAULT_PORT, "host": "localhost"}),
+    ({"oauth": {"callback_port": "abc"}}, {"client_id": "", "client_secret": "", "scopes": "", "port": mcp_auth.DEFAULT_PORT, "host": "localhost"}),
+    ({"oauth": {"callback_host": " 127.0.0.1 "}}, {"client_id": "", "client_secret": "", "scopes": "", "port": mcp_auth.DEFAULT_PORT, "host": "127.0.0.1"}),
+    ({"oauth": {"callback_host": "evil.example"}}, {"client_id": "", "client_secret": "", "scopes": "", "port": mcp_auth.DEFAULT_PORT, "host": "localhost"}),
 ])
 def test_how_the_setting_is_read(cfg, want):
     assert mcp_auth.settings(cfg) == want
@@ -602,13 +677,13 @@ def test_which_failed_registrations_mean_bring_your_own_app(endpoint, text, why)
     别的（我们填的哪一项它不收、服务一时出错）原样报，不往「建应用」上引。"""
     from mcp.client.auth import OAuthRegistrationError
     wrapped = ExceptionGroup("unhandled errors in a TaskGroup (1 sub-exception)", [OAuthRegistrationError(text)])
-    got = mcp_auth.own_app_needed(wrapped, _flow(endpoint), 40123)
+    got = mcp_auth.own_app_needed(wrapped, _flow(endpoint), "http://localhost:40123/callback")
     if why is None:
         assert got is None
     else:
         assert isinstance(got, mcp_auth.OwnAppNeeded) and isinstance(got, mcp_auth.LoginNeeded)
         assert str(got) == (f"这个服务不能自动登记客户端（{why}）：要先在服务那边建一个应用，回调地址（Redirect URL）填 "
-                            "http://127.0.0.1:40123/callback，拿到 Client ID 和 Client Secret，用它们登录")
+                            "http://localhost:40123/callback，拿到 Client ID 和 Client Secret，用它们登录")
 
 
 def test_bring_your_own_app_is_found_behind_a_cause_and_only_when_the_library_says_it():
@@ -620,7 +695,7 @@ def test_bring_your_own_app_is_found_behind_a_cause_and_only_when_the_library_sa
             raise RuntimeError("连接失败") from e
     except RuntimeError as outer:
         got = mcp_auth.own_app_needed(outer, _flow(None))
-    assert isinstance(got, mcp_auth.OwnAppNeeded) and f"http://127.0.0.1:{mcp_auth.DEFAULT_PORT}/callback" in str(got)
+    assert isinstance(got, mcp_auth.OwnAppNeeded) and f"http://localhost:{mcp_auth.DEFAULT_PORT}/callback" in str(got)
     assert mcp_auth.own_app_needed(RuntimeError("Registration failed: 404 Not Found"), _flow(None)) is None, "别处来的同一句话不算"
     assert mcp_auth.own_app_needed(ValueError("x"), _flow(None)) is None and mcp_auth.own_app_needed(None) is None
 
@@ -630,10 +705,10 @@ def test_without_the_services_own_word_it_is_not_called_bring_your_own_app(auth)
     """服务的登录说明没拿到时（那一步服务回 5xx，库不报错、接着去猜 /register），不知道它给没给登记的入口。
     猜的那个不通，可能是它不让登记，也可能只是那一下没连上：不说死，先让再试一次——说成「要建应用」，用户就白跑一趟。"""
     from mcp.client.auth import OAuthRegistrationError
-    got = mcp_auth.own_app_needed(OAuthRegistrationError(SLACK_404), auth, 40123)
+    got = mcp_auth.own_app_needed(OAuthRegistrationError(SLACK_404), auth, "http://localhost:40123/callback")
     assert type(got) is mcp_auth.LoginNeeded, "是「要登录」的一种说法，但不是「一定要自己建应用」"
     assert str(got) == ("没拿到这个服务的登录说明，自动登记客户端也没成（回的是 404）。可能只是一时没连上：先再试一次；还是这样，多半是它不让自动登记，"
-                        "那要先在服务那边建一个应用，回调地址（Redirect URL）填 http://127.0.0.1:40123/callback，拿到 Client ID 和 Client Secret，用它们登录")
+                        "那要先在服务那边建一个应用，回调地址（Redirect URL）填 http://localhost:40123/callback，拿到 Client ID 和 Client Secret，用它们登录")
     garbled = mcp_auth.own_app_needed(OAuthRegistrationError("Invalid registration response: expected value at line 1 column 1"), auth)
     assert type(garbled) is mcp_auth.LoginNeeded and str(garbled).startswith("没拿到这个服务的登录说明，自动登记客户端也没成。可能只是一时没连上")
     assert mcp_auth.own_app_needed(OAuthRegistrationError("Registration failed: 503 try later"), auth) is None, "服务一时的事：原样报"

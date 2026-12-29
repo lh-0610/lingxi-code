@@ -83,9 +83,10 @@ def cfg(tmp_path, monkeypatch):
 @pytest.fixture
 def do(workspace, cfg, monkeypatch):  # noqa: F811
     """do(参数…) → (给模型的结果, 卡上写的)。do.card 是确认卡，do.typed 是用户在弹出的框里填的（None 是取消），do.asked 是框上问了什么。"""
-    def ask(title, fields):
+    def ask(title, fields, optional=()):
         go.asked.append((title, [(f["label"], f["kind"], f.get("note", "")) for f in fields]))
-        return None if go.typed is None else {f["key"]: go.typed[f["label"]] for f in fields}
+        go.optional = sorted(f["label"] for f in fields if f["key"] in optional)
+        return None if go.typed is None else {f["key"]: go.typed.get(f["label"], "") for f in fields}
 
     def go(**args):
         go.card.seen.clear()
@@ -107,9 +108,9 @@ def test_slack_is_added_from_a_chat_and_the_secret_never_passes_the_model(do, cf
     do.typed = {"Client ID": " 123.456 ", "Client Secret": "s3cr3t-value-0001"}
     out, card = do(**SLACK)
     assert card.startswith("将添加 MCP 服务「slack」\n\n网址：https://mcp.slack.com/mcp\n登录：在浏览器里登录，用你自己建的应用。点允许以后先让你填 Client ID、Client Secret，再打开浏览器\n"
-                           "只要这些权限：channels:history chat:write\n建应用时回调地址（Redirect URL）填：http://127.0.0.1:33418/callback\n用途：Slack：读消息、发消息\n")
+                           "只要这些权限：channels:history chat:write\n建应用时回调地址（Redirect URL）填：http://localhost:33418/callback\n用途：Slack：读消息、发消息\n")
     assert "只写进 config.json，不发给模型" in card and "每次调用前照旧先问你" in card and card.endswith("是否允许？")
-    assert do.asked == [("填「slack」的凭据", [("Client ID", "text", ""), ("Client Secret", "secret", T.NOTE)])]
+    assert do.asked == [("填「slack」的凭据", [("Client ID", "text", ""), ("Client Secret", "secret", T._MAY_SKIP["client_secret"] + T.NOTE)])]
     assert disk(cfg)["mcp_servers"]["slack"] == {"transport": "auto", "url": "https://mcp.slack.com/mcp", "description": "Slack：读消息、发消息",
                                                  "oauth": {"client_id": "123.456", "client_secret": "s3cr3t-value-0001", "scopes": "channels:history chat:write"}}
     assert {k: v for k, v in disk(cfg).items() if k != "mcp_servers"} == {k: v for k, v in CONFIG.items() if k != "mcp_servers"} and "docs" in disk(cfg)["mcp_servers"], "别的一样不动"
@@ -366,7 +367,7 @@ def test_signing_in_again_is_asked_first(do, cfg):
 # ── 要自己建应用的服务（Slack）：先试了自动登记、不行，再改成用自己的应用 ──
 
 OWN_APP = ("「slack」登录没成：这个服务不能自动登记客户端（它没有给登记的入口）：要先在服务那边建一个应用，回调地址（Redirect URL）填 "
-           "http://127.0.0.1:33418/callback，拿到 Client ID 和 Client Secret，用它们登录")
+           "http://localhost:33418/callback，拿到 Client ID 和 Client Secret，用它们登录")
 BROWSER = {"action": "add", "name": "slack", "url": "https://mcp.slack.com/mcp", "login": "browser", "description": "Slack：读消息、发消息"}
 
 
@@ -391,10 +392,10 @@ def test_one_already_added_is_switched_to_your_own_app(do, cfg, monkeypatch):
     out, card = do(action="login", name="slack", login="app")
     assert card == ("将打开浏览器，登录 MCP 服务「slack」\n\n网址：https://mcp.slack.com/mcp\n"
                     "登录方式改成：在浏览器里登录，用你自己建的应用。点允许以后先让你填 Client ID、Client Secret，再打开浏览器\n"
-                    "要的权限：服务列出来的全部（登录页上会写）\n建应用时回调地址（Redirect URL）填：http://127.0.0.1:33418/callback\n"
+                    "要的权限：服务列出来的全部（登录页上会写）\n建应用时回调地址（Redirect URL）填：http://localhost:33418/callback\n"
                     "会改 config.json 里这个服务的登录设置，原来的登录作废。\n\n⚠️ 要你填的在弹出的框里填，只写进 config.json，不发给模型\n\n"
                     "你在浏览器里登录、点同意以后，灵犀才连得上它。最多等 5 分钟。是否允许？")
-    assert do.asked == [("填「slack」的凭据", [("Client ID", "text", ""), ("Client Secret", "secret", T.NOTE)])]
+    assert do.asked == [("填「slack」的凭据", [("Client ID", "text", ""), ("Client Secret", "secret", T._MAY_SKIP["client_secret"] + T.NOTE)])]
     assert disk(cfg)["mcp_servers"]["slack"] == {"transport": "auto", "url": "https://mcp.slack.com/mcp", "description": "Slack：读消息、发消息",
                                                  "oauth": {"client_id": "123.456", "client_secret": "s3cr3t-value-0001"}}
     assert disk(cfg)["mcp_servers"]["docs"] == CONFIG["mcp_servers"]["docs"] and disk(cfg)["qwen_api_key"] == KEY
@@ -406,19 +407,30 @@ def test_one_already_added_is_switched_to_your_own_app(do, cfg, monkeypatch):
     assert config.MCP_SERVERS["slack"]["oauth"]["client_secret"] == "s3cr3t-value-0001"
 
 
+def test_the_secret_may_be_left_empty_for_an_app_that_is_a_public_client(do, cfg):
+    """应用在服务那边开了 PKCE 的（Slack：本机回调要开它）是公开客户端，不带 Client Secret。框里那一项可以空着，
+    Client ID 还是必填；空着的写进配置是空串，登录时只靠 PKCE。"""
+    do.typed = {"Client ID": "123.456"}                  # Client Secret 没填
+    out, _card = do(**SLACK)
+    assert do.optional == ["Client Secret"] and out.startswith("已经写进配置。「slack」登录好了")
+    assert disk(cfg)["mcp_servers"]["slack"]["oauth"] == {"client_id": "123.456", "client_secret": "", "scopes": "channels:history chat:write"}
+    wants = mcp_auth.settings(disk(cfg)["mcp_servers"]["slack"])
+    assert wants["client_id"] == "123.456" and wants["client_secret"] == "" and mcp_auth.redirect_uri(wants) == "http://localhost:33418/callback"
+
+
 def test_switching_keeps_the_scopes_and_the_port_and_can_retype_a_wrong_secret(do, cfg):
     data = disk(cfg)
-    data["mcp_servers"]["slack"] = {"transport": "auto", "url": "https://mcp.slack.com/mcp", "oauth": {"scopes": "channels:history chat:write", "callback_port": 40123}}
+    data["mcp_servers"]["slack"] = {"transport": "auto", "url": "https://mcp.slack.com/mcp", "oauth": {"scopes": "channels:history chat:write", "callback_port": 40123, "callback_host": "127.0.0.1"}}
     cfg.write_text(json.dumps(data), encoding="utf-8")
     config.reload(dict(data))
     do.typed = {"Client ID": "1", "Client Secret": "wrong-secret-0001"}
     _out, card = do(action="login", name="slack", login="app")
-    assert "只要这些权限：channels:history chat:write\n建应用时回调地址（Redirect URL）填：http://127.0.0.1:40123/callback\n" in card
-    assert disk(cfg)["mcp_servers"]["slack"]["oauth"] == {"client_id": "1", "client_secret": "wrong-secret-0001", "scopes": "channels:history chat:write", "callback_port": 40123}
+    assert "只要这些权限：channels:history chat:write\n建应用时回调地址（Redirect URL）填：http://127.0.0.1:40123/callback\n" in card, "回调听哪个端口、写哪个本机地址，照它原来配的"
+    assert disk(cfg)["mcp_servers"]["slack"]["oauth"] == {"client_id": "1", "client_secret": "wrong-secret-0001", "scopes": "channels:history chat:write", "callback_port": 40123, "callback_host": "127.0.0.1"}
     do.typed = {"Client ID": "1", "Client Secret": "right-secret-0002"}
     _out, card = do(action="login", name="slack", login="app", scopes="chat:write")       # 填错了：再来一次，重填；权限也能顺手改
     assert "只要这些权限：chat:write\n" in card and "wrong-secret-0001" not in card
-    assert disk(cfg)["mcp_servers"]["slack"]["oauth"] == {"client_id": "1", "client_secret": "right-secret-0002", "scopes": "chat:write", "callback_port": 40123}
+    assert disk(cfg)["mcp_servers"]["slack"]["oauth"] == {"client_id": "1", "client_secret": "right-secret-0002", "scopes": "chat:write", "callback_port": 40123, "callback_host": "127.0.0.1"}
 
 
 def test_switching_and_not_filling_the_box_changes_nothing(do, cfg):
@@ -571,6 +583,17 @@ def test_the_box_wants_every_blank_filled(ui, answer):  # noqa: F811
     assert [(f["kind"], f["label"], f["value"]) for f in v["fields"]] == [("text", "Client ID", ""), ("secret", "Client Secret", "")] and v["fields"][1]["note"] == T.NOTE
 
 
+def test_a_blank_that_may_be_skipped_can_stay_empty(ui, answer):  # noqa: F811
+    """说了可以不填的那一项（公开客户端的 Client Secret）空着也收，给回去的是空串；别的照旧必填。"""
+    def fill(p):
+        save(ui)(p)                                      # 两样都空着
+        ui.chat_area._flush()
+        assert ui.wire.ops("popupNote")[-1][2] == "请填「Client ID」。" and not p.done
+        save(ui, f0=" 123.456 ")(p)                      # 只填了 Client ID
+    answer(fill)
+    assert ui.web_popups.settings.credentials("填「slack」的凭据", FIELDS, optional={"f1"}) == {"f0": "123.456", "f1": ""}
+
+
 def test_closing_the_box_is_not_an_answer(ui, answer):  # noqa: F811
     answer(close(ui))
     assert ui.web_popups.settings.credentials("填「slack」的凭据", FIELDS) is None
@@ -586,6 +609,11 @@ def test_the_tool_asks_from_its_own_thread(ui, answer):  # noqa: F811
     worker.start()
     spin(lambda: not worker.is_alive(), what="工作线程拿到了填的")
     assert box == {"got": {"f0": "123.456", "f1": "s3cr3t-value-0001"}, "on": "worker"}
+    answer(save(ui, f0="123.456"))                       # 可以不填的那一项，从工具这头说的也算数
+    worker = threading.Thread(target=lambda: box.update(got=T._ask("填「slack」的凭据", FIELDS, {"f1"})), name="worker")
+    worker.start()
+    spin(lambda: not worker.is_alive(), what="工作线程拿到了填的")
+    assert box["got"] == {"f0": "123.456", "f1": ""}
 
 
 # ── 真走一遍 ──
@@ -645,15 +673,15 @@ def test_the_way_slack_goes_for_real(real):
     login 带 login="app"，用户在框里填 Client ID / Secret → 登录、连上、调得动。服务是真的（不让自动登记的那种）。"""
     from mcp.shared.auth import OAuthClientInformationFull
     from test_mcp_auth import _Authority, _Service
-    mine = OAuthClientInformationFull(client_id="my-app", client_secret="my-secret-0001", redirect_uris=[f"http://127.0.0.1:{real.port}/callback"],
+    mine = OAuthClientInformationFull(client_id="my-app", client_secret="my-secret-0001", redirect_uris=[f"http://localhost:{real.port}/callback"],
                                       grant_types=["authorization_code", "refresh_token"], response_types=["code"], scope="read",
                                       token_endpoint_auth_method="client_secret_post")
     asked = []
-    T.install(lambda title, fields: asked.append((title, [f["label"] for f in fields])) or {"f0": "my-app", "f1": "my-secret-0001"}, real.browser)
+    T.install(lambda title, fields, optional=(): asked.append((title, [f["label"] for f in fields])) or {"f0": "my-app", "f1": "my-secret-0001"}, real.browser)
     with _Service(_Authority(known_client=mine), registration=False) as service:
         out = real(action="add", name="fake", url=service.url, login="browser")
         assert out.startswith("已经写进配置。「fake」登录没成：这个服务不能自动登记客户端（它没有给登记的入口）：要先在服务那边建一个应用，"
-                              f"回调地址（Redirect URL）填 http://127.0.0.1:{real.port}/callback，"), out
+                              f"回调地址（Redirect URL）填 http://localhost:{real.port}/callback，"), out
         assert 'action="login"、name="fake"、login="app"' in out and "<" not in out and "Traceback" not in out
         assert real.browser.opened == [] and asked == [], "不让登记的服务：不开浏览器，也还没到让用户填的时候"
         assert "要登录：在对话里打 /mcp login fake" in real(action="list")

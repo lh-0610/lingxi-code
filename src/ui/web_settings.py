@@ -582,27 +582,28 @@ class WebSettings(Object):
                             secrets={"api_key": str(cm.get("api_key") or "")}, save=lambda values: made.append(ef.save_model(values, cm))))
         return made[-1] if ok else None
 
-    def credentials(self, title, fields) -> dict | None:
-        """让用户填几样凭据（connect_mcp 加服务时的 Client ID / Secret、密钥）。每一样都要填；返回 {项: 值}，取消是 None。这里不写盘。"""
+    def credentials(self, title, fields, optional=()) -> dict | None:
+        """让用户填几样凭据（connect_mcp 加服务时的 Client ID / Secret、密钥）。除了 optional 里的那几项（按 key），每一样都要填；
+        返回 {项: 值}（没填的是空串），取消是 None。这里不写盘。"""
         made = []
 
         def save(values):
             for f in fields:
-                if not str(values.get(f["key"]) or "").strip():
+                if f["key"] not in optional and not str(values.get(f["key"]) or "").strip():
                     raise fv.Refused(f"请填「{f['label']}」。")
-            made.append({f["key"]: str(values[f["key"]]).strip() for f in fields})
+            made.append({f["key"]: str(values.get(f["key"]) or "").strip() for f in fields})
         view = {"title": title, "focus": fields[0]["key"], "fields": fields,
                 "buttons": [{"key": "no", "text": "取消", "look": "secondary"}, {"key": "save", "text": "填好了", "look": "primary"}]}
         ok = self._run(Form("form", view, fields=fields, save=save))
         return made[-1] if ok and made else None
 
-    def ask_credentials(self, title, fields) -> dict | None:
+    def ask_credentials(self, title, fields, optional=()) -> dict | None:
         """工具在工作线程里叫：到界面线程弹 credentials，等到填完或取消。没人能填（页面没了、正在退出）是 None。"""
         box, done = {}, threading.Event()
 
         def show():
             try:
-                box["got"] = self.credentials(title, fields)
+                box["got"] = self.credentials(title, fields, optional)
             except Exception:
                 paths.logger.warning("填凭据的框没弹出来", exc_info=True)
             finally:

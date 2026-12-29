@@ -1091,7 +1091,7 @@ async def _sign_in(name: str, url: str, transport: str, headers: dict, wants: di
         async with contextlib.AsyncExitStack() as stack:
             await _handshake(stack, url, transport, headers=headers, auth=auth)
     except BaseException as e:
-        own_app = mcp_auth.own_app_needed(e, auth, wants["port"])
+        own_app = mcp_auth.own_app_needed(e, auth, mcp_auth.redirect_uri(wants))
         if own_app is None:
             raise
         raise own_app from None                          # 库报的是「Registration failed: 404 加一整页 HTML」

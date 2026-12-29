@@ -33,11 +33,13 @@ _ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
 _LOCAL = ("localhost", "127.0.0.1", "::1")
 _ADD_ONLY = ("url", "command", "command_args", "env", "description", "key_header", "secret_env")
 NOTE = "只写进 config.json，不会发给模型。"
+# 可以不填的：应用是公开客户端的（Slack：应用里开了 PKCE，本机回调要开它）不带 Client Secret
+_MAY_SKIP = {"client_secret": "应用是公开客户端的（在服务那边开了 PKCE）不用填。"}
 _OLD_KEY = "config.json 里的 MCP 服务写在老的键名 mcp 下面。请用户把它改名成 mcp_servers 再来"
 
 
 def install(ask=None, open_url=None) -> None:
-    """界面起来时装上。ask(标题, 字段) → {项: 值}，取消 / 没人能填是 None（在工作线程里叫，等到用户填完）；open_url(网址)。"""
+    """界面起来时装上。ask(标题, 字段, 可以不填的那几项的 key) → {项: 值}，取消 / 没人能填是 None（在工作线程里叫，等到用户填完）；open_url(网址)。"""
     global _ask, _open
     _ask, _open = ask, open_url
 
@@ -184,7 +186,7 @@ def _plan(args) -> tuple:
         raise ValueError(f"login 写错了：{mode!r}")
     # 带了 login：把这个服务的登录方式改成它（只动 oauth 这一项），再登录
     raw = old.get("oauth") if isinstance(old.get("oauth"), dict) else {}
-    keep = {"callback_port": raw["callback_port"]} if "callback_port" in raw else {}
+    keep = {k: raw[k] for k in ("callback_port", "callback_host") if k in raw}
     scopes = scopes or (wants["scopes"] if wants else "")
     if mode == "app":
         oauth = {"client_id": "", "client_secret": "", **({"scopes": scopes} if scopes else {}), **keep}
@@ -214,7 +216,7 @@ def _login_lines(oauth, changed=False) -> list:
              + ("先让你填 Client ID、Client Secret，再" if app else "") + "打开浏览器",
              f"只要这些权限：{scopes}" if scopes else "要的权限：服务列出来的全部（登录页上会写）"]
     if app:
-        lines.append(f"建应用时回调地址（Redirect URL）填：http://127.0.0.1:{mcp_auth.settings({'oauth': oauth})['port']}/callback")
+        lines.append(f"建应用时回调地址（Redirect URL）填：{mcp_auth.redirect_uri(mcp_auth.settings({'oauth': oauth}))}")
     return lines
 
 
@@ -295,7 +297,12 @@ def _typed(name, entry, need) -> bool:
     from .control import form_view
     fields = [(form_view.secret if secret else form_view.text)(f"f{i}", label) for i, (_key, label, secret) in enumerate(need)]
     fields[-1]["note"] = NOTE
-    values = _ask(f"填「{name}」的凭据", fields) if _ask is not None else None
+    optional = set()
+    for i, (key, _label, _secret) in enumerate(need):
+        if key in _MAY_SKIP:
+            optional.add(f"f{i}")
+            fields[i]["note"] = (_MAY_SKIP[key] + fields[i].get("note", "")).strip()
+    values = _ask(f"填「{name}」的凭据", fields, optional) if _ask is not None else None
     if not values:
         return False
     _fill(entry, need, {key: values[f"f{i}"] for i, (key, _label, _secret) in enumerate(need)})

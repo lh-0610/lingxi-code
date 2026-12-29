@@ -5,13 +5,15 @@
 
 - **令牌存在哪**：数据目录下 `mcp_auth/<服务名>.json`，和服务的网址绑在一起——配置里的网址换了，旧令牌不会发给新地址。
 - **什么时候开浏览器**：只在用户自己要登录的时候（对话里打 `/mcp login 名字`）。平时连接时发现要登录，只说「要登录」，不自己开。
-- **回调**：登录完浏览器跳回本机 `http://127.0.0.1:端口/callback`。只在等的那几分钟里听这个端口，只听本机，拿到授权码就关。
+- **回调**：登录完浏览器跳回本机 `http://localhost:端口/callback`。只在等的那几分钟里听这个端口，只听本机，拿到授权码就关。
+  写 localhost 不写 127.0.0.1：要自己建应用的服务，回调地址得事先填进它那边，Slack 的文档只说本机回调认 `http://localhost`，
+  别的 MCP 客户端（Claude Code）用的也是它。哪个服务只认 127.0.0.1 的，在它的 oauth 里写 `"callback_host": "127.0.0.1"`。
 
 配置（config.json 的 mcp_servers 里，远程服务那一条）：
     "oauth": true                                          服务支持自动登记客户端的（多数）
     "oauth": {"client_id": "…", "client_secret": "…"}      要自己建应用的（Slack：api.slack.com/apps）
     可选 "scopes": "a b"：只要这些权限。不写就是服务那边列出来的全部（mcp 库的做法），Slack 那是三十多项、读写都有
-    可选 "callback_port": 33418
+    可选 "callback_port": 33418、"callback_host": "127.0.0.1"（默认 localhost）
 """
 import asyncio
 import hashlib
@@ -24,7 +26,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 from . import paths
 from .paths import logger
 
-DEFAULT_PORT = 33418           # 回调听的端口。自己建应用的服务（Slack）要把 http://127.0.0.1 填进它的 Redirect URLs
+DEFAULT_PORT = 33418           # 回调听的端口。自己建应用的服务（Slack）要把 http://localhost:33418/callback 填进它的 Redirect URLs
 LOGIN_TIMEOUT_S = 300          # 开了浏览器以后最多等这么久
 CLIENT_NAME = "灵犀 Code"
 _PAGE = ("<!doctype html><meta charset=utf-8><title>灵犀 Code</title>"
@@ -40,7 +42,7 @@ class OwnAppNeeded(LoginNeeded):
 
 
 def settings(cfg) -> dict | None:
-    """这个服务配没配登录。配了：{client_id, client_secret, scopes, port}（没填的是空串）；没配是 None。"""
+    """这个服务配没配登录。配了：{client_id, client_secret, scopes, port, host}（没填的是空串）；没配是 None。"""
     raw = cfg.get("oauth") if isinstance(cfg, dict) else None
     if not raw:
         return None
@@ -50,9 +52,16 @@ def settings(cfg) -> dict | None:
         port = int(raw.get("callback_port") or DEFAULT_PORT)
     except (TypeError, ValueError):
         port = DEFAULT_PORT
+    host = str(raw.get("callback_host") or "").strip().lower()
     return {"client_id": str(raw.get("client_id") or "").strip(), "client_secret": str(raw.get("client_secret") or "").strip(),
             "scopes": " ".join(str(s) for s in scopes) if isinstance(scopes, (list, tuple)) else str(scopes).strip(),
-            "port": port if 1024 <= port <= 65535 else DEFAULT_PORT}
+            "port": port if 1024 <= port <= 65535 else DEFAULT_PORT, "host": host if host in ("localhost", "127.0.0.1") else "localhost"}
+
+
+def redirect_uri(wants: dict | None = None) -> str:
+    """登录完浏览器跳回来的地址：建应用时要填进服务那边的就是它。"""
+    wants = wants or {}
+    return f"http://{wants.get('host') or 'localhost'}:{wants.get('port') or DEFAULT_PORT}/callback"
 
 
 def find_login_needed(exc) -> LoginNeeded | None:
@@ -69,7 +78,7 @@ def find_login_needed(exc) -> LoginNeeded | None:
     return None
 
 
-def own_app_needed(exc, auth=None, port: int = DEFAULT_PORT) -> LoginNeeded | None:
+def own_app_needed(exc, auth=None, redirect: str = "") -> LoginNeeded | None:
     """登录是不是卡在「自动登记客户端」这一步、而且不是再试一次就能好的。是：返回要报上去的那句话。
 
     没配 client_id 时库会去登记一个客户端：服务给了登记的入口就用它，没给就猜一个 /register。
@@ -78,7 +87,7 @@ def own_app_needed(exc, auth=None, port: int = DEFAULT_PORT) -> LoginNeeded | No
     - 登录说明没拿到（库在服务回 5xx 时不报错，接着去猜 /register）：不知道它给没给入口，**不说死**——一句普通的 LoginNeeded：
       先再试一次，还是这样再去建应用。把「一时没连上」说成「要建应用」，用户就白跑一趟。
     - 别的登记失败（400 是我们填的哪一项它不收，429、5xx 是服务一时的事）不算，返回 None，原样报。
-    auth：这次登录用的那个，上面有库找到的服务信息；port：回调听的端口，建应用时要填。"""
+    auth：这次登录用的那个，上面有库找到的服务信息；redirect：回调地址（redirect_uri），建应用时要填。"""
     try:
         from mcp.client.auth import OAuthRegistrationError
     except ImportError:
@@ -94,7 +103,7 @@ def own_app_needed(exc, auth=None, port: int = DEFAULT_PORT) -> LoginNeeded | No
         if isinstance(one, OAuthRegistrationError) and text.startswith((failed, garbled)):
             status = text[len(failed):len(failed) + 3] if text.startswith(failed) else ""
             found = getattr(getattr(auth, "context", None), "oauth_metadata", None)
-            how = f"要先在服务那边建一个应用，回调地址（Redirect URL）填 http://127.0.0.1:{port}/callback，拿到 Client ID 和 Client Secret，用它们登录"
+            how = f"要先在服务那边建一个应用，回调地址（Redirect URL）填 {redirect or redirect_uri()}，拿到 Client ID 和 Client Secret，用它们登录"
             if getattr(found, "registration_endpoint", None) is not None:
                 if status not in ("401", "403"):
                     return None
@@ -201,8 +210,8 @@ def forget(name: str) -> bool:
 class Storage:
     """mcp 库要的那个「令牌存取」。preset：自己建的应用的 client_id / secret（来自配置，不往文件里写）。"""
 
-    def __init__(self, name: str, url: str, preset=None):
-        self.name, self.url, self.preset = name, url, preset
+    def __init__(self, name: str, url: str, preset=None, redirect: str = ""):
+        self.name, self.url, self.preset, self.redirect = name, url, preset, redirect
 
     def expires_at(self) -> float:
         """存着的令牌什么时候到期（存的时候算好的时刻）；不知道是 0。"""
@@ -230,9 +239,13 @@ class Storage:
         from mcp.shared.auth import OAuthClientInformationFull
         data = _load(self.name, self.url).get("client")
         try:
-            return OAuthClientInformationFull(**data) if data else None
+            info = OAuthClientInformationFull(**data) if data else None
         except Exception:
             return None
+        # 登记的时候报的回调地址和现在用的不一样（改过端口、从 127.0.0.1 换成了 localhost）：那份登记用不了，当没登记过，重新登记
+        if info is not None and self.redirect and self.redirect not in [str(u) for u in info.redirect_uris or []]:
+            return None
+        return info
 
     async def set_client_info(self, info) -> None:
         if self.preset is None:
@@ -245,7 +258,7 @@ class Callback:
     """在本机等浏览器跳回来。listen() 开始听，result() 等到授权码（或者超时），close() 关掉。"""
 
     def __init__(self, port: int):
-        self.port, self._server, self._got = port, None, None
+        self.port, self._server, self._also, self._got = port, None, None, None
         self.state = ""                                  # 这次登录的暗号（授权页地址里带的）：回来的授权码要带着同一个才收
 
     async def listen(self) -> None:
@@ -257,6 +270,10 @@ class Callback:
         except OSError as e:
             raise LoginNeeded(f"本机的 {self.port} 端口被占着，收不到登录的回调（{e}）。关掉占用它的程序，"
                               "或者在这个服务的 oauth 里写一个别的 callback_port") from e
+        try:                                             # 回调地址写的是 localhost：有的浏览器先试 IPv6 的本机地址
+            self._also = await asyncio.start_server(self._serve, "::1", self.port)
+        except OSError:
+            self._also = None                            # 这台机器没有 ::1，或者那头的端口被占着：只听 127.0.0.1，浏览器会接着试它
 
     async def _serve(self, reader, writer) -> None:
         try:
@@ -284,8 +301,9 @@ class Callback:
         finally:
             writer.close()
 
-    async def result(self, timeout: float = LOGIN_TIMEOUT_S):
+    async def result(self, timeout: float | None = None):
         from mcp.client.auth import AuthorizationCodeResult
+        timeout = LOGIN_TIMEOUT_S if timeout is None else timeout      # 用的时候读：不在定义的时候定死
         try:
             query = await asyncio.wait_for(asyncio.shield(self._got), timeout)
         except asyncio.TimeoutError:
@@ -297,13 +315,14 @@ class Callback:
         return AuthorizationCodeResult(code=query["code"], state=query.get("state"), iss=query.get("iss"))
 
     async def close(self) -> None:
-        server, self._server = self._server, None
-        if server is not None:
-            server.close()
-            try:
-                await server.wait_closed()
-            except Exception:
-                pass
+        servers, self._server, self._also = (self._server, self._also), None, None
+        for server in servers:
+            if server is not None:
+                server.close()
+                try:
+                    await server.wait_closed()
+                except Exception:
+                    pass
 
 
 # ── 交给 mcp 库的那个「登录」 ──
@@ -333,14 +352,14 @@ def provider(name: str, url: str, wants: dict, open_browser=None):
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
 
     callback = Callback(wants["port"]) if open_browser is not None else None
-    redirect = f"http://127.0.0.1:{wants['port']}/callback"
+    redirect = redirect_uri(wants)
     how = "client_secret_post" if wants["client_secret"] else "none"
     common = dict(redirect_uris=[redirect], grant_types=["authorization_code", "refresh_token"], response_types=["code"],
                   scope=wants["scopes"] or None, token_endpoint_auth_method=how)
     metadata = OAuthClientMetadata(client_name=CLIENT_NAME, **common)
     preset = OAuthClientInformationFull(client_id=wants["client_id"], client_secret=wants["client_secret"] or None, client_name=CLIENT_NAME,
                                         **common) if wants["client_id"] else None
-    storage = Storage(name, url, preset)
+    storage = Storage(name, url, preset, redirect)
 
     async def redirect_handler(auth_url: str) -> None:
         if callback is None:
