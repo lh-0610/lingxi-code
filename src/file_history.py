@@ -56,7 +56,6 @@ import os
 import re
 import shutil
 import threading
-import time
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -100,9 +99,6 @@ ST_UNSUPPORTED = "unsupported"
 ST_NOT_FOUND = "not_found"
 
 _LOCK = threading.RLock()
-
-_REPLACE_RETRIES = 5          # 同 memory.py：目标被别的进程占用时的有界重试
-_REPLACE_RETRY_DELAY = 0.02
 
 
 @contextmanager
@@ -483,14 +479,8 @@ def _atomic_write_bytes(path, data: bytes) -> None:
             os.fsync(stream.fileno())
         fd_open = False
         os.close(fd)
-        for attempt in range(_REPLACE_RETRIES):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if attempt == _REPLACE_RETRIES - 1:
-                    raise
-                time.sleep(_REPLACE_RETRY_DELAY)
+        from .memory import _replace                     # 目标被别的进程占着时等一等再试，同会话文件用的是一份
+        _replace(tmp, path)
     except BaseException:
         if fd_open:
             try:

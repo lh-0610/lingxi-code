@@ -122,7 +122,7 @@ def test_replace_retries_past_transient_reader(tmp_path):
 
     真实来源：用户拿编辑器开着 index.json、杀毒软件扫描、第二个灵犀实例。这类占用是
     短暂的，一次失败就放弃等于"用户这一轮白说了"，所以替换阶段有界重试。
-    这里让读者持有句柄 40ms（小于 ~80ms 重试预算），写入必须最终成功。
+    这里让读者持有句柄 40ms（比重试等的总时间短得多），写入必须最终成功。
     """
     target = tmp_path / "x.json"
     _write_legacy(target, {"old": True})
@@ -158,6 +158,72 @@ def test_permanent_permission_error_still_raises(tmp_path, monkeypatch):
     assert len(calls) == memory._REPLACE_RETRIES     # 确实重试过，且有上界
     assert json.loads(target.read_text(encoding="utf-8")) == {"old": True}
     assert _temps(tmp_path) == []
+
+
+def _refusing(times, calls):
+    """前 times 次说「被占着」，之后照常替换。"""
+    real = os.replace
+
+    def replace(src, dst):
+        calls.append(1)
+        if len(calls) <= times:
+            raise PermissionError(13, "Access is denied")
+        return real(src, dst)
+    return replace
+
+
+@pytest.mark.parametrize("write", ["json", "bytes"])
+def test_six_refusals_in_a_row_are_waited_out(tmp_path, monkeypatch, write):
+    """2027-01-02 CI 上 test_concurrent_writers_never_truncate 报过 PermissionError：四个线程写同一个文件，
+    一个线程连着五次都撞上别人正在替换，原来固定 20ms 试 5 次就放弃了。撤销用的备份（file_history）走的是同一份重试。"""
+    from src import file_history
+    target, calls = tmp_path / "x.json", []
+    _write_legacy(target, {"old": True})
+    monkeypatch.setattr(memory, "_REPLACE_RETRY_DELAY", 0)
+    monkeypatch.setattr(memory.os, "replace", _refusing(6, calls))
+    if write == "json":
+        memory._atomic_write_json(str(target), SAMPLE)
+    else:
+        file_history._atomic_write_bytes(str(target), json.dumps(SAMPLE).encode())
+    assert len(calls) == 7 and json.loads(target.read_text(encoding="utf-8")) == SAMPLE
+    assert _temps(tmp_path) == []
+
+
+def test_the_waits_grow_stay_bounded_and_differ(tmp_path, monkeypatch):
+    """等的时间一次比一次长（占得久的也等得到），加起来有上限（一直占着的不能让保存卡很久），
+    每个人等的不一样（同时被拒的几个人不再同时回来、又撞在一起）。"""
+    target = tmp_path / "x.json"
+    _write_legacy(target, {"old": True})
+
+    class Clock:
+        def __init__(self):
+            self.waits = []
+
+        def sleep(self, seconds):
+            self.waits.append(seconds)
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    def denied(_src, _dst):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(memory.os, "replace", denied)
+    runs = []
+    for _ in range(2):
+        clock = Clock()
+        monkeypatch.setattr(memory, "time", clock)               # 只换 memory 里的这个名字，别处的 time.sleep 照旧
+        with pytest.raises(PermissionError):
+            memory._atomic_write_json(str(target), SAMPLE)
+        runs.append(clock.waits)
+    first, second = runs
+    assert len(first) == memory._REPLACE_RETRIES - 1 == 8
+    for i, waited in enumerate(first):
+        base = min(0.01 * 2 ** i, 0.08)
+        assert base * 0.5 <= waited <= base * 1.5, (i, waited)
+    assert sum(first) <= 0.71 and sum(second) <= 0.71, "加起来最多 0.7 秒"
+    assert first != second, "每次等多久是随机的"
+    assert json.loads(target.read_text(encoding="utf-8")) == {"old": True} and _temps(tmp_path) == []
 
 
 # ══════════════════════════════════════════════════════════════

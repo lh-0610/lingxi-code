@@ -9,6 +9,7 @@
 import re
 import os
 import json
+import random
 import tempfile
 import threading
 import time
@@ -486,9 +487,25 @@ class SessionMigrationError(Exception):
 
 
 # 替换阶段撞上"目标文件被别人打开"时的有界重试（见 _atomic_write_json 内注释）。
-# 总等待上限 ~80ms：足够躲过一次读句柄/扫描，又不会让保存明显卡顿。
-_REPLACE_RETRIES = 5
-_REPLACE_RETRY_DELAY = 0.02
+# 第一次等 10ms，之后每次翻倍、到 80ms 为止，每次再乘一个随机数：加起来平均半秒、最多 0.7 秒。
+# 原来是固定 20ms 试 5 次（~80ms）。2027-01-02 在 CI 上用尽过：几个写的人同时被拒、等一样久再来，又撞在一起；
+# 占着的时间比 80ms 长一点（杀毒软件扫一个刚写好的文件）也是用尽。文件真被占着时多等这半秒，换的是这一轮不白说；
+# 一直占着的（重试用尽照样抛）原来就保存不了，只是晚半秒知道。没人占着时一次就成，不等。
+_REPLACE_RETRIES = 9
+_REPLACE_RETRY_DELAY = 0.01
+_REPLACE_RETRY_LONGEST = 0.08
+
+
+def _replace(tmp, path) -> None:
+    """os.replace；目标正被占着（PermissionError）就等一等再试，试够了原样抛。file_history 写备份也用它。"""
+    for attempt in range(_REPLACE_RETRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_RETRIES - 1:
+                raise
+            time.sleep(min(_REPLACE_RETRY_DELAY * 2 ** attempt, _REPLACE_RETRY_LONGEST) * random.uniform(0.5, 1.5))
 
 
 def _discard_temp(tmp, fd=None):
@@ -569,14 +586,7 @@ def _atomic_write_json(path, data, *, ensure_ascii=False, indent=2):
         # open() 不带这一位，所以另一个灵犀实例、编辑器或杀毒软件正在读 index.json 时，
         # replace 就会失败。这类占用通常是毫秒级的，一次失败就放弃等于"用户这一轮白说了"。
         # 故做有界重试；重试用尽仍失败就原样抛出，不吞错、不退化成非原子的直接覆盖。
-        for attempt in range(_REPLACE_RETRIES):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if attempt == _REPLACE_RETRIES - 1:
-                    raise
-                time.sleep(_REPLACE_RETRY_DELAY)
+        _replace(tmp, path)
     except BaseException:
         # 走到这里 replace 必然没成功（成功后 try 里已无可抛之处），临时文件一律删。
         # fd 只在还没关时才关——正常路径已经关过，重复关同样有误关复用号的风险。
