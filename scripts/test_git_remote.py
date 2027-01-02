@@ -3,12 +3,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
 import src.tools as tools
 from src import permission_modes, run_records, session, state, streaming
 from src import tools_git_remote as R
+from src import win_rights as wr
 from src.tools_git import build_git_write_confirmation as card
 from test_tools_fs import _no_real_models, workspace  # noqa: F401
 
@@ -701,3 +703,74 @@ def test_the_card_reads_words_the_way_the_tool_does(hub, monkeypatch):
 
 def test_reading_is_free():
     assert "read_pr" in streaming.PLAN_MODE_READONLY_TOOLS and not run_records.needs_record("read_pr") and {"git_switch", "git_push", "create_pr", "read_pr"} <= set(tools.TOOL_DISPLAY_NAMES)
+
+
+# ── 远端是本机的一个文件夹，归「管理员组」 ──
+# 灵犀带着管理员权限时，git 是去掉管理员权限跑的。项目自己的仓库写明信任了（win_rights.git_env），远端那个文件夹没有：
+# 关着 UAC 的机器上用户平常建的仓库都归管理员组，往本机的远端一推，git 就说 dubious ownership。信不信它由用户定，
+# 这里只管把话说明白（2027-01-02 按真实的启动方式跑全量查出来的：平常的测试里新建的文件归用户本人，看不到）。
+
+GIT_SAYS = ("fatal: detected dubious ownership in repository at '{0}'\n'{0}' is owned by:\n\tBUILTIN/Administrators (S-1-5-32-544)\nbut the current user is:\n"
+            "\tPC/me (S-1-5-21-1-2-3-1001)\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory {0}\n"
+            "fatal: Could not read from remote repository.\n")
+
+
+@pytest.mark.parametrize("owner, dropping, where, told", [
+    (wr.ADMINS, True, "C:/work/远端.git", True),
+    (wr.ADMINS, True, "D:\\work\\far", True),
+    ("S-1-5-21-9-9-9-1002", True, "C:/work/远端.git", False),          # 真是别人的：git 的话已经说清楚了，不添一句「归管理员组」
+    ("", True, "C:/work/远端.git", False),                              # 看不了归谁：不猜
+    (wr.ADMINS, False, "C:/work/远端.git", False),                      # 灵犀没带管理员权限：git 和它是同一个身份，不是这回事
+], ids=["归管理员组", "反斜杠写的", "别人的", "看不了归谁", "没带管理员权限"])
+def test_when_git_will_not_trust_a_folder_of_the_administrators(monkeypatch, owner, dropping, where, told):
+    asked = []
+    monkeypatch.setattr(wr, "dropping", lambda: dropping)
+    monkeypatch.setattr(wr, "_owner", lambda path: asked.append(path) or owner)
+    note = wr.dubious_note(GIT_SAYS.format(where))
+    assert bool(note) is told and asked == ([where] if dropping else [])
+    if told:
+        assert where in note and f'git config --global --add safe.directory "{where}"' in note and "admin=True" in note and "由用户定" in note
+        assert wr.denied_note(GIT_SAYS.format(where) + "Access is denied.") == note, "有它就只说它，不再添「拒绝访问」那句"
+    else:
+        assert "管理员组" not in wr.denied_note(GIT_SAYS.format(where))
+
+
+def test_the_folder_is_only_looked_at_when_it_is_on_this_machine(monkeypatch):
+    """那句话是命令的输出，谁都写得出来：里面写的是网络路径时，不能为了看它归谁去连那台主机。只认写着盘符的。"""
+    asked = []
+    monkeypatch.setattr(wr, "dropping", lambda: True)
+    monkeypatch.setattr(wr, "_owner", lambda path: asked.append(path) or wr.ADMINS)
+    for where in ("//evil.example/share/x.git", "\\\\evil.example\\share\\x.git", "/c/work/x.git", "relative/x.git", "C:relative", "C:/a" + "b" * 700):
+        assert wr.dubious_note(GIT_SAYS.format(where)) == "", where
+    assert wr.dubious_note("没有这回事") == "" and asked == []
+    start = time.monotonic()
+    assert wr.dubious_note("dubious ownership in repository at '" * 40_000) == "" and time.monotonic() - start < 3
+
+
+def test_a_push_to_a_folder_git_will_not_trust_says_why(repo, monkeypatch):
+    commit(repo, "b.py")
+    where = os.path.join(os.path.dirname(repo), "远端.git").replace("\\", "/")
+    monkeypatch.setattr(R, "_run", lambda *a, **k: (128, "", GIT_SAYS.format(where)))
+    monkeypatch.setattr(wr, "dropping", lambda: True)
+    monkeypatch.setattr(wr, "_owner", lambda path: wr.ADMINS)
+    said = push()
+    assert "推送没成：fatal: detected dubious ownership" in said and "这条 git 是去掉管理员权限跑的" in said and f'safe.directory "{where}"' in said, said
+    monkeypatch.setattr(wr, "_owner", lambda path: "S-1-5-21-9-9-9-1002")
+    assert "推送没成" in push() and "去掉管理员权限" not in push()
+
+
+@pytest.mark.skipif(not wr.elevated(), reason="这次没带管理员权限：git 和灵犀是同一个身份，没有这回事")
+def test_for_real_a_remote_folder_of_the_administrators(repo):
+    """真的把远端那个文件夹改成归管理员组，真的推：去掉管理员权限的 git 不认它，话要说明白；带着管理员权限的（admin=True 那条路）认。"""
+    commit(repo, "b.py")
+    where = os.path.join(os.path.dirname(repo), "远端.git")
+    # pytest 建的文件夹只给管理员和归谁的那个：换了归属，用户自己就进不去了，先把他加上
+    for how in (["/grant", f"{os.environ['USERNAME']}:(OI)(CI)F"], ["/setowner", f"*{wr.ADMINS}"]):
+        subprocess.run(["icacls", where, *how, "/T", "/Q"], check=True, capture_output=True, stdin=subprocess.DEVNULL)
+    assert wr._owner(where.replace("\\", "/")) == wr.ADMINS, "git 的话里路径是正斜杠写的：这样写也看得出归谁"
+    said = push()
+    assert "推送没成" in said and "dubious ownership" in said, said
+    assert "这条 git 是去掉管理员权限跑的" in said and 'safe.directory "' + where.replace("\\", "/") + '"' in said, said
+    assert far(repo, "rev-parse", "refs/heads/main") != git(repo, "rev-parse", "HEAD"), "没推上去"
+    git(repo, "push", "origin", "HEAD:refs/heads/main")      # 带着管理员权限的 git：认
+    assert far(repo, "rev-parse", "refs/heads/main") == git(repo, "rev-parse", "HEAD")

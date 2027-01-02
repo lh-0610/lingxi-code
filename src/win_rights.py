@@ -121,10 +121,33 @@ _DENIED = re.compile(r"拒绝访问|访问被拒绝|需要提升|没有足够的
                      r"(?:run as|as an?|requires?) administrator|\bEACCES\b|\bEPERM\b|WinError (?:5|740|1314)\b|Permission denied(?! *\(| to\b|, please)", re.I)
 
 
-def denied_note(output: str, how="确实是要改系统的东西、装软件，再用 admin=True 重跑，会先问用户") -> str:
-    """没做成、输出里有「拒绝访问」这类话时，给模型补一句。只说可能，不说死：文件正被占着也是这句话。output 给没截过的。"""
+_DUBIOUS = re.compile(r"dubious ownership in repository at '([A-Za-z]:[\\/][^'\r\n]{0,600})'")
+
+
+def dubious_note(output: str) -> str:
+    """去掉管理员权限的 git 不认某个仓库（dubious ownership）、而那个文件夹确实归「管理员组」时，补一句为什么、怎么办。不是这回事返回空串。
+
+    项目所在的仓库、它的子模块和别的 worktree 已经写明信任了（git_env）。落到这句话的是别处的：远端写的是本机的一个文件夹、更里面一层的
+    子模块……这台机器关着 UAC 的话，用户平常建的仓库都归管理员组，往本机的远端一推就是它。git 自己的话里说「当前用户不是它的主人」——
+    用户明明是管理员，看不懂。信不信那个文件夹由用户定，这里不替他加（2027-01-02 按真实的启动方式跑全量查出来的）。
+    只认写着盘符的本机路径：这句话是命令的输出，里面写一个网络路径，不能就去连那台主机看它归谁。"""
     if not dropping():
         return ""
+    found = _DUBIOUS.search(output if len(output) <= 400_000 else output[:200_000] + output[-200_000:])
+    if not found or _owner(found[1]) != ADMINS:
+        return ""
+    return (f"\n（这条 git 是去掉管理员权限跑的：{found[1]} 归「管理员组」，不带管理员权限的 git 不认它。项目自己的仓库灵犀已经写明信任了，"
+            f"这个是别处的，信不信由用户定——请用户运行一次 git config --global --add safe.directory \"{found[1]}\" 再试；"
+            "或者用 run_command 带 admin=True 跑同一条 git 命令，会先问用户。）")
+
+
+def denied_note(output: str, how="确实是要改系统的东西、装软件，再用 admin=True 重跑，会先问用户") -> str:
+    """没做成、输出里有「拒绝访问」这类话时，给模型补一句。只说可能，不说死：文件正被占着也是这句话。output 给没截过的。
+    git 不认归管理员组的仓库是另一回事，有它就只说它（dubious_note）。"""
+    if not dropping():
+        return ""
+    if note := dubious_note(output):
+        return note
     if len(output) > 400_000:
         output = output[:200_000] + output[-200_000:]
     # PowerShell 按窗口宽度折行，会从「访问被」中间断开：把各行接起来再认一遍。按行切，不用正则去掉换行两边的空白——

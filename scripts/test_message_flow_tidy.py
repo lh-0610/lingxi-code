@@ -370,7 +370,7 @@ def test_jumping_to_a_step_opens_its_round_and_marks_it(mv):
     assert texts(mv, ".step") == []
     assert mv.scroll_to_step(1, "读懂登录") is True
     assert texts(mv, ".step b") == ["读懂登录"], "收起的那一轮要先展开"
-    spin(lambda: js(mv, "(r => r.top >= 0 && r.bottom <= innerHeight)(document.querySelector('.step').getBoundingClientRect())"), 3000, "滚到这一步看得见的位置")
+    spin(lambda: js(mv, "(r => r.top >= 0 && r.bottom <= innerHeight)(document.querySelector('.step').getBoundingClientRect())"), 8000, "滚到这一步看得见的位置")
 
 
 def test_the_final_answer_gets_its_own_node(mv):

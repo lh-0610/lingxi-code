@@ -386,7 +386,7 @@ def _push(repo) -> str:
             raise _Refused(f"{branch} 是受保护的分支，不能直接推。用 git_switch 新建一个分支，推上去再开 PR。\n{text[-600:]}")
         if "terminal prompts disabled" in text or "Permission denied (publickey" in text or "Authentication failed" in text:
             raise _Refused(f"远端要登录，这里没法输密码。请用户在终端里推一次，登录过以后就行了。\n{text[-400:]}")
-        raise _Refused(f"推送没成：{text[-1500:]}")
+        raise _Refused(f"推送没成：{text[-1500:]}" + win_rights.dubious_note(text))
     if "[up to date]" in text:
         return f"{branch} 没有新的提交要推，远端已经是最新的"
     link = next((m[0] for m in re.finditer(r"https://\S+/(?:pull/new|compare|merge_requests/new)\S*", text)), "")

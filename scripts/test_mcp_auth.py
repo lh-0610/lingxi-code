@@ -4,6 +4,7 @@
 让灵犀走完整的流程。只有「浏览器」是假的——它照着授权页的地址去取一次，再跟着跳回本机的回调，和真浏览器里
 点了同意以后发生的事一样。不出本机，不开真的浏览器。
 """
+import asyncio
 import json
 import logging
 import re
@@ -88,13 +89,14 @@ class _Authority:
 
 class _Service:
     """本机起的一个要登录的 MCP 服务（真的），有一个工具 shout。
-    token_reply：换令牌那一步不管对不对，一律回这段 JSON，状态码是 token_status（默认 200：Slack 的接口拒绝时就是这样回的）。"""
+    token_reply：换令牌那一步不管对不对，一律回这段 JSON，状态码是 token_status（默认 200：Slack 的接口拒绝时就是这样回的）。
+    slow：每个请求先等这么多秒再答（机器很忙的样子）；起来以后也能改（service.slow = …）。"""
 
-    def __init__(self, authority, registration=True, token_reply=None, token_status=200):
+    def __init__(self, authority, registration=True, token_reply=None, token_status=200, slow=0.0):
         import uvicorn
         from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
         from mcp.server.mcpserver import MCPServer
-        self.port = _free_port()
+        self.port, self.slow = _free_port(), slow
         base = f"http://127.0.0.1:{self.port}"
         self.url, self.authority = base + "/mcp", authority
         server = MCPServer("fake", auth_server_provider=authority,
@@ -109,6 +111,8 @@ class _Service:
         inner = server.streamable_http_app()
 
         async def app(scope, receive, send):
+            if self.slow and scope["type"] == "http":
+                await asyncio.sleep(self.slow)
             if token_reply is not None and scope["type"] == "http" and scope["method"] == "POST" and scope["path"] == "/token":
                 while (await receive()).get("more_body"):
                     pass
@@ -158,7 +162,17 @@ def lingxi(monkeypatch):
     servers = {}
     monkeypatch.setenv("NO_PROXY", "*")
     monkeypatch.setattr(mcp_client, "_load_mcp_config", lambda: dict(servers))
-    monkeypatch.setattr(mcp_client, "init_mcp", mcp_client.real_init_mcp)      # 测试里平时把它换成了空的（conftest），这里要真连
+
+    def started() -> list:
+        """真连（conftest 平时把 init_mcp 换成了空的），再等每个服务有了着落：连上了，或者记下了为什么没连上。
+        init_mcp 自己最多等 READY_S 就回来，没连完的之后再并进来——产品里就该这样，可这里紧接着就断言 _server_errors / _sessions。
+        机器很忙的时候登录那几个来回走不完，断言的东西还没记上（2027-01-02 两遍全量同时跑、内存只剩 500 MB 时出过两回 KeyError）。"""
+        mcp_client.real_init_mcp()
+        end = time.monotonic() + 90
+        while time.monotonic() < end and any(n not in mcp_client._sessions and n not in mcp_client._server_errors for n in servers):
+            time.sleep(0.05)
+        return list(mcp_client.MCP_TOOLS)
+    monkeypatch.setattr(mcp_client, "init_mcp", started)
     monkeypatch.setattr(mcp_client, "READY_S", 20)
     monkeypatch.setattr(mcp_auth, "LOGIN_TIMEOUT_S", 20)                       # 登录走不通的时候别等满五分钟
     yield servers
@@ -181,6 +195,25 @@ def test_not_signed_in_it_only_says_so(lingxi):
         assert mcp_client._server_errors["fake"] == "要登录：在对话里打 /mcp login fake"
         assert authority.registered == [] and not authority.codes
         assert "要登录" in mcp_client.describe("fake") and "要登录" in mcp_client.overview()
+
+
+def test_the_start_used_here_waits_for_a_service_that_is_slower_than_the_first_wait(lingxi, monkeypatch):
+    """机器很忙的样子：登录过、令牌在那边被撤销了，再连要走好几个来回（带旧令牌去 → 被拒 → 续期 → 又被拒 → 才知道要重新登录），
+    服务每个请求都慢，灵犀「先等一会儿」的那段时间早过了。这里的 init_mcp 要等到它有着落才回来，后面那些「连完马上断言」的用例才不看运气
+    （test_when_it_cannot_be_renewed… 就是这个情形，忙的时候出过两回 KeyError）。"""
+    authority, browser = _Authority(), _Browser()
+    with _Service(authority) as service:
+        lingxi["fake"] = _entry(service)
+        mcp_client.login("fake", browser)
+        mcp_client._stop()
+        authority.access.clear()
+        authority.refresh.clear()
+        service.slow = 0.4                               # 从这会儿起每个请求都慢
+        monkeypatch.setattr(mcp_client, "READY_S", 0.2)
+        started = time.monotonic()
+        mcp_client.init_mcp()
+        assert "/mcp login fake" in mcp_client._server_errors["fake"]
+        assert time.monotonic() - started > 0.4, "真的比先等的那一会儿慢：不然这条什么也没测到"
 
 
 def test_signing_in_connects_and_the_tool_works(lingxi, caplog):
@@ -778,7 +811,6 @@ def test_a_port_taken_on_the_ipv6_side_is_not_passed_over():
 def test_with_the_number_as_the_callback_address_the_ipv6_side_does_not_matter():
     """回调地址写的是 127.0.0.1（callback_host）：浏览器只会连这一头，::1 那头被谁占着都不相干。上一条的改法把这种也拦了，
     说「IPv6 的本机地址上被占着，收不到登录的回调」——收得到（评审 2027-01-02）。"""
-    import asyncio
     try:
         taken = socket.socket(socket.AF_INET6)
         taken.bind(("::1", 0))
