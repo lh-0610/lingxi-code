@@ -116,6 +116,31 @@ it('跟着输出自己往下滚的不算用户滚：小框留着；用户滚了�
   delete (scroll as unknown as Record<string, unknown>).clientHeight;
 });
 
+it('往上滚了、滚动事件还没到，新内容先到：不拽回底部，那一下照样算用户滚的', () => {
+  pick(0);
+  let height = 900;
+  Object.defineProperty(scroll, 'scrollHeight', { get: () => height, configurable: true });
+  Object.defineProperty(scroll, 'clientHeight', { value: 100, configurable: true });
+  apply(['toEnd']);
+  fireEvent.scroll(scroll);
+  expect(scroll.scrollTop, '停在底部，跟着').toBe(800);
+  scroll.scrollTop = 780;                                    // 离底部 40 以内：还算跟着
+  apply(['selectBody', '没有这一段']);
+  expect(scroll.scrollTop).toBe(800);
+  fireEvent.scroll(scroll);
+  expect($('#bar'), '程序自己滚回去的，小框留着').not.toBeNull();
+  scroll.scrollTop = 600;                                    // 用户往上滚了 200，滚动事件要下一帧才到
+  apply(['selectBody', '没有这一段']);                        // 这之前先来了一条
+  expect(scroll.scrollTop, '没被拽回底部').toBe(600);
+  fireEvent.scroll(scroll);
+  expect([$('#bar'), document.activeElement?.id]).toEqual([null, 'input']);
+  height = 1200;
+  apply(['stream', 'b9', '', '又来一段']);
+  expect(scroll.scrollTop, '往上翻了就不跟').toBe(600);
+  delete (scroll as unknown as Record<string, unknown>).scrollHeight;
+  delete (scroll as unknown as Record<string, unknown>).clientHeight;
+});
+
 it('小框里点右键是文字框的菜单；在菜单上松手，小框不会又冒出来', () => {
   pick(0);
   fireEvent.mouseDown(box(), { button: 2 });

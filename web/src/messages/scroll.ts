@@ -18,6 +18,9 @@ export function hold() { follow = false; }
 /** 滑到某处。停在底部时上面刚展开一截，浏览器会先把位置挪到新的底部：那一下当成「回到底部」的话，马上又被拽回去，等于没跳。 */
 export function glide(top: number) { hold(); gliding = true; box.scrollTo({ top, behavior: 'smooth' }); }
 export function settle() {
+  // 滚动事件要等下一帧才到，新内容可能先到：用户刚往上滚的那一下还没人看过。不先看一眼，这里就把他拽回底部了，
+  // 那一下还会被当成程序自己滚的（ours），选字的小框也不收。判断和滚动事件里的一样：离底部 40 以内的还算跟着
+  if (follow && box.scrollTop < lastTop - 1 && box.scrollTop < maxTop() - 40) follow = false;
   if (follow) toEnd();
   if (away !== box.scrollTop < maxTop() - 30) { away = !away; awayWatchers.forEach(f => f()); }
 }

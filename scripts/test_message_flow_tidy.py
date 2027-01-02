@@ -617,3 +617,32 @@ class TestQuotes:
             go()
             spin(lambda: texts(mv, "#bar button") == [], 2000, "收起")
             js(mv, "(getSelection().removeAllRanges(), 1)")
+
+    def test_scrolling_up_holds_when_more_arrives_before_the_next_frame(self, mv):
+        """滚动事件要等下一帧才到，这之前先来了别的（新的输出；这里是 js() 自己发的那条操作）：刚往上滚的那一下不能被
+        「贴底跟随」拽回去——拽回去以后这一下还会被当成程序自己滚的，小框也就不收。出帧慢的机器上总是操作先到，
+        上面那条用例在 CI 上两次都挂在这里（2026-12-29、2027-01-02）；本机出帧快，九次里只输一次（量过：滚完 4.6 毫秒
+        操作就到了，滚动事件还没来）。这里不碰运气：页面处理一条操作的半路上滚，这条操作收尾时滚动事件一定还没到。"""
+        w = mv._host
+        for i in range(6):
+            start(mv, f"{i}")
+            answer(mv, f"第 {i} 段回复。" * 60)
+        answer(mv, "要引用的话")
+        js(mv, "(document.getElementById('scroll').scrollTop = 1e6, 1)")
+        nap(80)
+        assert at_the_end(mv)
+        select_words(w, f'[data-id="{next(reversed(mv._md))}"] p')
+        spin(lambda: texts(mv, "#bar button"), 2000, "浮条")
+        # selectBody 找那一段时要过一下 CSS.escape：借它在半路上滚（只这一次，滚完就换回原来的）
+        js(mv, "(real => { CSS.escape = id => { if (id === '半路上滚') { CSS.escape = real; document.getElementById('scroll').scrollTop -= 200; } return real.call(CSS, id); }; return 1; })(CSS.escape)")
+        mv._send("selectBody", "半路上滚")
+        mv._flush()
+        try:
+            spin(lambda: texts(mv, "#bar button") == [], 3000, "收起")
+            top, most = scrolled(mv)
+            assert 190 <= most - top <= 210, "没被拽回底部"
+            answer(mv, "又来一段")
+            assert scrolled(mv)[0] == top, "往上翻了就不跟"
+        finally:
+            press(w, "Escape")
+            js(mv, "(getSelection().removeAllRanges(), 1)")
