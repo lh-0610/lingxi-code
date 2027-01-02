@@ -307,16 +307,21 @@ def test_your_own_repository_needs_nothing(repo, monkeypatch):
 
 
 @real
-def test_git_works_in_a_repository_of_the_administrators(tmp_path):
+def test_git_works_in_a_repository_of_the_administrators(tmp_path, tmp_path_factory):
     """真的改成归管理员组。"""
     subprocess.run("git init -q . && echo a> a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -qm x", shell=True, cwd=tmp_path, check=True, **QUIET)
     # pytest 建的文件夹只给管理员和归谁的那个：换了归属，用户自己就进不去了，先把他加上
     for how in (["/grant", f"{os.environ['USERNAME']}:(OI)(CI)F"], ["/setowner", f"*{wr.ADMINS}"]):
         subprocess.run(["icacls", str(tmp_path), *how, "/T", "/Q"], check=True, **QUIET)
-    bare = wr.run(["git", "status", "--short"], cwd=tmp_path, **QUIET)
+    # 不看这台机器自己的 git 设置：GitHub 的运行机给整台机器写了 safe.directory=*（什么仓库都信），
+    # 带着它 git 本来就不拦，下面两句一句不成立、一句白过（2026-12-29、2027-01-02 两次 CI 都是 0 == 128）
+    nothing = tmp_path_factory.mktemp("gitconfig") / "empty"
+    nothing.write_text("", encoding="utf-8")
+    plain = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(nothing)}
+    bare = wr.run(["git", "status", "--short"], cwd=tmp_path, env=plain, **QUIET)
     assert bare.returncode == 128 and b"dubious ownership" in bare.stderr
     assert wr._owner(str(tmp_path)) == wr.ADMINS
-    assert wr.run(["git", "status", "--short"], cwd=tmp_path, env=wr.git_env(dict(os.environ), tmp_path), **QUIET).returncode == 0
+    assert wr.run(["git", "status", "--short"], cwd=tmp_path, env=wr.git_env(plain, tmp_path), **QUIET).returncode == 0
 
 
 # ── 模型用的那几个工具 ──
