@@ -226,6 +226,17 @@ def _mine(name: str) -> bool:
         return True
 
 
+def _connected(name: str, session, tools: list) -> None:
+    """一个服务连上了：工具先并进工具表，名字最后才进 _sessions。
+
+    名字一进 _sessions，call / describe / 「/mcp」就当它能用了。以前握上手就先记，列工具还要一个来回，重连时落在这中间，
+    说的是「没有工具 X。它有：（没有）」「没有提供工具」「已连接，0 个工具」——服务明明有工具，模型听了会当它没有
+    （2027-01-02 CI 上慢机器正好落在这里）。中间没有 await：事件循环里别的任务看不到记了一半的样子。"""
+    _server_tools[name] = tools
+    _add_late_tools(name)
+    _sessions[name] = session
+
+
 def _forget(name: str) -> None:
     """一个服务的任务收尾：把它名下的连接记录清掉（还是它的才清）。"""
     if _mine(name):
@@ -470,17 +481,17 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             session, hello, actual_transport = await _handshake(stack, url, transport, headers=_headers(cfg), auth=auth, seen=seen)
             if not _mine(name) or asyncio.current_task() in _stopping:
                 return                                   # 握手的这会儿名下已经换成别的任务了，或者这个服务已经被去掉了（重连时没等到它）：这份连接没人要，关掉
-            _sessions[name] = session
 
-            # 拉取 Tool 列表并存到模块级 _server_tools（给 _build_mcp_tools 同步读取）
-            _server_tools[name] = await _list_tools(session, hello)
-            tool_names = [t.name for t in _server_tools[name]]
-            logger.info(f"[MCP] ✅ {name}: 已连接（{actual_transport}），{len(tool_names)} 个工具: {tool_names}")
+            # 先列工具、并进工具表，最后才记成「连上了」（_connected）
+            tools = await _list_tools(session, hello)
+            if not _mine(name) or asyncio.current_task() in _stopping:
+                return                                   # 列工具的这会儿也一样
+            _connected(name, session, tools)
+            logger.info(f"[MCP] ✅ {name}: 已连接（{actual_transport}），{len(tools)} 个工具: {[t.name for t in tools]}")
 
             # 通知就绪
             if name in _server_ready_events:
                 _server_ready_events[name].set()
-            _add_late_tools(name)
             await _list_rest(name, session, hello)
 
             await stop.wait()
@@ -547,17 +558,17 @@ async def _server_loop(name: str, cfg: dict, stop=None):
         hello = await session.initialize()
         if not _mine(name) or asyncio.current_task() in _stopping:
             return                                       # 同上：名下已经是别的任务了，或者这个服务已经被去掉了
-        _sessions[name] = session
 
-        # 拉取 Tool 列表并存到模块级 _server_tools
-        _server_tools[name] = await _list_tools(session, hello)
-        tool_names = [t.name for t in _server_tools[name]]
-        logger.info(f"[MCP] ✅ {name}: 已连接，{len(tool_names)} 个工具: {tool_names}")
+        # 先列工具、并进工具表，最后才记成「连上了」（_connected）
+        tools = await _list_tools(session, hello)
+        if not _mine(name) or asyncio.current_task() in _stopping:
+            return                                       # 列工具的这会儿也一样
+        _connected(name, session, tools)
+        logger.info(f"[MCP] ✅ {name}: 已连接，{len(tools)} 个工具: {[t.name for t in tools]}")
 
         # 通知就绪
         if name in _server_ready_events:
             _server_ready_events[name].set()
-        _add_late_tools(name)
         await _list_rest(name, session, hello)
 
         # 持续运行，直到应用退出

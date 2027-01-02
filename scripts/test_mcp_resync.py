@@ -17,6 +17,7 @@ import pytest
 
 from src import mcp_auth, mcp_client
 from test_mcp_auth import _free_port
+from test_mcp_late_connection import _nothing_was_registered, blank  # noqa: F401
 from test_plugins_mcp import alive
 
 pytest.importorskip("mcp")
@@ -186,6 +187,40 @@ def test_the_rest_keep_working_while_a_slow_one_starts(mcp):
     assert worker.is_alive() and mcp.pid("quick") not in (a, 0), "快的那个已经能用了，重连还没回来"
     worker.join(60)
     assert done and sorted(t.name for t in done[0]) == ["mcp_a_whoami", "mcp_quick_whoami", "mcp_slow_whoami"] and mcp.pid("slow")
+
+
+def test_a_server_is_not_there_until_its_tools_are(mcp, monkeypatch):
+    """刚握上手、工具还没列出来的那一会儿，说的是「还没连上」——不是「没有这个工具」「没有提供工具」「已连接，0 个工具」：
+    服务明明有工具，模型听了会当它没有。2027-01-02 CI 上 test_the_rest_keep_working_while_a_slow_one_starts 就落在这中间，
+    call 回的是「MCP 服务 quick 没有工具 whoami。它有：（没有）」。远程服务列工具要一个网络来回，这一会儿不止几毫秒。"""
+    mcp.servers.update(a=mcp.entry("a"))
+    mcp_client.init_mcp()
+    a = mcp.pid("a")
+    real, listing, go = mcp_client._list_tools, threading.Event(), threading.Event()
+
+    async def held(session, hello):
+        got = await real(session, hello)
+        listing.set()
+        while not go.is_set():                           # 工具拿到了，按着不给
+            await asyncio.sleep(0.02)
+        return got
+
+    monkeypatch.setattr(mcp_client, "_list_tools", held)
+    mcp.servers.update(quick=mcp.entry("quick"))
+    worker = threading.Thread(target=mcp_client.restart)
+    worker.start()
+    try:
+        assert listing.wait(30), "握上手了，正在列工具"
+        for said in (mcp_client.call("quick", "whoami", {}), mcp_client.describe("quick")):
+            assert "还没连上" in said, said
+        line = next(x for x in mcp_client.overview().splitlines() if x.split()[:1] == ["quick"])
+        assert "还没连上" in line and "已连接" not in line, line
+        assert mcp.pid("a") == a, "原来连着的照常能调"
+    finally:
+        go.set()                                         # 不管上面成没成都放开：不然重连那个线程要等到超时
+        worker.join(60)
+    assert not worker.is_alive() and mcp.pid("quick") not in (a, 0)
+    assert "quick　本机起的　已连接，1 个工具" in mcp_client.overview()
 
 
 def test_changing_things_while_the_first_connections_are_still_being_made_starts_over(mcp):
@@ -823,3 +858,67 @@ def test_the_same_for_a_server_started_on_this_machine(monkeypatch):
     asyncio.run(run())
     assert len(closed) == 1 and mcp_client._sessions == {"x": "新任务的"} and mcp_client._server_tools == {"x": ["新任务的"]}
     assert mcp_client._server_errors == {}
+
+
+# ── 列工具的那一个来回里被去掉了 ──
+
+@pytest.mark.parametrize("how", ["远程的", "本机起的"])
+def test_a_server_removed_while_its_tools_are_listed_registers_nothing(blank, monkeypatch, how):
+    """握上手的时候还在，列工具的这一个来回里被去掉了：工具不进工具表，名字不进 _sessions，连接关掉。
+    握手完那一处在 test_mcp_late_connection.py；这一处以前不看，列完照样写 _server_tools、并进 MCP_TOOLS。"""
+    import contextlib
+    import mcp
+    import mcp.client.stdio as pipes
+    closed = []
+
+    async def listed(session, hello):
+        mcp_client._stopping.add(asyncio.current_task())         # 就在列工具的这会儿：服务被去掉了，这个任务记在「正被停着」里
+        return [SimpleNamespace(name="whoami", description="", inputSchema={"type": "object", "properties": {}})]
+
+    async def shake(stack, url, transport, **_more):
+        async def bye():
+            closed.append(url)
+        stack.push_async_callback(bye)
+        return "会话", SimpleNamespace(), "sse"
+
+    @contextlib.asynccontextmanager
+    async def started(params):
+        try:
+            yield "读", "写"
+        finally:
+            closed.append(params.command)
+
+    class Session:
+        def __init__(self, read, write):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def initialize(self):
+            return SimpleNamespace()
+
+    monkeypatch.setattr(mcp_client, "_list_tools", listed)
+    monkeypatch.setattr(mcp_client, "_handshake", shake)
+    monkeypatch.setattr(pipes, "stdio_client", started)
+    monkeypatch.setattr(mcp, "ClientSession", Session)
+    monkeypatch.setattr(mcp_client, "_command_exists", lambda command, env: True)
+    cfg = {"transport": "sse", "url": "http://127.0.0.1:9/sse"} if how == "远程的" else {"command": sys.executable, "args": []}
+
+    async def run():
+        stop = asyncio.Event()
+        task = asyncio.ensure_future(mcp_client._server_loop("x", cfg, stop))
+        done, _still = await asyncio.wait({task}, timeout=5)
+        kept = dict(mcp_client._sessions)
+        if not done:                                             # 没走：当自己连上了，在等退出。放它走——不然这条用例不是失败，是卡住
+            stop.set()
+            await asyncio.wait({task}, timeout=5)
+        return bool(done), kept
+
+    left, kept = asyncio.run(run())
+    assert left and kept == {}, "列完工具一看自己正被停着就该走，不该留下来当自己连上了"
+    assert len(closed) == 1, "这份连接没人要：关掉"
+    _nothing_was_registered()
