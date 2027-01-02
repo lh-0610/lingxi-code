@@ -710,6 +710,7 @@ class TestQueueUIFlows:
         assert "排队甲" not in "".join(_history_texts(sess)), "其余条目保持暂停不插队"
         # 丙完成后队列仍是暂停态：不自动推进甲/乙
         tracked_shaped_loop["events"][1].set()
+        assert _wait_until(lambda: q["items"][2]["state"] == "done", 8)     # 等到它真的收尾了（慢机器上固定等半秒不够），再多等一会儿看有没有被自动推进
         _pump(0.5)
         assert q["paused"] is True
         assert [it["state"] for it in q["items"]] == ["queued", "queued", "done"]
@@ -746,8 +747,7 @@ class TestQueueUIFlows:
         assert _wait_until(lambda: len(tracked_shaped_loop["calls"]) == 2)
         assert q["items"][0]["state"] == "admitted"
         tracked_shaped_loop["events"][1].set()
-        _pump(0.4)
-        assert q["items"][0]["state"] == "done"
+        assert _wait_until(lambda: q["items"][0]["state"] == "done", 8)
 
     def test_spawn_failure_keeps_item_and_reports(self, ui, tracked_shaped_loop,
                                                   monkeypatch):
@@ -826,7 +826,7 @@ class TestQueueUIFlows:
         os.remove(img)
 
         tracked_shaped_loop["events"][0].set()
-        _pump(0.6)
+        assert _wait_until(lambda: sess.input_queue["items"][0]["state"] != "queued", 8)
         q = sess.input_queue
         assert q["items"][0]["state"] == "held", "附件缺失 → 暂停"
         assert "不存在" in (q["items"][0]["hold_reason"] or "")
@@ -850,7 +850,7 @@ class TestQueueUIFlows:
         with open(img, "wb") as f:
             f.write(b"tampered")
         tracked_shaped_loop["events"][0].set()
-        _pump(0.6)
+        assert _wait_until(lambda: sess.input_queue["items"][0]["state"] != "queued", 8)
         q = sess.input_queue
         assert q["items"][0]["state"] == "held"
         assert "变化" in (q["items"][0]["hold_reason"] or "")
@@ -868,8 +868,9 @@ class TestQueueUIFlows:
         assert sess.input_queue["items"][0]["state"] == "queued"
 
         sess.project = "D:/别处/另一个项目"       # 归属迁移（同一会话对象）
+        # 等到这一条有了着落再看：第一轮收尾、轮到它派发要转几圈，CI 的慢机器上固定等 0.6 秒时它还是 queued（2027-01-02）
         tracked_shaped_loop["events"][0].set()
-        _pump(0.6)
+        assert _wait_until(lambda: sess.input_queue["items"][0]["state"] != "queued", 8)
         q = sess.input_queue
         assert q["items"][0]["state"] == "held"
         assert "项目" in (q["items"][0]["hold_reason"] or "")
