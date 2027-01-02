@@ -23,6 +23,9 @@ class Settings(Shell):
             return json.load(f)
 
     def at(self, find):
+        # 每一页的框都在页面里，没轮到的那页藏着：刚点了换页、还没画出来就量，量到的是左上角，点了个空
+        # （「远程」页的开关十次里有三四次没点上，2027-01-02 量的；改之前的版本也一样）。等它露出来再量
+        self.until(f"(e => !!e && e.getClientRects().length > 0)({find})")
         return self.js(f"(e => {{ e.scrollIntoView({{ block: 'nearest' }}); const r = e.getBoundingClientRect(); "
                        f"return [r.left + r.width / 2, r.top + r.height / 2].map(Math.round); }})({find})")
 
