@@ -1986,6 +1986,47 @@ class TestHooksSeeAnUntouchedEnvironment:
         finally:
             set_var("lingxi_Case_Probe", None), set_var("Language", None)
 
+    @pytest.mark.skipif(os.name != "nt", reason="Windows 上环境变量的名字才不分大小写")
+    def test_a_name_written_in_another_case_is_the_same_variable(self, history, monkeypatch):
+        """名字照原样以后，按大写名字去删、去定死的几处要不分大小写地认：环境里写的是 git_literal_pathspecs，照大写摘不掉，
+        git show 里的 ls-tree 就报「不支持」；Git_No_Lazy_Fetch=0 和我们定死的 GIT_NO_LAZY_FETCH=1 并排留着，听谁的由系统挑
+        （评审 2027-01-02）。"""
+        import ctypes
+
+        from src import tools_git
+        kept = tools_git._plain_words({"git_literal_pathspecs": "1", "Git_No_Lazy_Fetch": "0", "language": "zh_CN", "Path": "C:\\x", "http_proxy": "p"},
+                                      drop=("GIT_LITERAL_PATHSPECS",), GIT_NO_LAZY_FETCH="1")
+        assert kept == {"Path": "C:\\x", "http_proxy": "p", "LANGUAGE": "en", "GIT_NO_LAZY_FETCH": "1"}
+        set_var = ctypes.windll.kernel32.SetEnvironmentVariableW
+        set_var.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        assert set_var("git_literal_pathspecs", "1") and set_var("Git_No_Lazy_Fetch", "0") and set_var("git_terminal_prompt", "1")
+        try:
+            seen, real = [], tools_git.win_rights.popen
+            monkeypatch.setattr(tools_git.win_rights, "popen", lambda cmd, **k: seen.append(dict(k.get("env") or {})) or real(cmd, **k))
+            whole, one = git_show.func("HEAD"), git_show.func("HEAD:b.py")
+            assert "b.py" in whole and "不支持" not in one and "y = 3" in one, (whole, one)
+            assert seen
+            for env in seen:
+                named = {k: v for k, v in env.items() if k.upper() in ("GIT_LITERAL_PATHSPECS", "GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT")}
+                assert named == {"GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}, named
+        finally:
+            for name in ("git_literal_pathspecs", "Git_No_Lazy_Fetch", "git_terminal_prompt"):
+                set_var(name, None)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows 上环境变量的名字才不分大小写")
+    def test_trusting_a_repository_counts_on_from_the_name_that_is_there(self, monkeypatch, tmp_path):
+        """给去掉管理员权限的 git 写明「信这个仓库」时，接着环境里已有的 GIT_CONFIG_COUNT 往下数。那个名字是另一种大小写
+        （git_config_count）的话也得认出来、写回它：另添一个大写的，等于把原来那几条配置盖掉。"""
+        from src import win_rights
+        repo = tmp_path / "r"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.setattr(win_rights, "dropping", lambda: True)
+        monkeypatch.setattr(win_rights, "_owner", lambda path: win_rights.ADMINS)
+        out = win_rights.git_env({"git_config_count": "2", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "1", "GIT_CONFIG_KEY_1": "c.d", "GIT_CONFIG_VALUE_1": "2"}, str(repo))
+        assert [k for k in out if k.upper() == "GIT_CONFIG_COUNT"] == ["git_config_count"] and out["git_config_count"] == "3"
+        assert out["GIT_CONFIG_KEY_2"] == "safe.directory" and out["GIT_CONFIG_VALUE_2"] == os.path.realpath(repo).replace("\\", "/") and out["GIT_CONFIG_KEY_0"] == "a.b"
+        assert win_rights.git_env({"GIT_CONFIG_COUNT": "x"}, str(repo)) == {"GIT_CONFIG_COUNT": "x"}, "数不出来的照旧原样还回去"
+
     def test_no_command_carries_the_global_option(self):
         """源码里不再出现这个全局选项：要照字面的路径各自加 :(literal)。"""
         import pathlib

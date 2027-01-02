@@ -42,6 +42,11 @@ class OwnAppNeeded(LoginNeeded):
     """这个服务不让客户端自动登记（Slack）：要用户先在它那边建一个应用，拿 Client ID / Client Secret 来登录。再试多少次都一样。"""
 
 
+class Refused(Exception):
+    """换令牌时服务明说不给（400 / 401 / 403，或者 200 而正文说的是拒绝）。库报的「换令牌没成」里还有服务一时出错（5xx、429）、
+    给了令牌但库不认它的格式——那些不算，再试一次可能就好。真抛出来的是 provider() 里的 TokenRefused（同时是库的 OAuthTokenError）。"""
+
+
 def settings(cfg) -> dict | None:
     """这个服务配没配登录。配了：{client_id, client_secret, scopes, port, host}（没填的是空串）；没配是 None。"""
     raw = cfg.get("oauth") if isinstance(cfg, dict) else None
@@ -84,13 +89,18 @@ def find_login_needed(exc) -> LoginNeeded | None:
     return find(exc, LoginNeeded)
 
 
-def flow_failed(exc, only_token: bool = False):
-    """登录这一步自己出的错（库的 OAuthFlowError：登记被拒、换令牌被拒……）；only_token：只要换令牌被拒的那种。没有是 None。"""
+def flow_failed(exc):
+    """登录这一步自己出的错（库的 OAuthFlowError：登记被拒、换令牌没成……）。没有是 None。"""
     try:
-        from mcp.client.auth import OAuthFlowError, OAuthTokenError
+        from mcp.client.auth import OAuthFlowError
     except ImportError:
         return None
-    return find(exc, OAuthTokenError if only_token else OAuthFlowError)
+    return find(exc, OAuthFlowError)
+
+
+def token_refused(exc) -> Refused | None:
+    """异常里有没有「换令牌时服务明说不给」。"""
+    return find(exc, Refused)
 
 
 def _refusal(body: bytes) -> str:
@@ -290,8 +300,8 @@ class Storage:
 class Callback:
     """在本机等浏览器跳回来。listen() 开始听，result() 等到授权码（或者超时），close() 关掉。"""
 
-    def __init__(self, port: int):
-        self.port, self._server, self._also, self._got = port, None, None, None
+    def __init__(self, port: int, host: str = "localhost"):
+        self.port, self.host, self._server, self._also, self._got = port, host, None, None, None
         self.state = ""                                  # 这次登录的暗号（授权页地址里带的）：回来的授权码要带着同一个才收
 
     async def listen(self) -> None:
@@ -303,6 +313,8 @@ class Callback:
         except OSError as e:
             raise LoginNeeded(f"本机的 {self.port} 端口被占着，收不到登录的回调（{e}）。关掉占用它的程序，"
                               "或者在这个服务的 oauth 里写一个别的 callback_port") from e
+        if self.host != "localhost":                     # 回调地址写的是 127.0.0.1：浏览器只会连这一头，::1 那头是谁在听都不相干
+            return
         try:                                             # 回调地址写的是 localhost：有的浏览器先试 IPv6 的本机地址
             self._also = await asyncio.start_server(self._serve, "::1", self.port)
         except OSError as e:
@@ -386,10 +398,13 @@ def provider(name: str, url: str, wants: dict, open_browser=None):
 
     open_browser(网址)：给了，就是用户自己要登录——需要时开浏览器、在本机等回调。
     没给：存着的令牌能用就用、过期了能续就续；真要重新登录就抛 LoginNeeded，不开浏览器。"""
-    from mcp.client.auth import OAuthClientProvider
+    from mcp.client.auth import OAuthClientProvider, OAuthTokenError
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
 
-    callback = Callback(wants["port"]) if open_browser is not None else None
+    class TokenRefused(OAuthTokenError, Refused):
+        pass
+
+    callback = Callback(wants["port"], wants["host"]) if open_browser is not None else None
     redirect = redirect_uri(wants)
     how = "client_secret_post" if wants["client_secret"] else "none"
     common = dict(redirect_uris=[redirect], grant_types=["authorization_code", "refresh_token"], response_types=["code"],
@@ -422,13 +437,20 @@ def provider(name: str, url: str, wants: dict, open_browser=None):
 
         async def _handle_token_response(self, response) -> None:
             """有的服务换令牌被拒时回的也是 200，原因写在正文里（Slack）。库只看状态码，接着就按「令牌」去解析，报出来的是
-            一串字段校验的话，原因埋在里面、长了还会被截掉。先看一眼正文：是拒绝，就照库对 4xx 的那种说法报。"""
+            一串字段校验的话，原因埋在里面、长了还会被截掉。先看一眼正文：是拒绝，就照库对 4xx 的那种说法报。
+
+            服务明说不给的（这种 200，还有 400 / 401 / 403）报成 TokenRefused：上面据此说「核对 Client ID / Secret」。
+            库报的别的「换令牌没成」——5xx、429、给了令牌但格式它不认——原样报，不说成被拒（再试一次可能就好）。"""
             if response.status_code in (200, 201):
                 refused = _refusal(await response.aread())
                 if refused:
-                    from mcp.client.auth import OAuthTokenError
-                    raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {refused}")
-            await super()._handle_token_response(response)
+                    raise TokenRefused(f"Token exchange failed ({response.status_code}): {refused}")
+            try:
+                await super()._handle_token_response(response)
+            except OAuthTokenError as e:
+                if response.status_code in (400, 401, 403):
+                    raise TokenRefused(str(e)) from e
+                raise
 
     return Provider(server_url=url, client_metadata=metadata, storage=storage,
                     redirect_handler=redirect_handler, callback_handler=callback_handler), callback

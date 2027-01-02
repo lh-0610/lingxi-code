@@ -401,6 +401,32 @@ def test_closing_sweeps_again_what_could_not_be_removed_at_the_start(tmp_path, m
     assert not mine.exists() and not left.exists()
 
 
+def test_a_sweep_that_cannot_look_does_not_undo_the_closing(tmp_path, monkeypatch):
+    """收尾时再扫一遍是顺手的事：临时目录一时看不了（OSError），关还是关好了的——记下「已经关了」、退出时不再来一遍
+    （评审 2027-01-02：扫排在记之前，扫不成 close 就带着错出去，退出时整套再走一遍）。"""
+    import atexit
+    import io
+    import threading
+    mine = tmp_path / f"lingxi_browser_{os.getpid()}_b"
+    mine.mkdir()
+
+    def cannot_look():
+        raise PermissionError(13, "看不了")
+    monkeypatch.setattr(electron_app, "_sweep", cannot_look)
+    app = object.__new__(electron_app._App)
+    app.folder, app.engine, app.printer, app._lock, app._leaving, app._gone = str(mine), None, None, threading.Lock(), False, False
+    told = []
+    app.p = types.SimpleNamespace(stdin=io.BytesIO(), wait=lambda secs=None: told.append("waited") or 0)
+    atexit.register(app.close)
+    try:
+        app.close()
+        assert app._gone and not mine.exists() and told == ["waited"]
+        app.close()
+        assert told == ["waited"], "已经关了：第二回什么都不做"
+    finally:
+        atexit.unregister(app.close)
+
+
 def test_closing_still_works_after_the_registration_was_dropped(monkeypatch):
     """同一个进程里别的用例收尾时把引擎的登记放掉了，Electron 却还开着接着用：关浏览器得真的说给它听，不能悄悄什么也不做。"""
     from src.browser import page, shell_engine

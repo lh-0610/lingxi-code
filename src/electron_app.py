@@ -159,9 +159,12 @@ class _App:
             time.sleep(0.1)
         else:
             logger.warning(f"浏览器的临时文件夹没删干净：{self.folder}")
-        _sweep()                                 # 起的时候没删掉的（上一个刚被杀，它的文件还被占着）：这会儿再扫一遍，不等到下下次
         self._gone = True
         atexit.unregister(self.close)
+        try:
+            _sweep()                             # 起的时候没删掉的（上一个刚被杀，它的文件还被占着）：这会儿再扫一遍，不等到下下次
+        except OSError as e:                     # 临时目录一时看不了：关是关好了的，不为这个再关一遍
+            logger.debug(f"没扫成别的临时文件夹：{e}")
 
 
 def _kill(p):

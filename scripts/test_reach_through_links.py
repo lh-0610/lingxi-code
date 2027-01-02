@@ -102,6 +102,12 @@ def test_what_the_language_tools_report_is_filtered_too(linked, bound, monkeypat
     assert names(tools_nav._references("mine", "mine.py", 4)) == ["mine.py"], "语言服务器报的也筛"
     said = find_definition.func("mine", "mine.py", 4)
     assert "（LSP）" in said and "mine.py:4" in said and "hidden.py" not in said, said
+    # 语言服务器答了、只是都不给看：说「没找到」，不说「装对应语言的 LSP 服务器」——装了，也答了（评审 2027-01-02）
+    (linked / "a.ts").write_text("export const mine = 1\n", encoding="utf-8")
+    monkeypatch.setattr(lsp_client, "definition", lambda name, file, line, col: [{"file": "keys/hidden.py", "line": 1}, {"file": hidden, "line": 1}])
+    assert find_definition.func("mine", "a.ts", 1) == "没找到 `mine` 的定义。"
+    monkeypatch.setattr(lsp_client, "definition", lambda name, file, line, col: [])
+    assert "LSP 服务器" in find_definition.func("mine", "a.ts", 1), "真没答的时候，那句提示照旧"
     outside_everything = os.path.join(os.path.dirname(os.__file__), "os.py")
     assert tools_nav._reach()(outside_everything), "本来就在 worktree 外面的（标准库、装的包）照给：只是一个位置"
 
@@ -181,13 +187,30 @@ def test_a_worktree_spelled_through_a_link_is_judged_in_the_spelling_the_tools_r
         os.rmdir(via)
 
 
-def test_a_file_outside_is_only_a_location_and_is_not_opened(linked, bound, tmp_path_factory):  # noqa: F811
-    """本来就在 worktree 外面的文件（标准库、装的包）照给位置，但找引用时不替子 Agent 打开它去看在哪个函数里。"""
+def test_the_long_path_prefix_is_not_part_of_the_path():
+    """超长路径的前缀两种都去掉再比：盘符的那种，和网络共享的那种（去掉以后还得是 \\\\主机\\共享 开头，不能成了相对路径——
+    那样和谁都比不到一起，算「本来就在外面」照给）。只是改写字，不去连那台主机。"""
+    from src import tools_nav
+    assert tools_nav._plain("\\\\?\\C:\\Work\\A.py") == tools_nav._plain("C:\\Work\\A.py") == "c:\\work\\a.py"
+    assert tools_nav._plain("\\\\?\\UNC\\Host\\Share\\wt\\A.py") == tools_nav._plain("\\\\Host\\Share\\wt\\A.py") == "\\\\host\\share\\wt\\a.py"
+    assert os.path.commonpath([tools_nav._plain("\\\\?\\UNC\\Host\\Share\\wt\\A.py"), tools_nav._plain("\\\\host\\share\\wt")]) == "\\\\host\\share\\wt"
+
+
+def test_a_file_outside_is_only_a_location_and_is_not_opened(linked, bound, tmp_path_factory, monkeypatch):  # noqa: F811
+    """本来就在 worktree 外面的文件（标准库、装的包）照给位置，但找引用时不替子 Agent 打开它去看在哪个函数里。
+    没打开看的不说成「最外层」——那是看过以后才能说的话；也不当成定义那一行跳过（评审 2027-01-02）。"""
     from src import tools_nav
     outside = tmp_path_factory.mktemp("lib") / "lib.py"
     outside.write_text("def secret_helper():\n    return mine()\n", encoding="utf-8")
     mine = str(linked / "mine.py")
+    monkeypatch.setattr(tools_nav, "_references", lambda *a: "不往上查")
+    refs = [(str(outside), 2), (str(outside), 1), (mine, 5), (mine, 1)]
     assert tools_nav._Enclosing(str(linked)).of(str(outside), 2)["name"] == "secret_helper", "主会话：照旧"
+    seen = tools_nav._callers(refs, tools_nav._Enclosing(str(linked)), str(linked), 2)
+    assert [line.split("（", 1)[1] for line in seen] == ["在 secret_helper 里）", "在 mine 里）", "最外层）"], seen      # 定义那一行（lib.py:1）不列
     as_sub_agent(bound, linked)
     where = tools_nav._Enclosing(str(linked))
     assert where.of(str(outside), 2) is None and where.of(mine, 5)["name"] == "mine"
+    seen = tools_nav._callers(refs, where, str(linked), 2)
+    assert [line.split("（", 1)[1] for line in seen] == ["这个文件在外面，没有打开看它在哪个函数里）"] * 2 + ["在 mine 里）", "最外层）"], seen
+    assert where.said(str(outside), 2) == "", "只列一层的时候照旧什么都不说"

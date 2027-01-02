@@ -40,6 +40,14 @@ def _locate_all_symbols(src: str, name: str):
 _LONG = "\\\\?\\"                                      # \\?\：Windows 超长路径的前缀
 
 
+def _plain(path) -> str:
+    """同一个地方写成同一个样子：完整路径、大小写抹平、去掉超长路径的前缀（_LONG 后面直接跟盘符的，和跟着 UNC、再是主机和共享名的）。"""
+    full = os.path.normcase(os.path.abspath(str(path)))
+    if full.startswith(_LONG + "unc\\"):
+        return "\\\\" + full[len(_LONG) + 4:]
+    return full[len(_LONG):] if full.startswith(_LONG) else full
+
+
 def _reach():
     """给一个判断：jedi / 语言服务器报回来的这个文件，能不能给这个会话看。读哪儿都行的会话一律能。
     子 Agent：写在它 worktree 里、实际却落在外面的（顺着目录联接、符号链接走出去的）不给。本来就在 worktree 外面的
@@ -50,7 +58,7 @@ def _reach():
     if stays is None:
         return lambda file: True
     worktree = _current_subagent_worktree() or os.sep
-    roots = {os.path.normcase(os.path.abspath(worktree)), os.path.normcase(os.path.realpath(worktree))}
+    roots = {_plain(worktree), _plain(os.path.realpath(worktree))}
 
     def under(full, root) -> bool:
         try:
@@ -59,9 +67,7 @@ def _reach():
             return False
 
     def ok(file) -> bool:
-        full = os.path.normcase(os.path.abspath(str(file)))
-        if full.startswith(_LONG):                       # 超长路径的前缀不算路径的一部分
-            full = full[len(_LONG):]
+        full = _plain(file)                              # 超长路径的前缀不算路径的一部分
         return not any(under(full, root) for root in roots) or stays(full)
     return ok
 
@@ -136,10 +142,11 @@ def find_definition(name: str, path: str = "", line: int = 0) -> str:
                 resp = lsp_client.definition(name, _resolved, target_line, col)
                 if resp:                                 # 同找引用：写在 worktree 里、实际落在外面的不给
                     ok = _reach()
-                    resp = [loc for loc in resp if ok(loc["file"] if os.path.isabs(loc["file"]) else os.path.join(proj_dir, loc["file"]))]
-                if resp:
+                    kept = [loc for loc in resp if ok(loc["file"] if os.path.isabs(loc["file"]) else os.path.join(proj_dir, loc["file"]))]
+                    if not kept:                         # 语言服务器答了，只是都不给看：不是「没装语言服务器」，别往下走到那句提示
+                        return f"没找到 `{name}` 的定义。"
                     return f"🔎 {name} 的定义（LSP）：\n" + "\n".join(
-                        f"  • {loc['file']}:{loc['line']}" for loc in resp)
+                        f"  • {loc['file']}:{loc['line']}" for loc in kept)
             except Exception:
                 pass  # LSP 不可用，继续降级
 
@@ -218,14 +225,15 @@ class _Enclosing:
     """某个文件的某一行在哪个函数 / 类里。"""
 
     def __init__(self, root):
-        self.root, self.known = root, {}
+        self.root, self.known, self.closed = root, {}, set()
 
     def of(self, file, line):
-        """最里面的那个：{name, line, …}；在最外层是 None。"""
+        """最里面的那个：{name, line, …}；在最外层是 None。没打开看的文件（closed 里记着）也是 None：不知道，不是「在最外层」。"""
         if file not in self.known:
             from .codeintel import file_symbols
             if _subagent_path_rejection(file, "文件"):    # 这个会话够不着的文件（子 Agent 的 worktree 外面）：只是一个位置，不打开它
                 self.known[file] = []
+                self.closed.add(file)
             else:
                 try:
                     with open(file, encoding="utf-8", errors="replace") as f:
@@ -252,6 +260,9 @@ def _callers(refs, where, root, depth) -> list:
             if len(out) >= 200:
                 return
             holder = where.of(file, at)
+            if file in where.closed:                                         # 没打开看：在哪个函数里不知道，不说成「最外层」，也不往上追
+                out.append(f"{'  ' * level}• {_shown(file, root)}:{at}（这个文件在外面，没有打开看它在哪个函数里）")
+                continue
             if holder is not None and holder["line"] == at:                  # 定义自己那一行
                 continue
             again = holder is not None and (file, holder["line"]) in seen

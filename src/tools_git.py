@@ -41,8 +41,8 @@ def _lit(path: str) -> str:
 _ANY_CASE = os.path.normcase("A") != "A"                 # 这个系统的文件名不分大小写（Windows）
 
 
-def _plain_words(env=None) -> dict:
-    """只看不改的 git 命令用的环境：话一律用英文说（LANGUAGE=en）。
+def _plain_words(env=None, drop=(), **more) -> dict:
+    """只看不改的 git 命令用的环境：话一律用英文说（LANGUAGE=en）。more 是还要定死的几个，drop 是不许带的几个。
 
     「不是仓库」「没有这个版本」「还没有提交」是照 git 的英文原话认的；装了中文语言包的 git 说的是中文，认不出来，
     仓库坏了会被说成「找不到这个版本」。LANGUAGE 只管 gettext 挑哪种语言的话，不动字符集（LC_CTYPE），文件名照旧。
@@ -50,7 +50,10 @@ def _plain_words(env=None) -> dict:
     （这台机器的 git 没带中文语言包，中文的那一头没实地试过。）"""
     if env is None:                                      # 名字的大小写照原样：os.environ 里全是大写，git 带起的 sh 脚本里 $http_proxy 就空了
         env = win_rights._as_it_is() if hasattr(win_rights, "_as_it_is") else dict(os.environ)
-    return {**{k: v for k, v in env.items() if (k.upper() if _ANY_CASE else k) != "LANGUAGE"}, "LANGUAGE": "en"}
+    more = {"LANGUAGE": "en", **more}
+    # 名字不分大小写的系统上，同一个名字换种写法（language、Git_No_Lazy_Fetch）算同一个：先摘掉，再放我们的，不留两份让系统去挑
+    ours = {n.upper() if _ANY_CASE else n for n in (*more, *drop)}
+    return {**{k: v for k, v in env.items() if (k.upper() if _ANY_CASE else k) not in ours}, **more}
 
 
 def _look(path: str) -> str:
@@ -941,9 +944,9 @@ def _git_capture(cmd, cwd, most_bytes: int, seconds: float) -> tuple:
     from .background import _kill_proc_tree
     from .win_job import Group
     # 不许它为了补缺的对象去连远端（部分克隆的仓库里，一个不存在的 hash 就会带起 remote.*.uploadpack 配的程序）
-    env = {**_plain_words(), "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
-    for name in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
-        env.pop(name, None)                              # 环境里设了这些的话，ls-tree 直接报「不支持」；路径怎么认由 _lit 定
+    # 环境里设了那几个 *_PATHSPECS 的话，ls-tree 直接报「不支持」；路径怎么认由 _lit 定
+    env = _plain_words(drop=("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"),
+                       GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     # 它起的别的程序也在这个组里：它自己先退了、别的还占着管道时，照父子关系找不到它们
     proc, group = Group.start(win_rights.popen, cmd, cwd=cwd, env=win_rights.git_env(env, cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     got = {"out": b"", "more": False, "err": b""}

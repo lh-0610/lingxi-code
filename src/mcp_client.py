@@ -468,8 +468,8 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             _exit_stacks[name] = stack
 
             session, hello, actual_transport = await _handshake(stack, url, transport, headers=_headers(cfg), auth=auth, seen=seen)
-            if not _mine(name):                          # 握手的这会儿名下已经换成别的任务了（重连时没等到它）：这份连接没人要，关掉
-                return
+            if not _mine(name) or asyncio.current_task() in _stopping:
+                return                                   # 握手的这会儿名下已经换成别的任务了，或者这个服务已经被去掉了（重连时没等到它）：这份连接没人要，关掉
             _sessions[name] = session
 
             # 拉取 Tool 列表并存到模块级 _server_tools（给 _build_mcp_tools 同步读取）
@@ -545,8 +545,8 @@ async def _server_loop(name: str, cfg: dict, stop=None):
             ClientSession(read_stream, write_stream)
         )
         hello = await session.initialize()
-        if not _mine(name):                              # 同上：名下已经是别的任务了
-            return
+        if not _mine(name) or asyncio.current_task() in _stopping:
+            return                                       # 同上：名下已经是别的任务了，或者这个服务已经被去掉了
         _sessions[name] = session
 
         # 拉取 Tool 列表并存到模块级 _server_tools
@@ -1153,7 +1153,7 @@ def login_result(name: str, open_browser, reconnect=None) -> tuple[str, str]:
         needed = mcp_auth.find_login_needed(e)
         why = needed or _why(e)
         logger.warning(f"[MCP] {name}: 登录没成 - {why}")
-        kind = "own_app" if isinstance(needed, mcp_auth.OwnAppNeeded) else "refused" if needed is None and mcp_auth.flow_failed(e, only_token=True) else "other"
+        kind = "own_app" if isinstance(needed, mcp_auth.OwnAppNeeded) else "refused" if needed is None and mcp_auth.token_refused(e) else "other"
         return kind, f"「{name}」登录没成：{why}"
     stale([name])                                        # 配置没变，可令牌换了：连着的也要带着新令牌重连
     (reconnect or restart)()

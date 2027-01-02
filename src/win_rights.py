@@ -101,14 +101,16 @@ def git_env(env: dict | None, *folders) -> dict | None:
     except (OSError, ValueError) as e:                       # 坏掉的 .git 里什么都有：算不出来就不加，命令照跑
         logger.info(f"算不出要信任哪些仓库：{e}")
         return env
-    base = os.environ if env is None else env
-    try:
-        n = max(0, int(base.get("GIT_CONFIG_COUNT") or 0))
-    except ValueError:
-        return env
     if not roots:
         return env
-    out = {**(_as_it_is() if env is None else env), "GIT_CONFIG_COUNT": str(n + len(roots))}
+    given = _as_it_is() if env is None else env
+    # 已经有的那个名字可能是另一种大小写（git_config_count）：接着它数、写回它，不另添一个让系统去挑
+    count = next((k for k in given if k.upper() == "GIT_CONFIG_COUNT"), "GIT_CONFIG_COUNT")
+    try:
+        n = max(0, int(given.get(count) or 0))
+    except ValueError:
+        return env
+    out = {**given, count: str(n + len(roots))}
     for i, r in enumerate(roots, n):
         out |= {f"GIT_CONFIG_KEY_{i}": "safe.directory", f"GIT_CONFIG_VALUE_{i}": r.replace("\\", "/")}
     return out
